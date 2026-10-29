@@ -18,4 +18,4 @@ jobs:
         uses: hkusu/review-assign-action@v1.4.0
         with:
           assignees: ${{ github.event.pull_request.user.login }}
-          reviewers: ${{ github.event.pull_request.user.login == 'LEAD_ID' && 'BACKUP_ID' || 'LEAD_ID' }}
+          reviewers: ${{ github.event.pull_request.user.login == vars.LEAD_ID && vars.BACKUP_ID || vars.LEAD_ID }}
