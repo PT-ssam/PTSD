@@ -1,0 +1,21 @@
+
+name: Review Assign
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Assign PR author and reviewer
+        uses: hkusu/review-assign-action@v1.4.0
+        with:
+          assignees: ${{ github.event.pull_request.user.login }}
+          reviewers: ${{ github.event.pull_request.user.login == 'LEAD_ID' && 'BACKUP_ID' || 'LEAD_ID' }}
