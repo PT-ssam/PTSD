@@ -6,7 +6,6 @@ on:
     types: [opened, ready_for_review]
 
 permissions:
-  issues: write
   pull-requests: write
 
 jobs:
@@ -15,7 +14,36 @@ jobs:
 
     steps:
       - name: Assign PR author and reviewer
-        uses: hkusu/review-assign-action@v1.4.0
-        with:
-          assignees: ${{ github.event.pull_request.user.login }}
-          reviewers: ${{ github.event.pull_request.user.login == vars.LEAD_ID && vars.BACKUP_ID || vars.LEAD_ID }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          LEAD: ${{ vars.LEAD_ID }}
+          BACKUP: ${{ vars.BACKUP_ID }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+
+        run: |
+          set -euo pipefail
+
+          # 1. PR 작성자를 Assignee로 지정
+          gh api \
+            "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/assignees" \
+            -f "assignees[]=$AUTHOR" \
+            --silent
+
+          # 2. Draft PR이면 Reviewer 지정 생략
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            exit 0
+          fi
+
+          # 3. Reviewer 결정
+          REVIEWER="$LEAD"
+          if [[ "$AUTHOR" == "$LEAD" ]]; then
+            REVIEWER="$BACKUP"
+          fi
+
+          # 4. Reviewer 요청
+          gh api \
+            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/requested_reviewers" \
+            -f "reviewers[]=$REVIEWER" \
+            --silent
