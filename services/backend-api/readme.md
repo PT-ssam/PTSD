@@ -19,13 +19,31 @@ Spring WebFlux 기반 백엔드 서버.
    spring.r2dbc.password=비밀번호
    ```
 
-3. IntelliJ에서 `BackendApiApplication`을 실행하거나 터미널에서 아래 명령어를 실행한다.
+3. 아래 BlockHound VM 옵션을 설정한 후 IntelliJ에서 `BackendApiApplication`을 실행한다. 터미널에서는 다음 명령어를 사용한다.
 
    ```bash
-   ./gradlew bootRun
+   JAVA_TOOL_OPTIONS='-XX:+AllowRedefinitionToAddDeleteMethods' ./gradlew bootRun
    ```
 
 기본 프로필은 `local`, 서버 포트는 `8080`이다. 로컬 설정 파일은 Git에 포함되지 않는다.
+
+## BlockHound VM 옵션
+
+`local` 프로필에서 BlockHound를 사용하므로 Java 21 실행 시 다음 JVM 옵션이 필요하다.
+
+```text
+-XX:+AllowRedefinitionToAddDeleteMethods
+```
+
+IntelliJ에서 `BackendApiApplication` 실행 설정의 **Edit Configurations → Modify options → Add VM options**를 선택하고 위 옵션을 입력한다. 실행 설정은 각자 설정한다.
+
+Gradle 테스트에 필요한 JVM 옵션은 아직 빌드 설정에 추가되지 않았다. 테스트에서 `local` 프로필을 사용할 때는 아래처럼 실행할 수 있다.
+
+```bash
+JAVA_TOOL_OPTIONS='-XX:+AllowRedefinitionToAddDeleteMethods' ./gradlew test
+```
+
+DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기능 구현 후 다시 확인한다.
 
 ## 설정과 프로필
 
