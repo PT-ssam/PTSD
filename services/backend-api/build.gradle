@@ -36,8 +36,10 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testAnnotationProcessor 'org.projectlombok:lombok'
     runtimeOnly 'io.netty:netty-resolver-dns-native-macos::osx-aarch_64'
+    implementation 'io.projectreactor.tools:blockhound:1.0.17.RELEASE'
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+    jvmArgs '-XX:+AllowRedefinitionToAddDeleteMethods'
 }

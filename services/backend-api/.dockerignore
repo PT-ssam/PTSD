@@ -1,0 +1,19 @@
+# Gradle 및 빌드 결과
+.gradle
+build
+out
+
+# IDE
+.idea
+.vscode
+*.iml
+
+# 로컬·환경별 설정과 비밀값
+src/main/resources/application-*.properties
+src/main/resources/application-*.yml
+src/main/resources/application-*.yaml
+.env
+.env.*
+
+# Git
+.git
