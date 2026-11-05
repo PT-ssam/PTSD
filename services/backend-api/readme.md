@@ -37,10 +37,10 @@ Spring WebFlux 기반 백엔드 서버.
 
 IntelliJ에서 `BackendApiApplication` 실행 설정의 **Edit Configurations → Modify options → Add VM options**를 선택하고 위 옵션을 입력한다. 실행 설정은 각자 설정한다.
 
-Gradle 테스트에 필요한 JVM 옵션은 아직 빌드 설정에 추가되지 않았다. 테스트에서 `local` 프로필을 사용할 때는 아래처럼 실행할 수 있다.
+Gradle 테스트에는 JVM 옵션이 설정되어 있으므로 아래 명령어로 실행한다.
 
 ```bash
-JAVA_TOOL_OPTIONS='-XX:+AllowRedefinitionToAddDeleteMethods' ./gradlew test
+./gradlew test
 ```
 
 DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기능 구현 후 다시 확인한다.
