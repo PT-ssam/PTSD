@@ -24,7 +24,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
-import reactor.blockhound.BlockHound;
+import com.ptssam.backendapi.global.config.BlockHoundConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -49,7 +49,7 @@ import static org.mockito.Mockito.*;
 @DisplayName("Auth · 실제 HTTP 로그인·쿠키·CSRF·JWT")
 class AuthHttpIntegrationTest {
     // 단독 실행해도 local 프로필이나 다른 테스트의 설치 여부에 의존하지 않는다.
-    static { BlockHound.install(); }
+    static { BlockHoundConfig.installBlockHound(); }
 
     @DynamicPropertySource static void keys(DynamicPropertyRegistry registry) {
         registry.add("app.jwt.secret", () -> JwtServiceTest.ACCESS);
