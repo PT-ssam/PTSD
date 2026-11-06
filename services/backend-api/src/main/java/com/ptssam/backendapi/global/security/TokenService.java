@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.OffsetDateTime;
 
@@ -21,24 +22,13 @@ public class TokenService {
 
     // 로그인 후 토큰 전달
     public Mono<TokenPair> issueTokens(User user) {
-        return Mono.defer(() -> {
-            Long userId = user.getId();
-
-            String accessToken = jwtService.createAccessToken(userId);
-            JwtService.RefreshToken refreshToken =
-                    jwtService.createRefreshToken(userId);
-
-            return refreshTokenStore.save(
-                            refreshToken.tokenId(),
-                            userId,
-                            refreshToken.expiresAt()
-                    )
-                    .thenReturn(new TokenPair(
-                            accessToken,
-                            refreshToken.token(),
-                            refreshToken.expiresAt()
-                    ));
-        });
+        return generateTokens(user.getId())
+                .flatMap(tokens -> refreshTokenStore.save(
+                                tokens.refreshToken().tokenId(),
+                                user.getId(),
+                                tokens.refreshToken().expiresAt()
+                        )
+                        .thenReturn(tokens.toTokenPair()));
     }
 
     // 리프레시 토큰 검증 후 교체
@@ -51,18 +41,12 @@ public class TokenService {
             return userRepository.findById(claims.userId())
                     .filter(user -> user.getDeletedAt() == null)
                     .switchIfEmpty(Mono.error(invalidRefreshToken()))
-                    .flatMap(user -> {
-                        String newAccessToken =
-                                jwtService.createAccessToken(user.getId());
-
-                        JwtService.RefreshToken newRefreshToken =
-                                jwtService.createRefreshToken(user.getId());
-
-                        return refreshTokenStore.rotate(
+                    .flatMap(user -> generateTokens(user.getId())
+                            .flatMap(tokens -> refreshTokenStore.rotate(
                                         claims.tokenId(),
-                                        newRefreshToken.tokenId(),
+                                        tokens.refreshToken().tokenId(),
                                         user.getId(),
-                                        newRefreshToken.expiresAt()
+                                        tokens.refreshToken().expiresAt()
                                 )
                                 .flatMap(rotated -> {
                                     if (!rotated) {
@@ -71,14 +55,25 @@ public class TokenService {
                                         );
                                     }
 
-                                    return Mono.just(new TokenPair(
-                                            newAccessToken,
-                                            newRefreshToken.token(),
-                                            newRefreshToken.expiresAt()
-                                    ));
-                                });
-                    });
+                                    return Mono.just(tokens.toTokenPair());
+                                })));
         });
+    }
+
+    private Mono<GeneratedTokens> generateTokens(Long userId) {
+        // JTI 난수 생성과 JWT 생성을 이벤트 루프 밖에서 실행한다.
+        // DB 조회 뒤 콜백에서 호출돼도 이 블록 자체가 boundedElastic에서 실행된다.
+        return Mono.fromCallable(() -> new GeneratedTokens(
+                        jwtService.createAccessToken(userId),
+                        jwtService.createRefreshToken(userId)
+                ))
+                .subscribeOn(Schedulers.boundedElastic());
+    }
+
+    private record GeneratedTokens(String accessToken, JwtService.RefreshToken refreshToken) {
+        TokenPair toTokenPair() {
+            return new TokenPair(accessToken, refreshToken.token(), refreshToken.expiresAt());
+        }
     }
 
     // 로그아웃시 redis에서 리프레시 토큰 삭제
