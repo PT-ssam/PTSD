@@ -27,6 +27,22 @@ Spring WebFlux 기반 백엔드 서버.
 
 기본 프로필은 `local`, 서버 포트는 `8080`이다. 로컬 설정 파일은 Git에 포함되지 않는다.
 
+## 로컬 DB SQL 초기화
+
+로컬 서버 시작 시 SQL 초기화를 사용하려면 `application-local.properties`에 추가한다.
+
+```properties
+# 로컬 PostgreSQL에서 서버 시작 시 SQL 실행
+spring.sql.init.mode=always
+
+# SQL 경로를 변경할 때만 사용 (기본 경로: classpath:schema.sql)
+# spring.sql.init.schema-locations=classpath:db/local/schema.sql
+```
+
+현재 `src/main/resources/schema.sql`은 서버가 시작될 때 `users` 테이블을 삭제하고 다시 만든다. **기존 사용자 데이터가 삭제되므로 개인 로컬 개발용 DB에서만 사용한다.**
+
+`local` 프로필로 Spring 컨텍스트를 실행하는 테스트에서도 초기화가 실행될 수 있으므로 별도 테스트 DB를 사용하거나 테스트에서 `spring.sql.init.mode=never`로 끈다. 배포 환경에는 이 설정을 적용하지 않는다.
+
 ## BlockHound VM 옵션
 
 `local` 프로필에서 BlockHound를 사용하므로 Java 21 실행 시 다음 JVM 옵션이 필요하다.
