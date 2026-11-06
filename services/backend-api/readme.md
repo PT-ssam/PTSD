@@ -61,6 +61,15 @@ Gradle 테스트에는 JVM 옵션이 설정되어 있으므로 아래 명령어�
 
 DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기능 구현 후 다시 확인한다.
 
+### 테스트 DB
+
+- PostgreSQL에 `ptssam_test` 데이터베이스를 미리 생성한다. 예: `CREATE DATABASE ptssam_test;`
+- 테스트는 `localhost:5432/ptssam_test`에 연결하며, 계정과 비밀번호는 `application-local.properties`의 R2DBC 설정을 사용한다. 해당 계정에 테스트 DB 접속 및 테이블 생성·삭제 권한이 필요하다.
+- 테스트 클래스는 `local`과 `test` 프로필을 함께 활성화한다. `local`에서 계정 정보와 BlockHound 설정을 읽고, `src/test/resources/application-test.properties`에서 테스트 DB 설정을 적용한다. 테스트 클래스의 `@TestPropertySource`는 이 설정을 일반 환경변수보다 우선 적용한다.
+- 테스트용 Spring 컨텍스트가 시작될 때 `schema.sql`을 실행한다. 스크립트의 `DROP TABLE`은 `ptssam_test`의 데이터를 삭제하므로 이 DB에는 필요한 데이터를 저장하지 않는다.
+- IntelliJ에서 `src/test/java`를 우클릭해 전체 테스트를 실행하거나 각 테스트 클래스를 따로 실행할 수 있다.
+- CI에서도 동일한 테스트 DB와 접속 설정이 필요하다.
+
 ## 설정과 프로필
 
 - `application.properties`: Git에 올리는 공통 설정. DB 접속 정보는 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` 환경변수로 받는다.
