@@ -2,6 +2,7 @@ package com.ptssam.backendapi.global.security;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
@@ -27,6 +28,11 @@ public class JwtService {
     private final long accessExpirationSeconds;
     private final long refreshExpirationSeconds;
 
+    private final JwtParser accessParser;
+    private final JwtParser refreshParser;
+
+
+
     public JwtService(
             @Value("${app.jwt.secret}") String accessSecret,
             @Value("${app.jwt.refresh-secret}") String refreshSecret,
@@ -37,6 +43,15 @@ public class JwtService {
         this.refreshKey = Keys.hmacShaKeyFor(Decoders.BASE64.decode(refreshSecret));
         this.accessExpirationSeconds = accessExpirationSeconds;
         this.refreshExpirationSeconds = refreshExpirationSeconds;
+        this.accessParser = Jwts.parser()
+                .verifyWith(accessKey)
+                .require("tokenType", "access")
+                .build();
+
+        this.refreshParser = Jwts.parser()
+                .verifyWith(refreshKey)
+                .require("tokenType", "refresh")
+                .build();
     }
 
 
@@ -76,10 +91,7 @@ public class JwtService {
     // access 토큰 검증
     public Long validateAccessToken(String token) {
         try {
-            Claims claims = Jwts.parser()
-                    .verifyWith(accessKey)
-                    .require("tokenType", "access")
-                    .build()
+            Claims claims = accessParser
                     .parseSignedClaims(token)
                     .getPayload();
 
@@ -105,10 +117,7 @@ public class JwtService {
     // refresh토큰 검증
     public RefreshClaims validateRefreshToken(String token) {
         try {
-            Claims claims = Jwts.parser()
-                    .verifyWith(refreshKey)
-                    .require("tokenType", "refresh")
-                    .build()
+            Claims claims = refreshParser
                     .parseSignedClaims(token)
                     .getPayload();
 
@@ -145,4 +154,5 @@ public class JwtService {
 
     public record RefreshClaims(Long userId, String tokenId) {
     }
+
 }
