@@ -4,6 +4,7 @@ package com.ptssam.backendapi.domain.user.controller;
 import com.ptssam.backendapi.domain.user.dto.SignUpRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpResponse;
 import com.ptssam.backendapi.domain.user.service.UserService;
+import com.ptssam.backendapi.global.response.ApiResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -22,10 +23,10 @@ public class UserController {
     private final UserService userService;
 
     @PostMapping("/signup")
-    public Mono<ResponseEntity<SignUpResponse>> signUp(
+    public Mono<ResponseEntity<ApiResponse<SignUpResponse>>> signUp(
             @Valid @RequestBody SignUpRequest request
             ){
         return userService.signUp(request)
-                .map(response -> ResponseEntity.status(HttpStatus.CREATED)
-                        .body(response));    }
+                .map(response -> ApiResponse.respond(HttpStatus.CREATED, "회원가입이 완료됐습니다.", response));
+    }
 }
