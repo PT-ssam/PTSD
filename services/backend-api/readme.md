@@ -85,24 +85,25 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 - Kubernetes 배포 시 `ACTIVE`와 DB 접속 정보를 환경변수로 주입한다. 일반 설정은 ConfigMap, 비밀번호 등 민감한 값은 Secret을 사용한다.
 - `application-dev.properties` 등 프로필별 설정 파일도 Git에서 제외된다. 필요한 설정은 배포 환경에서 별도로 제공한다.
 
-## 로컬 WebSocket 데모 (PTSD-35)
+## Session WebSocket
 
-`ws-demo` 프로필에서 FE → BE → 더미 AI 간 WebSocket 연결과 오디오 중계를 확인한다. 더미 AI는 미리 정한 질문과 테스트용 오디오를 보내고, 데모 회차는 Redis에 1시간 동안 저장한다.
+로컬에서는 PostgreSQL과 Redis를 띄우고 `ACTIVE=local`로 백엔드를 실행한다. [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 켜면 시드 계정으로 접속을 확인할 수 있다.
 
-1. PostgreSQL에 데모 전용 DB를 만들고 Redis를 실행한다. 공통 설정에 필요한 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`을 환경변수로 넣는다. JWT 키는 각각 `openssl rand -base64 32`로 생성할 수 있다.
-2. `src/main/resources/application-ws-demo.properties`를 로컬에 만들고 아래 설정을 추가한다. 이 파일은 Git에서 제외된다.
+| 환경 변수 | 로컬 기본값 |
+| --- | --- |
+| `WS_ALLOWED_ORIGIN` | `http://localhost:5173` |
+| `WS_AI_URL` | `ws://127.0.0.1:5001/internal/ws/sessions` |
 
-   ```properties
-   spring.data.redis.host=127.0.0.1
-   spring.data.redis.port=6379
-   app.cookie.secure=false
-   app.ws.demo-project-id=1
-   app.ws.allowed-origin=http://localhost:5173
-   app.ws.ai-url=ws://127.0.0.1:5001/internal/ws/sessions
-   ```
+배포에서는 FE의 실제 Origin과 내부 AI WebSocket 주소를 각각 설정한다.
 
-3. 빈 데모 DB에 테이블이 필요하면 [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 참고해 `ws-demo` 설정에 `spring.sql.init.mode=always`를 추가한다. 데모 계정은 FE에서 가입한다.
-4. 별도로 받은 `ws-demo/` 폴더에서 `docker compose up --build -d`를 실행한다. 이 폴더는 백엔드 레포 밖에 있고, Vue 데모는 `5173`, 더미 AI는 `5001` 포트에서 실행된다.
-5. `services/backend-api`에서 `ACTIVE=ws-demo ./gradlew bootRun`을 실행하고 `http://localhost:5173`을 연다.
+1. 로그인 후 `POST /api/sessions`에 `{"projectId":1}`을 보내 `data.sessionId`를 받는다. ID는 숫자를 담은 문자열이다.
+2. `POST /api/ws/sessions/{sessionId}/ticket`에 빈 본문을 보내 `data.ticket`과 `data.expiresAt`을 받는다. 두 POST 요청에는 Bearer 토큰과 CSRF 헤더·쿠키가 필요하다.
+3. 티켓을 받은 뒤 30초 안에 `ws://localhost:8080/api/ws/sessions/{sessionId}?ticket=...`에 연결한다. 브라우저는 자기 Origin을 자동으로 전송하고, Postman에서는 `Origin` 헤더를 `WS_ALLOWED_ORIGIN`과 같은 값으로 넣는다. 티켓은 한 번만 쓸 수 있다.
 
-Postman에서는 로그인 후 `POST /api/sessions`에 `{"projectId":1}`을 보내고, 받은 ID로 `POST /api/ws/sessions/{sessionId}/ticket`을 호출한다. 두 POST 요청에는 액세스 토큰과 CSRF 인증이 필요하다. 티켓을 받으면 30초 안에 `ws://localhost:8080/api/ws/sessions/{sessionId}?ticket=...`에 연결한다. WebSocket 요청의 `Origin`에는 위 설정과 같은 값을 넣는다.
+BE는 AI 연결이 열리면 아래 이벤트를 먼저 보낸다. 이후에는 FE와 AI 사이에서 JSON 텍스트와 바이너리 음성 프레임을 그대로 중계한다. 로컬 음성 테스트는 16 kHz 모노 PCM signed 16-bit little-endian을 사용한다. 20 ms 분량은 640바이트다.
+
+```json
+{"v":1,"type":"session.start","data":{"sessionId":"1"}}
+```
+
+BE가 AI 연결을 시작할 때 세션을 `IN_PROGRESS`로 바꾼다. 소켓이 닫히거나 AI 연결이 실패하면 `ENDED`로 기록한다. 다시 시작하려면 새 세션을 만든다.
