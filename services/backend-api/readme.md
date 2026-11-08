@@ -39,7 +39,14 @@ spring.sql.init.mode=always
 # spring.sql.init.schema-locations=classpath:db/local/schema.sql
 ```
 
-현재 `src/main/resources/schema.sql`은 서버가 시작될 때 `users` 테이블을 삭제하고 다시 만든다. **기존 사용자 데이터가 삭제되므로 개인 로컬 개발용 DB에서만 사용한다.**
+`spring.sql.init.mode=always`를 켜면 시작 시 `schema.sql`이 `users`, `projects`, `sessions` 테이블을 삭제하고 다시 만든다. **기존 데이터가 삭제되므로 개인 로컬 개발용 DB에서만 사용한다.**
+
+`local` 프로필에서는 초기화 후 아래 계정과 `READY` 프로젝트가 자동으로 생성된다. 두 계정의 로컬 테스트 비밀번호는 `Test1234!`다.
+
+| 로그인 이메일 | 소유한 프로젝트 ID |
+| --- | --- |
+| `session01@example.invalid` | `1` |
+| `session02@example.invalid` | `2` |
 
 `local` 프로필로 Spring 컨텍스트를 실행하는 테스트에서도 초기화가 실행될 수 있으므로 별도 테스트 DB를 사용하거나 테스트에서 `spring.sql.init.mode=never`로 끈다. 배포 환경에는 이 설정을 적용하지 않는다.
 
@@ -94,7 +101,7 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
    app.ws.ai-url=ws://127.0.0.1:5001/internal/ws/sessions
    ```
 
-3. 빈 데모 DB에 `users` 테이블이 필요하면 [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 참고해 `ws-demo` 설정에 `spring.sql.init.mode=always`를 추가한다. 이 옵션을 켜면 서버를 시작할 때마다 `users` 테이블을 다시 만든다.
+3. 빈 데모 DB에 테이블이 필요하면 [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 참고해 `ws-demo` 설정에 `spring.sql.init.mode=always`를 추가한다. 데모 계정은 FE에서 가입한다.
 4. 별도로 받은 `ws-demo/` 폴더에서 `docker compose up --build -d`를 실행한다. 이 폴더는 백엔드 레포 밖에 있고, Vue 데모는 `5173`, 더미 AI는 `5001` 포트에서 실행된다.
 5. `services/backend-api`에서 `ACTIVE=ws-demo ./gradlew bootRun`을 실행하고 `http://localhost:5173`을 연다.
 
