@@ -16,6 +16,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
+import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles({"local", "test"})
@@ -28,6 +29,9 @@ class ApiResponseIntegrationTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     private WebTestClient client;
     private final String email = "response-" + UUID.randomUUID() + "@example.invalid";
@@ -95,7 +99,12 @@ class ApiResponseIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec signUp(Map<String, String> request) {
+        var csrf = client.get().uri("/api/user/csrf").exchange()
+                .expectStatus().isOk().expectBody().returnResult();
+        var token = objectMapper.readTree(csrf.getResponseBody()).path("data").path("token").asString();
         return client.post().uri("/api/user/signup")
+                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                .header("X-XSRF-TOKEN", token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(request)
                 .exchange();

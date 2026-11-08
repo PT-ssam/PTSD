@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.mockUser;
+import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.csrf;
 import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.springSecurity;
 
 @SpringBootTest
@@ -44,7 +45,7 @@ class SecurityAuthorizationTest {
     @Test
     @DisplayName("회원가입 경로는 인증 없이 접근할 수 있다")
     void signupIsPublic() {
-        client.post().uri("/user/signup")
+        client.mutateWith(csrf()).post().uri("/user/signup")
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue("{\"email\":\"\",\"password\":\"Test1234!\",\"name\":\"테스트\"}")
                 .exchange()
