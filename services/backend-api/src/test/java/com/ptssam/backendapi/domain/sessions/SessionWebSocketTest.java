@@ -1,0 +1,300 @@
+package com.ptssam.backendapi.domain.sessions;
+
+import com.ptssam.backendapi.domain.sessions.service.SessionService;
+import com.ptssam.backendapi.global.security.JwtService;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.web.reactive.socket.CloseStatus;
+import org.springframework.web.reactive.socket.WebSocketMessage;
+import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.netty.DisposableServer;
+import reactor.netty.http.server.HttpServer;
+import tools.jackson.databind.ObjectMapper;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties =
+        "spring.sql.init.data-locations=classpath:db/local/session-seed.sql")
+@ActiveProfiles({"local", "test"})
+@TestPropertySource("classpath:application-test.properties")
+@DisplayName("Session WebSocket 인증과 AI 중계")
+class SessionWebSocketTest {
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final String ORIGIN = "http://localhost:5173";
+    private static final String PATH = "/api/ws/sessions/";
+    private static final String AI_PATH = "/internal/ws/sessions";
+    private static final String FE_EVENT = "{\"v\":1,\"type\":\"answer.finish\",\"data\":{}}";
+    private static final String AI_READY = "{\"v\":1,\"type\":\"stream.ready\",\"data\":{}}";
+    private static final String AI_ACK = "{\"v\":1,\"type\":\"answer.ack\",\"data\":{}}";
+    private static final Queue<String> AI_TEXT = new ConcurrentLinkedQueue<>();
+    private static final Queue<byte[]> AI_AUDIO = new ConcurrentLinkedQueue<>();
+    private static final AtomicBoolean REJECT_AI = new AtomicBoolean();
+    private static DisposableServer ai;
+
+    @Autowired DatabaseClient database;
+    @Autowired ReactiveStringRedisTemplate redis;
+    @Autowired JwtService jwtService;
+    @Autowired SessionService sessionService;
+    @Autowired ObjectMapper mapper;
+    @LocalServerPort int port;
+
+    private final List<String> keys = new ArrayList<>();
+    private WebTestClient http;
+
+    @DynamicPropertySource
+    static void startAi(DynamicPropertyRegistry registry) {
+        // 실제 소켓으로 받은 프레임을 기록하고, 텍스트 응답과 PCM을 돌려준다.
+        ai = HttpServer.create().host("127.0.0.1").port(0)
+                .route(routes -> routes
+                        .route(request -> REJECT_AI.get() && AI_PATH.equals(request.uri()),
+                                (request, response) -> response.status(503).send())
+                        .ws(AI_PATH, (in, out) ->
+                                out.sendObject(in.receiveFrames().handle((frame, sink) -> {
+                                    if (frame instanceof TextWebSocketFrame text) {
+                                        AI_TEXT.add(text.text());
+                                        sink.next(new TextWebSocketFrame(AI_TEXT.size() == 1 ? AI_READY : AI_ACK));
+                                    } else if (frame instanceof BinaryWebSocketFrame binary) {
+                                        byte[] pcm = ByteBufUtil.getBytes(binary.content());
+                                        AI_AUDIO.add(pcm);
+                                        sink.next(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(pcm)));
+                                    }
+                                }))))
+                .bindNow(TIMEOUT);
+        registry.add("app.ws.ai-url", () -> "ws://127.0.0.1:" + ai.port() + AI_PATH);
+        registry.add("app.ws.allowed-origin", () -> ORIGIN);
+    }
+
+    @AfterAll
+    static void stopAi() {
+        if (ai != null) ai.disposeNow(TIMEOUT);
+    }
+
+    @BeforeEach
+    void setUp() {
+        AI_TEXT.clear();
+        AI_AUDIO.clear();
+        REJECT_AI.set(false);
+        http = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
+                .responseTimeout(TIMEOUT).build();
+    }
+
+    @AfterEach
+    void removeTickets() {
+        if (!keys.isEmpty()) redis.delete(Flux.fromIterable(keys)).block(TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("텍스트와 PCM을 양방향 중계하고 같은 티켓의 재접속을 거부한다")
+    void relaysFramesAndRejectsReplay() {
+        long sessionId = createSession();
+        String ticket = issueTicket(sessionId);
+        byte[] pcm = new byte[640];
+        for (int i = 0; i < pcm.length; i++) {
+            pcm[i] = (byte) i;
+        }
+        var feText = new ConcurrentLinkedQueue<String>();
+        var feAudio = new AtomicReference<byte[]>();
+        var openStatus = new AtomicReference<String>();
+        var headers = new HttpHeaders();
+        headers.setOrigin(ORIGIN);
+
+        new ReactorNettyWebSocketClient().execute(
+                URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)), headers,
+                socket -> Mono.when(
+                        socket.send(Flux.just(socket.textMessage(FE_EVENT),
+                                socket.binaryMessage(factory -> factory.wrap(pcm)))),
+                        socket.receive().take(3).doOnNext(message -> {
+                            if (message.getType() == WebSocketMessage.Type.TEXT) {
+                                feText.add(message.getPayloadAsText());
+                            } else {
+                                byte[] bytes = new byte[message.getPayload().readableByteCount()];
+                                message.getPayload().read(bytes);
+                                feAudio.set(bytes);
+                            }
+                        }).then())
+                        .then(status(sessionId).doOnNext(openStatus::set))
+                        .then(Mono.defer(() -> socket.close(CloseStatus.NORMAL))))
+                .block(TIMEOUT);
+
+        assertThat(AI_TEXT).hasSize(2);
+        var start = mapper.readTree(AI_TEXT.remove());
+        assertThat(start.path("type").asString()).isEqualTo("session.start");
+        assertThat(start.path("data").path("sessionId").asString()).isEqualTo(Long.toString(sessionId));
+        assertThat(AI_TEXT).containsExactly(FE_EVENT);
+        assertThat(AI_AUDIO).hasSize(1);
+        assertThat(AI_AUDIO.element()).containsExactly(pcm);
+        assertThat(feText).containsExactly(AI_READY, AI_ACK);
+        assertThat(feAudio.get()).containsExactly(pcm);
+        assertThat(openStatus.get()).isEqualTo("IN_PROGRESS");
+
+        assertEnded(sessionId);
+        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
+        upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
+    }
+
+    @Test
+    @DisplayName("두 요청이 동시에 세션을 시작하면 하나만 연결을 획득한다")
+    void claimsSessionOnlyOnce() {
+        long sessionId = createSession();
+        long userId = ownerId();
+
+        var claims = Flux.merge(sessionService.start(sessionId, userId),
+                sessionService.start(sessionId, userId)).collectList().block(TIMEOUT);
+
+        assertThat(claims).containsExactlyInAnyOrder(true, false);
+        assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
+        sessionService.end(sessionId).block(TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("AI가 연결을 거절하면 FE에 1011을 보내고 세션을 종료한다")
+    void endsSessionWhenAiRejectsConnection() {
+        REJECT_AI.set(true);
+        long sessionId = createSession();
+        String ticket = issueTicket(sessionId);
+        var headers = new HttpHeaders();
+        headers.setOrigin(ORIGIN);
+        var close = new AtomicReference<CloseStatus>();
+
+        new ReactorNettyWebSocketClient().execute(
+                URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)), headers,
+                socket -> socket.receive().then(socket.closeStatus()).doOnNext(close::set).then())
+                .block(TIMEOUT);
+
+        assertThat(close.get()).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
+        assertEnded(sessionId);
+    }
+
+    @Test
+    @DisplayName("다른 세션의 티켓을 거부하고 원래 티켓은 유지한다")
+    void rejectsTicketForAnotherSession() {
+        long sessionId = createSession();
+        String ticket = issueTicket(sessionId);
+        upgrade(createSession(), ticket, ORIGIN).expectStatus().isUnauthorized();
+        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isTrue();
+    }
+
+    @Test
+    @DisplayName("허용하지 않은 Origin과 일반 GET은 티켓을 소비하지 않는다")
+    void validatesUpgradeAndOriginBeforeConsumingTicket() {
+        long sessionId = createSession();
+        String ticket = issueTicket(sessionId);
+        http.get().uri(path(sessionId, ticket)).exchange().expectStatus().isBadRequest();
+        upgrade(sessionId, ticket, "http://example.invalid").expectStatus().isForbidden();
+        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isTrue();
+    }
+
+    @Test
+    @DisplayName("만료된 티켓은 업그레이드 전에 거부한다")
+    void rejectsExpiredTicket() {
+        long sessionId = createSession();
+        String ticket = issueTicket(sessionId);
+        redis.expire(ticketKey(sessionId, ticket), Duration.ofMillis(1))
+                .then(Mono.delay(Duration.ofMillis(25))).block(TIMEOUT);
+
+        upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
+        assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("READY");
+    }
+
+    @Test
+    @DisplayName("티켓 발급 후에 세션이 종료됐으면 접속을 거부한다")
+    void checksSessionStatusAgainAtUpgrade() {
+        long sessionId = createSession();
+        String ticket = issueTicket(sessionId);
+        database.sql("UPDATE sessions SET status = 'ENDED' WHERE id = :sessionId")
+                .bind("sessionId", sessionId).fetch().rowsUpdated().block(TIMEOUT);
+
+        upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
+        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
+    }
+
+    private long createSession() {
+        var response = authenticatedPost("/api/sessions")
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("projectId", 1))
+                .exchange().expectStatus().isCreated().expectBody().returnResult();
+        return Long.parseLong(mapper.readTree(response.getResponseBody()).path("data")
+                .path("sessionId").asString());
+    }
+
+    private Mono<String> status(long sessionId) {
+        return database.sql("SELECT status::text FROM sessions WHERE id = :sessionId")
+                .bind("sessionId", sessionId).mapValue(String.class).one();
+    }
+
+    private String issueTicket(long sessionId) {
+        var response = authenticatedPost(PATH + sessionId + "/ticket")
+                .exchange().expectStatus().isOk().expectBody().returnResult();
+        String ticket = mapper.readTree(response.getResponseBody()).path("data").path("ticket").asString();
+        keys.add(ticketKey(sessionId, ticket));
+        return ticket;
+    }
+
+    private long ownerId() {
+        return database.sql("SELECT user_id FROM projects WHERE id = 1")
+                .mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private WebTestClient.RequestBodySpec authenticatedPost(String path) {
+        var csrf = http.get().uri("/api/user/csrf").exchange()
+                .expectStatus().isOk().expectBody().returnResult();
+        var csrfData = mapper.readTree(csrf.getResponseBody()).path("data");
+        String accessToken = jwtService.createAccessToken(ownerId());
+        return http.post().uri(path)
+                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                .header(csrfData.path("headerName").asString(), csrfData.path("token").asString())
+                .headers(headers -> headers.setBearerAuth(accessToken));
+    }
+
+    private void assertEnded(long sessionId) {
+        assertThat(Flux.interval(Duration.ZERO, Duration.ofMillis(25))
+                .concatMap(tick -> status(sessionId)).filter("ENDED"::equals)
+                .next().block(TIMEOUT)).isEqualTo("ENDED");
+    }
+
+    private WebTestClient.ResponseSpec upgrade(long sessionId, String ticket, String origin) {
+        return http.get().uri(path(sessionId, ticket))
+                .header(HttpHeaders.UPGRADE, "websocket")
+                .header(HttpHeaders.ORIGIN, origin)
+                .exchange();
+    }
+
+    private static String path(long sessionId, String ticket) {
+        return PATH + sessionId + "?ticket=" + ticket;
+    }
+
+    private static String ticketKey(long sessionId, String ticket) {
+        return "ptssam:session:" + sessionId + ":ticket:" + ticket;
+    }
+}
