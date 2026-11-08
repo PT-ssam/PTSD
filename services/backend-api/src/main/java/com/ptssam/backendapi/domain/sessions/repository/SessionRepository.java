@@ -55,4 +55,30 @@ public class SessionRepository {
                 .one()
                 .map(SessionStatus::valueOf);
     }
+
+    public Mono<Boolean> start(long sessionId, long userId) {
+        // READY 조건을 UPDATE에 넣어 티켓이 여러 장이어도 AI 연결은 하나만 열게 한다.
+        return databaseClient.sql("""
+                UPDATE sessions s
+                SET status = 'IN_PROGRESS', started_at = CURRENT_TIMESTAMP
+                FROM projects p
+                WHERE s.id = :sessionId AND s.user_id = :userId AND s.status = 'READY'
+                  AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
+                """)
+                .bind("sessionId", sessionId)
+                .bind("userId", userId)
+                .fetch().rowsUpdated()
+                .map(count -> count == 1);
+    }
+
+    public Mono<Void> end(long sessionId) {
+        return databaseClient.sql("""
+                UPDATE sessions
+                SET status = 'ENDED', ended_at = CURRENT_TIMESTAMP
+                WHERE id = :sessionId AND status = 'IN_PROGRESS'
+                """)
+                .bind("sessionId", sessionId)
+                .fetch().rowsUpdated()
+                .then();
+    }
 }

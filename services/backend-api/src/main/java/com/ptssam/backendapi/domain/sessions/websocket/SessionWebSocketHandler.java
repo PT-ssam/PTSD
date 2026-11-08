@@ -1,10 +1,8 @@
 package com.ptssam.backendapi.domain.sessions.websocket;
 
-
-import com.ptssam.backendapi.domain.sessions.service.DemoSessionService;
+import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.socket.CloseStatus;
@@ -21,20 +19,19 @@ import java.util.Map;
 
 @Slf4j
 @Component
-@Profile("ws-demo")
 public class SessionWebSocketHandler implements WebSocketHandler {
 
-    private final DemoSessionService demoSessionService;
+    private final SessionService sessionService;
     private final ObjectMapper objectMapper;
     private final URI aiUrl;
     private final ReactorNettyWebSocketClient aiClient = new ReactorNettyWebSocketClient();
 
     public SessionWebSocketHandler(
-            DemoSessionService demoSessionService,
+            SessionService sessionService,
             ObjectMapper objectMapper,
             @Value("${app.ws.ai-url}") URI aiUrl
     ) {
-        this.demoSessionService = demoSessionService;
+        this.sessionService = sessionService;
         this.objectMapper = objectMapper;
         this.aiUrl = aiUrl;
     }
@@ -46,7 +43,7 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .map(Authentication::getPrincipal)
                 .ofType(SessionPrincipal.class)
                 .switchIfEmpty(Mono.error(new IllegalStateException("세션 인증 정보 없음")))
-                .flatMap(principal -> connectToAi(browser, principal.sessionId()))
+                .flatMap(principal -> relaySession(browser, principal))
                 .onErrorResume(error -> {
                     // 예외 메시지나 접속 URL에 티켓이 들어갈 수 있어 예외 타입만 기록함
                     log.warn("세션 WebSocket 중계 실패 ({})", error.getClass().getSimpleName());
@@ -54,27 +51,28 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 });
     }
 
-    private Mono<Void> connectToAi(WebSocketSession browser, String sessionId) {
-        return demoSessionService.claimDemoStream(sessionId)
-                .flatMap(claimed -> {
-                    // 같은 회차로 티켓을 여러 장 받아도 AI 연결은 하나만 연다.
-                    if (!claimed) {
-                        return browser.close(
-                                CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"));
-                    }
+    private Mono<Void> relaySession(WebSocketSession browser, SessionPrincipal principal) {
+        // 연결을 획득한 요청만 AI에 접속하고, 정상 종료·오류·취소 모두 세션을 종료한다.
+        return Mono.usingWhen(
+                sessionService.start(principal.sessionId(), principal.userId()),
+                started -> started
+                        ? connectToAi(browser, principal.sessionId())
+                        : closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE")),
+                started -> started ? sessionService.end(principal.sessionId()) : Mono.empty());
+    }
 
-                    String start = objectMapper.writeValueAsString(Map.of(
-                            "v", 1,
-                            "type", "session.start",
-                            "data", Map.of("sessionId", sessionId)));
+    private Mono<Void> connectToAi(WebSocketSession browser, long sessionId) {
+        String start = objectMapper.writeValueAsString(Map.of(
+                "v", 1,
+                "type", "session.start",
+                "data", Map.of("sessionId", Long.toString(sessionId))));
 
-                    return aiClient.execute(aiUrl, ai -> relay(browser, ai, start))
-                            .then(Mono.defer(() -> closeIfOpen(browser, CloseStatus.NORMAL)));
-                });
+        return aiClient.execute(aiUrl, ai -> relay(browser, ai, start))
+                .then(Mono.defer(() -> closeIfOpen(browser, CloseStatus.NORMAL)));
     }
 
     private Mono<Void> relay(WebSocketSession browser, WebSocketSession ai, String start) {
-        // AI가 회차를 초기화한 뒤 브라우저 메시지를 받을 수 있게 시작 이벤트를 앞에 붙인다.
+        // AI가 세션을 초기화할 수 있게 FE 메시지보다 시작 이벤트를 먼저 보낸다.
         Mono<Void> toAi = ai.send(Flux.concat(
                 Mono.fromSupplier(() -> ai.textMessage(start)),
                 browser.receive()
@@ -112,5 +110,5 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         return session.isOpen() ? session.close(status) : Mono.empty();
     }
 
-    public record SessionPrincipal(String sessionId, long userId) {}
+    public record SessionPrincipal(long sessionId, long userId) {}
 }

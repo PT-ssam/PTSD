@@ -77,6 +77,29 @@ public class SessionService {
                 });
     }
 
+    /**
+     * Redis에서 티켓을 한 번만 꺼내고, 발급 이후에도 사용자와 세션 상태가 유효한지 확인한다.
+     *
+     * @param sessionId 접속 경로에 있는 세션 ID
+     * @param ticket FE가 접속 요청에 전달한 일회용 티켓
+     * @return 인증된 사용자 ID 또는 티켓이 만료됐거나 접속할 수 없는 경우 빈 Mono
+     */
+    public Mono<Long> consumeTicket(long sessionId, String ticket) {
+        return redis.opsForValue().getAndDelete(ticketKey(sessionId, ticket))
+                .map(Long::valueOf)
+                .flatMap(userId -> sessionRepository.findOwnedSessionStatus(sessionId, userId)
+                        .filter(SessionStatus.READY::equals)
+                        .map(status -> userId));
+    }
+
+    public Mono<Boolean> start(long sessionId, long userId) {
+        return sessionRepository.start(sessionId, userId);
+    }
+
+    public Mono<Void> end(long sessionId) {
+        return sessionRepository.end(sessionId);
+    }
+
     private static String ticketKey(long sessionId, String ticket) {
         // 티켓을 발급한 세션에 묶어 다른 세션 경로에서 사용할 수 없게 한다.
         return "ptssam:session:" + sessionId + ":ticket:" + ticket;
