@@ -1,19 +1,30 @@
 package com.ptssam.backendapi.domain.sessions.service;
 
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class SessionService {
 
+    private static final Duration TICKET_TTL = Duration.ofSeconds(30);
+
     private final SessionRepository sessionRepository;
+    private final ReactiveStringRedisTemplate redis;
 
     /**
      * 로그인한 사용자가 소유한 READY 프로젝트에 새 세션을 생성한다.
@@ -36,4 +47,40 @@ public class SessionService {
                         HttpStatus.CONFLICT, "프로젝트가 연습 가능한 상태가 아닙니다.")))
                 .flatMap(status -> sessionRepository.insert(projectId, userId));
     }
+
+    /**
+     * 로그인한 사용자가 소유한 READY 세션의 접속 티켓을 Redis에 30초간 저장한다.
+     *
+     * <p>조회할 수 없는 세션은 404, 조회했지만 READY가 아닌 세션은 409로 처리한다.
+     *
+     * @param sessionId 접속할 세션 ID
+     * @param userId 액세스 토큰으로 인증된 사용자 ID
+     * @return 티켓과 UTC 기준 만료 시각을 전달하는 Mono
+     */
+    public Mono<TicketResponse> issueTicket(long sessionId, long userId) {
+        return sessionRepository.findOwnedSessionStatus(sessionId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
+                .filter(SessionStatus.READY::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.CONFLICT, "접속할 수 없는 세션 상태입니다.")))
+                // UUID 난수 초기화가 이벤트 루프를 막을 수 있어 별도 스케줄러에서 실행한다.
+                .then(Mono.fromCallable(() -> UUID.randomUUID().toString())
+                        .subscribeOn(Schedulers.boundedElastic()))
+                .flatMap(ticket -> {
+                    var expiresAt = OffsetDateTime.now(ZoneOffset.UTC).plus(TICKET_TTL);
+                    return redis.opsForValue()
+                            .setIfAbsent(ticketKey(sessionId, ticket), Long.toString(userId), TICKET_TTL)
+                            .filter(Boolean.TRUE::equals)
+                            .switchIfEmpty(Mono.error(new IllegalStateException("접속 티켓 충돌")))
+                            .thenReturn(new TicketResponse(ticket, expiresAt.toString()));
+                });
+    }
+
+    private static String ticketKey(long sessionId, String ticket) {
+        // 티켓을 발급한 세션에 묶어 다른 세션 경로에서 사용할 수 없게 한다.
+        return "ptssam:session:" + sessionId + ":ticket:" + ticket;
+    }
+
+    public record TicketResponse(String ticket, String expiresAt) {}
 }

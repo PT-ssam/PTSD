@@ -40,4 +40,19 @@ public class SessionRepository {
                 .mapValue(Long.class)
                 .one();
     }
+
+    public Mono<SessionStatus> findOwnedSessionStatus(long sessionId, long userId) {
+        return databaseClient.sql("""
+                SELECT s.status::text
+                FROM sessions s
+                JOIN projects p ON p.id = s.project_id
+                WHERE s.id = :sessionId AND s.user_id = :userId
+                  AND p.user_id = :userId AND p.deleted_at IS NULL
+                """)
+                .bind("sessionId", sessionId)
+                .bind("userId", userId)
+                .mapValue(String.class)
+                .one()
+                .map(SessionStatus::valueOf);
+    }
 }

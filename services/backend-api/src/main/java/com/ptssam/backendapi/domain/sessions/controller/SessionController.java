@@ -7,9 +7,11 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,6 +33,18 @@ public class SessionController {
         return sessionService.create(request.projectId(), userId)
                 .map(id -> ApiResponse.respond(
                         HttpStatus.CREATED, "세션을 생성했습니다.", new SessionResponse(id.toString())));
+    }
+
+    @PostMapping("/ws/sessions/{sessionId}/ticket")
+    public Mono<ResponseEntity<ApiResponse<SessionService.TicketResponse>>> issueTicket(
+            @AuthenticationPrincipal Long userId,
+            @PathVariable("sessionId") @Positive(message = "세션 ID는 양수여야 합니다.") long sessionId
+    ) {
+        // 티켓이 담긴 응답을 브라우저나 프록시 캐시에 저장하지 않게 한다.
+        return sessionService.issueTicket(sessionId, userId)
+                .map(ticket -> ResponseEntity.ok()
+                        .cacheControl(CacheControl.noStore())
+                        .body(ApiResponse.of(HttpStatus.OK, "접속 티켓을 발급했습니다.", ticket)));
     }
 
     public record CreateSessionRequest(
