@@ -79,6 +79,8 @@ CREATE TABLE project_document_jobs (
     project_id BIGINT NOT NULL UNIQUE REFERENCES projects (id),
     status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED')),
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
+    error_code VARCHAR(64),
     files JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
