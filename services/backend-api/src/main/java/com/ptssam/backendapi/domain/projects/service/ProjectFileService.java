@@ -52,7 +52,7 @@ public class ProjectFileService {
     }
 
 
-    // S3에 파일업로드
+    // UPLOADING 상태인 내 프로젝트의 PDF를 검증하고 S3에 저장한다.
     public Mono<UploadResult> upload(long userId, long projectId, ProjectFileType type, FilePart file) {
         String originalName = StringUtils.getFilename(file.filename().replace('\\', '/'));
         if (originalName == null || originalName.isBlank() || originalName.length() > 255) {
@@ -77,7 +77,7 @@ public class ProjectFileService {
                         this::deleteTemp));
     }
 
-    // 임시로 pdf만 받게 함
+    // 파일 크기와 PDF 시그니처를 검사하고, 재시도에서 같은 파일을 식별할 해시를 계산한다.
     private Mono<Pdf> inspect(Path path) {
         return Mono.fromCallable(() -> {
             long size = Files.size(path);
@@ -104,6 +104,7 @@ public class ProjectFileService {
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
+    // 문서 종류별로 파일을 등록하고, S3 저장이 끝나면 UPLOADED로 바꾼다.
     private Mono<UploadResult> store(
             Path path, long userId, long projectId, ProjectFileType type, String name, Pdf pdf) {
         // 같은 파일을 재전송하면 동일한 S3 키와 DB 행을 사용한다.

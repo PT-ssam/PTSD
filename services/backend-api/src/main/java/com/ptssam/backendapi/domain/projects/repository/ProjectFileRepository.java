@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileSlot;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import lombok.RequiredArgsConstructor;
@@ -7,10 +8,41 @@ import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
+import java.util.Optional;
+
 @Repository
 @RequiredArgsConstructor
 public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
+
+    public Mono<List<ProjectFileResponse>> findAllOwned(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT f.id, f.file_type::text AS file_type, f.original_name, f.file_size, f.status
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN project_files f ON f.project_id = p.id
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                ORDER BY f.file_type
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .<Optional<ProjectFileResponse>>map((row, metadata) -> {
+                    // 프로젝트는 있지만 파일이 없으면 LEFT JOIN이 파일 ID를 null로 반환한다.
+                    Long fileId = row.get("id", Long.class);
+                    if (fileId == null) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(new ProjectFileResponse(fileId.toString(),
+                            ProjectFileType.valueOf(row.get("file_type", String.class)),
+                            row.get("original_name", String.class), row.get("file_size", Long.class),
+                            row.get("status", String.class)));
+                })
+                .all()
+                .collectList()
+                .filter(rows -> !rows.isEmpty())
+                .map(rows -> rows.stream().flatMap(Optional::stream).toList());
+    }
 
     public Mono<String> findOwnedStatus(long projectId, long userId) {
         return databaseClient.sql("""

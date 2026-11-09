@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.projects.controller;
 
 
 import com.ptssam.backendapi.domain.projects.dto.CreateProjectRequest;
+import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
@@ -23,8 +24,8 @@ public class ProjectController {
 
     private final ProjectService projectService;
 
-    @PostMapping("/project")
     // 제목과 발표일로 프로젝트를 만들고, 파일 업로드에 사용할 프로젝트 ID를 반환한다.
+    @PostMapping("/project")
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> create(
             @AuthenticationPrincipal Long userId,
             @Valid @RequestBody CreateProjectRequest request
@@ -37,8 +38,8 @@ public class ProjectController {
                 ));
     }
 
-    @PostMapping("/project/{projectId}/complete")
     // 파일 업로드가 끝나면 문서 분석 작업을 등록하고 프로젝트 상태를 반환한다.
+    @PostMapping("/project/{projectId}/complete")
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> completeUploads(
             @AuthenticationPrincipal Long userId,
             @PathVariable("projectId") long projectId) {
@@ -49,13 +50,23 @@ public class ProjectController {
                         new ProjectResponse(Long.toString(projectId), status)));
     }
 
-    @GetMapping("/projects")
     // 로그인한 사용자의 프로젝트 목록을 최신 생성 순으로 반환한다.
+    @GetMapping("/projects")
     public Mono<ResponseEntity<ApiResponse<List<ProjectSearchResponse>>>> list(
             @AuthenticationPrincipal Long userId) {
         return projectService.list(userId)
                 .map(projects -> ApiResponse.respond(
                         HttpStatus.OK, "프로젝트 목록을 조회했습니다.", projects));
+    }
+
+    // 내 프로젝트에 등록된 파일의 종류와 업로드 상태를 반환한다.
+    @GetMapping("/project/{projectId}/files")
+    public Mono<ResponseEntity<ApiResponse<List<ProjectFileResponse>>>> listFiles(
+            @AuthenticationPrincipal Long userId,
+            @PathVariable("projectId") long projectId) {
+        return projectService.listFiles(userId, projectId)
+                .map(files -> ApiResponse.respond(
+                        HttpStatus.OK, "프로젝트 파일 목록을 조회했습니다.", files));
     }
 }
 
