@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import lombok.RequiredArgsConstructor;
@@ -10,6 +11,8 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -38,5 +41,9 @@ public class ProjectService {
                     case FAILED -> Mono.error(new ResponseStatusException(
                             HttpStatus.CONFLICT, "업로드가 실패한 프로젝트입니다."));
                 });
+    }
+
+    public Mono<List<ProjectSearchResponse>> list(long userId) {
+        return projectRepository.findAllOwned(userId).collectList();
     }
 }

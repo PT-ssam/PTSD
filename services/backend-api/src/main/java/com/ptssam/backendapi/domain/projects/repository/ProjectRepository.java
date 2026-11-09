@@ -1,11 +1,17 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 
 @Repository
 @RequiredArgsConstructor
@@ -68,5 +74,24 @@ public class ProjectRepository {
                 .mapValue(String.class)
                 .one()
                 .map(ProjectStatus::valueOf);
+    }
+
+    public Flux<ProjectSearchResponse> findAllOwned(long userId) {
+        return databaseClient.sql("""
+            SELECT p.id, p.title, p.status::text AS status, p.created_at
+            FROM projects p
+            JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            WHERE p.user_id = :userId AND p.deleted_at IS NULL
+            ORDER BY p.created_at DESC, p.id DESC
+            """)
+                .bind("userId", userId)
+                .map((row, metadata) -> new ProjectSearchResponse(
+                        row.get("id", Long.class).toString(),
+                        row.get("title", String.class),
+                        ProjectStatus.valueOf(row.get("status", String.class)),
+                        row.get("created_at", OffsetDateTime.class)
+                                .withOffsetSameInstant(ZoneOffset.UTC)
+                                .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)))
+                .all();
     }
 }
