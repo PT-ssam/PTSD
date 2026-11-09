@@ -76,6 +76,37 @@ public class ProjectRepository {
                 .map(ProjectStatus::valueOf);
     }
 
+    /**
+     * 필수 PDF 세 종류의 S3 키를 스냅샷으로 저장하고 문서 처리 작업을 PENDING으로 등록한다.
+     * 프로젝트 행을 잠근 트랜잭션에서 호출하며, 재호출 시 기존 작업 ID와 스냅샷을 보존한다.
+     *
+     * UPLOADED는 S3 저장이 끝난 파일의 상태다. AI가 접수한 뒤 실제 처리 성공을 통지하면
+     * 후속 결과 처리에서 작업을 SUCCEEDED로, 프로젝트를 READY로 바꾼다.
+     *
+     * @return 새 작업을 저장했거나 기존 작업이 있으면 true
+     */
+    public Mono<Boolean> ensureDocumentJob(long projectId) {
+        return databaseClient.sql("""
+                WITH inserted AS (
+                    INSERT INTO project_document_jobs (project_id, files)
+                    SELECT :projectId,
+                           jsonb_agg(jsonb_build_object('fileType', file_type, 'storageKey', storage_key)
+                                     ORDER BY file_type)
+                    FROM project_files
+                    WHERE project_id = :projectId AND status = 'UPLOADED'
+                      AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA')
+                    HAVING COUNT(*) = 3
+                    ON CONFLICT (project_id) DO NOTHING
+                    RETURNING job_id
+                )
+                SELECT EXISTS (SELECT 1 FROM inserted)
+                    OR EXISTS (SELECT 1 FROM project_document_jobs WHERE project_id = :projectId)
+                """)
+                .bind("projectId", projectId)
+                .mapValue(Boolean.class)
+                .one();
+    }
+
     public Flux<ProjectSearchResponse> findAllOwned(long userId) {
         return databaseClient.sql("""
             SELECT p.id, p.title, p.status::text AS status, p.created_at

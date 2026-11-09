@@ -1,4 +1,5 @@
 -- 로컬·테스트 DB를 초기화한다. 외래 키가 걸린 하위 테이블부터 삭제한다.
+DROP TABLE IF EXISTS project_document_jobs;
 DROP TABLE IF EXISTS project_files;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS projects;
@@ -71,4 +72,13 @@ CREATE TABLE project_files (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (project_id, file_type)
+);
+
+CREATE TABLE project_document_jobs (
+    job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id BIGINT NOT NULL UNIQUE REFERENCES projects (id),
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED')),
+    files JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

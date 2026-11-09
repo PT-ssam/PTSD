@@ -27,7 +27,7 @@ public class ProjectService {
                 ));
     }
 
-    // 업로드 상태 확인과 프로젝트 전환이 끝날 때까지 프로젝트 행 잠금을 유지한다.
+    // 프로젝트 행을 잠근 상태에서 상태 전환과 문서 작업 저장을 함께 커밋한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ProjectStatus> completeUploads(long userId, long projectId) {
         return projectRepository.lockOwnedStatus(projectId, userId)
@@ -40,6 +40,16 @@ public class ProjectService {
                     case PROCESSING, READY -> Mono.just(status);
                     case FAILED -> Mono.error(new ResponseStatusException(
                             HttpStatus.CONFLICT, "업로드가 실패한 프로젝트입니다."));
+                })
+                .flatMap(status -> {
+                    if (status != ProjectStatus.PROCESSING) {
+                        return Mono.just(status);
+                    }
+                    return projectRepository.ensureDocumentJob(projectId)
+                            .filter(Boolean.TRUE::equals)
+                            .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                    HttpStatus.CONFLICT, "문서 처리에 필요한 파일을 확인해 주세요.")))
+                            .thenReturn(status);
                 });
     }
 
