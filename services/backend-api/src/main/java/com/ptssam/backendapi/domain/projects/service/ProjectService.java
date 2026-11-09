@@ -1,7 +1,7 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
-import com.ptssam.backendapi.domain.sessions.ProjectRepository;
+import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;

@@ -1,4 +1,4 @@
-package com.ptssam.backendapi.domain.sessions;
+package com.ptssam.backendapi.domain.projects.repository;
 
 
 import lombok.RequiredArgsConstructor;
