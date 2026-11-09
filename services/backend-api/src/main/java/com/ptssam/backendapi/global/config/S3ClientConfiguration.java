@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.global.config;
 
 import jakarta.validation.constraints.NotBlank;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.services.s3.S3AsyncClientBuilder;
 
 @Configuration
 @EnableConfigurationProperties(S3ClientConfiguration.S3Properties.class)
+@ConditionalOnProperty(prefix = "aws.s3", name = "enabled", havingValue = "true")
 public class S3ClientConfiguration {
 
     @Bean(destroyMethod = "close")
