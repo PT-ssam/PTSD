@@ -12,9 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.stereotype.Controller;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Mono;
 
 @RestController
@@ -36,5 +34,19 @@ public class ProjectController {
                 ));
     }
 
+    @PostMapping("/project/{projectId}/complete")
+    public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> completeUploads(
+            @AuthenticationPrincipal Long userId,
+            @PathVariable("projectId") long projectId) {
+        return projectService.completeUploads(userId, projectId)
+                .map(status -> ApiResponse.respond(
+                        HttpStatus.OK,
+                        "프로젝트 업로드를 완료했습니다.",
+                        new ProjectResponse(Long.toString(projectId), status)));
+    }
+    /**
+    @GetMapping("/projects")
+    public Mono<ResponseEntity<ApiResponse<List<ProjectResponse>>>>
+    */
 }
 
