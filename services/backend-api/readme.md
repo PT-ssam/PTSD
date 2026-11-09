@@ -39,7 +39,14 @@ spring.sql.init.mode=always
 # spring.sql.init.schema-locations=classpath:db/local/schema.sql
 ```
 
-현재 `src/main/resources/schema.sql`은 서버가 시작될 때 `users` 테이블을 삭제하고 다시 만든다. **기존 사용자 데이터가 삭제되므로 개인 로컬 개발용 DB에서만 사용한다.**
+`spring.sql.init.mode=always`를 켜면 시작 시 `schema.sql`이 `users`, `projects`, `sessions` 테이블을 삭제하고 다시 만든다. **기존 데이터가 삭제되므로 개인 로컬 개발용 DB에서만 사용한다.**
+
+`local` 프로필에서는 초기화 후 아래 계정과 `READY` 프로젝트가 자동으로 생성된다. 두 계정의 로컬 테스트 비밀번호는 `Test1234!`다.
+
+| 로그인 이메일 | 소유한 프로젝트 ID |
+| --- | --- |
+| `session01@example.invalid` | `1` |
+| `session02@example.invalid` | `2` |
 
 `local` 프로필로 Spring 컨텍스트를 실행하는 테스트에서도 초기화가 실행될 수 있으므로 별도 테스트 DB를 사용하거나 테스트에서 `spring.sql.init.mode=never`로 끈다. 배포 환경에는 이 설정을 적용하지 않는다.
 
@@ -77,3 +84,26 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 - 프로필은 `ACTIVE` 환경변수로 선택한다. 설정하지 않으면 `local`을 사용한다.
 - Kubernetes 배포 시 `ACTIVE`와 DB 접속 정보를 환경변수로 주입한다. 일반 설정은 ConfigMap, 비밀번호 등 민감한 값은 Secret을 사용한다.
 - `application-dev.properties` 등 프로필별 설정 파일도 Git에서 제외된다. 필요한 설정은 배포 환경에서 별도로 제공한다.
+
+## Session WebSocket
+
+로컬에서는 PostgreSQL과 Redis를 띄우고 `ACTIVE=local`로 백엔드를 실행한다. [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 켜면 시드 계정으로 접속을 확인할 수 있다.
+
+| 환경 변수 | 로컬 기본값 |
+| --- | --- |
+| `WS_ALLOWED_ORIGIN` | `http://localhost:5173` |
+| `WS_AI_URL` | `ws://127.0.0.1:5001/internal/ws/sessions` |
+
+배포에서는 FE의 실제 Origin과 내부 AI WebSocket 주소를 각각 설정한다.
+
+1. 로그인 후 `POST /api/sessions`에 `{"projectId":1}`을 보내 `data.sessionId`를 받는다. ID는 숫자를 담은 문자열이다.
+2. `POST /api/ws/sessions/{sessionId}/ticket`에 빈 본문을 보내 `data.ticket`과 `data.expiresAt`을 받는다. 두 POST 요청에는 Bearer 토큰과 CSRF 헤더·쿠키가 필요하다.
+3. 티켓을 받은 뒤 30초 안에 `ws://localhost:8080/api/ws/sessions/{sessionId}?ticket=...`에 연결한다. 브라우저는 자기 Origin을 자동으로 전송하고, Postman에서는 `Origin` 헤더를 `WS_ALLOWED_ORIGIN`과 같은 값으로 넣는다. 티켓은 한 번만 쓸 수 있다.
+
+BE는 AI 연결이 열리면 아래 이벤트를 먼저 보낸다. 이후에는 FE와 AI 사이에서 JSON 텍스트와 바이너리 음성 프레임을 그대로 중계한다. 로컬 음성 테스트는 16 kHz 모노 PCM signed 16-bit little-endian을 사용한다. 20 ms 분량은 640바이트다.
+
+```json
+{"v":1,"type":"session.start","data":{"sessionId":"1"}}
+```
+
+BE가 AI 연결을 시작할 때 세션을 `IN_PROGRESS`로 바꾼다. 소켓이 닫히거나 AI 연결이 실패하면 `ENDED`로 기록한다. 다시 시작하려면 새 세션을 만든다.
