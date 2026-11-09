@@ -12,7 +12,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Mono;
 
@@ -25,11 +24,12 @@ public class ProjectController {
     private final ProjectService projectService;
 
     @PostMapping("/project")
+    // 제목과 발표일로 프로젝트를 만들고, 파일 업로드에 사용할 프로젝트 ID를 반환한다.
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> create(
             @AuthenticationPrincipal Long userId,
             @Valid @RequestBody CreateProjectRequest request
             ){
-        return projectService.create(userId, request.title())
+        return projectService.create(userId, request.title(), request.presentationAt())
                 .map(id -> ApiResponse.respond(
                         HttpStatus.CREATED,
                         "프로젝트를 생성했습니다",
@@ -38,6 +38,7 @@ public class ProjectController {
     }
 
     @PostMapping("/project/{projectId}/complete")
+    // 파일 업로드가 끝나면 문서 분석 작업을 등록하고 프로젝트 상태를 반환한다.
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> completeUploads(
             @AuthenticationPrincipal Long userId,
             @PathVariable("projectId") long projectId) {
@@ -49,6 +50,7 @@ public class ProjectController {
     }
 
     @GetMapping("/projects")
+    // 로그인한 사용자의 프로젝트 목록을 최신 생성 순으로 반환한다.
     public Mono<ResponseEntity<ApiResponse<List<ProjectSearchResponse>>>> list(
             @AuthenticationPrincipal Long userId) {
         return projectService.list(userId)

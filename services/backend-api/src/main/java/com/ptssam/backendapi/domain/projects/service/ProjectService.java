@@ -14,20 +14,30 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 @Service
 @RequiredArgsConstructor
 public class ProjectService {
 
     private final ProjectRepository projectRepository;
 
-    public Mono<Long> create(long userId, String title){
-        return projectRepository.insert(userId, title.strip())
+    private static final ZoneId PRESENTATION_ZONE = ZoneId.of("Asia/Seoul");
+
+    // 프로젝트를 UPLOADING 상태로 만든다. 발표일이 있으면 한국시간 기준 해당 날짜의 정오를 저장한다.
+    public Mono<Long> create(long userId, String title, OffsetDateTime presentationAt) {
+        OffsetDateTime noon = presentationAt == null ? null : presentationAt
+                .atZoneSameInstant(PRESENTATION_ZONE).toLocalDate().atTime(LocalTime.NOON)
+                .atZone(PRESENTATION_ZONE).toOffsetDateTime();
+        return projectRepository.insert(userId, title.strip(), noon)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.UNAUTHORIZED,"활성 사용자 계정이 필요합니다.")
                 ));
     }
 
-    // 프로젝트 행을 잠근 상태에서 상태 전환과 문서 작업 저장을 함께 커밋한다.
+    // 필수 PDF가 모두 저장되고 진행 중인 업로드가 없으면 분석을 요청할 수 있다.
+    // 프로젝트를 PROCESSING으로 바꾸고 PENDING 작업을 같은 트랜잭션에 저장한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ProjectStatus> completeUploads(long userId, long projectId) {
         return projectRepository.lockOwnedStatus(projectId, userId)
@@ -56,4 +66,5 @@ public class ProjectService {
     public Mono<List<ProjectSearchResponse>> list(long userId) {
         return projectRepository.findAllOwned(userId).collectList();
     }
+    // 삭제되지 않은 내 프로젝트의 상태와 발표일을 함께 조회한다.
 }
