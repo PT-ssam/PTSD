@@ -1,6 +1,5 @@
 package com.ptssam.backendapi.domain.projects.service;
 
-import com.ptssam.backendapi.domain.projects.dto.DocumentJobResponse;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
@@ -18,12 +17,6 @@ import java.util.UUID;
 public class DocumentJobService {
 
     private final DocumentJobRepository repository;
-
-    // 소유한 프로젝트의 분석 상태를 조회한다. 업로드 중이면 분석 작업이 아직 없을 수 있다.
-    public Mono<DocumentJobResponse> getStatus(long userId, long projectId) {
-        return repository.findOwned(projectId, userId)
-                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
-    }
 
     // 작업과 프로젝트의 상태를 함께 바꾼다. 이미 반영한 동일한 결과는 성공으로 응답한다.
     @Transactional

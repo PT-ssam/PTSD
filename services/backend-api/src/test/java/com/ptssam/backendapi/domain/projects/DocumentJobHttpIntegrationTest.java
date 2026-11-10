@@ -24,7 +24,7 @@ class DocumentJobHttpIntegrationTest {
 
     static final String WORKER_TOKEN = "document-worker-test-only-token";
     private static final String CALLBACK = "/api/internal/document-jobs/{jobId}/result";
-    private static final String STATUS = "/api/project/{projectId}/document-job";
+    private static final String DETAIL = "/api/project/{projectId}";
     private static final Map<String, String> SUCCESS = Map.of("status", "SUCCEEDED");
     private static final Map<String, String> FAILURE = Map.of("status", "FAILED", "errorCode", "DOCUMENT_PARSE_FAILED");
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -45,23 +45,28 @@ class DocumentJobHttpIntegrationTest {
     @Test
     void ownerCanSeeAnUploadingProjectBeforeJobRegistration() {
         long project = createProject("UPLOADING");
-        status(project, owner).expectStatus().isOk().expectBody()
-                .jsonPath("$.data.projectStatus").isEqualTo("UPLOADING")
-                .jsonPath("$.data.jobStatus").isEqualTo(null);
-        status(project, createUser()).expectStatus().isNotFound();
+        detail(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.projectId").isEqualTo(Long.toString(project))
+                .jsonPath("$.data.title").isEqualTo("Documents")
+                .jsonPath("$.data.status").isEqualTo("UPLOADING")
+                .jsonPath("$.data.createdAt").isNotEmpty()
+                .jsonPath("$.data.presentationAt").isEqualTo(null)
+                .jsonPath("$.data.jobStatus").isEqualTo(null)
+                .jsonPath("$.data.errorCode").isEqualTo(null);
+        detail(project, createUser()).expectStatus().isNotFound();
     }
 
     @Test
     void acceptsEarlyResultForClaimedJobAndRejectsConflictingReplay() {
         long project = createProject("PROCESSING");
         UUID job = createJob(project, "PENDING", 1);
-        status(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.jobStatus").isEqualTo("PENDING");
+        detail(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.jobStatus").isEqualTo("PENDING");
 
         callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
         callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
         callback(job, WORKER_TOKEN, FAILURE).expectStatus().isEqualTo(409);
-        status(project, owner).expectStatus().isOk().expectBody()
-                .jsonPath("$.data.projectStatus").isEqualTo("READY")
+        detail(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("READY")
                 .jsonPath("$.data.jobStatus").isEqualTo("SUCCEEDED")
                 .jsonPath("$.data.errorCode").isEqualTo(null);
     }
@@ -72,8 +77,8 @@ class DocumentJobHttpIntegrationTest {
         UUID job = createJob(project, "DISPATCHED", 1);
         callback(job, WORKER_TOKEN, Map.of("status", "FAILED")).expectStatus().isBadRequest();
         callback(job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
-        status(project, owner).expectStatus().isOk().expectBody()
-                .jsonPath("$.data.projectStatus").isEqualTo("FAILED")
+        detail(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("FAILED")
                 .jsonPath("$.data.jobStatus").isEqualTo("FAILED")
                 .jsonPath("$.data.errorCode").isEqualTo("DOCUMENT_PARSE_FAILED");
     }
@@ -86,7 +91,7 @@ class DocumentJobHttpIntegrationTest {
         callback(job, jwt.createAccessToken(owner), SUCCESS).expectStatus().isUnauthorized();
         callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isEqualTo(409);
         callback(UUID.randomUUID(), WORKER_TOKEN, SUCCESS).expectStatus().isNotFound();
-        client.get().uri(STATUS, project).headers(headers -> headers.setBearerAuth(WORKER_TOKEN))
+        client.get().uri(DETAIL, project).headers(headers -> headers.setBearerAuth(WORKER_TOKEN))
                 .exchange().expectStatus().isUnauthorized();
     }
 
@@ -95,8 +100,8 @@ class DocumentJobHttpIntegrationTest {
         long project = createProject("UPLOADING");
         UUID job = createJob(project, "DISPATCHED", 1);
         callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isEqualTo(409);
-        status(project, owner).expectStatus().isOk().expectBody()
-                .jsonPath("$.data.projectStatus").isEqualTo("UPLOADING")
+        detail(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("UPLOADING")
                 .jsonPath("$.data.jobStatus").isEqualTo("DISPATCHED");
     }
 
@@ -106,8 +111,8 @@ class DocumentJobHttpIntegrationTest {
         }).contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
     }
 
-    private WebTestClient.ResponseSpec status(long projectId, long userId) {
-        return client.get().uri(STATUS, projectId).headers(headers -> headers.setBearerAuth(jwt.createAccessToken(userId)))
+    private WebTestClient.ResponseSpec detail(long projectId, long userId) {
+        return client.get().uri(DETAIL, projectId).headers(headers -> headers.setBearerAuth(jwt.createAccessToken(userId)))
                 .exchange();
     }
 

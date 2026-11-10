@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
@@ -69,6 +70,13 @@ public class ProjectService {
     // 삭제되지 않은 내 프로젝트의 상태와 발표일을 함께 조회한다.
     public Mono<List<ProjectSearchResponse>> list(long userId) {
         return projectRepository.findAllOwned(userId).collectList();
+    }
+
+    // 내 프로젝트의 기본 정보와 문서 분석 상태를 조회한다.
+    public Mono<ProjectDetailResponse> getDetail(long userId, long projectId) {
+        return projectRepository.findOwnedDetail(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
     }
 
     // 파일 정보는 DB에서 조회한다. 내 프로젝트에 파일이 없으면 빈 목록, 접근할 수 없으면 404로 처리한다.

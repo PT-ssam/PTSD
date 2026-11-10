@@ -2,12 +2,11 @@ package com.ptssam.backendapi.domain.projects.controller;
 
 
 import com.ptssam.backendapi.domain.projects.dto.CreateProjectRequest;
-import com.ptssam.backendapi.domain.projects.dto.DocumentJobResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
-import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import jakarta.validation.Valid;
@@ -25,7 +24,6 @@ import java.util.List;
 public class ProjectController {
 
     private final ProjectService projectService;
-    private final DocumentJobService documentJobService;
 
     // 제목과 발표일로 프로젝트를 만들고, 파일 업로드에 사용할 프로젝트 ID를 반환한다.
     @PostMapping("/project")
@@ -72,12 +70,12 @@ public class ProjectController {
                         HttpStatus.OK, "프로젝트 파일 목록을 조회했습니다.", files));
     }
 
-    // 프론트에서 내 프로젝트의 문서 분석 상태와 실패 코드를 확인한다.
-    @GetMapping("/project/{projectId}/document-job")
-    public Mono<ResponseEntity<ApiResponse<DocumentJobResponse>>> documentJobStatus(
+    // 내 프로젝트의 기본 정보와 문서 분석 상태를 함께 조회한다.
+    @GetMapping("/project/{projectId}")
+    public Mono<ResponseEntity<ApiResponse<ProjectDetailResponse>>> detail(
             @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
-        return documentJobService.getStatus(userId, projectId)
-                .map(status -> ApiResponse.respond(HttpStatus.OK, "문서 처리 상태를 조회했습니다.", status));
+        return projectService.getDetail(userId, projectId)
+                .map(project -> ApiResponse.respond(HttpStatus.OK, "프로젝트를 조회했습니다.", project));
     }
 }
 
