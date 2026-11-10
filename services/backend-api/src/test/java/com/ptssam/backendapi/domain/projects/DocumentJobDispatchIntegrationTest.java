@@ -2,7 +2,6 @@ package com.ptssam.backendapi.domain.projects;
 
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
-import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobDispatcher;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import org.junit.jupiter.api.AfterEach;
@@ -50,7 +49,6 @@ class DocumentJobDispatchIntegrationTest {
 
     @Autowired DatabaseClient database;
     @Autowired DocumentJobService jobs;
-    @Autowired DocumentJobRepository repository;
     @Autowired ObjectMapper mapper;
 
     private final List<Request> requests = new CopyOnWriteArrayList<>();
@@ -139,29 +137,39 @@ class DocumentJobDispatchIntegrationTest {
 
         makeDue();
         dispatcher.dispatchDueJobs().block(TIMEOUT);
-        repository.markDispatched(oldClaim, RECONCILE_INTERVAL).block(TIMEOUT);
+        jobs.markDispatched(oldClaim.claim(), RECONCILE_INTERVAL).block(TIMEOUT);
 
         assertThat(requests).hasSize(1);
         assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 2, null));
     }
 
     @Test
-    void exhaustsFourAttemptsThenFailsProjectAndJobAfterGrace() {
-        var dispatcher = startAi((response, attempt) -> response.status(503).send().then());
+    void recoversAfterAiAcceptedTheJobButNoPostResponseConfirmedIt() {
+        var dispatcher = startAi((response, attempt) -> switch (attempt) {
+            case 1 -> Mono.never();
+            case 5 -> replyWithResult(response, jobId, "SUCCEEDED", null);
+            default -> response.status(503).send().then();
+        });
         for (int attempt = 1; attempt <= 4; attempt++) {
             makeDue();
             dispatcher.dispatchDueJobs().block(TIMEOUT);
             assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", attempt, null));
         }
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
+        dispatcher.runDueJobs().block(TIMEOUT);
         assertThat(state().jobStatus()).isEqualTo("PENDING");
         assertThat(requests).hasSize(4);
 
         makeDue();
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-
+        dispatcher(false).runDueJobs().block(TIMEOUT);
+        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
         assertThat(requests).hasSize(4);
-        assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 4, "AI_DISPATCH_UNCONFIRMED"));
+
+        dispatcher.runDueJobs().block(TIMEOUT);
+
+        assertThat(requests.subList(0, 4)).containsOnly(requests.getFirst());
+        assertThat(requests.get(4)).isEqualTo(new Request(
+                "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
+        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 4, null));
     }
 
     @Test
@@ -296,7 +304,7 @@ class DocumentJobDispatchIntegrationTest {
     private DocumentJobDispatcher dispatcher(boolean reconcileEnabled) {
         var wsUrl = URI.create("ws://127.0.0.1:" + ai.port() + "/internal/ws/sessions?test=ws");
         var config = new DocumentJobDispatcher.DispatchProperties(TOKEN, GRACE, reconcileEnabled, RECONCILE_INTERVAL);
-        return new DocumentJobDispatcher(jobs, repository, mapper, wsUrl, config);
+        return new DocumentJobDispatcher(jobs, mapper, wsUrl, config);
     }
 
     private void markAsDispatched() {

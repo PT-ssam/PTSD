@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.service;
 
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
@@ -35,11 +36,26 @@ public class DocumentJobService {
         return repository.claimReconciliations(limit, interval).collectList();
     }
 
+    @Transactional
+    public Mono<List<DocumentJobClaim>> claimUnconfirmedDispatches(int maxAttempts, int limit, Duration interval) {
+        return repository.claimUnconfirmedDispatches(maxAttempts, limit, interval).collectList();
+    }
+
+    @Transactional
+    public Mono<Void> markDispatched(DocumentJobClaim claim, Duration reconcileInterval) {
+        return repository.markDispatched(claim, reconcileInterval);
+    }
+
+    @Transactional
+    public Mono<Void> scheduleDispatchRetry(DocumentJobClaim claim, Duration delay) {
+        return repository.scheduleDispatchRetry(claim, delay);
+    }
+
     // 워커 콜백과 같은 순서로 프로젝트를 잠그고, 현재 시도에 한해 두 상태를 함께 실패로 바꾼다.
     @Transactional
-    public Mono<Void> failDispatch(UUID jobId, int attempt, String errorCode, boolean onlyIfDue) {
-        return repository.lockProjectForJob(jobId)
-                .flatMap(projectId -> repository.failDispatch(jobId, attempt, errorCode, onlyIfDue)
+    public Mono<Void> failDispatch(DocumentJobClaim claim, String errorCode) {
+        return repository.lockProjectForJob(claim.jobId())
+                .flatMap(projectId -> repository.failDispatch(claim, errorCode)
                         .filter(Boolean.TRUE::equals)
                         .flatMap(updated -> transitionProject(projectId, ProjectStatus.FAILED)));
     }

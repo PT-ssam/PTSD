@@ -1,5 +1,3 @@
 package com.ptssam.backendapi.domain.projects.dto;
 
-import java.util.UUID;
-
-public record DocumentJobDispatch(UUID jobId, long projectId, int attempt, String filesJson) {}
+public record DocumentJobDispatch(DocumentJobClaim claim, long projectId, String filesJson) {}

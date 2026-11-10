@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
@@ -11,6 +12,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.UUID;
 
 @Repository
@@ -39,24 +41,25 @@ public class DocumentJobRepository {
                         CASE WHEN j.dispatch_attempts + 1 = :maxAttempts THEN :graceMs ELSE :leaseMs END
                 FROM due
                 WHERE j.job_id = due.job_id
-                RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.files::text AS files_json
+                RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at, j.files::text AS files_json
                 """)
                 .bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
                 .map((row, metadata) -> new DocumentJobDispatch(
-                        row.get("job_id", UUID.class), row.get("project_id", Long.class),
-                        row.get("dispatch_attempts", Integer.class), row.get("files_json", String.class)))
+                        mapClaim(row), row.get("project_id", Long.class), row.get("files_json", String.class)))
                 .all();
     }
 
-    public Mono<Void> markDispatched(DocumentJobDispatch job, Duration reconcileInterval) {
+    public Mono<Void> markDispatched(DocumentJobClaim claim, Duration reconcileInterval) {
         return database.sql("""
                 UPDATE project_document_jobs
                 SET status = 'DISPATCHED',
                     next_reconcile_at = CURRENT_TIMESTAMP + interval '1 millisecond' * :delayMs
                 WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
+                  AND next_dispatch_at = :claimDeadline
                 """)
-                .bind("jobId", job.jobId()).bind("attempt", job.attempt())
+                .bind("jobId", claim.jobId()).bind("attempt", claim.attempt())
+                .bind("claimDeadline", claim.nextDispatchAt())
                 .bind("delayMs", reconcileInterval.toMillis()).fetch().rowsUpdated().then();
     }
 
@@ -84,38 +87,50 @@ public class DocumentJobRepository {
                 .mapValue(UUID.class).all();
     }
 
-    public Mono<Void> scheduleDispatchRetry(DocumentJobDispatch job, Duration delay) {
+    public Mono<Void> scheduleDispatchRetry(DocumentJobClaim claim, Duration delay) {
         return database.sql("""
                 UPDATE project_document_jobs
                 SET next_dispatch_at = CURRENT_TIMESTAMP + interval '1 millisecond' * :delayMs
                 WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
+                  AND next_dispatch_at = :claimDeadline
                 """)
-                .bind("jobId", job.jobId()).bind("attempt", job.attempt()).bind("delayMs", delay.toMillis())
+                .bind("jobId", claim.jobId()).bind("attempt", claim.attempt())
+                .bind("claimDeadline", claim.nextDispatchAt()).bind("delayMs", delay.toMillis())
                 .fetch().rowsUpdated().then();
     }
 
-    public Flux<UUID> findExhaustedDispatches(int maxAttempts, int limit) {
+    // 전송 횟수를 소진한 작업의 다음 GET 시각을 선점 트랜잭션에서 예약한다.
+    public Flux<DocumentJobClaim> claimUnconfirmedDispatches(int maxAttempts, int limit, Duration interval) {
         return database.sql("""
-                SELECT j.job_id
-                FROM project_document_jobs j
-                JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
-                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                WHERE j.status = 'PENDING' AND j.dispatch_attempts = :maxAttempts
-                  AND j.next_dispatch_at <= CURRENT_TIMESTAMP
-                ORDER BY j.next_dispatch_at, j.job_id
-                LIMIT :limit
+                WITH due AS (
+                    SELECT j.job_id
+                    FROM project_document_jobs j
+                    JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
+                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    WHERE j.status = 'PENDING' AND j.dispatch_attempts >= :maxAttempts
+                      AND j.next_dispatch_at <= CURRENT_TIMESTAMP
+                    ORDER BY j.next_dispatch_at, j.job_id
+                    LIMIT :limit
+                    FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE project_document_jobs j
+                SET next_dispatch_at = CURRENT_TIMESTAMP + interval '1 millisecond' * :delayMs
+                FROM due
+                WHERE j.job_id = due.job_id
+                RETURNING j.job_id, j.dispatch_attempts, j.next_dispatch_at
                 """)
-                .bind("maxAttempts", maxAttempts).bind("limit", limit).mapValue(UUID.class).all();
+                .bind("maxAttempts", maxAttempts).bind("limit", limit).bind("delayMs", interval.toMillis())
+                .map((row, metadata) -> mapClaim(row)).all();
     }
 
-    public Mono<Boolean> failDispatch(UUID jobId, int attempt, String errorCode, boolean onlyIfDue) {
+    public Mono<Boolean> failDispatch(DocumentJobClaim claim, String errorCode) {
         return database.sql("""
                 UPDATE project_document_jobs SET status = 'FAILED', error_code = :errorCode
                 WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
-                  AND (NOT :onlyIfDue OR next_dispatch_at <= CURRENT_TIMESTAMP)
+                  AND next_dispatch_at = :claimDeadline
                 """)
-                .bind("jobId", jobId).bind("attempt", attempt)
-                .bind("errorCode", errorCode).bind("onlyIfDue", onlyIfDue)
+                .bind("jobId", claim.jobId()).bind("attempt", claim.attempt())
+                .bind("claimDeadline", claim.nextDispatchAt()).bind("errorCode", errorCode)
                 .fetch().rowsUpdated().map(count -> count == 1);
     }
 
@@ -162,5 +177,10 @@ public class DocumentJobRepository {
                 .bind("projectId", projectId)
                 .bind("status", status.name())
                 .fetch().rowsUpdated().map(count -> count == 1);
+    }
+
+    private static DocumentJobClaim mapClaim(io.r2dbc.spi.Row row) {
+        return new DocumentJobClaim(row.get("job_id", UUID.class), row.get("dispatch_attempts", Integer.class),
+                row.get("next_dispatch_at", OffsetDateTime.class));
     }
 }

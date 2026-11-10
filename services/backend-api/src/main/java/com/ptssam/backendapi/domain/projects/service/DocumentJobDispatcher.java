@@ -1,9 +1,9 @@
 package com.ptssam.backendapi.domain.projects.service;
 
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
-import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +33,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 @Slf4j
 @Component
@@ -48,20 +49,17 @@ public class DocumentJobDispatcher {
             Duration.ofSeconds(2), Duration.ofSeconds(5), Duration.ofSeconds(15));
     private static final int MAX_ATTEMPTS = RETRY_DELAYS.size() + 1;
     private static final String REJECTED = "AI_DISPATCH_REJECTED";
-    private static final String UNCONFIRMED = "AI_DISPATCH_UNCONFIRMED";
 
     private final DocumentJobService jobs;
-    private final DocumentJobRepository repository;
     private final ObjectMapper mapper;
     private final WebClient ai;
     private final Duration uncertainGrace;
     private final boolean reconcileEnabled;
     private final Duration reconcileInterval;
 
-    public DocumentJobDispatcher(DocumentJobService jobs, DocumentJobRepository repository, ObjectMapper mapper,
+    public DocumentJobDispatcher(DocumentJobService jobs, ObjectMapper mapper,
                                  @Value("${app.ws.ai-url}") URI aiWebSocketUrl, DispatchProperties properties) {
         this.jobs = jobs;
-        this.repository = repository;
         this.mapper = mapper;
         uncertainGrace = properties.uncertainGrace();
         if (uncertainGrace.compareTo(LEASE) < 0) {
@@ -100,10 +98,9 @@ public class DocumentJobDispatcher {
     }
 
     public Mono<Void> dispatchDueJobs() {
-        return Mono.defer(() -> expireExhaustedJobs()
-                .then(jobs.claimDispatches(BATCH_SIZE, MAX_ATTEMPTS, LEASE, uncertainGrace))
+        return Mono.defer(() -> jobs.claimDispatches(BATCH_SIZE, MAX_ATTEMPTS, LEASE, uncertainGrace)
                 .flatMapMany(Flux::fromIterable)
-                .flatMap(job -> dispatch(job).onErrorResume(error -> logFailure(job.jobId(), error)), BATCH_SIZE)
+                .flatMap(job -> dispatch(job).onErrorResume(error -> logFailure(job.claim().jobId(), error)), BATCH_SIZE)
                 .then());
     }
 
@@ -111,23 +108,17 @@ public class DocumentJobDispatcher {
         if (!reconcileEnabled) {
             return Mono.empty();
         }
-        return Mono.defer(() -> jobs.claimReconciliations(BATCH_SIZE, reconcileInterval)
-                .flatMapMany(Flux::fromIterable)
-                .flatMap(jobId -> reconcile(jobId)
-                        .onErrorResume(error -> {
-                            if (error instanceof ResponseStatusException statusError) {
-                                log.warn("문서 분석 조회 결과 반영 실패 jobId={} status={}",
-                                        jobId, statusError.getStatusCode());
-                            } else {
-                                log.warn("문서 분석 결과 조회 실패 jobId={} errorType={}",
-                                        jobId, error.getClass().getSimpleName());
-                            }
-                            return Mono.empty();
-                        }), BATCH_SIZE)
-                .then());
+        return Mono.defer(() -> Mono.whenDelayError(
+                jobs.claimReconciliations(BATCH_SIZE, reconcileInterval)
+                        .flatMapMany(Flux::fromIterable)
+                        .flatMap(jobId -> reconcile(jobId, Mono::empty), BATCH_SIZE).then(),
+                jobs.claimUnconfirmedDispatches(MAX_ATTEMPTS, BATCH_SIZE, reconcileInterval)
+                        .flatMapMany(Flux::fromIterable)
+                        .flatMap(claim -> reconcile(claim.jobId(),
+                                () -> jobs.markDispatched(claim, reconcileInterval)), BATCH_SIZE).then()));
     }
 
-    private Mono<Void> reconcile(UUID jobId) {
+    private Mono<Void> reconcile(UUID jobId, Supplier<Mono<Void>> confirmAcceptance) {
         return ai.get().uri(DOCUMENT_JOBS + "/{jobId}", jobId).accept(MediaType.APPLICATION_JSON)
                 .exchangeToMono(response -> {
                     if (response.statusCode().value() == 200) {
@@ -138,15 +129,25 @@ public class DocumentJobDispatcher {
                     return Mono.empty();
                 })
                 .timeout(REQUEST_TIMEOUT)
-                .flatMap(result -> applyReconciledResult(jobId, result));
+                .flatMap(result -> applyReconciledResult(jobId, result, confirmAcceptance))
+                .onErrorResume(error -> {
+                    if (error instanceof ResponseStatusException statusError) {
+                        log.warn("문서 분석 조회 결과 반영 실패 jobId={} status={}",
+                                jobId, statusError.getStatusCode());
+                    } else {
+                        log.warn("문서 분석 결과 조회 실패 jobId={} errorType={}",
+                                jobId, error.getClass().getSimpleName());
+                    }
+                    return Mono.empty();
+                });
     }
 
-    private Mono<Void> applyReconciledResult(UUID jobId, AiJobResult result) {
+    private Mono<Void> applyReconciledResult(UUID jobId, AiJobResult result, Supplier<Mono<Void>> confirmAcceptance) {
         if (!jobId.equals(result.jobId())) {
             return Mono.error(new IllegalArgumentException("AI 조회 응답의 jobId가 일치하지 않습니다."));
         }
         return switch (result.status()) {
-            case "QUEUED", "RUNNING" -> result.errorCode() == null ? Mono.empty()
+            case "QUEUED", "RUNNING" -> result.errorCode() == null ? confirmAcceptance.get()
                     : Mono.error(new IllegalArgumentException("진행 중인 AI 작업에 오류 코드가 있습니다."));
             case "SUCCEEDED" -> jobs.applyResult(jobId, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, result.errorCode()));
             case "FAILED" -> jobs.applyResult(jobId, new DocumentJobResult(DocumentJobStatus.FAILED, result.errorCode()));
@@ -154,18 +155,10 @@ public class DocumentJobDispatcher {
         };
     }
 
-    private Mono<Void> expireExhaustedJobs() {
-        return repository.findExhaustedDispatches(MAX_ATTEMPTS, BATCH_SIZE).collectList()
-                .flatMapMany(Flux::fromIterable)
-                .flatMap(jobId -> jobs.failDispatch(jobId, MAX_ATTEMPTS, UNCONFIRMED, true)
-                        .onErrorResume(error -> logFailure(jobId, error)), BATCH_SIZE)
-                .then();
-    }
-
     // 같은 jobId와 DB에 저장된 파일 스냅샷을 매 시도에 사용한다.
     private Mono<Void> dispatch(DocumentJobDispatch job) {
         return Mono.defer(() -> {
-            var request = new DispatchRequest(job.jobId(), Long.toString(job.projectId()),
+            var request = new DispatchRequest(job.claim().jobId(), Long.toString(job.projectId()),
                     mapper.readTree(job.filesJson()));
             return ai.post().uri(DOCUMENT_JOBS)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -174,22 +167,22 @@ public class DocumentJobDispatcher {
                     .timeout(REQUEST_TIMEOUT)
                     .onErrorReturn(WebClientRequestException.class, 0)
                     .onErrorReturn(TimeoutException.class, 0)
-                    .flatMap(status -> recordOutcome(job, status));
+                    .flatMap(status -> recordOutcome(job.claim(), status));
         });
     }
 
-    private Mono<Void> recordOutcome(DocumentJobDispatch job, int status) {
+    private Mono<Void> recordOutcome(DocumentJobClaim claim, int status) {
         if (status == HttpStatus.ACCEPTED.value()) {
-            return repository.markDispatched(job, reconcileInterval);
+            return jobs.markDispatched(claim, reconcileInterval);
         }
         log.warn("문서 분석 전송 접수 미확인 jobId={} attempt={} httpStatus={}",
-                job.jobId(), job.attempt(), status == 0 ? "unavailable" : Integer.toString(status));
+                claim.jobId(), claim.attempt(), status == 0 ? "unavailable" : Integer.toString(status));
         // 이후 시도의 4xx는 이전 시도에서 이미 접수됐을 가능성을 지우지 못한다.
-        if (job.attempt() == 1 && status >= 400 && status < 500 && status != 408 && status != 429) {
-            return jobs.failDispatch(job.jobId(), job.attempt(), REJECTED, false);
+        if (claim.attempt() == 1 && status >= 400 && status < 500 && status != 408 && status != 429) {
+            return jobs.failDispatch(claim, REJECTED);
         }
-        Duration delay = job.attempt() < MAX_ATTEMPTS ? RETRY_DELAYS.get(job.attempt() - 1) : uncertainGrace;
-        return repository.scheduleDispatchRetry(job, delay);
+        Duration delay = claim.attempt() < MAX_ATTEMPTS ? RETRY_DELAYS.get(claim.attempt() - 1) : uncertainGrace;
+        return jobs.scheduleDispatchRetry(claim, delay);
     }
 
     private Mono<Void> logFailure(UUID jobId, Throwable error) {
