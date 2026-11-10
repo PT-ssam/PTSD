@@ -49,12 +49,39 @@ public class DocumentJobRepository {
                 .all();
     }
 
-    public Mono<Void> markDispatched(DocumentJobDispatch job) {
+    public Mono<Void> markDispatched(DocumentJobDispatch job, Duration reconcileInterval) {
         return database.sql("""
-                UPDATE project_document_jobs SET status = 'DISPATCHED'
+                UPDATE project_document_jobs
+                SET status = 'DISPATCHED',
+                    next_reconcile_at = CURRENT_TIMESTAMP + interval '1 millisecond' * :delayMs
                 WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
                 """)
-                .bind("jobId", job.jobId()).bind("attempt", job.attempt()).fetch().rowsUpdated().then();
+                .bind("jobId", job.jobId()).bind("attempt", job.attempt())
+                .bind("delayMs", reconcileInterval.toMillis()).fetch().rowsUpdated().then();
+    }
+
+    // 구버전 파드가 등록한 DISPATCHED 작업은 조회 시각이 null이어도 가져온다.
+    public Flux<UUID> claimReconciliations(int limit, Duration interval) {
+        return database.sql("""
+                WITH due AS (
+                    SELECT j.job_id
+                    FROM project_document_jobs j
+                    JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
+                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    WHERE j.status = 'DISPATCHED'
+                      AND (j.next_reconcile_at IS NULL OR j.next_reconcile_at <= CURRENT_TIMESTAMP)
+                    ORDER BY j.next_reconcile_at NULLS FIRST, j.job_id
+                    LIMIT :limit
+                    FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE project_document_jobs j
+                SET next_reconcile_at = CURRENT_TIMESTAMP + interval '1 millisecond' * :delayMs
+                FROM due
+                WHERE j.job_id = due.job_id
+                RETURNING j.job_id
+                """)
+                .bind("limit", limit).bind("delayMs", interval.toMillis())
+                .mapValue(UUID.class).all();
     }
 
     public Mono<Void> scheduleDispatchRetry(DocumentJobDispatch job, Duration delay) {
@@ -108,7 +135,7 @@ public class DocumentJobRepository {
     public Mono<Boolean> finishJob(UUID jobId, DocumentJobResult result) {
         var update = database.sql("""
                 UPDATE project_document_jobs
-                SET status = :status, error_code = :errorCode
+                SET status = :status, error_code = :errorCode, next_reconcile_at = NULL
                 WHERE job_id = :jobId
                   AND (status = 'DISPATCHED' OR (status = 'PENDING' AND dispatch_attempts > 0))
                 """)

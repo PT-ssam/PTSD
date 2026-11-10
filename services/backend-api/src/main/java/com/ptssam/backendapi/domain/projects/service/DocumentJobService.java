@@ -4,6 +4,7 @@ import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
+import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -20,11 +21,18 @@ import java.util.UUID;
 public class DocumentJobService {
 
     private final DocumentJobRepository repository;
+    private final Validator validator;
 
     // 선점 정보를 커밋한 뒤에 스케줄러가 AI에 요청할 수 있도록 작업 목록을 모아서 반환한다.
     @Transactional
     public Mono<List<DocumentJobDispatch>> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
         return repository.claimDispatches(limit, maxAttempts, lease, grace).collectList();
+    }
+
+    // 조회 시각을 저장하는 트랜잭션이 끝난 후 AI에 GET을 보낸다.
+    @Transactional
+    public Mono<List<UUID>> claimReconciliations(int limit, Duration interval) {
+        return repository.claimReconciliations(limit, interval).collectList();
     }
 
     // 워커 콜백과 같은 순서로 프로젝트를 잠그고, 현재 시도에 한해 두 상태를 함께 실패로 바꾼다.
@@ -42,9 +50,9 @@ public class DocumentJobService {
         ProjectStatus projectStatus = switch (result.status()) {
             case SUCCEEDED -> result.errorCode() == null ? ProjectStatus.READY : null;
             case FAILED -> result.errorCode() != null ? ProjectStatus.FAILED : null;
-            default -> null;
+            case null, default -> null;
         };
-        if (projectStatus == null) {
+        if (projectStatus == null || !validator.validate(result).isEmpty()) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "문서 처리 결과와 오류 코드를 확인해 주세요."));
         }
 
