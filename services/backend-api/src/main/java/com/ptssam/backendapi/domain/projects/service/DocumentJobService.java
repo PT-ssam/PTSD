@@ -6,7 +6,6 @@ import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import io.r2dbc.spi.R2dbcException;
-import jakarta.validation.Validator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -17,21 +16,22 @@ import reactor.core.publisher.Mono;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Service
 public class DocumentJobService {
 
+    private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
+
     private final DocumentJobRepository repository;
-    private final Validator validator;
     private final long lockTimeoutMillis;
 
-    public DocumentJobService(DocumentJobRepository repository, Validator validator,
+    public DocumentJobService(DocumentJobRepository repository,
                               @Value("${app.document-jobs.lock-timeout-ms}") long lockTimeoutMillis) {
         if (lockTimeoutMillis <= 0) {
             throw new IllegalArgumentException("문서 작업 잠금 대기 제한은 양수여야 합니다.");
         }
         this.repository = repository;
-        this.validator = validator;
         this.lockTimeoutMillis = lockTimeoutMillis;
     }
 
@@ -74,12 +74,14 @@ public class DocumentJobService {
     // 작업과 프로젝트의 상태를 함께 바꾼다. 이미 반영한 동일한 결과는 성공으로 응답한다.
     @Transactional
     public Mono<Void> applyResult(UUID jobId, DocumentJobResult result) {
+        String errorCode = result.errorCode();
+        // GET 복구와 워커 콜백을 같은 규칙으로 검증한다.
         ProjectStatus projectStatus = switch (result.status()) {
-            case SUCCEEDED -> result.errorCode() == null ? ProjectStatus.READY : null;
-            case FAILED -> result.errorCode() != null ? ProjectStatus.FAILED : null;
+            case SUCCEEDED -> errorCode == null ? ProjectStatus.READY : null;
+            case FAILED -> errorCode != null && ERROR_CODE.matcher(errorCode).matches() ? ProjectStatus.FAILED : null;
             case null, default -> null;
         };
-        if (projectStatus == null || !validator.validate(result).isEmpty()) {
+        if (projectStatus == null) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "문서 처리 결과와 오류 코드를 확인해 주세요."));
         }
 
