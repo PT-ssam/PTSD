@@ -15,6 +15,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import software.amazon.awssdk.core.async.AsyncRequestBody;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import tools.jackson.databind.ObjectMapper;
@@ -24,13 +26,19 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "aws.s3.enabled=true", "aws.s3.region=ap-northeast-2", "aws.s3.bucket=test-project-files"
+        "aws.s3.enabled=true", "aws.s3.region=ap-northeast-2", "aws.s3.bucket=test-project-files",
+        "spring.webflux.multipart.max-disk-usage-per-part=400MB", "spring.webflux.multipart.max-parts=1"
 })
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
@@ -126,6 +134,103 @@ class ProjectHttpIntegrationTest {
                 .jsonPath("$.data.fileType").isEqualTo("PROPOSAL");
         upload(id, "UNKNOWN", "%PDF-proposal").expectStatus().isBadRequest().expectBody()
                 .jsonPath("$.data.fileType").doesNotExist();
+    }
+
+    @Test
+    void replacesPresentationOnReadyProjectWithoutSessions() {
+        String id = createReadyProjectWithPresentation();
+        String originalKey = presentationKey(id);
+
+        upload(id, "PRESENTATION", "%PDF-new").expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("UPLOADED")
+                .jsonPath("$.data.fileType").isEqualTo("PRESENTATION");
+        assertThat(presentationKey(id)).isNotEqualTo(originalKey);
+        verify(s3).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
+    }
+
+    @Test
+    void keepsOriginalPresentationWhenS3RejectsReplacement() {
+        String id = createReadyProjectWithPresentation();
+        String originalKey = presentationKey(id);
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 test failure")));
+
+        upload(id, "PRESENTATION", "%PDF-new").expectStatus().isEqualTo(503);
+        assertThat(presentationKey(id)).isEqualTo(originalKey);
+        verify(s3, never()).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
+    }
+
+    @Test
+    void replacesPresentationReservationAfterTheFirstUploadFailed() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 test failure")))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        when(s3.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(CompletableFuture.completedFuture(DeleteObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Retry presentation with a different file"));
+        upload(id, "PRESENTATION", "%PDF-original").expectStatus().isEqualTo(503);
+        String originalKey = presentationKey(id);
+
+        upload(id, "PRESENTATION", "%PDF-new").expectStatus().isCreated().expectBody()
+                .jsonPath("$.data.status").isEqualTo("UPLOADED");
+        assertThat(presentationKey(id)).isNotEqualTo(originalKey);
+    }
+
+    @Test
+    void rejectsReplacementWhenAnEndedSessionExists() {
+        String id = createReadyProjectWithPresentation();
+        String originalKey = presentationKey(id);
+        database.sql("""
+                INSERT INTO sessions (project_id, user_id, status) VALUES (:id, :owner, 'ENDED')
+                """).bind("id", Long.parseLong(id)).bind("owner", owner).then().block(TIMEOUT);
+
+        upload(id, "PRESENTATION", "%PDF-new").expectStatus().isEqualTo(409)
+                .expectBody().jsonPath("$.data.fileType").isEqualTo("PRESENTATION");
+        assertThat(presentationKey(id)).isEqualTo(originalKey);
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test
+    void rejectsReplacementIfFirstSessionCommitsWhileTheNewFileIsUploading() throws Exception {
+        String id = createReadyProjectWithPresentation();
+        String originalKey = presentationKey(id);
+        var uploading = new CountDownLatch(1);
+        var s3Result = new CompletableFuture<PutObjectResponse>();
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(invocation -> {
+            uploading.countDown();
+            return s3Result;
+        });
+
+        var replacement = CompletableFuture.runAsync(() ->
+                upload(id, "PRESENTATION", "%PDF-new").expectStatus().isEqualTo(409));
+        try {
+            assertThat(uploading.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+            mutate(HttpMethod.POST, "/api/sessions").bodyValue(Map.of("projectId", Long.parseLong(id)))
+                    .exchange().expectStatus().isCreated();
+        } finally {
+            s3Result.complete(PutObjectResponse.builder().build());
+        }
+        replacement.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        assertThat(presentationKey(id)).isEqualTo(originalKey);
+        verify(s3, never()).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
+    }
+
+    private String createReadyProjectWithPresentation() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        when(s3.deleteObject(any(DeleteObjectRequest.class)))
+                .thenReturn(CompletableFuture.completedFuture(DeleteObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Presentation replacement"));
+        upload(id, "PRESENTATION", "%PDF-original").expectStatus().isCreated();
+        database.sql("UPDATE projects SET status = 'READY' WHERE id = :id")
+                .bind("id", Long.parseLong(id)).then().block(TIMEOUT);
+        return id;
+    }
+
+    private String presentationKey(String id) {
+        return database.sql("""
+                SELECT storage_key FROM project_files WHERE project_id = :id AND file_type = 'PRESENTATION'
+                """).bind("id", Long.parseLong(id)).mapValue(String.class).one().block(TIMEOUT);
     }
 
     private long createUser() {

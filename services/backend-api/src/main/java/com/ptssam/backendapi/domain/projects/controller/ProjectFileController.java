@@ -31,7 +31,7 @@ public class ProjectFileController {
 
     private final ProjectFileService projectFileService;
 
-    // URL에 지정한 종류의 PDF 한 개를 업로드하고 파일 정보를 반환한다.
+    // 지정한 종류의 PDF를 올린다. 기존 발표자료라면 세션 기록이 없을 때 교체할 수 있다.
     @PutMapping(
             path = "/project/{projectId}/files/{fileType}",
             consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
