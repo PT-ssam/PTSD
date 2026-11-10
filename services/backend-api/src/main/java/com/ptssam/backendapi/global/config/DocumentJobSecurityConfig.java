@@ -1,7 +1,7 @@
 package com.ptssam.backendapi.global.config;
 
-import com.ptssam.backendapi.domain.projects.controller.internal.DocumentJobResultController;
 import com.ptssam.backendapi.global.security.SecurityErrorResponse;
+import com.ptssam.backendapi.global.web.ApiPaths;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -39,7 +39,7 @@ public class DocumentJobSecurityConfig {
     @Order(-2)
     SecurityWebFilterChain documentJobResultSecurity(ServerHttpSecurity http, SecurityErrorResponse errorResponse,
                                                      @Value("${app.document-jobs.callback-token}") String token) {
-        var matcher = new PathPatternParserServerWebExchangeMatcher(DocumentJobResultController.RESULT_PATH, HttpMethod.POST);
+        var matcher = new PathPatternParserServerWebExchangeMatcher(ApiPaths.INTERNAL_DOCUMENT_JOB_RESULT, HttpMethod.POST);
         var noSession = NoOpServerSecurityContextRepository.getInstance();
         byte[] expected = token.getBytes(StandardCharsets.UTF_8);
         ReactiveAuthenticationManager authenticate = request -> {
