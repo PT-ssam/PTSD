@@ -1,13 +1,16 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.UUID;
 
 @Repository
@@ -15,6 +18,79 @@ import java.util.UUID;
 public class DocumentJobRepository {
 
     private final DatabaseClient database;
+
+    // 한 번에 선점하고 시도 번호와 다음 처리 가능 시각을 기록한다.
+    public Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return database.sql("""
+                WITH due AS (
+                    SELECT j.job_id
+                    FROM project_document_jobs j
+                    JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
+                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    WHERE j.status = 'PENDING' AND j.dispatch_attempts < :maxAttempts
+                      AND j.next_dispatch_at <= CURRENT_TIMESTAMP
+                    ORDER BY j.next_dispatch_at, j.job_id
+                    LIMIT :limit
+                    FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE project_document_jobs j
+                SET dispatch_attempts = j.dispatch_attempts + 1,
+                    next_dispatch_at = CURRENT_TIMESTAMP + interval '1 millisecond' *
+                        CASE WHEN j.dispatch_attempts + 1 = :maxAttempts THEN :graceMs ELSE :leaseMs END
+                FROM due
+                WHERE j.job_id = due.job_id
+                RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.files::text AS files_json
+                """)
+                .bind("limit", limit).bind("maxAttempts", maxAttempts)
+                .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
+                .map((row, metadata) -> new DocumentJobDispatch(
+                        row.get("job_id", UUID.class), row.get("project_id", Long.class),
+                        row.get("dispatch_attempts", Integer.class), row.get("files_json", String.class)))
+                .all();
+    }
+
+    public Mono<Void> markDispatched(DocumentJobDispatch job) {
+        return database.sql("""
+                UPDATE project_document_jobs SET status = 'DISPATCHED'
+                WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
+                """)
+                .bind("jobId", job.jobId()).bind("attempt", job.attempt()).fetch().rowsUpdated().then();
+    }
+
+    public Mono<Void> scheduleDispatchRetry(DocumentJobDispatch job, Duration delay) {
+        return database.sql("""
+                UPDATE project_document_jobs
+                SET next_dispatch_at = CURRENT_TIMESTAMP + interval '1 millisecond' * :delayMs
+                WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
+                """)
+                .bind("jobId", job.jobId()).bind("attempt", job.attempt()).bind("delayMs", delay.toMillis())
+                .fetch().rowsUpdated().then();
+    }
+
+    public Flux<UUID> findExhaustedDispatches(int maxAttempts, int limit) {
+        return database.sql("""
+                SELECT j.job_id
+                FROM project_document_jobs j
+                JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                WHERE j.status = 'PENDING' AND j.dispatch_attempts = :maxAttempts
+                  AND j.next_dispatch_at <= CURRENT_TIMESTAMP
+                ORDER BY j.next_dispatch_at, j.job_id
+                LIMIT :limit
+                """)
+                .bind("maxAttempts", maxAttempts).bind("limit", limit).mapValue(UUID.class).all();
+    }
+
+    public Mono<Boolean> failDispatch(UUID jobId, int attempt, String errorCode, boolean onlyIfDue) {
+        return database.sql("""
+                UPDATE project_document_jobs SET status = 'FAILED', error_code = :errorCode
+                WHERE job_id = :jobId AND status = 'PENDING' AND dispatch_attempts = :attempt
+                  AND (NOT :onlyIfDue OR next_dispatch_at <= CURRENT_TIMESTAMP)
+                """)
+                .bind("jobId", jobId).bind("attempt", attempt)
+                .bind("errorCode", errorCode).bind("onlyIfDue", onlyIfDue)
+                .fetch().rowsUpdated().map(count -> count == 1);
+    }
 
     public Mono<Long> lockProjectForJob(UUID jobId) {
         // /complete와 같은 순서로 프로젝트를 먼저 잠가 교차 잠금을 피한다.
