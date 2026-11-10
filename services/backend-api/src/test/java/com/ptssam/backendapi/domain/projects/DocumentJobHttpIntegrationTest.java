@@ -3,6 +3,8 @@ package com.ptssam.backendapi.domain.projects;
 import com.ptssam.backendapi.global.security.JwtService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -11,6 +13,9 @@ import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.util.Map;
@@ -31,6 +36,7 @@ class DocumentJobHttpIntegrationTest {
 
     @Autowired DatabaseClient database;
     @Autowired JwtService jwt;
+    @Autowired ReactiveTransactionManager transactions;
     @LocalServerPort int port;
 
     private WebTestClient client;
@@ -76,6 +82,8 @@ class DocumentJobHttpIntegrationTest {
         long project = createProject("PROCESSING");
         UUID job = createJob(project, "DISPATCHED", 1);
         callback(job, WORKER_TOKEN, Map.of("status", "FAILED")).expectStatus().isBadRequest();
+        callback(job, WORKER_TOKEN, Map.of("status", "FAILED", "errorCode", "invalid code"))
+                .expectStatus().isBadRequest();
         callback(job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
         detail(project, owner).expectStatus().isOk().expectBody()
                 .jsonPath("$.data.status").isEqualTo("FAILED")
@@ -103,6 +111,40 @@ class DocumentJobHttpIntegrationTest {
         detail(project, owner).expectStatus().isOk().expectBody()
                 .jsonPath("$.data.status").isEqualTo("UPLOADING")
                 .jsonPath("$.data.jobStatus").isEqualTo("DISPATCHED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void returns503WhilePostgresHoldsALockAndAcceptsTheCallbackAfterRelease(boolean lockProject) {
+        long project = createProject("PROCESSING");
+        UUID job = createJob(project, "PENDING", 4);
+        var locked = Sinks.<Void>one();
+        var release = Sinks.<Void>one();
+        String sql = lockProject
+                ? "SELECT id FROM projects WHERE id = :id FOR UPDATE"
+                : "SELECT job_id FROM project_document_jobs WHERE job_id = :id FOR UPDATE";
+        var holdLock = TransactionalOperator.create(transactions).transactional(
+                database.sql(sql).bind("id", lockProject ? project : job)
+                        .map((row, metadata) -> row.get(0)).one()
+                        .doOnNext(ignored -> locked.tryEmitEmpty())
+                        .then(release.asMono())).toFuture();
+
+        try {
+            locked.asMono().block(TIMEOUT);
+            callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isEqualTo(503);
+            detail(project, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.status").isEqualTo("PROCESSING")
+                    .jsonPath("$.data.jobStatus").isEqualTo("PENDING")
+                    .jsonPath("$.data.errorCode").isEqualTo(null);
+        } finally {
+            release.tryEmitEmpty();
+            holdLock.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+        }
+
+        callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+        detail(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("READY")
+                .jsonPath("$.data.jobStatus").isEqualTo("SUCCEEDED");
     }
 
     private WebTestClient.ResponseSpec callback(UUID jobId, String token, Map<String, String> body) {

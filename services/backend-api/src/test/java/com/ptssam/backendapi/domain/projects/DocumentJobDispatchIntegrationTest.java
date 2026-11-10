@@ -173,6 +173,50 @@ class DocumentJobDispatchIntegrationTest {
     }
 
     @Test
+    void twoPollersConfirmTheSamePendingJobWithOneGet() {
+        setPendingAttempts(4);
+        var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "RUNNING", null));
+
+        Mono.when(dispatcher.reconcileDueJobs(), dispatcher().reconcileDueJobs()).block(TIMEOUT);
+
+        assertThat(requests).containsExactly(new Request(
+                "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
+        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 4, null));
+        assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
+    }
+
+    @Test
+    void notFoundKeepsTheJobPendingAndADelayedCallbackCanFinishIt() {
+        setPendingAttempts(4);
+        var dispatcher = startAi((response, attempt) -> response.status(404).send().then());
+
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+        assertThat(requests).hasSize(1);
+        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
+
+        jobs.applyResult(jobId, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)).block(TIMEOUT);
+
+        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 4, null));
+    }
+
+    @Test
+    void stalePostCannotOverwriteTheGetClaimForTheSameAttempt() {
+        setPendingAttempts(3);
+        var postClaim = jobs.claimDispatches(1, 4, Duration.ofSeconds(15), GRACE).block(TIMEOUT).getFirst().claim();
+        makeDue();
+        var getClaim = jobs.claimUnconfirmedDispatches(4, 1, RECONCILE_INTERVAL).block(TIMEOUT).getFirst();
+
+        jobs.scheduleDispatchRetry(postClaim, Duration.ZERO).block(TIMEOUT);
+        jobs.markDispatched(postClaim, RECONCILE_INTERVAL).block(TIMEOUT);
+
+        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
+        assertThat(jobs.claimUnconfirmedDispatches(4, 1, RECONCILE_INTERVAL).block(TIMEOUT)).isEmpty();
+        jobs.markDispatched(getClaim, RECONCILE_INTERVAL).block(TIMEOUT);
+        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 4, null));
+    }
+
+    @Test
     void rejectsAnInvalidServiceTokenWithoutRetryingTheFirstAttempt() {
         var dispatcher = startAi((response, attempt) -> response.status(401).send().then());
 
@@ -325,6 +369,11 @@ class DocumentJobDispatchIntegrationTest {
     private void makeDue() {
         database.sql("UPDATE project_document_jobs SET next_dispatch_at = CURRENT_TIMESTAMP WHERE job_id = :id")
                 .bind("id", jobId).then().block(TIMEOUT);
+    }
+
+    private void setPendingAttempts(int attempts) {
+        database.sql("UPDATE project_document_jobs SET dispatch_attempts = :attempts WHERE job_id = :id")
+                .bind("id", jobId).bind("attempts", attempts).then().block(TIMEOUT);
     }
 
     private State state() {
