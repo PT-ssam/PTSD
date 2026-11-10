@@ -8,8 +8,12 @@ import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
@@ -21,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,6 +40,7 @@ class DocumentJobDispatchIntegrationTest {
     private static final String TOKEN = "dispatch-integration-test-token";
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final Duration GRACE = Duration.ofMinutes(2);
+    private static final Duration RECONCILE_INTERVAL = Duration.ofMinutes(1);
     private static final String FILES = """
             [{"fileType":"RFP","storageKey":"rfp-1.pdf"},
              {"fileType":"RFP","storageKey":"rfp-2.pdf"},
@@ -92,6 +98,7 @@ class DocumentJobDispatchIntegrationTest {
         assertThat(body.path("projectId").asText()).isEqualTo(Long.toString(projectId));
         assertThat(body.path("files")).isEqualTo(mapper.readTree(FILES));
         assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+        assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
     }
 
     @Test
@@ -132,7 +139,7 @@ class DocumentJobDispatchIntegrationTest {
 
         makeDue();
         dispatcher.dispatchDueJobs().block(TIMEOUT);
-        repository.markDispatched(oldClaim).block(TIMEOUT);
+        repository.markDispatched(oldClaim, RECONCILE_INTERVAL).block(TIMEOUT);
 
         assertThat(requests).hasSize(1);
         assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 2, null));
@@ -168,10 +175,114 @@ class DocumentJobDispatchIntegrationTest {
         assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 1, "AI_DISPATCH_REJECTED"));
     }
 
+    @Test
+    void twoPollersRecoverALegacyJobWithOneGetWhenTheCallbackIsLost() {
+        markAsDispatched();
+        var first = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
+
+        Mono.when(first.reconcileDueJobs(), dispatcher().reconcileDueJobs()).block(TIMEOUT);
+
+        assertThat(requests).containsExactly(new Request(
+                "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
+        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+        assertThat(nextReconcileAt()).isNull();
+    }
+
+    @Test
+    void ignoresMismatchedAndInvalidResultsThenAppliesTheAuthoritativeFailure() {
+        markAsDispatched();
+        var dispatcher = startAi((response, attempt) -> switch (attempt) {
+            case 1 -> replyWithResult(response, UUID.randomUUID(), "SUCCEEDED", null);
+            case 2 -> replyWithResult(response, jobId, "FAILED", "invalid code");
+            default -> replyWithResult(response, jobId, "FAILED", "DOCUMENT_PARSE_FAILED");
+        });
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+            assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
+            makeReconciliationDue();
+        }
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+
+        assertThat(requests).hasSize(3);
+        assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 1, "DOCUMENT_PARSE_FAILED"));
+        assertThat(nextReconcileAt()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUCCEEDED", "FAILED"})
+    void preservesTheCallbackResultWhenItArrivesBeforeTheGetResponse(String aiStatus) {
+        markAsDispatched();
+        var dispatcher = startAi((response, attempt) -> jobs.applyResult(jobId,
+                        new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
+                .then(Mono.defer(() -> replyWithResult(
+                        response, jobId, aiStatus, "FAILED".equals(aiStatus) ? "DOCUMENT_PARSE_FAILED" : null))));
+
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+
+        assertThat(requests).hasSize(1);
+        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+        assertThat(nextReconcileAt()).isNull();
+    }
+
+    @Test
+    void waitsAfterRunningAndHttpErrorsWithoutFailingTheProject() {
+        markAsDispatched();
+        var dispatcher = startAi((response, attempt) -> switch (attempt) {
+            case 1 -> replyWithResult(response, jobId, "RUNNING", null);
+            case 2 -> response.status(404).send().then();
+            default -> response.status(503).send().then();
+        });
+
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+            assertThat(requests).hasSize(attempt);
+            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+            assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
+            makeReconciliationDue();
+        }
+    }
+
+    @Test
+    void retriesAfterAClaimedPollerDisappears() {
+        markAsDispatched();
+        var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
+
+        assertThat(jobs.claimReconciliations(1, RECONCILE_INTERVAL).block(TIMEOUT)).containsExactly(jobId);
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+        assertThat(requests).isEmpty();
+
+        makeReconciliationDue();
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+    }
+
+    @Test
+    void recoveryPollsOnlyDispatchedJobsAndHonorsTheFlag() {
+        var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
+        dispatcher.reconcileDueJobs().block(TIMEOUT);
+
+        markAsDispatched();
+        dispatcher(false).reconcileDueJobs().block(TIMEOUT);
+
+        assertThat(requests).isEmpty();
+        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+    }
+
+    private Mono<Void> replyWithResult(HttpServerResponse response, UUID id, String status, String errorCode) {
+        var body = mapper.createObjectNode().put("jobId", id.toString()).put("status", status).put("errorCode", errorCode);
+        return response.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .sendString(Mono.just(body.toString())).then();
+    }
+
     private DocumentJobDispatcher startAi(BiFunction<HttpServerResponse, Integer, Mono<Void>> respond) {
         ai = HttpServer.create().host("127.0.0.1").port(0)
-                .handle((request, response) -> request.receive().aggregate().asString().flatMap(body -> {
-                    requests.add(new Request(request.uri(), request.requestHeaders().get("Authorization"), body));
+                .handle((request, response) -> request.receive().aggregate().asString().defaultIfEmpty("").flatMap(body -> {
+                    requests.add(new Request(request.method().name(), request.uri(),
+                            request.requestHeaders().get(HttpHeaders.AUTHORIZATION), body));
                     return respond.apply(response, requests.size());
                 }))
                 .bindNow(TIMEOUT);
@@ -179,9 +290,28 @@ class DocumentJobDispatchIntegrationTest {
     }
 
     private DocumentJobDispatcher dispatcher() {
+        return dispatcher(true);
+    }
+
+    private DocumentJobDispatcher dispatcher(boolean reconcileEnabled) {
         var wsUrl = URI.create("ws://127.0.0.1:" + ai.port() + "/internal/ws/sessions?test=ws");
-        var config = new DocumentJobDispatcher.DispatchProperties(TOKEN, GRACE);
+        var config = new DocumentJobDispatcher.DispatchProperties(TOKEN, GRACE, reconcileEnabled, RECONCILE_INTERVAL);
         return new DocumentJobDispatcher(jobs, repository, mapper, wsUrl, config);
+    }
+
+    private void markAsDispatched() {
+        database.sql("UPDATE project_document_jobs SET status = 'DISPATCHED', dispatch_attempts = 1 WHERE job_id = :id")
+                .bind("id", jobId).then().block(TIMEOUT);
+    }
+
+    private void makeReconciliationDue() {
+        database.sql("UPDATE project_document_jobs SET next_reconcile_at = CURRENT_TIMESTAMP WHERE job_id = :id")
+                .bind("id", jobId).then().block(TIMEOUT);
+    }
+
+    private OffsetDateTime nextReconcileAt() {
+        return database.sql("SELECT next_reconcile_at FROM project_document_jobs WHERE job_id = :id AND next_reconcile_at IS NOT NULL")
+                .bind("id", jobId).mapValue(OffsetDateTime.class).one().block(TIMEOUT);
     }
 
     private void makeDue() {
@@ -201,7 +331,7 @@ class DocumentJobDispatchIntegrationTest {
                 .one().block(TIMEOUT);
     }
 
-    private record Request(String path, String authorization, String body) {}
+    private record Request(String method, String path, String authorization, String body) {}
 
     private record State(String jobStatus, String projectStatus, int attempts, String errorCode) {}
 }
