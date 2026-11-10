@@ -21,6 +21,11 @@ public class DocumentJobRepository {
 
     private final DatabaseClient database;
 
+    public Mono<Void> setLocalLockTimeout(long timeoutMillis) {
+        return database.sql("SELECT set_config('lock_timeout', :timeout, true)")
+                .bind("timeout", timeoutMillis + "ms").mapValue(String.class).one().then();
+    }
+
     // 한 번에 선점하고 시도 번호와 다음 처리 가능 시각을 기록한다.
     public Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
         return database.sql("""
