@@ -11,12 +11,18 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.reactive.HandlerMapping;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
+
+import java.util.Map;
 
 @RestController
 @RequiredArgsConstructor
@@ -25,6 +31,7 @@ public class ProjectFileController {
 
     private final ProjectFileService projectFileService;
 
+    // 지정한 종류의 PDF를 올린다. 기존 발표자료라면 세션 기록이 없을 때 교체할 수 있다.
     @PutMapping(
             path = "/project/{projectId}/files/{fileType}",
             consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -38,5 +45,27 @@ public class ProjectFileController {
                         result.created() ? HttpStatus.CREATED : HttpStatus.OK,
                         "프로젝트 파일을 저장했습니다.",
                         result.file()));
+    }
+
+    // 업로드 오류에 문서 종류를 담아 프론트에서 실패한 파일을 표시할 수 있게 한다.
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ApiResponse<Map<String, ProjectFileType>>> uploadError(
+            ResponseStatusException error, ServerWebExchange exchange) {
+        String message = error instanceof ServerWebInputException
+                ? "요청 본문이 올바르지 않습니다." : error.getReason();
+        if (message == null || message.isBlank()) {
+            message = "요청을 처리할 수 없습니다.";
+        }
+
+        // 파일 파트가 없어도 URL에 유효한 문서 종류가 있으면 같은 항목에 오류를 표시할 수 있다.
+        Map<String, String> path = exchange.getAttributeOrDefault(
+                HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of());
+        String requestedType = path.get("fileType");
+        for (var type : ProjectFileType.values()) {
+            if (type.name().equals(requestedType)) {
+                return ApiResponse.respond(error.getStatusCode(), message, Map.of("fileType", type));
+            }
+        }
+        return ApiResponse.respond(error.getStatusCode(), message, null);
     }
 }

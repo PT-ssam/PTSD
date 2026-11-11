@@ -79,6 +79,16 @@ CREATE TABLE project_document_jobs (
     project_id BIGINT NOT NULL UNIQUE REFERENCES projects (id),
     status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED')),
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
+    next_dispatch_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    next_reconcile_at TIMESTAMPTZ,
+    error_code VARCHAR(64),
     files JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX project_document_jobs_pending_dispatch_idx
+    ON project_document_jobs (next_dispatch_at, job_id) WHERE status = 'PENDING';
+
+CREATE INDEX project_document_jobs_reconcile_idx
+    ON project_document_jobs (next_reconcile_at NULLS FIRST, job_id) WHERE status = 'DISPATCHED';

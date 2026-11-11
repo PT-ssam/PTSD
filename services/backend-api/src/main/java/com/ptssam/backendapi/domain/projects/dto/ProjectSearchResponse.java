@@ -7,5 +7,6 @@ public record ProjectSearchResponse(
         String projectId,
         String title,
         ProjectStatus status,
-        String createdAt
+        String createdAt,
+        String presentationAt
 ) {}

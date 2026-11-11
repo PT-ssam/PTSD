@@ -1,8 +1,11 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
@@ -19,20 +22,21 @@ public class ProjectRepository {
 
     private final DatabaseClient databaseClient;
 
-    public Mono<Long> insert(long userId, String title) {
+    public Mono<Long> insert(long userId, String title, OffsetDateTime presentationAt) {
         // 활성 사용자만 생성할 수 있고, 저장 중에는 해당 계정의 탈퇴 갱신을 막는다.
-        return databaseClient.sql("""
-                INSERT INTO projects (user_id, title)
-                SELECT id, :title
+        var insert = databaseClient.sql("""
+                INSERT INTO projects (user_id, title, presentation_at)
+                SELECT id, :title, :presentationAt
                 FROM users
                 WHERE id = :userId AND deleted_at IS NULL
                 FOR SHARE
                 RETURNING id
                 """)
                 .bind("userId", userId)
-                .bind("title", title)
-                .mapValue(Long.class)
-                .one();
+                .bind("title", title);
+        insert = presentationAt == null ? insert.bindNull("presentationAt", OffsetDateTime.class)
+                : insert.bind("presentationAt", presentationAt);
+        return insert.mapValue(Long.class).one();
     }
 
     // 업로드 상태 조회용
@@ -109,20 +113,49 @@ public class ProjectRepository {
 
     public Flux<ProjectSearchResponse> findAllOwned(long userId) {
         return databaseClient.sql("""
-            SELECT p.id, p.title, p.status::text AS status, p.created_at
+            SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at
             FROM projects p
             JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
             WHERE p.user_id = :userId AND p.deleted_at IS NULL
             ORDER BY p.created_at DESC, p.id DESC
             """)
                 .bind("userId", userId)
-                .map((row, metadata) -> new ProjectSearchResponse(
-                        row.get("id", Long.class).toString(),
-                        row.get("title", String.class),
-                        ProjectStatus.valueOf(row.get("status", String.class)),
-                        row.get("created_at", OffsetDateTime.class)
-                                .withOffsetSameInstant(ZoneOffset.UTC)
-                                .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)))
+                .map((row, metadata) -> mapSummary(row))
                 .all();
+    }
+
+    public Mono<ProjectDetailResponse> findOwnedDetail(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
+                       j.status AS job_status, j.error_code
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN project_document_jobs j ON j.project_id = p.id
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> {
+                    var summary = mapSummary(row);
+                    String jobStatus = row.get("job_status", String.class);
+                    return new ProjectDetailResponse(
+                            summary.projectId(), summary.title(), summary.status(),
+                            summary.createdAt(), summary.presentationAt(),
+                            jobStatus == null ? null : DocumentJobStatus.valueOf(jobStatus),
+                            row.get("error_code", String.class));
+                })
+                .one();
+    }
+
+    private static ProjectSearchResponse mapSummary(Row row) {
+        var presentationAt = row.get("presentation_at", OffsetDateTime.class);
+        return new ProjectSearchResponse(
+                row.get("id", Long.class).toString(),
+                row.get("title", String.class),
+                ProjectStatus.valueOf(row.get("status", String.class)),
+                row.get("created_at", OffsetDateTime.class)
+                        .withOffsetSameInstant(ZoneOffset.UTC)
+                        .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                presentationAt == null ? null : presentationAt.toInstant().toString());
     }
 }
