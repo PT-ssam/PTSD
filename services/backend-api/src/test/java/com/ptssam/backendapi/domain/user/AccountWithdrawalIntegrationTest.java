@@ -1,0 +1,223 @@
+package com.ptssam.backendapi.domain.user;
+
+import com.ptssam.backendapi.domain.sessions.service.SessionService;
+import com.ptssam.backendapi.domain.user.entity.User;
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
+import com.ptssam.backendapi.domain.user.service.AccountWithdrawalService;
+import com.ptssam.backendapi.global.security.JwtService;
+import com.ptssam.backendapi.global.security.RefreshTokenStore;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "app.ws.allowed-origin=http://localhost:5173")
+@ActiveProfiles({"local", "test"})
+@TestPropertySource("classpath:application-test.properties")
+@DisplayName("회원탈퇴 API와 세션 시작 경합")
+class AccountWithdrawalIntegrationTest {
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final String PASSWORD = "Test1234!";
+    private static final String ME = "/api/user/me";
+
+    @LocalServerPort int port;
+    @Autowired UserRepository users;
+    @Autowired DatabaseClient database;
+    @Autowired SessionService sessions;
+    @Autowired AccountWithdrawalService withdrawal;
+    @Autowired JwtService jwt;
+    @Autowired RefreshTokenStore refreshTokens;
+    @Autowired PasswordEncoder passwordEncoder;
+    @Autowired ReactiveTransactionManager transactionManager;
+    @Autowired ObjectMapper mapper;
+
+    private WebTestClient http;
+    private Long userId;
+    private Long projectId;
+    private Long sessionId;
+    private String access;
+    private JwtService.RefreshToken refresh;
+
+    @BeforeEach
+    void setUp() {
+        http = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
+                .responseTimeout(TIMEOUT).build();
+        var user = users.save(User.builder().email(UUID.randomUUID() + "@example.invalid")
+                .name("탈퇴 테스트").password(passwordEncoder.encode(PASSWORD)).build()).block(TIMEOUT);
+        userId = user.getId();
+        access = jwt.createAccessToken(userId);
+        projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
+                .bind("id", userId).mapValue(Long.class).one().block(TIMEOUT);
+        sessionId = sessions.create(projectId, userId).block(TIMEOUT);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        if (refresh != null) refreshTokens.delete(refresh.tokenId(), userId).block(TIMEOUT);
+        if (sessionId != null) database.sql("DELETE FROM sessions WHERE id = :id").bind("id", sessionId).then().block(TIMEOUT);
+        if (projectId != null) database.sql("DELETE FROM projects WHERE id = :id").bind("id", projectId).then().block(TIMEOUT);
+        if (userId != null) users.deleteById(userId).block(TIMEOUT);
+    }
+
+    @Test
+    void withdrawsAccountAndBlocksExistingAccessRefreshAndWebSocketTicket() {
+        refresh = jwt.createRefreshToken(userId);
+        refreshTokens.save(refresh.tokenId(), userId, refresh.expiresAt()).block(TIMEOUT);
+        String ticket = sessions.issueTicket(sessionId, userId).block(TIMEOUT).ticket();
+
+        var response = withdraw(PASSWORD).expectStatus().isNoContent().expectBody().isEmpty();
+        var cookie = response.getResponseCookies().getFirst("refreshToken");
+        assertThat(cookie).isNotNull();
+        assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
+        assertThat(cookie.getPath()).isEqualTo("/api/user");
+        var deleted = users.findById(userId).block(TIMEOUT);
+        assertThat(deleted.getDeletedAt()).isNotNull().isEqualTo(deleted.getUpdatedAt());
+        assertThat(status()).isEqualTo("READY");
+
+        http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
+                .exchange().expectStatus().isUnauthorized();
+        withdraw(PASSWORD).expectStatus().isUnauthorized();
+        csrfRequest(HttpMethod.POST, "/api/user/login").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("email", deleted.getEmail(), "password", PASSWORD))
+                .exchange().expectStatus().isUnauthorized();
+        csrfRequest(HttpMethod.POST, "/api/user/refresh").cookie("refreshToken", refresh.token())
+                .exchange().expectStatus().isUnauthorized();
+        http.get().uri("/api/ws/sessions/{id}?ticket={ticket}", sessionId, ticket)
+                .header(HttpHeaders.UPGRADE, "websocket")
+                .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                .exchange().expectStatus().isUnauthorized();
+        assertThatThrownBy(() -> sessions.create(projectId, userId).block(TIMEOUT))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+    }
+
+    @Test
+    void checksAccessCsrfAndCurrentPasswordBeforeDeleting() {
+        csrfRequest(HttpMethod.DELETE, ME).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("currentPassword", PASSWORD)).exchange().expectStatus().isUnauthorized();
+        http.method(HttpMethod.DELETE).uri(ME).headers(headers -> headers.setBearerAuth(access))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("currentPassword", PASSWORD))
+                .exchange().expectStatus().isForbidden();
+        withdraw(" ").expectStatus().isBadRequest();
+        withdraw("Wrong1234!").expectStatus().isUnauthorized();
+        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
+    }
+
+    @Test
+    void returnsConflictWhileTheSessionIsInProgress() {
+        assertThat(sessions.start(sessionId, userId).block(TIMEOUT)).isTrue();
+        withdraw(PASSWORD).expectStatus().isEqualTo(HttpStatus.CONFLICT);
+        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
+        assertThat(status()).isEqualTo("IN_PROGRESS");
+
+        sessions.end(sessionId).block(TIMEOUT);
+        withdraw(PASSWORD).expectStatus().isNoContent();
+    }
+
+    @Test
+    void sessionStartWinsAndTheWaitingWithdrawalSeesTheCommittedSession() throws Exception {
+        var ready = Sinks.<Void>one();
+        var release = Sinks.<Void>one();
+        var start = holdBeforeCommit(sessions.start(sessionId, userId), ready, release);
+        CompletableFuture<HttpStatus> outcome;
+        try {
+            ready.asMono().block(TIMEOUT);
+            outcome = withdrawal.withdraw(userId, PASSWORD).toFuture().handle((unused, error) ->
+                    error instanceof ResponseStatusException response ? HttpStatus.valueOf(response.getStatusCode().value()) : null);
+            awaitContendingUserLock();
+        } finally {
+            release.tryEmitEmpty();
+        }
+        assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        assertThat(outcome.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(status()).isEqualTo("IN_PROGRESS");
+    }
+
+    @Test
+    void withdrawalWinsEvenWhenTheWebSocketTicketWasAlreadyConsumed() throws Exception {
+        String ticket = sessions.issueTicket(sessionId, userId).block(TIMEOUT).ticket();
+        assertThat(sessions.consumeTicket(sessionId, ticket).block(TIMEOUT)).isEqualTo(userId);
+
+        var ready = Sinks.<Void>one();
+        var release = Sinks.<Void>one();
+        var deleting = holdBeforeCommit(withdrawal.withdraw(userId, PASSWORD).thenReturn(true), ready, release);
+        CompletableFuture<Boolean> start;
+        try {
+            ready.asMono().block(TIMEOUT);
+            start = sessions.start(sessionId, userId).toFuture();
+            awaitContendingUserLock();
+        } finally {
+            release.tryEmitEmpty();
+        }
+        assertThat(deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isFalse();
+        assertThat(status()).isEqualTo("READY");
+    }
+
+    private <T> CompletableFuture<T> holdBeforeCommit(Mono<T> operation, Sinks.One<Void> ready, Sinks.One<Void> release) {
+        var transaction = TransactionalOperator.create(transactionManager);
+        return transaction.transactional(operation.flatMap(value -> {
+            ready.tryEmitEmpty();
+            return release.asMono().thenReturn(value);
+        })).toFuture();
+    }
+
+    private void awaitContendingUserLock() {
+        // 다음 요청이 실제 DB 행 잠금에 대기하는 것을 확인한 뒤 먼저 시작한 트랜잭션을 풀어준다.
+        var waiting = database.sql("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                      AND query LIKE 'SELECT id FROM users%FOR UPDATE%')
+                """).mapValue(Boolean.class).one();
+        assertThat(Flux.interval(Duration.ZERO, Duration.ofMillis(20))
+                .concatMap(tick -> waiting).filter(Boolean.TRUE::equals).next().block(TIMEOUT)).isTrue();
+    }
+
+    private String status() {
+        return database.sql("SELECT status::text FROM sessions WHERE id = :id")
+                .bind("id", sessionId).mapValue(String.class).one().block(TIMEOUT);
+    }
+
+    private WebTestClient.ResponseSpec withdraw(String password) {
+        return csrfRequest(HttpMethod.DELETE, ME).headers(headers -> headers.setBearerAuth(access))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("currentPassword", password)).exchange();
+    }
+
+    private WebTestClient.RequestBodySpec csrfRequest(HttpMethod method, String path) {
+        var csrf = http.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
+        var data = mapper.readTree(csrf.getResponseBody()).path("data");
+        return http.method(method).uri(path)
+                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                .header(data.path("headerName").asString(), data.path("token").asString());
+    }
+}
