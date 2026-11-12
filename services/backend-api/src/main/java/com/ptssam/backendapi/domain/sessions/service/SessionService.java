@@ -3,10 +3,12 @@ package com.ptssam.backendapi.domain.sessions.service;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
@@ -24,6 +26,7 @@ public class SessionService {
     private static final Duration TICKET_TTL = Duration.ofSeconds(30);
 
     private final SessionRepository sessionRepository;
+    private final UserRepository userRepository;
     private final ReactiveStringRedisTemplate redis;
 
     /**
@@ -31,7 +34,7 @@ public class SessionService {
      *
      * <p>프로젝트가 없거나, 삭제됐거나, 다른 사용자 소유면 404 오류를 전달한다.
      * 소유한 프로젝트가 READY 상태가 아니면 409 오류를 전달한다.
-     * 조회 시 프로젝트 행에 공유 잠금을 걸고, 세션 저장까지 한 트랜잭션으로 처리한다.
+     * 조회 시 프로젝트와 활성 회원 행에 공유 잠금을 걸고, 세션 저장까지 한 트랜잭션으로 처리한다.
      *
      * @param projectId 세션을 생성할 프로젝트 ID
      * @param userId 액세스 토큰으로 인증된 사용자 ID
@@ -92,8 +95,12 @@ public class SessionService {
                         .map(status -> userId));
     }
 
+    // 티켓을 소비한 뒤에도 회원탈퇴와 같은 잠금으로 활성 계정과 세션 상태를 다시 확인한다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<Boolean> start(long sessionId, long userId) {
-        return sessionRepository.start(sessionId, userId);
+        return userRepository.lockActiveUser(userId)
+                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId))
+                .defaultIfEmpty(false);
     }
 
     public Mono<Void> end(long sessionId) {

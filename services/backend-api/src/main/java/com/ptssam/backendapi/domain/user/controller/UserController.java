@@ -7,12 +7,15 @@ import com.ptssam.backendapi.domain.user.dto.SignUpRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpResponse;
 import com.ptssam.backendapi.domain.user.dto.UpdateUserNameRequest;
 import com.ptssam.backendapi.domain.user.dto.UserProfileResponse;
+import com.ptssam.backendapi.domain.user.dto.WithdrawAccountRequest;
+import com.ptssam.backendapi.domain.user.service.AccountWithdrawalService;
 import com.ptssam.backendapi.domain.user.service.UserService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import com.ptssam.backendapi.global.security.TokenService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
@@ -36,15 +39,18 @@ public class UserController {
     private static final String REFRESH_COOKIE_PATH = "/api/user";
 
     private final UserService userService;
+    private final AccountWithdrawalService accountWithdrawalService;
     private final TokenService tokenService;
     private final boolean secureCookie;
 
     public UserController(
             UserService userService,
+            AccountWithdrawalService accountWithdrawalService,
             TokenService tokenService,
             @Value("${app.cookie.secure}") boolean secureCookie
     ) {
         this.userService = userService;
+        this.accountWithdrawalService = accountWithdrawalService;
         this.tokenService = tokenService;
         this.secureCookie = secureCookie;
     }
@@ -75,6 +81,18 @@ public class UserController {
     ) {
         return userService.updateName(userId, request.name())
                 .map(profile -> ApiResponse.respond(HttpStatus.OK, "이름을 수정했습니다.", profile));
+    }
+
+    // 본인 탈퇴가 저장되면 현재 브라우저의 리프레시 쿠키를 만료시킨다.
+    @DeleteMapping("/me")
+    public Mono<ResponseEntity<Void>> withdrawMe(
+            @AuthenticationPrincipal Long userId,
+            @Valid @RequestBody WithdrawAccountRequest request
+    ) {
+        return accountWithdrawalService.withdraw(userId, request.currentPassword())
+                .then(Mono.fromSupplier(() -> ResponseEntity.noContent()
+                        .header(HttpHeaders.SET_COOKIE, clearRefreshCookie().toString())
+                        .build()));
     }
 
     // POST요청전 CSRF토큰요청

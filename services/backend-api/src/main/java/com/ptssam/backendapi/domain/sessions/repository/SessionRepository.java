@@ -14,12 +14,13 @@ public class SessionRepository {
     private final DatabaseClient databaseClient;
 
     public Mono<ProjectStatus> findOwnedProjectStatus(long projectId, long userId) {
-        // 세션 저장이 끝날 때까지 프로젝트 상태 변경과 삭제를 막는다.
+        // 세션 저장이 끝날 때까지 프로젝트 상태 변경과 회원탈퇴를 막는다.
         return databaseClient.sql("""
-                SELECT status::text
-                FROM projects
-                WHERE id = :projectId AND user_id = :userId AND deleted_at IS NULL
-                FOR SHARE
+                SELECT p.status::text
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                FOR SHARE OF p, u
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
@@ -46,6 +47,7 @@ public class SessionRepository {
                 SELECT s.status::text
                 FROM sessions s
                 JOIN projects p ON p.id = s.project_id
+                JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
                 WHERE s.id = :sessionId AND s.user_id = :userId
                   AND p.user_id = :userId AND p.deleted_at IS NULL
                 """)
@@ -54,6 +56,15 @@ public class SessionRepository {
                 .mapValue(String.class)
                 .one()
                 .map(SessionStatus::valueOf);
+    }
+
+    public Mono<Boolean> hasInProgress(long userId) {
+        return databaseClient.sql("""
+                SELECT EXISTS (SELECT 1 FROM sessions WHERE user_id = :userId AND status = 'IN_PROGRESS')
+                """)
+                .bind("userId", userId)
+                .mapValue(Boolean.class)
+                .one();
     }
 
     public Mono<Boolean> start(long sessionId, long userId) {
