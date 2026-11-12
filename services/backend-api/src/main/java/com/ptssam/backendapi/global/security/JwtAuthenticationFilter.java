@@ -1,10 +1,13 @@
 package com.ptssam.backendapi.global.security;
 
+import com.ptssam.backendapi.domain.user.entity.UserRole;
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.ReactiveAuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.web.server.authentication.AuthenticationWebFilter;
 import reactor.core.publisher.Mono;
 
@@ -16,9 +19,10 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
 
     public JwtAuthenticationFilter(
             JwtService jwtService,
+            UserRepository userRepository,
             SecurityErrorResponse securityErrorResponse
     ) {
-        super(authenticationManager(jwtService));
+        super(authenticationManager(jwtService, userRepository));
 
         setServerAuthenticationConverter(exchange -> {
             String authorization = exchange.getRequest()
@@ -61,18 +65,16 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
     }
 
     private static ReactiveAuthenticationManager authenticationManager(
-            JwtService jwtService
+            JwtService jwtService,
+            UserRepository userRepository
     ) {
-        return authentication -> Mono.fromCallable(() -> {
-            Long userId = jwtService.validateAccessToken(
-                    (String) authentication.getCredentials()
-            );
-
-            return UsernamePasswordAuthenticationToken.authenticated(
-                    userId,
-                    null,
-                    List.of()
-            );
-        });
+        // 발급된 토큰으로도 계정 상태와 역할 변경을 다음 요청에서 바로 반영한다.
+        return authentication -> Mono.fromCallable(() -> jwtService.validateAccessToken(
+                        (String) authentication.getCredentials()))
+                .flatMap(userId -> userRepository.findActiveRoleById(userId)
+                        .switchIfEmpty(Mono.error(new BadCredentialsException("활성 계정을 찾을 수 없습니다.")))
+                        .map(UserRole::valueOf)
+                        .map(role -> UsernamePasswordAuthenticationToken.authenticated(
+                                userId, null, List.of(new SimpleGrantedAuthority("ROLE_" + role.name())))));
     }
 }
