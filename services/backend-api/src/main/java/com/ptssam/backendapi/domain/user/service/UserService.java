@@ -3,6 +3,7 @@ package com.ptssam.backendapi.domain.user.service;
 import com.ptssam.backendapi.domain.user.dto.LoginRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpResponse;
+import com.ptssam.backendapi.domain.user.dto.UserProfileResponse;
 import com.ptssam.backendapi.domain.user.entity.User;
 import com.ptssam.backendapi.domain.user.repository.UserProfileRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
@@ -27,6 +28,18 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
 
     private final JwtService jwtService;
+
+    // 로그인한 사용자의 프로필에 필요한 항목만 조회한다.
+    public Mono<UserProfileResponse> getProfile(long userId) {
+        return userProfileRepository.findActiveProfileById(userId)
+                .switchIfEmpty(Mono.error(this::inactiveAccount));
+    }
+
+    // 활성 계정의 이름과 수정 시각을 갱신하고 변경된 프로필을 반환한다.
+    public Mono<UserProfileResponse> updateName(long userId, String name) {
+        return userProfileRepository.updateActiveName(userId, name)
+                .switchIfEmpty(Mono.error(this::inactiveAccount));
+    }
 
     public Mono<SignUpResponse> signUp(SignUpRequest request){
         if (request.companyId() != null && request.jobPositionId() != null) {
@@ -136,5 +149,8 @@ public class UserService {
         );
     }
 
+    private ResponseStatusException inactiveAccount() {
+        return new ResponseStatusException(HttpStatus.UNAUTHORIZED, "활성 계정을 찾을 수 없습니다.");
+    }
 
 }

@@ -5,6 +5,8 @@ import com.ptssam.backendapi.domain.user.dto.LoginRequest;
 import com.ptssam.backendapi.domain.user.dto.LoginResponse;
 import com.ptssam.backendapi.domain.user.dto.SignUpRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpResponse;
+import com.ptssam.backendapi.domain.user.dto.UpdateUserNameRequest;
+import com.ptssam.backendapi.domain.user.dto.UserProfileResponse;
 import com.ptssam.backendapi.domain.user.service.UserService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import com.ptssam.backendapi.global.security.TokenService;
@@ -14,6 +16,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.web.server.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
@@ -54,6 +57,24 @@ public class UserController {
             ){
         return userService.signUp(request)
                 .map(response -> ApiResponse.respond(HttpStatus.CREATED, "회원가입이 완료됐습니다.", response));
+    }
+
+    // JWT에서 받은 사용자 ID로 내 정보를 조회한다.
+    @GetMapping("/me")
+    public Mono<ResponseEntity<ApiResponse<UserProfileResponse>>> getMe(
+            @AuthenticationPrincipal Long userId) {
+        return userService.getProfile(userId)
+                .map(profile -> ApiResponse.respond(HttpStatus.OK, "내 정보를 조회했습니다.", profile));
+    }
+
+    // 로그인한 사용자의 이름을 수정한다.
+    @PatchMapping("/me")
+    public Mono<ResponseEntity<ApiResponse<UserProfileResponse>>> updateMe(
+            @AuthenticationPrincipal Long userId,
+            @Valid @RequestBody UpdateUserNameRequest request
+    ) {
+        return userService.updateName(userId, request.name())
+                .map(profile -> ApiResponse.respond(HttpStatus.OK, "이름을 수정했습니다.", profile));
     }
 
     // POST요청전 CSRF토큰요청
