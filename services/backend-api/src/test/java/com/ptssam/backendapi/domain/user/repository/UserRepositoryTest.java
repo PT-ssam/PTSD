@@ -116,7 +116,6 @@ class UserRepositoryTest {
                 .email(email)
                 .password("test-password-hash")
                 .name("테스트 사용자")
-                .department("테스트")
                 .deletedAt(deletedAt)
                 .build();
 

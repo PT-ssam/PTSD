@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.user.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 public record SignUpRequest (
@@ -20,6 +21,6 @@ public record SignUpRequest (
     @Size(max = 20, message = "이름은 20자를 넘을 수 없습니다.")
     String name,
 
-    @Size(max = 50, message = "부서는 50자를 넘을 수 없습니다.")
-    String department
+    @Positive Long companyId,
+    @Positive Long jobPositionId
 ){}

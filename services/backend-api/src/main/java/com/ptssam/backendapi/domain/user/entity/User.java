@@ -25,7 +25,8 @@ public class User {
 
     private String name;
 
-    private String  department;
+    @Column("job_position_id")
+    private Long jobPositionId;
 
     @ReadOnlyProperty
     @Column("created_at")

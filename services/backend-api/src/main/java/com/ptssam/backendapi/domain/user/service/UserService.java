@@ -4,6 +4,7 @@ import com.ptssam.backendapi.domain.user.dto.LoginRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpRequest;
 import com.ptssam.backendapi.domain.user.dto.SignUpResponse;
 import com.ptssam.backendapi.domain.user.entity.User;
+import com.ptssam.backendapi.domain.user.repository.UserProfileRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import com.ptssam.backendapi.global.security.JwtService;
 import lombok.RequiredArgsConstructor;
@@ -15,18 +16,23 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
-import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
 public class UserService {
 
     private final UserRepository userRepository;
+    private final UserProfileRepository userProfileRepository;
     private final PasswordEncoder passwordEncoder;
 
     private final JwtService jwtService;
 
     public Mono<SignUpResponse> signUp(SignUpRequest request){
+        if (request.companyId() != null && request.jobPositionId() != null) {
+            return Mono.error(new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "회사 ID와 직책 ID 중 하나만 지정할 수 있습니다."));
+        }
         if (PasswordPolicy.exceedsBcryptLimit(request.password())) {
             return Mono.error(new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -54,25 +60,11 @@ public class UserService {
                             )
                     );
                 })
-                .switchIfEmpty(Mono.defer(() ->
-                        Mono.fromCallable(() ->
-                                        passwordEncoder.encode(request.password())
-                                )
-                                .subscribeOn(Schedulers.boundedElastic()) // 암호화 작업은 Bound라 별도 스케쥴러로 실행
-                                .flatMap(encodedPassword -> {
-                                    User user = User.builder()
-                                            .email(request.email())
-                                            .password(encodedPassword)
-                                            .name(request.name())
-                                            .department(request.department())
-                                            .build();
-
-                                    return userRepository.save(user);
-                                })
-                                .map(savedUser ->
-                                        new SignUpResponse(savedUser.getId())
-                                )
-                ))
+                .switchIfEmpty(Mono.defer(() -> resolveSignUpPosition(request)
+                        .map(Optional::of)
+                        .defaultIfEmpty(Optional.empty())
+                        .flatMap(position -> saveNewUser(request, position.orElse(null)))
+                        .map(savedUser -> new SignUpResponse(savedUser.getId()))))
                 // 동시에 같은 이메일로 가입을 시도한 경우 DB UNIQUE 제약 처리
                 .onErrorMap(
                         DuplicateKeyException.class,
@@ -82,6 +74,33 @@ public class UserService {
                                 error
                         )
                 );
+    }
+
+    // 회사만 지정하면 그 회사의 미지정 직책 ID를 사용한다.
+    private Mono<Long> resolveSignUpPosition(SignUpRequest request) {
+        if (request.companyId() != null) {
+            return userProfileRepository.findCompanyOnlyPositionId(request.companyId())
+                    .switchIfEmpty(Mono.error(() -> new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST, "선택할 수 없는 회사입니다.")));
+        }
+        if (request.jobPositionId() != null) {
+            return userProfileRepository.findSelectablePositionId(request.jobPositionId())
+                    .switchIfEmpty(Mono.error(() -> new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST, "선택할 수 없는 직책입니다.")));
+        }
+        return Mono.empty();
+    }
+
+    // BCrypt는 별도 스케줄러에서 실행하고, 검증된 소속 ID와 함께 회원을 저장한다.
+    private Mono<User> saveNewUser(SignUpRequest request, Long jobPositionId) {
+        return Mono.fromCallable(() -> passwordEncoder.encode(request.password()))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(encodedPassword -> userRepository.save(User.builder()
+                        .email(request.email())
+                        .password(encodedPassword)
+                        .name(request.name())
+                        .jobPositionId(jobPositionId)
+                        .build()));
     }
 
     // 인증
