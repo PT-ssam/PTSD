@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-api
+  labels: { app: backend-api }
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1                            # 교체 중 잠깐 2개가 뜨므로 쿼터 여유가 필요 (deploy/README.md 의 자원 배분 참고)
+      maxUnavailable: 0
+  selector:
+    matchLabels: { app: backend-api }
+  template:
+    metadata:
+      labels: { app: backend-api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001                     # Dockerfile 의 app 사용자
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: backend-api
+          image: backend-api                 # 실제 경로·태그는 overlays/dev/kustomization.yaml 의 images 에서 지정 (CI가 수정)
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: backend-api-config     # overlays/dev/backend-api.env 로 생성
+            - secretRef:
+                name: backend-api-secrets    # Git 에 없음. kubectl 로 직접 생성 (JWT_SECRET, JWT_REFRESH_SECRET)
+          env:
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGUSER }       # 강사 제공 Secret
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGPASSWORD }
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=70"                             # 컨테이너 메모리 한도의 70%를 힙으로
+          # 헬스체크: /api/actuator/health 가 현재 로그인 필요(401)라서 우선 포트 연결로 확인한다.
+          # SecurityConfig 에서 GET /actuator/health/** 를 허용하면 httpGet 으로 바꾼다.
+          startupProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 5
+            failureThreshold: 36             # 최대 3분까지 기동 대기 (CPU 한도가 낮아 기동이 느림)
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:                         # overlays/dev/patches/resources.yaml 에서 환경별로 조정
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { cpu: 700m, memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}

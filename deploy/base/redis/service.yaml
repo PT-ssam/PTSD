@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis                                # backend-api 의 REDIS_HOST 값
+spec:
+  selector: { app: redis }
+  ports:
+    - port: 6379
+      targetPort: 6379

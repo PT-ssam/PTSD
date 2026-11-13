@@ -1,0 +1,88 @@
+# deploy — 쿠버네티스 배포 정의
+
+Argo CD 가 이 폴더를 보고 EKS 네임스페이스 `u1-6` 에 배포한다.
+
+| Argo CD 설정 | 값 |
+|---|---|
+| Repository | `git@github.com:PT-ssam/PTSD.git` |
+| Revision | `master` |
+| Path | `deploy/overlays/dev` |
+| Project / Namespace | `u1-6` / `u1-6` |
+| Sync | Automatic · Prune · Self Heal |
+
+## 구조
+
+```text
+deploy/
+├── base/                    # 서비스별 공통 정의 (무엇을 띄우는지)
+│   ├── backend-api/         #   Deployment · Service
+│   ├── redis/               #   Deployment · Service · NetworkPolicy (backend-api 만 접근)
+│   └── smoke/               #   임시 확인용 페이지 → web 배포 후 삭제
+└── overlays/dev/            # EKS u1-6 설정 (어떻게 띄우는지)
+    ├── kustomization.yaml   #   포함할 서비스 · 이미지 태그(CI 전용) · ConfigMap 생성
+    ├── backend-api.env      #   backend-api 설정값 (비밀 아님)
+    ├── ingress.yaml         #   / → smoke(→ web), /api → backend-api
+    └── patches/resources.yaml  # CPU · 메모리 배분
+```
+
+## 수정 규칙
+
+- `overlays/dev/kustomization.yaml` 의 **`images:` 태그는 CI 만 수정**한다. 손으로 고치면 CI 커밋과 충돌한다.
+- **Secret 은 이 폴더에 넣지 않는다.** 아래 명령으로 직접 만든다. (YAML 의 base64 는 암호화가 아니다)
+- Namespace · ResourceQuota · Role · RoleBinding 은 넣지 않는다. 강사 관리 항목이라 Argo CD 동기화가 거부된다.
+- 설정값(`*.env`)을 바꿔 push 하면 ConfigMap 이름이 바뀌어 파드가 자동 재시작된다.
+- push 전에 결과를 확인한다: `kubectl kustomize deploy/overlays/dev`
+
+## Secret 목록 (값은 Git 밖에서 관리)
+
+| Secret | 키 | 사용 | 만드는 사람 |
+|---|---|---|---|
+| `rds-credentials` | `PGUSER`, `PGPASSWORD` 등 | backend-api DB 접속 | 강사 제공 (만들지 않음) |
+| `team-tls` | 인증서 | Ingress HTTPS | 강사 제공 (만들지 않음) |
+| `harbor-cred` | 레지스트리 인증 | 이미지 pull (default ServiceAccount 에 연결됨) | 강사 제공 (만들지 않음) |
+| `backend-api-secrets` | `JWT_SECRET`, `JWT_REFRESH_SECRET` | backend-api 토큰 서명 | 인프라 담당 |
+
+```bash
+# backend-api-secrets — 값을 그 자리에서 만들어 넣으므로 셸 기록에 값이 남지 않는다
+kubectl create secret generic backend-api-secrets -n u1-6 \
+  --from-literal=JWT_SECRET="$(openssl rand -base64 48)" \
+  --from-literal=JWT_REFRESH_SECRET="$(openssl rand -base64 48)"
+
+# 이미 있는 키(예: 외부 API 키)는 화면·기록에 남지 않게 입력받는다
+read -s OPENAI_API_KEY; echo
+kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY"
+unset OPENAI_API_KEY
+
+kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 보인다
+```
+
+## 자원 배분 (팀 쿼터 CPU 2 · 메모리 4Gi)
+
+| 서비스 | requests CPU / 메모리 | limits CPU / 메모리 |
+|---|---|---|
+| backend-api | 200m / 512Mi | 700m / 1Gi |
+| redis | 50m / 64Mi | 200m / 128Mi |
+| smoke (→ web) | 50m / 32Mi | 100m / 64Mi |
+| **합계** | 300m / 608Mi | **1000m / 약 1.2Gi** |
+| 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi | +700m / +1Gi |
+
+ai-api 가 추가되면 남은 limits(CPU 약 0.3 · 메모리 약 1.8Gi, 배포 여유 제외)에 맞춰 다시 나눈다.
+
+## 배포 · 롤백
+
+- **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push · `images:` 태그 커밋 → Argo CD 가 3분 안에 반영
+- **롤백**: CI 의 태그 커밋을 `git revert` 해서 `master` 에 반영 → Argo CD 가 이전 이미지로 되돌림
+  (Argo CD 화면의 Rollback 버튼은 Self Heal 과 충돌하므로 쓰지 않는다)
+
+## 처음 켤 때 (backend-api)
+
+1. Harbor 에 `backend-api` 이미지가 있는지 확인 (CI 첫 빌드)
+2. `backend-api-secrets` 생성 (위 명령)
+3. RDS 에 스키마 적용 — 백엔드 담당과 1회만 수동 적용 (`schema.sql` 은 DROP 후 생성이라 자동 실행 금지)
+4. `overlays/dev/kustomization.yaml` 의 `# - ../../base/backend-api` 주석 해제 → PR → `master`
+
+## 확인 필요
+
+- [ ] `rds-credentials` 의 키 이름이 `PGUSER` / `PGPASSWORD` 인지 (`kubectl describe secret rds-credentials -n u1-6`)
+- [ ] `/api/actuator/health` 를 로그인 없이 허용하면 헬스체크를 포트 확인 → HTTP 확인으로 변경
+- [ ] `DB_URL` 의 `sslMode=require` 로 RDS 연결되는지 첫 배포 로그로 확인
