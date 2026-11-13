@@ -49,6 +49,7 @@ public class UserProfileRepository {
                 .one();
     }
 
+    /* 가입에서 소속 입력을 활성화할 때 두 조회를 복원한다.
     public Mono<Long> findCompanyOnlyPositionId(long companyId) {
         return databaseClient.sql("""
                 SELECT p.id FROM job_positions p
@@ -60,16 +61,20 @@ public class UserProfileRepository {
                 .one();
     }
 
-    public Mono<Long> findSelectablePositionId(long jobPositionId) {
-        return databaseClient.sql("""
+    public Mono<Long> findDepartmentPositionId(long companyId, long departmentId, Long jobPositionId) {
+        var query = databaseClient.sql("""
                 SELECT p.id FROM job_positions p
                 JOIN departments d ON d.id = p.department_id
-                WHERE p.id = :id AND d.name IS NOT NULL AND p.name IS NOT NULL
+                WHERE d.company_id = :companyId AND d.id = :departmentId AND d.name IS NOT NULL
+                  AND ((:positionId IS NULL AND p.name IS NULL)
+                       OR (p.id = :positionId AND p.name IS NOT NULL))
                 """)
-                .bind("id", jobPositionId)
-                .mapValue(Long.class)
-                .one();
+                .bind("companyId", companyId)
+                .bind("departmentId", departmentId);
+        query = jobPositionId == null ? query.bindNull("positionId", Long.class) : query.bind("positionId", jobPositionId);
+        return query.mapValue(Long.class).one();
     }
+    */
 
     private static UserProfileResponse mapProfile(Row row) {
         return new UserProfileResponse(

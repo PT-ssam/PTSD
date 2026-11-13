@@ -5,6 +5,7 @@ import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import com.ptssam.backendapi.global.security.JwtService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +48,7 @@ class UserProfileHttpIntegrationTest {
     private User member;
     private User otherMember;
     private Long companyId;
+    private Long departmentId;
     private String companyName;
     private Long signedUpUserId;
     private String accessToken;
@@ -65,11 +67,15 @@ class UserProfileHttpIntegrationTest {
         if (otherMember != null) users.deleteById(otherMember.getId()).block(TIMEOUT);
         if (signedUpUserId != null) users.deleteById(signedUpUserId).block(TIMEOUT);
         if (companyId != null) {
-            database.sql("DELETE FROM job_positions WHERE department_id IN (SELECT id FROM departments WHERE company_id = :id)")
-                    .bind("id", companyId).then().block(TIMEOUT);
-            database.sql("DELETE FROM departments WHERE company_id = :id").bind("id", companyId).then().block(TIMEOUT);
-            database.sql("DELETE FROM companies WHERE id = :id").bind("id", companyId).then().block(TIMEOUT);
+            deleteCompany(companyId);
         }
+    }
+
+    private void deleteCompany(long id) {
+        database.sql("DELETE FROM job_positions WHERE department_id IN (SELECT id FROM departments WHERE company_id = :id)")
+                .bind("id", id).then().block(TIMEOUT);
+        database.sql("DELETE FROM departments WHERE company_id = :id").bind("id", id).then().block(TIMEOUT);
+        database.sql("DELETE FROM companies WHERE id = :id").bind("id", id).then().block(TIMEOUT);
     }
 
     @Test
@@ -107,6 +113,19 @@ class UserProfileHttpIntegrationTest {
     }
 
     @Test
+    void signsUpWithoutUsingSubmittedAffiliationIds() {
+        String token = signUp(Map.of("departmentId", -1L, "jobPositionId", Long.MAX_VALUE));
+
+        client.get().uri(PROFILE).headers(headers -> headers.setBearerAuth(token))
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.company").isEqualTo(null)
+                .jsonPath("$.data.department").isEqualTo(null)
+                .jsonPath("$.data.position").isEqualTo(null);
+        assertThat(users.findById(signedUpUserId).block(TIMEOUT).getJobPositionId()).isNull();
+    }
+
+    @Test
+    @Disabled("가입 소속 입력 활성화 시 복원")
     void signsUpWithOnlyACompany() {
         createCompany();
         String token = signUp(Map.of("companyId", companyId));
@@ -122,9 +141,27 @@ class UserProfileHttpIntegrationTest {
     }
 
     @Test
-    void signsUpWithASelectedJobPosition() {
+    @Disabled("가입 소속 입력 활성화 시 복원")
+    void signsUpWithCompanyAndDepartment() {
+        createCompany();
+        departmentId = createDepartment("개발팀");
+        String token = signUp(Map.of("companyId", companyId, "departmentId", departmentId));
+
+        client.get().uri(PROFILE).headers(headers -> headers.setBearerAuth(token))
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.company").isEqualTo(companyName)
+                .jsonPath("$.data.department").isEqualTo("개발팀")
+                .jsonPath("$.data.position").hasJsonPath()
+                .jsonPath("$.data.position").isEqualTo(null);
+        assertThat(users.findById(signedUpUserId).block(TIMEOUT).getJobPositionId()).isNotNull();
+    }
+
+    @Test
+    @Disabled("가입 소속 입력 활성화 시 복원")
+    void signsUpWithCompanyDepartmentAndJobPosition() {
         long jobPositionId = createPosition();
-        String token = signUp(Map.of("jobPositionId", jobPositionId));
+        String token = signUp(Map.of(
+                "companyId", companyId, "departmentId", departmentId, "jobPositionId", jobPositionId));
 
         client.get().uri(PROFILE).headers(headers -> headers.setBearerAuth(token))
                 .exchange().expectStatus().isOk().expectBody()
@@ -135,17 +172,40 @@ class UserProfileHttpIntegrationTest {
     }
 
     @Test
+    @Disabled("가입 소속 입력 활성화 시 복원")
     void rejectsInvalidAffiliationSelections() {
         long positionId = createPosition();
-        long placeholderPositionId = database.sql("""
-                SELECT p.id FROM job_positions p JOIN departments d ON d.id = p.department_id
-                WHERE d.company_id = :id AND d.name IS NULL AND p.name IS NULL
-                """).bind("id", companyId).mapValue(Long.class).one().block(TIMEOUT);
-
         signUpRequest(Map.of("companyId", companyId, "jobPositionId", positionId)).expectStatus().isBadRequest();
+        signUpRequest(Map.of("departmentId", departmentId)).expectStatus().isBadRequest();
+        signUpRequest(Map.of("jobPositionId", positionId)).expectStatus().isBadRequest();
+        signUpRequest(Map.of("departmentId", departmentId, "jobPositionId", positionId)).expectStatus().isBadRequest();
         signUpRequest(Map.of("companyId", Long.MAX_VALUE)).expectStatus().isBadRequest();
-        signUpRequest(Map.of("jobPositionId", Long.MAX_VALUE)).expectStatus().isBadRequest();
-        signUpRequest(Map.of("jobPositionId", placeholderPositionId)).expectStatus().isBadRequest();
+    }
+
+    @Test
+    @Disabled("가입 소속 입력 활성화 시 복원")
+    void rejectsDepartmentAndPositionOutsideTheSelectedHierarchy() {
+        long positionId = createPosition();
+        long otherDepartmentId = createDepartment("다른 부서");
+        long placeholderPositionId = database.sql("""
+                SELECT id FROM job_positions WHERE department_id = :id AND name IS NULL
+                """).bind("id", departmentId).mapValue(Long.class).one().block(TIMEOUT);
+        long placeholderDepartmentId = database.sql("""
+                SELECT id FROM departments WHERE company_id = :id AND name IS NULL
+                """).bind("id", companyId).mapValue(Long.class).one().block(TIMEOUT);
+        long otherCompanyId = insertCompany("다른 회사 " + UUID.randomUUID());
+        try {
+            signUpRequest(Map.of("companyId", otherCompanyId, "departmentId", departmentId))
+                    .expectStatus().isBadRequest();
+            signUpRequest(Map.of("companyId", companyId, "departmentId", otherDepartmentId, "jobPositionId", positionId))
+                    .expectStatus().isBadRequest();
+            signUpRequest(Map.of("companyId", companyId, "departmentId", departmentId, "jobPositionId", placeholderPositionId))
+                    .expectStatus().isBadRequest();
+            signUpRequest(Map.of("companyId", companyId, "departmentId", placeholderDepartmentId))
+                    .expectStatus().isBadRequest();
+        } finally {
+            deleteCompany(otherCompanyId);
+        }
     }
 
     @Test
@@ -205,14 +265,22 @@ class UserProfileHttpIntegrationTest {
 
     private void createCompany() {
         companyName = "테스트 회사 " + UUID.randomUUID();
-        companyId = database.sql("INSERT INTO companies (name) VALUES (:name) RETURNING id")
-                .bind("name", companyName).mapValue(Long.class).one().block(TIMEOUT);
+        companyId = insertCompany(companyName);
+    }
+
+    private long insertCompany(String name) {
+        return database.sql("INSERT INTO companies (name) VALUES (:name) RETURNING id")
+                .bind("name", name).mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private long createDepartment(String name) {
+        return database.sql("INSERT INTO departments (company_id, name) VALUES (:id, :name) RETURNING id")
+                .bind("id", companyId).bind("name", name).mapValue(Long.class).one().block(TIMEOUT);
     }
 
     private long createPosition() {
         createCompany();
-        long departmentId = database.sql("INSERT INTO departments (company_id, name) VALUES (:id, '개발팀') RETURNING id")
-                .bind("id", companyId).mapValue(Long.class).one().block(TIMEOUT);
+        departmentId = createDepartment("개발팀");
         return database.sql("INSERT INTO job_positions (department_id, name) VALUES (:id, '대리') RETURNING id")
                 .bind("id", departmentId).mapValue(Long.class).one().block(TIMEOUT);
     }

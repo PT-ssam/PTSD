@@ -2,7 +2,6 @@ package com.ptssam.backendapi.domain.user.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 public record SignUpRequest (
@@ -21,6 +20,8 @@ public record SignUpRequest (
     @Size(max = 20, message = "이름은 20자를 넘을 수 없습니다.")
     String name,
 
-    @Positive Long companyId,
-    @Positive Long jobPositionId
+    // 소속 입력을 활성화할 때 각 ID에 @Positive를 다시 적용한다.
+    Long companyId,
+    Long departmentId,
+    Long jobPositionId
 ){}
