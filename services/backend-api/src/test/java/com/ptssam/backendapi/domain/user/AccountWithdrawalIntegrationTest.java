@@ -25,7 +25,6 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.transaction.ReactiveTransactionManager;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.web.server.ResponseStatusException;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import tools.jackson.databind.ObjectMapper;
@@ -65,6 +64,8 @@ class AccountWithdrawalIntegrationTest {
     private Long userId;
     private Long projectId;
     private Long sessionId;
+    private Long newUserId;
+    private String email;
     private String access;
     private JwtService.RefreshToken refresh;
 
@@ -75,6 +76,7 @@ class AccountWithdrawalIntegrationTest {
         var user = users.save(User.builder().email(UUID.randomUUID() + "@example.invalid")
                 .name("탈퇴 테스트").password(passwordEncoder.encode(PASSWORD)).build()).block(TIMEOUT);
         userId = user.getId();
+        email = user.getEmail();
         access = jwt.createAccessToken(userId);
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", userId).mapValue(Long.class).one().block(TIMEOUT);
@@ -86,7 +88,54 @@ class AccountWithdrawalIntegrationTest {
         if (refresh != null) refreshTokens.delete(refresh.tokenId(), userId).block(TIMEOUT);
         if (sessionId != null) database.sql("DELETE FROM sessions WHERE id = :id").bind("id", sessionId).then().block(TIMEOUT);
         if (projectId != null) database.sql("DELETE FROM projects WHERE id = :id").bind("id", projectId).then().block(TIMEOUT);
+        if (newUserId != null) users.deleteById(newUserId).block(TIMEOUT);
         if (userId != null) users.deleteById(userId).block(TIMEOUT);
+    }
+
+    @Test
+    void reregistrationCreatesANewAccountWithoutInheritingOldOwnership() {
+        database.sql("UPDATE users SET role = 'ADMIN' WHERE id = :id")
+                .bind("id", userId).then().block(TIMEOUT);
+        withdraw(PASSWORD).expectStatus().isNoContent();
+
+        String newPassword = "Different123!";
+        var registered = signUp(newPassword).expectStatus().isCreated().expectBody().returnResult();
+        newUserId = mapper.readTree(registered.getResponseBody()).path("data").path("userId").asLong();
+        assertThat(newUserId).isNotEqualTo(userId);
+        assertThat(users.findActiveRoleById(newUserId).block(TIMEOUT)).isEqualTo("USER");
+        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
+        assertThat(database.sql("SELECT user_id FROM projects WHERE id = :id")
+                .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+        assertThat(database.sql("SELECT user_id FROM sessions WHERE id = :id")
+                .bind("id", sessionId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+
+        login(PASSWORD).expectStatus().isUnauthorized();
+        var loggedIn = login(newPassword).expectStatus().isOk().expectBody().returnResult();
+        var tokens = mapper.readTree(loggedIn.getResponseBody()).path("data");
+        String newAccess = tokens.path("accessToken").asString();
+        var newRefresh = jwt.validateRefreshToken(loggedIn.getResponseCookies().getFirst("refreshToken").getValue());
+        try {
+            assertThat(jwt.validateAccessToken(newAccess)).isEqualTo(newUserId);
+            http.get().uri("/api/project/{id}", projectId).headers(headers -> headers.setBearerAuth(newAccess))
+                    .exchange().expectStatus().isNotFound();
+            http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
+                    .exchange().expectStatus().isUnauthorized();
+            signUp(newPassword).expectStatus().isEqualTo(HttpStatus.CONFLICT);
+        } finally {
+            refreshTokens.delete(newRefresh.tokenId(), newUserId).block(TIMEOUT);
+        }
+    }
+
+    @Test
+    void concurrentReregistrationsCreateOnlyOneActiveAccount() throws Exception {
+        withdraw(PASSWORD).expectStatus().isNoContent();
+
+        var first = CompletableFuture.supplyAsync(() -> signUp(PASSWORD).returnResult(byte[].class).getStatus().value());
+        var second = CompletableFuture.supplyAsync(() -> signUp(PASSWORD).returnResult(byte[].class).getStatus().value());
+        CompletableFuture.allOf(first, second).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        newUserId = users.findByEmailAndDeletedAtIsNull(email).block(TIMEOUT).getId();
+        assertThat(newUserId).isNotEqualTo(userId);
+        assertThat(java.util.List.of(first.join(), second.join())).containsExactlyInAnyOrder(201, 409);
     }
 
     @Test
@@ -226,8 +275,9 @@ class AccountWithdrawalIntegrationTest {
                     WHERE datname = current_database() AND wait_event_type = 'Lock'
                       AND query LIKE 'SELECT id FROM users%FOR UPDATE%')
                 """).mapValue(Boolean.class).one();
-        assertThat(Flux.interval(Duration.ZERO, Duration.ofMillis(20))
-                .concatMap(tick -> waiting).filter(Boolean.TRUE::equals).next().block(TIMEOUT)).isTrue();
+        assertThat(waiting.filter(Boolean.TRUE::equals)
+                .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                .block(TIMEOUT)).isTrue();
     }
 
     private String status() {
@@ -238,6 +288,16 @@ class AccountWithdrawalIntegrationTest {
     private WebTestClient.ResponseSpec withdraw(String password) {
         return csrfRequest(HttpMethod.DELETE, ME).headers(headers -> headers.setBearerAuth(access))
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("currentPassword", password)).exchange();
+    }
+
+    private WebTestClient.ResponseSpec signUp(String password) {
+        return csrfRequest(HttpMethod.POST, "/api/user/signup").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("email", email, "password", password, "name", "재가입 테스트")).exchange();
+    }
+
+    private WebTestClient.ResponseSpec login(String password) {
+        return csrfRequest(HttpMethod.POST, "/api/user/login").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("email", email, "password", password)).exchange();
     }
 
     private WebTestClient.RequestBodySpec csrfRequest(HttpMethod method, String path) {
