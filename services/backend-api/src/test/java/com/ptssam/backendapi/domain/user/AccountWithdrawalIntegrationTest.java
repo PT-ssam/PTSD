@@ -164,6 +164,33 @@ class AccountWithdrawalIntegrationTest {
     }
 
     @Test
+    void waitingWithdrawalSucceedsWhenSessionStartRollsBack() throws Exception {
+        var ready = Sinks.<Void>one();
+        var release = Sinks.<Void>one();
+        var transaction = TransactionalOperator.create(transactionManager);
+        var start = transaction.execute(tx -> sessions.start(sessionId, userId).flatMap(started -> {
+            assertThat(started).isTrue();
+            tx.setRollbackOnly();
+            ready.tryEmitEmpty();
+            return release.asMono();
+        })).then().toFuture();
+
+        CompletableFuture<Void> deleting;
+        try {
+            ready.asMono().block(TIMEOUT);
+            deleting = withdrawal.withdraw(userId, PASSWORD).toFuture();
+            awaitContendingUserLock();
+        } finally {
+            release.tryEmitEmpty();
+        }
+
+        start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(status()).isEqualTo("READY");
+        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
+    }
+
+    @Test
     void withdrawalWinsEvenWhenTheWebSocketTicketWasAlreadyConsumed() throws Exception {
         String ticket = sessions.issueTicket(sessionId, userId).block(TIMEOUT).ticket();
         assertThat(sessions.consumeTicket(sessionId, ticket).block(TIMEOUT)).isEqualTo(userId);
