@@ -92,22 +92,22 @@ class UserRepositoryTest {
             String email = testEmail();
             saveUser(email, null);
 
-            assertEquals(Boolean.TRUE, userRepository.existsByEmail(email).block(TIMEOUT));
+            assertEquals(Boolean.TRUE, userRepository.existsByEmailAndDeletedAtIsNull(email).block(TIMEOUT));
         }
 
         @Test
-        @DisplayName("탈퇴 사용자의 이메일도 존재한다")
-        void findsDeletedEmail() {
+        @DisplayName("탈퇴 사용자의 이메일은 활성 이메일 중복 검사에서 제외된다")
+        void excludesDeletedEmail() {
             String email = testEmail();
             saveUser(email, OffsetDateTime.now());
 
-            assertEquals(Boolean.TRUE, userRepository.existsByEmail(email).block(TIMEOUT));
+            assertEquals(Boolean.FALSE, userRepository.existsByEmailAndDeletedAtIsNull(email).block(TIMEOUT));
         }
 
         @Test
         @DisplayName("없는 이메일은 존재하지 않는다")
         void excludesUnknownEmail() {
-            assertEquals(Boolean.FALSE, userRepository.existsByEmail(testEmail()).block(TIMEOUT));
+            assertEquals(Boolean.FALSE, userRepository.existsByEmailAndDeletedAtIsNull(testEmail()).block(TIMEOUT));
         }
     }
 

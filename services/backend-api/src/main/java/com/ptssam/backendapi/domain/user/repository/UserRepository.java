@@ -30,9 +30,6 @@ public interface UserRepository extends ReactiveCrudRepository<User, Long> {
     // 로그인: 탈퇴하지 않은 사용자만 조회
     Mono<User> findByEmailAndDeletedAtIsNull(String email);
 
-    // 가입: 탈퇴한 사용자를 포함해 이메일 사용 여부 확인
-    Mono<Boolean> existsByEmail(String email);
-
-    // 가입 요청 시 기존 계정의 탈퇴 여부 확인
-    Mono<User> findByEmail(String email);
+    // 탈퇴한 계정의 이메일은 새 회원이 다시 사용할 수 있다.
+    Mono<Boolean> existsByEmailAndDeletedAtIsNull(String email);
 }

@@ -53,39 +53,21 @@ public class UserService {
             ));
         }
 
-        return userRepository.findByEmail(request.email())
-                .flatMap(existingUser -> {
-                    // TODO: 재가입 관련 코드. 현재는 재가입 불가로 처리
-                    if(existingUser.getDeletedAt()!=null){
-                        return Mono.<SignUpResponse>error(
-                                new ResponseStatusException(
-                                        HttpStatus.CONFLICT,
-                                        "탈퇴한 회원은 현재 재가입이 불가합니다"
-                                )
-                        );
+        return userRepository.existsByEmailAndDeletedAtIsNull(request.email())
+                .flatMap(inUse -> {
+                    if (inUse) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "현재 사용중인 이메일입니다."));
                     }
-
-                    // 이메일 중복
-                    return Mono.<SignUpResponse>error(
-                            new ResponseStatusException(
-                                    HttpStatus.CONFLICT,
-                                    "현재 사용중인 이메일입니다."
-                            )
-                    );
+                    return resolveSignUpPosition(request)
+                            .map(Optional::of)
+                            .defaultIfEmpty(Optional.empty())
+                            .flatMap(position -> saveNewUser(request, position.orElse(null)))
+                            .map(savedUser -> new SignUpResponse(savedUser.getId()));
                 })
-                .switchIfEmpty(Mono.defer(() -> resolveSignUpPosition(request)
-                        .map(Optional::of)
-                        .defaultIfEmpty(Optional.empty())
-                        .flatMap(position -> saveNewUser(request, position.orElse(null)))
-                        .map(savedUser -> new SignUpResponse(savedUser.getId()))))
-                // 동시에 같은 이메일로 가입을 시도한 경우 DB UNIQUE 제약 처리
+                // 동시에 가입 요청이 들어오면 DB 인덱스가 활성 계정 한 건만 허용한다.
                 .onErrorMap(
                         DuplicateKeyException.class,
-                        error -> new ResponseStatusException(
-                                HttpStatus.CONFLICT,
-                                "이미 사용 중인 이메일입니다.",
-                                error
-                        )
+                        error -> new ResponseStatusException(HttpStatus.CONFLICT, "현재 사용중인 이메일입니다.", error)
                 );
     }
 
