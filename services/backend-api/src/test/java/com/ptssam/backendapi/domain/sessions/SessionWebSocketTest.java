@@ -170,8 +170,8 @@ class SessionWebSocketTest {
         long sessionId = createSession();
         long userId = ownerId();
 
-        var claims = Flux.merge(sessionService.start(sessionId, userId),
-                sessionService.start(sessionId, userId)).collectList().block(TIMEOUT);
+        var claims = Flux.merge(sessionService.start(sessionId, userId, 0),
+                sessionService.start(sessionId, userId, 0)).collectList().block(TIMEOUT);
 
         assertThat(claims).containsExactlyInAnyOrder(true, false);
         assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");

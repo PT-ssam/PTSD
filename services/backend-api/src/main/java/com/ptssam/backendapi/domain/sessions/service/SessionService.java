@@ -58,10 +58,11 @@ public class SessionService {
      *
      * @param sessionId 접속할 세션 ID
      * @param userId 액세스 토큰으로 인증된 사용자 ID
+     * @param authVersion 요청에 사용된 액세스 토큰의 인증 버전
      * @return 티켓과 UTC 기준 만료 시각을 전달하는 Mono
      */
-    public Mono<TicketResponse> issueTicket(long sessionId, long userId) {
-        return sessionRepository.findOwnedSessionStatus(sessionId, userId)
+    public Mono<TicketResponse> issueTicket(long sessionId, long userId, int authVersion) {
+        return sessionRepository.findOwnedSessionStatus(sessionId, userId, authVersion)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
                 .filter(SessionStatus.READY::equals)
@@ -72,8 +73,10 @@ public class SessionService {
                         .subscribeOn(Schedulers.boundedElastic()))
                 .flatMap(ticket -> {
                     var expiresAt = OffsetDateTime.now(ZoneOffset.UTC).plus(TICKET_TTL);
+                    // 버전 0은 롤링 배포 중 구버전 파드도 읽을 수 있도록 기존 형식을 사용한다.
+                    String ticketOwner = authVersion == 0 ? Long.toString(userId) : userId + ":" + authVersion;
                     return redis.opsForValue()
-                            .setIfAbsent(ticketKey(sessionId, ticket), Long.toString(userId), TICKET_TTL)
+                            .setIfAbsent(ticketKey(sessionId, ticket), ticketOwner, TICKET_TTL)
                             .filter(Boolean.TRUE::equals)
                             .switchIfEmpty(Mono.error(new IllegalStateException("접속 티켓 충돌")))
                             .thenReturn(new TicketResponse(ticket, expiresAt.toString()));
@@ -85,21 +88,26 @@ public class SessionService {
      *
      * @param sessionId 접속 경로에 있는 세션 ID
      * @param ticket FE가 접속 요청에 전달한 일회용 티켓
-     * @return 인증된 사용자 ID 또는 티켓이 만료됐거나 접속할 수 없는 경우 빈 Mono
+     * @return 인증된 사용자 ID와 버전, 또는 티켓이 만료됐거나 접속할 수 없는 경우 빈 Mono
      */
-    public Mono<Long> consumeTicket(long sessionId, String ticket) {
+    public Mono<TicketOwner> consumeTicket(long sessionId, String ticket) {
         return redis.opsForValue().getAndDelete(ticketKey(sessionId, ticket))
-                .map(Long::valueOf)
-                .flatMap(userId -> sessionRepository.findOwnedSessionStatus(sessionId, userId)
+                .map(value -> {
+                    String[] fields = value.split(":", 2);
+                    // 배포 직전에 발급된 티켓은 사용자 ID만 저장돼 있다.
+                    int authVersion = fields.length == 1 ? 0 : Integer.parseInt(fields[1]);
+                    return new TicketOwner(Long.parseLong(fields[0]), authVersion);
+                })
+                .flatMap(owner -> sessionRepository.findOwnedSessionStatus(sessionId, owner.userId(), owner.authVersion())
                         .filter(SessionStatus.READY::equals)
-                        .map(status -> userId));
+                        .map(status -> owner));
     }
 
-    // 티켓을 소비한 뒤에도 회원탈퇴와 같은 잠금으로 활성 계정과 세션 상태를 다시 확인한다.
+    // 티켓 소비 후에도 사용자 행을 잠그고, 탈퇴나 비밀번호 변경이 먼저 반영됐으면 시작을 거부한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Mono<Boolean> start(long sessionId, long userId) {
+    public Mono<Boolean> start(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)
-                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId))
+                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion))
                 .defaultIfEmpty(false);
     }
 
@@ -113,4 +121,6 @@ public class SessionService {
     }
 
     public record TicketResponse(String ticket, String expiresAt) {}
+
+    public record TicketOwner(long userId, int authVersion) {}
 }

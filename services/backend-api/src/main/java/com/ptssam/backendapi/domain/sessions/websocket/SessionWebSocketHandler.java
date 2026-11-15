@@ -58,7 +58,8 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private Mono<Void> relaySession(WebSocketSession browser, SessionPrincipal principal) {
         // 시작 결과를 공유해 소켓이 커밋을 기다리다 끊겨도 실제로 시작된 세션을 종료한다.
         return Mono.usingWhen(
-                Mono.fromSupplier(() -> sessionService.start(principal.sessionId(), principal.userId()).cache()),
+                Mono.fromSupplier(() -> sessionService.start(
+                        principal.sessionId(), principal.userId(), principal.authVersion()).cache()),
                 start -> start.flatMap(started -> started
                         ? connectToAi(browser, principal.sessionId())
                         : closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"))),
@@ -115,5 +116,5 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         return session.isOpen() ? session.close(status) : Mono.empty();
     }
 
-    public record SessionPrincipal(long sessionId, long userId) {}
+    public record SessionPrincipal(long sessionId, long userId, int authVersion) {}
 }

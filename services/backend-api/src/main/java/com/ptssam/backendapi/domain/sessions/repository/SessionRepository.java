@@ -42,17 +42,18 @@ public class SessionRepository {
                 .one();
     }
 
-    public Mono<SessionStatus> findOwnedSessionStatus(long sessionId, long userId) {
+    public Mono<SessionStatus> findOwnedSessionStatus(long sessionId, long userId, int authVersion) {
         return databaseClient.sql("""
                 SELECT s.status::text
                 FROM sessions s
                 JOIN projects p ON p.id = s.project_id
                 JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
                 WHERE s.id = :sessionId AND s.user_id = :userId
-                  AND p.user_id = :userId AND p.deleted_at IS NULL
+                  AND p.user_id = :userId AND p.deleted_at IS NULL AND u.auth_version = :authVersion
                 """)
                 .bind("sessionId", sessionId)
                 .bind("userId", userId)
+                .bind("authVersion", authVersion)
                 .mapValue(String.class)
                 .one()
                 .map(SessionStatus::valueOf);
@@ -67,17 +68,19 @@ public class SessionRepository {
                 .one();
     }
 
-    public Mono<Boolean> start(long sessionId, long userId) {
+    public Mono<Boolean> start(long sessionId, long userId, int authVersion) {
         // READY 조건을 UPDATE에 넣어 티켓이 여러 장이어도 AI 연결은 하나만 열게 한다.
         return databaseClient.sql("""
                 UPDATE sessions s
                 SET status = 'IN_PROGRESS', started_at = CURRENT_TIMESTAMP
-                FROM projects p
+                FROM projects p, users u
                 WHERE s.id = :sessionId AND s.user_id = :userId AND s.status = 'READY'
                   AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
+                  AND u.id = :userId AND u.auth_version = :authVersion
                 """)
                 .bind("sessionId", sessionId)
                 .bind("userId", userId)
+                .bind("authVersion", authVersion)
                 .fetch().rowsUpdated()
                 .map(count -> count == 1);
     }

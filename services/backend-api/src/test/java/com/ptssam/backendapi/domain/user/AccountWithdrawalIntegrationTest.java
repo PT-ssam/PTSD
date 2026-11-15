@@ -142,7 +142,7 @@ class AccountWithdrawalIntegrationTest {
     void withdrawsAccountAndBlocksExistingAccessRefreshAndWebSocketTicket() {
         refresh = jwt.createRefreshToken(userId, 0);
         refreshTokens.save(refresh.tokenId(), userId, refresh.expiresAt()).block(TIMEOUT);
-        String ticket = sessions.issueTicket(sessionId, userId).block(TIMEOUT).ticket();
+        String ticket = sessions.issueTicket(sessionId, userId, 0).block(TIMEOUT).ticket();
 
         var response = withdraw(PASSWORD).expectStatus().isNoContent().expectBody().isEmpty();
         var cookie = response.getResponseCookies().getFirst("refreshToken");
@@ -184,7 +184,7 @@ class AccountWithdrawalIntegrationTest {
 
     @Test
     void returnsConflictWhileTheSessionIsInProgress() {
-        assertThat(sessions.start(sessionId, userId).block(TIMEOUT)).isTrue();
+        assertThat(sessions.start(sessionId, userId, 0).block(TIMEOUT)).isTrue();
         withdraw(PASSWORD).expectStatus().isEqualTo(HttpStatus.CONFLICT);
         assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
         assertThat(status()).isEqualTo("IN_PROGRESS");
@@ -197,7 +197,7 @@ class AccountWithdrawalIntegrationTest {
     void sessionStartWinsAndTheWaitingWithdrawalSeesTheCommittedSession() throws Exception {
         var ready = Sinks.<Void>one();
         var release = Sinks.<Void>one();
-        var start = holdBeforeCommit(sessions.start(sessionId, userId), ready, release);
+        var start = holdBeforeCommit(sessions.start(sessionId, userId, 0), ready, release);
         CompletableFuture<HttpStatus> outcome;
         try {
             ready.asMono().block(TIMEOUT);
@@ -217,7 +217,7 @@ class AccountWithdrawalIntegrationTest {
         var ready = Sinks.<Void>one();
         var release = Sinks.<Void>one();
         var transaction = TransactionalOperator.create(transactionManager);
-        var start = transaction.execute(tx -> sessions.start(sessionId, userId).flatMap(started -> {
+        var start = transaction.execute(tx -> sessions.start(sessionId, userId, 0).flatMap(started -> {
             assertThat(started).isTrue();
             tx.setRollbackOnly();
             ready.tryEmitEmpty();
@@ -241,8 +241,9 @@ class AccountWithdrawalIntegrationTest {
 
     @Test
     void withdrawalWinsEvenWhenTheWebSocketTicketWasAlreadyConsumed() throws Exception {
-        String ticket = sessions.issueTicket(sessionId, userId).block(TIMEOUT).ticket();
-        assertThat(sessions.consumeTicket(sessionId, ticket).block(TIMEOUT)).isEqualTo(userId);
+        String ticket = sessions.issueTicket(sessionId, userId, 0).block(TIMEOUT).ticket();
+        assertThat(sessions.consumeTicket(sessionId, ticket).block(TIMEOUT))
+                .isEqualTo(new SessionService.TicketOwner(userId, 0));
 
         var ready = Sinks.<Void>one();
         var release = Sinks.<Void>one();
@@ -250,7 +251,7 @@ class AccountWithdrawalIntegrationTest {
         CompletableFuture<Boolean> start;
         try {
             ready.asMono().block(TIMEOUT);
-            start = sessions.start(sessionId, userId).toFuture();
+            start = sessions.start(sessionId, userId, 0).toFuture();
             awaitContendingUserLock();
         } finally {
             release.tryEmitEmpty();

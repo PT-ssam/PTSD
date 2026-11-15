@@ -58,8 +58,8 @@ public class SessionWebSocketConfig {
 
             return sessionService.consumeTicket(sessionId, ticket)
                     .switchIfEmpty(Mono.error(new BadCredentialsException("접속 티켓 오류")))
-                    .map(userId -> UsernamePasswordAuthenticationToken.authenticated(
-                            new SessionPrincipal(sessionId, userId), null, List.of()));
+                    .map(owner -> UsernamePasswordAuthenticationToken.authenticated(
+                            new SessionPrincipal(sessionId, owner.userId(), owner.authVersion()), null, List.of()));
         };
 
         var ticketFilter = new AuthenticationWebFilter(ticketAuthenticationManager);
