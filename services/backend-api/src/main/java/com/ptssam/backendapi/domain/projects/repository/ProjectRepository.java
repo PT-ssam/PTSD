@@ -39,8 +39,7 @@ public class ProjectRepository {
         return insert.mapValue(Long.class).one();
     }
 
-    // 업로드 상태 조회용
-    // 오직 상태 조회만 함(현재 업로드 중인지, 다되었는지)
+    // 소유자의 프로젝트 상태를 조회하고, 완료 검증 중 파일 등록과 상태 변경을 잠금으로 조율한다.
     public Mono<ProjectStatus> lockOwnedStatus(long projectId, long userId) {
         return databaseClient.sql("""
             SELECT p.status::text
@@ -56,16 +55,17 @@ public class ProjectRepository {
                 .map(ProjectStatus::valueOf);
     }
 
+    // 프로젝트 잠금을 잡은 뒤 필수 종류별 업로드 완료 여부와 진행 중인 업로드를 검사한다.
     public Mono<ProjectStatus> startProcessing(long projectId) {
         return databaseClient.sql("""
             UPDATE projects
             SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
             WHERE id = :projectId AND status = 'UPLOADING'
-              AND 3 = (
-                  SELECT COUNT(*)
+              AND (
+                  SELECT COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
+                     AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
                   FROM project_files
                   WHERE project_id = :projectId AND status = 'UPLOADED'
-                    AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA')
               )
               AND NOT EXISTS (
                   SELECT 1
@@ -81,7 +81,7 @@ public class ProjectRepository {
     }
 
     /**
-     * 필수 PDF 세 종류의 S3 키를 스냅샷으로 저장하고 문서 처리 작업을 PENDING으로 등록한다.
+     * 모든 RFP와 제안서, 등록된 예상 Q&A의 S3 키를 저장하고 문서 처리 작업을 PENDING으로 등록한다.
      * 프로젝트 행을 잠근 트랜잭션에서 호출하며, 재호출 시 기존 작업 ID와 스냅샷을 보존한다.
      *
      * UPLOADED는 S3 저장이 끝난 파일의 상태다. AI가 접수한 뒤 실제 처리 성공을 통지하면
@@ -95,11 +95,16 @@ public class ProjectRepository {
                     INSERT INTO project_document_jobs (project_id, files)
                     SELECT :projectId,
                            jsonb_agg(jsonb_build_object('fileType', file_type, 'storageKey', storage_key)
-                                     ORDER BY file_type)
+                                     ORDER BY file_type, id)
                     FROM project_files
                     WHERE project_id = :projectId AND status = 'UPLOADED'
                       AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA')
-                    HAVING COUNT(*) = 3
+                    HAVING COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
+                       AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM project_files
+                           WHERE project_id = :projectId AND status = 'UPLOADING'
+                       )
                     ON CONFLICT (project_id) DO NOTHING
                     RETURNING job_id
                 )
