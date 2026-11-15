@@ -114,7 +114,7 @@ class SecurityAuthorizationTest {
         var user = users.save(User.builder().email(UUID.randomUUID() + "@example.invalid")
                 .name("역할 테스트").password("fixture-only").build()).block(DB_TIMEOUT);
         createdUserId = user.getId();
-        String token = jwtService.createAccessToken(createdUserId);
+        String token = jwtService.createAccessToken(createdUserId, 0);
 
         adminRequest(token).expectStatus().isForbidden();
 
@@ -134,7 +134,7 @@ class SecurityAuthorizationTest {
     @Test
     @DisplayName("존재하지 않는 사용자 ID로 발급된 JWT는 거부된다")
     void rejectsTokenForMissingUser() {
-        adminRequest(jwtService.createAccessToken(Long.MAX_VALUE)).expectStatus().isUnauthorized();
+        adminRequest(jwtService.createAccessToken(Long.MAX_VALUE, 0)).expectStatus().isUnauthorized();
     }
 
     @Test
@@ -146,7 +146,7 @@ class SecurityAuthorizationTest {
                 .exchange().expectStatus().isCreated();
 
         createdUserId = users.findByEmailAndDeletedAtIsNull(email).block(DB_TIMEOUT).getId();
-        assertEquals(UserRole.USER.name(), users.findActiveRoleById(createdUserId).block(DB_TIMEOUT));
+        assertEquals(UserRole.USER.name(), users.findActiveRoleByIdAndAuthVersion(createdUserId, 0).block(DB_TIMEOUT));
     }
 
     private WebTestClient.ResponseSpec adminRequest(String token) {

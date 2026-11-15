@@ -75,6 +75,7 @@ CREATE TABLE users (
     password VARCHAR(255) NOT NULL,
     name VARCHAR(100) NOT NULL,
     role user_role NOT NULL DEFAULT 'USER',
+    auth_version INTEGER NOT NULL DEFAULT 0,
     job_position_id BIGINT REFERENCES job_positions (id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -68,13 +68,17 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
             JwtService jwtService,
             UserRepository userRepository
     ) {
-        // 발급된 토큰으로도 계정 상태와 역할 변경을 다음 요청에서 바로 반영한다.
+        // 활성 계정의 현재 버전과 역할을 확인하고, 검증한 토큰 버전을 후속 작업에 전달한다.
         return authentication -> Mono.fromCallable(() -> jwtService.validateAccessToken(
                         (String) authentication.getCredentials()))
-                .flatMap(userId -> userRepository.findActiveRoleById(userId)
-                        .switchIfEmpty(Mono.error(new BadCredentialsException("활성 계정을 찾을 수 없습니다.")))
+                .flatMap(claims -> userRepository.findActiveRoleByIdAndAuthVersion(claims.userId(), claims.authVersion())
+                        .switchIfEmpty(Mono.error(new BadCredentialsException("유효하지 않은 계정 인증입니다.")))
                         .map(UserRole::valueOf)
-                        .map(role -> UsernamePasswordAuthenticationToken.authenticated(
-                                userId, null, List.of(new SimpleGrantedAuthority("ROLE_" + role.name())))));
+                        .map(role -> {
+                            var authenticated = UsernamePasswordAuthenticationToken.authenticated(
+                                    claims.userId(), null, List.of(new SimpleGrantedAuthority("ROLE_" + role.name())));
+                            authenticated.setDetails(claims);
+                            return authenticated;
+                        }));
     }
 }

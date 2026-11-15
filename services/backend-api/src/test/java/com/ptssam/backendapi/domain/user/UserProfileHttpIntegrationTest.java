@@ -58,7 +58,7 @@ class UserProfileHttpIntegrationTest {
         client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port)
                 .responseTimeout(TIMEOUT).build();
         member = createMember("기존 이름");
-        accessToken = jwt.createAccessToken(member.getId());
+        accessToken = jwt.createAccessToken(member.getId(), 0);
     }
 
     @AfterEach
@@ -288,7 +288,7 @@ class UserProfileHttpIntegrationTest {
     private String signUp(Map<String, Long> selection) {
         var response = signUpRequest(selection).expectStatus().isCreated().expectBody().returnResult();
         signedUpUserId = mapper.readTree(response.getResponseBody()).path("data").path("userId").asLong();
-        return jwt.createAccessToken(signedUpUserId);
+        return jwt.createAccessToken(signedUpUserId, 0);
     }
 
     private WebTestClient.ResponseSpec signUpRequest(Map<String, Long> selection) {

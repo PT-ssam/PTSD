@@ -270,7 +270,7 @@ class SessionWebSocketTest {
         var csrf = http.get().uri("/api/user/csrf").exchange()
                 .expectStatus().isOk().expectBody().returnResult();
         var csrfData = mapper.readTree(csrf.getResponseBody()).path("data");
-        String accessToken = jwtService.createAccessToken(ownerId());
+        String accessToken = jwtService.createAccessToken(ownerId(), 0);
         return http.post().uri(path)
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
                 .header(csrfData.path("headerName").asString(), csrfData.path("token").asString())

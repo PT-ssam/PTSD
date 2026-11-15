@@ -9,9 +9,12 @@ import reactor.core.publisher.Mono;
 
 public interface UserRepository extends ReactiveCrudRepository<User, Long> {
 
-    // 토큰 인증 시 활성 회원의 현재 역할만 조회한다.
-    @Query("SELECT CAST(role AS text) FROM users WHERE id = :id AND deleted_at IS NULL")
-    Mono<String> findActiveRoleById(@Param("id") long id);
+    // 토큰 버전이 일치하는 활성 회원의 현재 역할을 조회한다.
+    @Query("""
+            SELECT CAST(role AS text) FROM users
+            WHERE id = :id AND deleted_at IS NULL AND auth_version = :authVersion
+            """)
+    Mono<String> findActiveRoleByIdAndAuthVersion(@Param("id") long id, @Param("authVersion") int authVersion);
 
     @Query("SELECT password FROM users WHERE id = :id AND deleted_at IS NULL")
     Mono<String> findActivePasswordHash(@Param("id") long id);

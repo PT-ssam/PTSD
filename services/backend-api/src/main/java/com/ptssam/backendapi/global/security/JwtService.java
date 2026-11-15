@@ -22,6 +22,8 @@ import java.util.UUID;
 @Service
 public class JwtService {
 
+    private static final String AUTH_VERSION = "authVersion";
+
     private final SecretKey accessKey;
     private final SecretKey refreshKey;
 
@@ -55,12 +57,13 @@ public class JwtService {
     }
 
 
-    public String createAccessToken(Long userId) {
+    public String createAccessToken(Long userId, int authVersion) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
 
         return Jwts.builder()
                 .subject(userId.toString())
                 .claim("tokenType", "access")
+                .claim(AUTH_VERSION, authVersion)
                 .issuedAt(Date.from(now.toInstant()))
                 .expiration(Date.from(
                         now.plusSeconds(accessExpirationSeconds).toInstant()
@@ -69,7 +72,7 @@ public class JwtService {
                 .compact();
     }
 
-    public RefreshToken createRefreshToken(Long userId) {
+    public RefreshToken createRefreshToken(Long userId, int authVersion) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC)
                 .truncatedTo(ChronoUnit.SECONDS);
 
@@ -80,6 +83,7 @@ public class JwtService {
                 .subject(userId.toString())
                 .id(tokenId)
                 .claim("tokenType", "refresh")
+                .claim(AUTH_VERSION, authVersion)
                 .issuedAt(Date.from(now.toInstant()))
                 .expiration(Date.from(expiresAt.toInstant()))
                 .signWith(refreshKey, Jwts.SIG.HS256)
@@ -89,7 +93,7 @@ public class JwtService {
     }
 
     // access 토큰 검증
-    public Long validateAccessToken(String token) {
+    public AccessClaims validateAccessToken(String token) {
         try {
             Claims claims = accessParser
                     .parseSignedClaims(token)
@@ -105,7 +109,7 @@ public class JwtService {
                 throw new BadCredentialsException("유효하지 않은 액세스 토큰입니다.");
             }
 
-            return userId;
+            return new AccessClaims(userId, readAuthVersion(claims));
         } catch (JwtException | IllegalArgumentException exception) {
             throw new BadCredentialsException(
                     "유효하지 않거나 만료된 액세스 토큰입니다.",
@@ -128,13 +132,25 @@ public class JwtService {
                 throw invalidRefreshToken();
             }
 
-            Long userId = Long.valueOf(claims.getSubject());
+            long userId = Long.parseLong(claims.getSubject());
+            if (userId <= 0) {
+                throw invalidRefreshToken();
+            }
 
-            return new RefreshClaims(userId, claims.getId());
+            return new RefreshClaims(userId, claims.getId(), readAuthVersion(claims));
 
         } catch (JwtException | IllegalArgumentException exception) {
             throw invalidRefreshToken();
         }
+    }
+
+    private static int readAuthVersion(Claims claims) {
+        Integer version = claims.get(AUTH_VERSION, Integer.class);
+        if (version != null && version < 0) {
+            throw new IllegalArgumentException("인증 버전은 음수일 수 없습니다.");
+        }
+        // 배포 전 발급된 토큰은 회원의 인증 버전이 0일 때만 사용할 수 있다.
+        return version == null ? 0 : version;
     }
 
     public long getRefreshExpirationSeconds() {
@@ -152,7 +168,10 @@ public class JwtService {
     public record RefreshToken(String tokenId, String token, OffsetDateTime expiresAt) {
     }
 
-    public record RefreshClaims(Long userId, String tokenId) {
+    public record AccessClaims(long userId, int authVersion) {
+    }
+
+    public record RefreshClaims(long userId, String tokenId, int authVersion) {
     }
 
 }

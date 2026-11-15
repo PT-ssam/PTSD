@@ -77,7 +77,7 @@ class AccountWithdrawalIntegrationTest {
                 .name("탈퇴 테스트").password(passwordEncoder.encode(PASSWORD)).build()).block(TIMEOUT);
         userId = user.getId();
         email = user.getEmail();
-        access = jwt.createAccessToken(userId);
+        access = jwt.createAccessToken(userId, 0);
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", userId).mapValue(Long.class).one().block(TIMEOUT);
         sessionId = sessions.create(projectId, userId).block(TIMEOUT);
@@ -102,7 +102,7 @@ class AccountWithdrawalIntegrationTest {
         var registered = signUp(newPassword).expectStatus().isCreated().expectBody().returnResult();
         newUserId = mapper.readTree(registered.getResponseBody()).path("data").path("userId").asLong();
         assertThat(newUserId).isNotEqualTo(userId);
-        assertThat(users.findActiveRoleById(newUserId).block(TIMEOUT)).isEqualTo("USER");
+        assertThat(users.findActiveRoleByIdAndAuthVersion(newUserId, 0).block(TIMEOUT)).isEqualTo("USER");
         assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
         assertThat(database.sql("SELECT user_id FROM projects WHERE id = :id")
                 .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
@@ -115,7 +115,7 @@ class AccountWithdrawalIntegrationTest {
         String newAccess = tokens.path("accessToken").asString();
         var newRefresh = jwt.validateRefreshToken(loggedIn.getResponseCookies().getFirst("refreshToken").getValue());
         try {
-            assertThat(jwt.validateAccessToken(newAccess)).isEqualTo(newUserId);
+            assertThat(jwt.validateAccessToken(newAccess).userId()).isEqualTo(newUserId);
             http.get().uri("/api/project/{id}", projectId).headers(headers -> headers.setBearerAuth(newAccess))
                     .exchange().expectStatus().isNotFound();
             http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
@@ -140,7 +140,7 @@ class AccountWithdrawalIntegrationTest {
 
     @Test
     void withdrawsAccountAndBlocksExistingAccessRefreshAndWebSocketTicket() {
-        refresh = jwt.createRefreshToken(userId);
+        refresh = jwt.createRefreshToken(userId, 0);
         refreshTokens.save(refresh.tokenId(), userId, refresh.expiresAt()).block(TIMEOUT);
         String ticket = sessions.issueTicket(sessionId, userId).block(TIMEOUT).ticket();
 

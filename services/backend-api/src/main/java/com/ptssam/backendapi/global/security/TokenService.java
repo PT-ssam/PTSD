@@ -22,7 +22,8 @@ public class TokenService {
 
     // 로그인 후 토큰 전달
     public Mono<TokenPair> issueTokens(User user) {
-        return generateTokens(user.getId())
+        // 로그인 시 비밀번호를 검증한 회원 정보에서 버전을 그대로 가져온다.
+        return generateTokens(user.getId(), user.getAuthVersion())
                 .flatMap(tokens -> refreshTokenStore.save(
                                 tokens.refreshToken().tokenId(),
                                 user.getId(),
@@ -40,8 +41,9 @@ public class TokenService {
 
             return userRepository.findById(claims.userId())
                     .filter(user -> user.getDeletedAt() == null)
+                    .filter(user -> user.getAuthVersion() == claims.authVersion())
                     .switchIfEmpty(Mono.error(invalidRefreshToken()))
-                    .flatMap(user -> generateTokens(user.getId())
+                    .flatMap(user -> generateTokens(user.getId(), claims.authVersion())
                             .flatMap(tokens -> refreshTokenStore.rotate(
                                         claims.tokenId(),
                                         tokens.refreshToken().tokenId(),
@@ -60,12 +62,12 @@ public class TokenService {
         });
     }
 
-    private Mono<GeneratedTokens> generateTokens(Long userId) {
+    private Mono<GeneratedTokens> generateTokens(Long userId, int authVersion) {
         // JTI 난수 생성과 JWT 생성을 이벤트 루프 밖에서 실행한다.
         // DB 조회 뒤 콜백에서 호출돼도 이 블록 자체가 boundedElastic에서 실행된다.
         return Mono.fromCallable(() -> new GeneratedTokens(
-                        jwtService.createAccessToken(userId),
-                        jwtService.createRefreshToken(userId)
+                        jwtService.createAccessToken(userId, authVersion),
+                        jwtService.createRefreshToken(userId, authVersion)
                 ))
                 .subscribeOn(Schedulers.boundedElastic());
     }
