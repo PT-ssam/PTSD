@@ -99,6 +99,12 @@ WHERE id = :'admin_id'::bigint AND deleted_at IS NULL AND role = 'USER'
 RETURNING id, role;
 ```
 
+## 비밀번호 변경
+
+`PATCH /api/user/me/password`에 Bearer 액세스 토큰과 CSRF 쿠키·헤더를 보내고, JSON에 `currentPassword`와 `newPassword`를 넣는다. `204`를 받으면 프론트에서 액세스 토큰을 지우고 로그인 화면으로 이동한다.
+
+기존 배포 DB에는 `src/main/resources/db/migrations/011-add-user-auth-version.sql`을 먼저 적용한다. 모든 BE 파드를 새 버전으로 교체한 뒤 프론트에서 비밀번호 변경을 연다. 구버전 파드는 변경으로 무효화된 JWT의 인증 버전을 검사하지 않는다.
+
 ## Session WebSocket
 
 로컬에서는 PostgreSQL과 Redis를 띄우고 `ACTIVE=local`로 백엔드를 실행한다. [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 켜면 시드 계정으로 접속을 확인할 수 있다.
