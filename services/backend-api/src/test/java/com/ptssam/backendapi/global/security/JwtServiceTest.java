@@ -28,28 +28,43 @@ class JwtServiceTest {
     static JwtService service() { return new JwtService(ACCESS, REFRESH, 900, 604800); }
     private final JwtService jwt = service();
 
-    @Test @DisplayName("액세스 토큰에서 사용자 ID를 검증한다")
-    void accessRoundTrip() { assertEquals(7L, jwt.validateAccessToken(jwt.createAccessToken(7L))); }
+    @Test @DisplayName("액세스 토큰에서 사용자 ID와 인증 버전을 검증한다")
+    void accessRoundTrip() {
+        assertEquals(new JwtService.AccessClaims(7L, 3), jwt.validateAccessToken(jwt.createAccessToken(7L, 3)));
+    }
 
     @Test @DisplayName("리프레시 토큰은 7일 만료와 고유 ID를 갖는다")
     void refreshRoundTrip() {
-        var token = jwt.createRefreshToken(7L);
+        var token = jwt.createRefreshToken(7L, 3);
         var claims = jwt.validateRefreshToken(token.token());
         assertEquals(7L, claims.userId());
+        assertEquals(3, claims.authVersion());
         assertEquals(token.tokenId(), claims.tokenId());
-        assertNotEquals(token.tokenId(), jwt.createRefreshToken(7L).tokenId());
+        assertNotEquals(token.tokenId(), jwt.createRefreshToken(7L, 0).tokenId());
         long seconds = token.expiresAt().toEpochSecond() - Instant.now().getEpochSecond();
         assertTrue(seconds >= 604795 && seconds <= 604800);
+    }
+
+    @Test @DisplayName("버전 클레임이 없는 구버전 JWT는 버전 0으로 읽는다")
+    void treatsLegacyTokensAsVersionZero() {
+        assertEquals(0, jwt.validateAccessToken(signed(ACCESS, "access", "7", null, 60L)).authVersion());
+        assertEquals(0, jwt.validateRefreshToken(signed(REFRESH, "refresh", "7", "id", 60L)).authVersion());
+    }
+
+    @Test @DisplayName("음수 인증 버전은 사용할 수 없다")
+    void rejectsNegativeAuthVersion() {
+        assertThrows(BadCredentialsException.class, () -> jwt.validateAccessToken(jwt.createAccessToken(7L, -1)));
+        assertRefreshUnauthorized(jwt.createRefreshToken(7L, -1).token());
     }
 
     @Test @DisplayName("리프레시 토큰을 액세스 토큰으로 쓸 수 없다")
     void refreshCannotBeAccess() {
         assertThrows(BadCredentialsException.class,
-                () -> jwt.validateAccessToken(jwt.createRefreshToken(7L).token()));
+                () -> jwt.validateAccessToken(jwt.createRefreshToken(7L, 0).token()));
     }
 
     @Test @DisplayName("액세스 토큰을 리프레시 토큰으로 쓸 수 없다")
-    void accessCannotBeRefresh() { assertRefreshUnauthorized(jwt.createAccessToken(7L)); }
+    void accessCannotBeRefresh() { assertRefreshUnauthorized(jwt.createAccessToken(7L, 0)); }
 
     @Test @DisplayName("서명 키가 같아도 tokenType이 다르면 거절한다")
     void checksTypeIndependentlyOfSignature() {

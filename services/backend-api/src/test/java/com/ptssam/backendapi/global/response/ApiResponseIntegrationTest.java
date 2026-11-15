@@ -43,7 +43,7 @@ class ApiResponseIntegrationTest {
 
     @AfterEach
     void cleanUp() {
-        userRepository.findByEmail(email)
+        userRepository.findByEmailAndDeletedAtIsNull(email)
                 .flatMap(user -> userRepository.deleteById(user.getId()))
                 .block(Duration.ofSeconds(10));
     }

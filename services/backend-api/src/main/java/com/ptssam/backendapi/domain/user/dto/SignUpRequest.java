@@ -20,6 +20,8 @@ public record SignUpRequest (
     @Size(max = 20, message = "이름은 20자를 넘을 수 없습니다.")
     String name,
 
-    @Size(max = 50, message = "부서는 50자를 넘을 수 없습니다.")
-    String department
+    // 소속 입력을 활성화할 때 각 ID에 @Positive를 다시 적용한다.
+    Long companyId,
+    Long departmentId,
+    Long jobPositionId
 ){}

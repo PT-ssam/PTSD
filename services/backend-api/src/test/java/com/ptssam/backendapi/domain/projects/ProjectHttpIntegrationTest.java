@@ -71,7 +71,7 @@ class ProjectHttpIntegrationTest {
         mutate(HttpMethod.POST, PROJECT).bodyValue(Map.of("title", "Invalid", "presentationAt", "2026-12-09"))
                 .exchange().expectStatus().isBadRequest();
 
-        client.get().uri("/api/projects").headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner)))
+        client.get().uri("/api/projects").headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner, 0)))
                 .exchange().expectStatus().isOk().expectBody()
                 .jsonPath("$.data.length()").isEqualTo(3)
                 .jsonPath("$.data[0].presentationAt").isEqualTo(null)
@@ -246,7 +246,7 @@ class ProjectHttpIntegrationTest {
 
     private WebTestClient.ResponseSpec files(String id, long userId) {
         return client.get().uri(PROJECT + "/{id}/files", id)
-                .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(userId))).exchange();
+                .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(userId, 0))).exchange();
     }
 
     private WebTestClient.ResponseSpec upload(String id, String type, String contents) {
@@ -268,7 +268,7 @@ class ProjectHttpIntegrationTest {
                 .expectBody().returnResult();
         String token = mapper.readTree(csrf.getResponseBody()).path("data").path("token").asString();
         return client.method(method).uri(path)
-                .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner)))
+                .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner, 0)))
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
                 .header("X-XSRF-TOKEN", token);
     }

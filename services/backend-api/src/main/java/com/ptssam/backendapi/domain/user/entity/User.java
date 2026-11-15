@@ -23,9 +23,14 @@ public class User {
     // 비밀번호 원문 X 해시값으로 저장함
     private String password;
 
+    @ReadOnlyProperty
+    @Column("auth_version")
+    private int authVersion;
+
     private String name;
 
-    private String  department;
+    @Column("job_position_id")
+    private Long jobPositionId;
 
     @ReadOnlyProperty
     @Column("created_at")

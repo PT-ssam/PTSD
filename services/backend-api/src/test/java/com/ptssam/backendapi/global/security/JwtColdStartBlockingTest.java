@@ -19,10 +19,10 @@ class JwtColdStartBlockingTest {
         // 다른 테스트의 JJWT 초기화로 결함이 가려지지 않도록 이 클래스만 별도 실행한다.
         BlockHoundConfig.installBlockHound();
         JwtService jwt = JwtServiceTest.service();
-        var token = jwt.createRefreshToken(7L);
+        var token = jwt.createRefreshToken(7L, 0);
         StepVerifier.create(Mono.fromCallable(() -> jwt.validateRefreshToken(token.token()))
                         .subscribeOn(Schedulers.parallel()))
-                .expectNextMatches(claims -> claims.userId().equals(7L))
+                .expectNextMatches(claims -> claims.userId() == 7L)
                 .expectComplete()
                 .verify(Duration.ofSeconds(10));
     }

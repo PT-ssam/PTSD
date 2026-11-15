@@ -36,6 +36,8 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         this.aiUrl = aiUrl;
     }
 
+    // FE ↔ BE 웹소켓이 열리면 티켓 인증에서 만든 세션·회원 정보를 꺼내 중계를 시작한다.
+    // 중계 중 오류가 전파되면 FE ↔ BE 웹소켓을 1011로 닫는다.
     @Override
     public Mono<Void> handle(WebSocketSession browser) {
         return browser.getHandshakeInfo().getPrincipal()
@@ -51,14 +53,18 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 });
     }
 
+    // DB에서 세션을 시작한 뒤 BE ↔ AI 웹소켓을 열어 FE ↔ AI 메시지를 중계한다.
+    // AI 연결이 실패하거나 중계가 끝나면 FE ↔ BE 웹소켓도 닫는다.
     private Mono<Void> relaySession(WebSocketSession browser, SessionPrincipal principal) {
-        // 연결을 획득한 요청만 AI에 접속하고, 정상 종료·오류·취소 모두 세션을 종료한다.
+        // 시작 결과를 공유해 소켓이 커밋을 기다리다 끊겨도 실제로 시작된 세션을 종료한다.
         return Mono.usingWhen(
-                sessionService.start(principal.sessionId(), principal.userId()),
-                started -> started
+                Mono.fromSupplier(() -> sessionService.start(
+                        principal.sessionId(), principal.userId(), principal.authVersion()).cache()),
+                start -> start.flatMap(started -> started
                         ? connectToAi(browser, principal.sessionId())
-                        : closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE")),
-                started -> started ? sessionService.end(principal.sessionId()) : Mono.empty());
+                        : closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"))),
+                start -> start.onErrorReturn(false)
+                        .flatMap(started -> started ? sessionService.end(principal.sessionId()) : Mono.empty()));
     }
 
     private Mono<Void> connectToAi(WebSocketSession browser, long sessionId) {
@@ -110,5 +116,5 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         return session.isOpen() ? session.close(status) : Mono.empty();
     }
 
-    public record SessionPrincipal(long sessionId, long userId) {}
+    public record SessionPrincipal(long sessionId, long userId, int authVersion) {}
 }

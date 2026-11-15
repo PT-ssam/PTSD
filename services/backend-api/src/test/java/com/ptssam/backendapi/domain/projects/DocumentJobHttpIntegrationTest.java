@@ -96,7 +96,7 @@ class DocumentJobHttpIntegrationTest {
         long project = createProject("PROCESSING");
         UUID job = createJob(project, "PENDING", 0);
         callback(job, null, SUCCESS).expectStatus().isUnauthorized();
-        callback(job, jwt.createAccessToken(owner), SUCCESS).expectStatus().isUnauthorized();
+        callback(job, jwt.createAccessToken(owner, 0), SUCCESS).expectStatus().isUnauthorized();
         callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isEqualTo(409);
         callback(UUID.randomUUID(), WORKER_TOKEN, SUCCESS).expectStatus().isNotFound();
         client.get().uri(DETAIL, project).headers(headers -> headers.setBearerAuth(WORKER_TOKEN))
@@ -154,7 +154,7 @@ class DocumentJobHttpIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec detail(long projectId, long userId) {
-        return client.get().uri(DETAIL, projectId).headers(headers -> headers.setBearerAuth(jwt.createAccessToken(userId)))
+        return client.get().uri(DETAIL, projectId).headers(headers -> headers.setBearerAuth(jwt.createAccessToken(userId, 0)))
                 .exchange();
     }
 
