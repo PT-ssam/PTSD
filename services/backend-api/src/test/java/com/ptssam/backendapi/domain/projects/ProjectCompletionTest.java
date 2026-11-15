@@ -5,6 +5,7 @@ import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -25,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
+@DisplayName("프로젝트 · 등록 완료")
 class ProjectCompletionTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -47,6 +49,7 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("동시 등록 완료 요청은 필수 파일을 담은 작업 하나를 저장한다")
     void concurrentCompletionsSaveOneJobWithRequiredFiles() {
         long projectId = createProject(ProjectStatus.UPLOADING);
         uploadRequiredFiles(projectId);
@@ -71,6 +74,7 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("처리 중인 기존 프로젝트에 누락된 작업을 생성한다")
     void replaysLegacyProcessingProjectAndCreatesMissingJob() {
         long projectId = createProject(ProjectStatus.PROCESSING);
         uploadRequiredFiles(projectId);
@@ -82,6 +86,7 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("필수 파일이 부족하면 업로드 상태를 유지하고 작업을 생성하지 않는다")
     void missingFileLeavesProjectUploadingWithoutJob() {
         long projectId = createProject(ProjectStatus.UPLOADING);
         upload(projectId, ProjectFileType.PROPOSAL);
@@ -94,6 +99,7 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("작업 저장 실패 시 프로젝트 상태 변경을 롤백한다")
     void rollsBackProjectStatusWhenJobInsertFails() {
         long projectId = createProject(ProjectStatus.UPLOADING);
         uploadRequiredFiles(projectId);

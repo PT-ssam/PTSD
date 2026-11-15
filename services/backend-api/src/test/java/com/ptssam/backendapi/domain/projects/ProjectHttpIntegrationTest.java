@@ -3,6 +3,7 @@ package com.ptssam.backendapi.domain.projects;
 import com.ptssam.backendapi.global.security.JwtService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -24,6 +25,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.HexFormat;
+import java.security.MessageDigest;
+import org.mockito.ArgumentCaptor;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -42,6 +46,7 @@ import static org.mockito.Mockito.when;
 })
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
+@DisplayName("프로젝트 · 파일 업로드 및 조회")
 class ProjectHttpIntegrationTest {
 
     private static final String PROJECT = "/api/project";
@@ -64,6 +69,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("발표일을 한국 정오로 저장하고 미지정 날짜는 null로 반환한다")
     void storesSeoulNoonAndReturnsNullForProjectsWithoutDate() {
         create(Map.of("title", "First", "presentationAt", "2026-12-31T14:59:59Z"));
         create(Map.of("title", "Second", "presentationAt", "2026-12-31T15:00:00Z"));
@@ -80,6 +86,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("활성 상태인 본인 프로젝트의 파일만 조회한다")
     void listsOnlyFilesOfAnActiveOwnedProject() {
         String projectId = create(Map.of("title", "Empty"));
         files(projectId, owner).expectStatus().isOk().expectBody().jsonPath("$.data").isEmpty();
@@ -93,6 +100,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("실패한 파일 종류를 반환하고 해당 파일 재시도 후 등록을 완료한다")
     void reportsFileTypeOnFailureAndCompletesAfterRetryingOnlyThatFile() {
         AtomicBoolean failProposal = new AtomicBoolean(true);
         when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(invocation -> {
@@ -126,6 +134,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("잘못된 PDF와 파일 누락 오류에 문서 종류를 포함한다")
     void preservesKnownFileTypeForInvalidPdfAndMissingFilePart() {
         String id = create(Map.of("title", "Invalid file"));
         upload(id, "PROPOSAL", "not a pdf").expectStatus().isEqualTo(415).expectBody()
@@ -137,6 +146,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("세션 기록이 없는 준비 완료 프로젝트의 발표자료를 교체한다")
     void replacesPresentationOnReadyProjectWithoutSessions() {
         String id = createReadyProjectWithPresentation();
         String originalKey = presentationKey(id);
@@ -149,6 +159,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("S3 교체 실패 시 기존 발표자료를 보존한다")
     void keepsOriginalPresentationWhenS3RejectsReplacement() {
         String id = createReadyProjectWithPresentation();
         String originalKey = presentationKey(id);
@@ -161,6 +172,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("최초 업로드 실패 후 발표자료 예약을 교체한다")
     void replacesPresentationReservationAfterTheFirstUploadFailed() {
         when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 test failure")))
@@ -177,6 +189,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("종료된 세션이 있으면 발표자료 교체를 거절한다")
     void rejectsReplacementWhenAnEndedSessionExists() {
         String id = createReadyProjectWithPresentation();
         String originalKey = presentationKey(id);
@@ -191,6 +204,7 @@ class ProjectHttpIntegrationTest {
     }
 
     @Test
+    @DisplayName("발표자료 업로드 중 세션이 생성되면 교체를 거절한다")
     void rejectsReplacementIfFirstSessionCommitsWhileTheNewFileIsUploading() throws Exception {
         String id = createReadyProjectWithPresentation();
         String originalKey = presentationKey(id);
@@ -213,6 +227,129 @@ class ProjectHttpIntegrationTest {
         replacement.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         assertThat(presentationKey(id)).isEqualTo(originalKey);
         verify(s3, never()).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
+    }
+
+    @Test
+    @DisplayName("RFP를 복수 저장하고 같은 파일 재전송 시 기존 ID를 반환한다")
+    void storesMultipleRfpsAndReusesTheSameFileOnReplay() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Multiple RFPs"));
+        String first = uploadedId(upload(id, "RFP", "%PDF-first").expectStatus().isCreated());
+        String second = uploadedId(upload(id, "RFP", "%PDF-second").expectStatus().isCreated());
+        assertThat(second).isNotEqualTo(first);
+        assertThat(uploadedId(upload(id, "RFP", "%PDF-first").expectStatus().isOk())).isEqualTo(first);
+        files(id, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.length()").isEqualTo(2)
+                .jsonPath("$.data[0].fileId").isEqualTo(first)
+                .jsonPath("$.data[1].fileId").isEqualTo(second)
+                .jsonPath("$.data[0].status").isEqualTo("UPLOADED");
+    }
+
+    @Test
+    @DisplayName("제안서와 예상 Q&A는 종류별 한 개로 제한한다")
+    void keepsSingleFileConstraintsForOtherTypes() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Single documents"));
+        for (String type : new String[]{"PROPOSAL", "EXPECTED_QA"}) {
+            String fileId = uploadedId(upload(id, type, "%PDF-original").expectStatus().isCreated());
+            assertThat(uploadedId(upload(id, type, "%PDF-original").expectStatus().isOk())).isEqualTo(fileId);
+            upload(id, type, "%PDF-other").expectStatus().isEqualTo(409).expectBody()
+                    .jsonPath("$.data.fileType").isEqualTo(type);
+        }
+    }
+
+    @Test
+    @DisplayName("실패한 RFP 재시도 시 기존 파일과 예약 ID를 보존한다")
+    void retriesFailedRfpWithoutDuplicatingOtherFiles() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 failure")))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Retry RFP"));
+        String first = uploadedId(upload(id, "RFP", "%PDF-first").expectStatus().isCreated());
+        upload(id, "RFP", "%PDF-second").expectStatus().isEqualTo(503);
+        byte[] pending = files(id, owner).expectStatus().isOk().expectBody().returnResult().getResponseBody();
+        String reservedId = mapper.readTree(pending).path("data").get(1).path("fileId").asString();
+        assertThat(uploadedId(upload(id, "RFP", "%PDF-second").expectStatus().isCreated())).isEqualTo(reservedId);
+        files(id, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.length()").isEqualTo(2)
+                .jsonPath("$.data[0].fileId").isEqualTo(first)
+                .jsonPath("$.data[1].status").isEqualTo("UPLOADED");
+    }
+
+    @Test
+    @DisplayName("서로 다른 RFP 동시 업로드는 각각 201과 새 ID를 반환한다")
+    void acceptsConcurrentDistinctRfps() throws Exception {
+        verifyConcurrentRfps("%PDF-second", false);
+    }
+
+    @Test
+    @DisplayName("동일 RFP 동시 업로드는 201과 200 및 같은 ID를 반환한다")
+    void deduplicatesConcurrentIdenticalRfps() throws Exception {
+        verifyConcurrentRfps("%PDF-first", true);
+    }
+
+    private void verifyConcurrentRfps(String secondContents, boolean sameContent) throws Exception {
+        String id = create(Map.of("title", "Concurrent RFPs"));
+        var enteredS3 = new CountDownLatch(2);
+        var stored = new CompletableFuture<PutObjectResponse>();
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(invocation -> {
+            enteredS3.countDown();
+            return stored;
+        });
+        var first = CompletableFuture.supplyAsync(() -> upload(id, "RFP", "%PDF-first")
+                .expectStatus().is2xxSuccessful().expectBody().returnResult());
+        var second = CompletableFuture.supplyAsync(() -> upload(id, "RFP", secondContents)
+                .expectStatus().is2xxSuccessful().expectBody().returnResult());
+        try {
+            assertThat(enteredS3.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+        } finally {
+            stored.complete(PutObjectResponse.builder().build());
+        }
+        var firstResult = first.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        var secondResult = second.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        assertThat(new int[]{firstResult.getStatus().value(), secondResult.getStatus().value()})
+                .containsExactlyInAnyOrder(sameContent ? new int[]{201, 200} : new int[]{201, 201});
+
+        var firstFile = mapper.readTree(firstResult.getResponseBody()).path("data");
+        var secondFile = mapper.readTree(secondResult.getResponseBody()).path("data");
+        String firstId = firstFile.path("fileId").asString();
+        String secondId = secondFile.path("fileId").asString();
+        assertThat(firstId.equals(secondId)).isEqualTo(sameContent);
+        assertThat(firstFile.path("status").asString()).isEqualTo("UPLOADED");
+        assertThat(secondFile.path("status").asString()).isEqualTo("UPLOADED");
+
+        var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+        verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
+        String firstKey = expectedRfpKey(id, "%PDF-first");
+        String secondKey = expectedRfpKey(id, secondContents);
+        assertThat(requests.getAllValues()).extracting(PutObjectRequest::key)
+                .containsExactlyInAnyOrder(firstKey, secondKey);
+
+        var rows = database.sql("""
+                SELECT storage_key, status FROM project_files
+                WHERE project_id = :id AND file_type = 'RFP'
+                """).bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
+        assertThat(rows).hasSize(sameContent ? 1 : 2);
+        assertThat(rows).allSatisfy(row -> assertThat(row.get("status")).isEqualTo("UPLOADED"));
+        assertThat(rows).extracting(row -> row.get("storage_key"))
+                .containsExactlyInAnyOrder(sameContent
+                        ? new String[]{firstKey} : new String[]{firstKey, secondKey});
+        files(id, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.length()").isEqualTo(sameContent ? 1 : 2);
+    }
+
+    private String expectedRfpKey(String projectId, String contents) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(contents.getBytes(StandardCharsets.US_ASCII));
+        return "projects/" + projectId + "/RFP/" + HexFormat.of().formatHex(digest) + ".pdf";
+    }
+
+    private String uploadedId(WebTestClient.ResponseSpec response) {
+        byte[] body = response.expectBody().returnResult().getResponseBody();
+        return mapper.readTree(body).path("data").path("fileId").asString();
     }
 
     private String createReadyProjectWithPresentation() {
