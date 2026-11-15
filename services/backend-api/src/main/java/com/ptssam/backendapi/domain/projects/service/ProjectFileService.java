@@ -135,7 +135,8 @@ public class ProjectFileService {
         return upload;
     }
 
-    // 파일을 DB에 등록하고, S3 저장이 끝나면 UPLOADED로 바꾼다.
+    // 파일별 DB 행을 예약하고, S3 저장이 끝나면 UPLOADED로 바꾼다.
+    // RFP는 내용이 다른 파일마다 새 행을 만든다. 같은 내용 재시도는 예약된 행과 S3 키를 재사용한다.
     private Mono<UploadResult> storeUpload(
             Path path, long userId, long projectId, ProjectFileType type, String name, String key, long size) {
         return repository.reserve(projectId, userId, type, name, key, size)

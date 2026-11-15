@@ -24,7 +24,7 @@ public class ProjectFileRepository {
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 LEFT JOIN project_files f ON f.project_id = p.id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
-                ORDER BY f.file_type
+                ORDER BY f.file_type, f.id
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
@@ -60,6 +60,11 @@ public class ProjectFileRepository {
 
     public Mono<ProjectFileSlot> reserve(long projectId, long userId, ProjectFileType type,
                                          String name, String key, long size) {
+        // RFP는 내용 해시가 포함된 S3 키로 중복을 식별한다.
+        // 나머지 문서는 부분 유니크 인덱스로 종류별 한 개를 보장한다.
+        String conflictTarget = type == ProjectFileType.RFP
+                ? "(storage_key)"
+                : "(project_id, file_type) WHERE file_type <> 'RFP'";
         return databaseClient.sql("""
                 INSERT INTO project_files
                     (project_id, file_type, original_name, storage_key, content_type, file_size, status)
@@ -70,11 +75,11 @@ public class ProjectFileRepository {
                 WHERE p.id = :projectId AND p.user_id = :userId
                   AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
                 FOR SHARE OF p, u
-                ON CONFLICT (project_id, file_type) DO UPDATE
+                ON CONFLICT %s DO UPDATE
                     SET storage_key = EXCLUDED.storage_key
                     WHERE project_files.storage_key = EXCLUDED.storage_key
                 RETURNING id, original_name, storage_key, status
-                """)
+                """.formatted(conflictTarget))
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .bind("type", type.name())
