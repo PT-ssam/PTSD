@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.user.controller;
 
 
+import com.ptssam.backendapi.domain.user.dto.ChangePasswordRequest;
 import com.ptssam.backendapi.domain.user.dto.LoginRequest;
 import com.ptssam.backendapi.domain.user.dto.LoginResponse;
 import com.ptssam.backendapi.domain.user.dto.SignUpRequest;
@@ -9,8 +10,10 @@ import com.ptssam.backendapi.domain.user.dto.UpdateUserNameRequest;
 import com.ptssam.backendapi.domain.user.dto.UserProfileResponse;
 import com.ptssam.backendapi.domain.user.dto.WithdrawAccountRequest;
 import com.ptssam.backendapi.domain.user.service.AccountWithdrawalService;
+import com.ptssam.backendapi.domain.user.service.PasswordChangeService;
 import com.ptssam.backendapi.domain.user.service.UserService;
 import com.ptssam.backendapi.global.response.ApiResponse;
+import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.global.security.TokenService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.annotation.CurrentSecurityContext;
 import org.springframework.security.web.server.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
@@ -40,17 +44,20 @@ public class UserController {
 
     private final UserService userService;
     private final AccountWithdrawalService accountWithdrawalService;
+    private final PasswordChangeService passwordChangeService;
     private final TokenService tokenService;
     private final boolean secureCookie;
 
     public UserController(
             UserService userService,
             AccountWithdrawalService accountWithdrawalService,
+            PasswordChangeService passwordChangeService,
             TokenService tokenService,
             @Value("${app.cookie.secure}") boolean secureCookie
     ) {
         this.userService = userService;
         this.accountWithdrawalService = accountWithdrawalService;
+        this.passwordChangeService = passwordChangeService;
         this.tokenService = tokenService;
         this.secureCookie = secureCookie;
     }
@@ -81,6 +88,18 @@ public class UserController {
     ) {
         return userService.updateName(userId, request.name())
                 .map(profile -> ApiResponse.respond(HttpStatus.OK, "이름을 수정했습니다.", profile));
+    }
+
+    // 비밀번호 변경이 완료되면 현재 브라우저의 리프레시 쿠키를 만료시킨다.
+    @PatchMapping("/me/password")
+    public Mono<ResponseEntity<Void>> changePassword(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
+            @Valid @RequestBody ChangePasswordRequest request
+    ) {
+        return passwordChangeService.changePassword(claims.userId(), claims.authVersion(), request)
+                .then(Mono.fromSupplier(() -> ResponseEntity.noContent()
+                        .header(HttpHeaders.SET_COOKIE, clearRefreshCookie().toString())
+                        .build()));
     }
 
     // 본인 탈퇴가 저장되면 현재 브라우저의 리프레시 쿠키를 만료시킨다.

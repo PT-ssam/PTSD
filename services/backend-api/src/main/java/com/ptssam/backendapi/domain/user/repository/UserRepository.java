@@ -19,9 +19,19 @@ public interface UserRepository extends ReactiveCrudRepository<User, Long> {
     @Query("SELECT password FROM users WHERE id = :id AND deleted_at IS NULL")
     Mono<String> findActivePasswordHash(@Param("id") long id);
 
-    // 세션 시작과 회원탈퇴가 같은 사용자 행을 잠근다.
+    // 회원탈퇴와 비밀번호 변경이 세션 시작과 같은 사용자 행을 잠근다.
     @Query("SELECT id FROM users WHERE id = :id AND deleted_at IS NULL FOR UPDATE")
     Mono<Long> lockActiveUser(@Param("id") long id);
+
+    @Modifying
+    @Query("""
+            UPDATE users
+            SET password = :newHash, auth_version = auth_version + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND deleted_at IS NULL
+              AND password = :verifiedHash AND auth_version = :authVersion
+            """)
+    Mono<Boolean> updatePassword(@Param("id") long id, @Param("authVersion") int authVersion,
+                                 @Param("verifiedHash") String verifiedHash, @Param("newHash") String newHash);
 
     @Modifying
     @Query("""
