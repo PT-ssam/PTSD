@@ -352,6 +352,67 @@ class ProjectHttpIntegrationTest {
         return mapper.readTree(body).path("data").path("fileId").asString();
     }
 
+    @Test
+    @DisplayName("완료 API는 복수 RFP와 제안서로 Q&A 없이 분석을 시작한다")
+    void completesMultipleRfpsWithoutQaThroughHttp() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Multiple RFP completion"));
+        upload(id, "RFP", "%PDF-first").expectStatus().isCreated();
+        upload(id, "RFP", "%PDF-second").expectStatus().isCreated();
+        upload(id, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+
+        mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete")
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("PROCESSING");
+    }
+
+    @Test
+    @DisplayName("완료 API는 RFP 세 개로 필수 제안서를 대신할 수 없다")
+    void rejectsThreeRfpsThroughHttp() {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Missing proposal"));
+        for (int index = 0; index < 3; index++) {
+            upload(id, "RFP", "%PDF-rfp-" + index).expectStatus().isCreated();
+        }
+        mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete")
+                .exchange().expectStatus().isEqualTo(409);
+    }
+
+    @Test
+    @DisplayName("선택 파일의 S3 업로드 중에는 완료를 거절하고 저장 후 재요청은 성공한다")
+    void completionWaitsForOptionalUpload() throws Exception {
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        String id = create(Map.of("title", "Pending optional upload"));
+        upload(id, "RFP", "%PDF-rfp").expectStatus().isCreated();
+        upload(id, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+
+        var enteredS3 = new CountDownLatch(1);
+        var stored = new CompletableFuture<PutObjectResponse>();
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenAnswer(invocation -> {
+                    enteredS3.countDown();
+                    return stored;
+                });
+        var upload = CompletableFuture.runAsync(() ->
+                upload(id, "PRESENTATION", "%PDF-slides").expectStatus().isCreated());
+        try {
+            assertThat(enteredS3.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+            mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete")
+                    .exchange().expectStatus().isEqualTo(409);
+        } finally {
+            stored.complete(PutObjectResponse.builder().build());
+        }
+        upload.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete")
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("PROCESSING");
+        // 완료 후 늦게 도착한 새 RFP는 등록할 수 없다.
+        upload(id, "RFP", "%PDF-late").expectStatus().isEqualTo(409);
+    }
+
     private String createReadyProjectWithPresentation() {
         when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                 .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
