@@ -40,7 +40,8 @@ public class ProjectService {
                 ));
     }
 
-    // 필수 PDF가 모두 저장되고 진행 중인 업로드가 없으면 분석을 요청할 수 있다.
+    // RFP 1개 이상과 제안서 1개가 저장되면 분석을 요청할 수 있다.
+    // 예상 Q&A와 발표자료는 선택이지만, 등록 중인 파일은 모두 업로드가 끝나야 한다.
     // 프로젝트를 PROCESSING으로 바꾸고 PENDING 작업을 같은 트랜잭션에 저장한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ProjectStatus> completeUploads(long userId, long projectId) {
