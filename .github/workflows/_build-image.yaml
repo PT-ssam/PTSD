@@ -1,0 +1,103 @@
+# 공통 빌드·배포 workflow (서비스별 workflow 가 호출한다)
+#   1) services/<service> 를 linux/amd64 이미지로 빌드해 Harbor 에 push
+#   2) deploy/overlays/dev/kustomization.yaml 의 이미지 태그를 바꿔 같은 브랜치에 커밋
+#      → Argo CD 가 변경을 감지해 EKS 에 배포
+name: build-image (공통)
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: "services/ 아래 폴더 이름 = Harbor 이미지 이름"
+        required: true
+        type: string
+    secrets:
+      HARBOR_USERNAME: { required: true }
+      HARBOR_PASSWORD: { required: true }
+
+env:
+  REGISTRY: harbor.skala-us.com
+  HARBOR_PROJECT: u1-6
+  OVERLAY: deploy/overlays/dev
+
+jobs:
+  build:
+    name: 이미지 빌드 · push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # 버전 규칙: <큰 버전>.<두 자리 번호>  예) 1.01 → 1.02 (핫픽스·작은 기능) → 2.01 (큰 업데이트)
+      - name: 이미지 태그 정하기 (<VERSION>-<커밋 7자리>)
+        id: tag
+        run: |
+          f="services/${{ inputs.service }}/VERSION"
+          [ -f "$f" ] || { echo "::error file=$f::VERSION 파일이 없습니다"; exit 1; }
+          v=$(tr -d '[:space:]' < "$f")
+          [[ "$v" =~ ^[1-9][0-9]*\.[0-9]{2}$ ]] || { echo "::error file=$f::버전 형식이 아닙니다 (예: 1.01, 현재: '$v')"; exit 1; }
+          echo "tag=${v}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: services/${{ inputs.service }}
+          platforms: linux/amd64            # EKS 노드가 x86
+          push: true
+          provenance: false                 # 부가 정보 생략 → Harbor 10GiB 절약
+          tags: ${{ env.REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ inputs.service }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=${{ inputs.service }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+
+  deploy:
+    name: 배포 태그 커밋
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write                       # 이 job 에만 쓰기 권한
+    concurrency:                            # 여러 서비스가 동시에 끝나도 태그 커밋은 하나씩
+      group: deploy-tag-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}       # 브랜치 최신 상태에서 커밋 (detached HEAD 방지)
+
+      - name: 이미지 태그 수정
+        run: ci/scripts/bump-image-tag.sh "$OVERLAY" "${{ inputs.service }}" "${{ needs.build.outputs.tag }}"
+
+      - name: 커밋 · push
+        env:
+          SERVICE: ${{ inputs.service }}
+          TAG: ${{ needs.build.outputs.tag }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$OVERLAY/kustomization.yaml"
+          if git diff --cached --quiet; then
+            echo "태그 변경 없음"; exit 0
+          fi
+          git commit -m "Ci: ${SERVICE} ${TAG} 배포 [skip ci]"
+          for i in 1 2 3; do
+            git push origin "HEAD:${BRANCH}" && exit 0
+            echo "push 실패 → 최신 내용 받아서 재시도 ($i/3)"
+            git pull --rebase origin "${BRANCH}"
+          done
+          echo "::error::태그 커밋 push 실패 (브랜치 보호 규칙 확인)"; exit 1
+
+      - name: 결과 남기기
+        run: |
+          echo "### ${{ inputs.service }} 배포" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 이미지: \`${REGISTRY}/${HARBOR_PROJECT}/${{ inputs.service }}:${{ needs.build.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Argo CD 가 3분 안에 반영" >> "$GITHUB_STEP_SUMMARY"
