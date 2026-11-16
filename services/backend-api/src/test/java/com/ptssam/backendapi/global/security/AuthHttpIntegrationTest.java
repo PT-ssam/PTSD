@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.global.security;
 
 import com.ptssam.backendapi.domain.user.entity.User;
+import com.ptssam.backendapi.domain.user.entity.UserRole;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -72,6 +73,7 @@ class AuthHttpIntegrationTest {
         when(users.findByEmailAndDeletedAtIsNull("test01@example.com")).thenReturn(Mono.just(user));
         when(users.findByEmailAndDeletedAtIsNull("missing@example.com")).thenReturn(Mono.empty());
         when(users.findById(7L)).thenReturn(Mono.just(user));
+        when(users.findActiveRoleByIdAndAuthVersion(7L, 0)).thenReturn(Mono.just(UserRole.USER.name()));
         when(store.save(anyString(), anyLong(), any())).thenReturn(Mono.empty());
         when(store.rotate(anyString(), anyString(), anyLong(), any())).thenReturn(Mono.just(true));
         when(store.delete(anyString(), anyLong())).thenReturn(Mono.empty());
@@ -90,7 +92,7 @@ class AuthHttpIntegrationTest {
     void loginSuccess() {
         var result = login("Test1234!").expectStatus().isOk().expectBody().returnResult();
         String access = body(result).path("data").path("accessToken").asString();
-        assertEquals(7L, jwt.validateAccessToken(access));
+        assertEquals(7L, jwt.validateAccessToken(access).userId());
         assertTrue(body(result).path("data").path("refreshToken").isMissingNode());
         var cookie = result.getResponseCookies().getFirst("refreshToken");
         assertNotNull(cookie);
@@ -129,7 +131,18 @@ class AuthHttpIntegrationTest {
 
     @Test @DisplayName("유효한 Bearer 토큰은 사용자 ID를 인증 주체로 전달한다")
     void authenticatedPrincipal() {
-        client.get().uri("/api/auth-test/me").headers(h -> h.setBearerAuth(jwt.createAccessToken(7L)))
+        client.get().uri("/api/auth-test/me").headers(h -> h.setBearerAuth(jwt.createAccessToken(7L, 0)))
+                .exchange().expectStatus().isOk().expectBody().json("7");
+    }
+
+    @Test @DisplayName("실제 서버에서 /api/admin 경로는 ADMIN만 접근할 수 있다")
+    void adminPathRequiresAdminRole() {
+        String token = jwt.createAccessToken(7L, 0);
+        client.get().uri("/api/admin/auth-test/me").headers(h -> h.setBearerAuth(token))
+                .exchange().expectStatus().isForbidden();
+
+        when(users.findActiveRoleByIdAndAuthVersion(7L, 0)).thenReturn(Mono.just(UserRole.ADMIN.name()));
+        client.get().uri("/api/admin/auth-test/me").headers(h -> h.setBearerAuth(token))
                 .exchange().expectStatus().isOk().expectBody().json("7");
     }
 
@@ -139,18 +152,18 @@ class AuthHttpIntegrationTest {
         client.get().uri("/api/auth-test/me").header(HttpHeaders.AUTHORIZATION, "Bearer broken")
                 .exchange().expectStatus().isUnauthorized();
         client.get().uri("/api/auth-test/me")
-                .headers(h -> h.setBearerAuth(jwt.createRefreshToken(7L).token()))
+                .headers(h -> h.setBearerAuth(jwt.createRefreshToken(7L, 0).token()))
                 .exchange().expectStatus().isUnauthorized();
     }
 
     @Test @DisplayName("재발급은 쿠키를 교체하고 새 액세스 토큰을 반환한다")
     void refreshSuccess() {
-        var old = jwt.createRefreshToken(7L);
+        var old = jwt.createRefreshToken(7L, 0);
         var result = post("/refresh", old.token(), null).expectStatus().isOk().expectBody().returnResult();
         var cookie = result.getResponseCookies().getFirst("refreshToken");
         assertNotNull(cookie);
         assertNotEquals(old.token(), cookie.getValue());
-        assertEquals(7L, jwt.validateAccessToken(body(result).path("data").path("accessToken").asString()));
+        assertEquals(7L, jwt.validateAccessToken(body(result).path("data").path("accessToken").asString()).userId());
         verify(store).rotate(eq(old.tokenId()), anyString(), eq(7L), any());
     }
 
@@ -159,12 +172,12 @@ class AuthHttpIntegrationTest {
         post("/refresh", null, null).expectStatus().isUnauthorized();
         post("/refresh", "broken", null).expectStatus().isUnauthorized();
         when(store.rotate(anyString(), anyString(), anyLong(), any())).thenReturn(Mono.just(false));
-        post("/refresh", jwt.createRefreshToken(7L).token(), null).expectStatus().isUnauthorized();
+        post("/refresh", jwt.createRefreshToken(7L, 0).token(), null).expectStatus().isUnauthorized();
     }
 
     @Test @DisplayName("로그아웃은 저장소에서 삭제하고 쿠키를 만료시킨다")
     void logout() {
-        var token = jwt.createRefreshToken(7L);
+        var token = jwt.createRefreshToken(7L, 0);
         var result = post("/logout", token.token(), null).expectStatus().isOk().expectBody().returnResult();
         var cookie = result.getResponseCookies().getFirst("refreshToken");
         assertNotNull(cookie);
@@ -201,7 +214,7 @@ class AuthHttpIntegrationTest {
     }
 
     @RestController static class IdentityEndpoint {
-        @GetMapping("/auth-test/me") Mono<Long> me(@AuthenticationPrincipal Long userId) {
+        @GetMapping({"/auth-test/me", "/admin/auth-test/me"}) Mono<Long> me(@AuthenticationPrincipal Long userId) {
             return Mono.just(userId);
         }
     }

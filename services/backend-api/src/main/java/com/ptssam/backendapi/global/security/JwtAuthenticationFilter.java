@@ -1,10 +1,13 @@
 package com.ptssam.backendapi.global.security;
 
+import com.ptssam.backendapi.domain.user.entity.UserRole;
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.ReactiveAuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.web.server.authentication.AuthenticationWebFilter;
 import reactor.core.publisher.Mono;
 
@@ -16,9 +19,10 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
 
     public JwtAuthenticationFilter(
             JwtService jwtService,
+            UserRepository userRepository,
             SecurityErrorResponse securityErrorResponse
     ) {
-        super(authenticationManager(jwtService));
+        super(authenticationManager(jwtService, userRepository));
 
         setServerAuthenticationConverter(exchange -> {
             String authorization = exchange.getRequest()
@@ -61,18 +65,20 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
     }
 
     private static ReactiveAuthenticationManager authenticationManager(
-            JwtService jwtService
+            JwtService jwtService,
+            UserRepository userRepository
     ) {
-        return authentication -> Mono.fromCallable(() -> {
-            Long userId = jwtService.validateAccessToken(
-                    (String) authentication.getCredentials()
-            );
-
-            return UsernamePasswordAuthenticationToken.authenticated(
-                    userId,
-                    null,
-                    List.of()
-            );
-        });
+        // 활성 계정의 현재 버전과 역할을 확인하고, 검증한 토큰 버전을 후속 작업에 전달한다.
+        return authentication -> Mono.fromCallable(() -> jwtService.validateAccessToken(
+                        (String) authentication.getCredentials()))
+                .flatMap(claims -> userRepository.findActiveRoleByIdAndAuthVersion(claims.userId(), claims.authVersion())
+                        .switchIfEmpty(Mono.error(new BadCredentialsException("유효하지 않은 계정 인증입니다.")))
+                        .map(UserRole::valueOf)
+                        .map(role -> {
+                            var authenticated = UsernamePasswordAuthenticationToken.authenticated(
+                                    claims.userId(), null, List.of(new SimpleGrantedAuthority("ROLE_" + role.name())));
+                            authenticated.setDetails(claims);
+                            return authenticated;
+                        }));
     }
 }

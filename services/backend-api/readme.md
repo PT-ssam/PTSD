@@ -85,6 +85,26 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 - Kubernetes 배포 시 `ACTIVE`와 DB 접속 정보를 환경변수로 주입한다. 일반 설정은 ConfigMap, 비밀번호 등 민감한 값은 Secret을 사용한다.
 - `application-dev.properties` 등 프로필별 설정 파일도 Git에서 제외된다. 필요한 설정은 배포 환경에서 별도로 제공한다.
 
+## 최초 운영자 등록
+
+기존 배포 DB에는 새 BE 배포 전에 `src/main/resources/db/migrations/006-add-user-role.sql`을 한 번 적용한다. 기존 회원과 신규 가입의 기본 역할은 `USER`다.
+
+가입을 마친 운영자 본인의 사용자 ID를 확인한 뒤 권한이 있는 DB 계정으로 실행한다.
+
+```sql
+-- psql에서 실행한다.
+\prompt '운영자 사용자 ID: ' admin_id
+UPDATE users SET role = 'ADMIN', updated_at = CURRENT_TIMESTAMP
+WHERE id = :'admin_id'::bigint AND deleted_at IS NULL AND role = 'USER'
+RETURNING id, role;
+```
+
+## 비밀번호 변경
+
+`PATCH /api/user/me/password`에 Bearer 액세스 토큰과 CSRF 쿠키·헤더를 보내고, JSON에 `currentPassword`와 `newPassword`를 넣는다. `204`를 받으면 프론트에서 액세스 토큰을 지우고 로그인 화면으로 이동한다.
+
+기존 배포 DB에는 `src/main/resources/db/migrations/011-add-user-auth-version.sql`을 먼저 적용한다. 모든 BE 파드를 새 버전으로 교체한 뒤 프론트에서 비밀번호 변경을 연다. 구버전 파드는 변경으로 무효화된 JWT의 인증 버전을 검사하지 않는다.
+
 ## Session WebSocket
 
 로컬에서는 PostgreSQL과 Redis를 띄우고 `ACTIVE=local`로 백엔드를 실행한다. [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 켜면 시드 계정으로 접속을 확인할 수 있다.

@@ -3,10 +3,12 @@ package com.ptssam.backendapi.domain.sessions.service;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
@@ -24,6 +26,7 @@ public class SessionService {
     private static final Duration TICKET_TTL = Duration.ofSeconds(30);
 
     private final SessionRepository sessionRepository;
+    private final UserRepository userRepository;
     private final ReactiveStringRedisTemplate redis;
 
     /**
@@ -31,7 +34,7 @@ public class SessionService {
      *
      * <p>프로젝트가 없거나, 삭제됐거나, 다른 사용자 소유면 404 오류를 전달한다.
      * 소유한 프로젝트가 READY 상태가 아니면 409 오류를 전달한다.
-     * 조회 시 프로젝트 행에 공유 잠금을 걸고, 세션 저장까지 한 트랜잭션으로 처리한다.
+     * 조회 시 프로젝트와 활성 회원 행에 공유 잠금을 걸고, 세션 저장까지 한 트랜잭션으로 처리한다.
      *
      * @param projectId 세션을 생성할 프로젝트 ID
      * @param userId 액세스 토큰으로 인증된 사용자 ID
@@ -55,10 +58,11 @@ public class SessionService {
      *
      * @param sessionId 접속할 세션 ID
      * @param userId 액세스 토큰으로 인증된 사용자 ID
+     * @param authVersion 요청에 사용된 액세스 토큰의 인증 버전
      * @return 티켓과 UTC 기준 만료 시각을 전달하는 Mono
      */
-    public Mono<TicketResponse> issueTicket(long sessionId, long userId) {
-        return sessionRepository.findOwnedSessionStatus(sessionId, userId)
+    public Mono<TicketResponse> issueTicket(long sessionId, long userId, int authVersion) {
+        return sessionRepository.findOwnedSessionStatus(sessionId, userId, authVersion)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
                 .filter(SessionStatus.READY::equals)
@@ -69,8 +73,10 @@ public class SessionService {
                         .subscribeOn(Schedulers.boundedElastic()))
                 .flatMap(ticket -> {
                     var expiresAt = OffsetDateTime.now(ZoneOffset.UTC).plus(TICKET_TTL);
+                    // 버전 0은 롤링 배포 중 구버전 파드도 읽을 수 있도록 기존 형식을 사용한다.
+                    String ticketOwner = authVersion == 0 ? Long.toString(userId) : userId + ":" + authVersion;
                     return redis.opsForValue()
-                            .setIfAbsent(ticketKey(sessionId, ticket), Long.toString(userId), TICKET_TTL)
+                            .setIfAbsent(ticketKey(sessionId, ticket), ticketOwner, TICKET_TTL)
                             .filter(Boolean.TRUE::equals)
                             .switchIfEmpty(Mono.error(new IllegalStateException("접속 티켓 충돌")))
                             .thenReturn(new TicketResponse(ticket, expiresAt.toString()));
@@ -82,18 +88,27 @@ public class SessionService {
      *
      * @param sessionId 접속 경로에 있는 세션 ID
      * @param ticket FE가 접속 요청에 전달한 일회용 티켓
-     * @return 인증된 사용자 ID 또는 티켓이 만료됐거나 접속할 수 없는 경우 빈 Mono
+     * @return 인증된 사용자 ID와 버전, 또는 티켓이 만료됐거나 접속할 수 없는 경우 빈 Mono
      */
-    public Mono<Long> consumeTicket(long sessionId, String ticket) {
+    public Mono<TicketOwner> consumeTicket(long sessionId, String ticket) {
         return redis.opsForValue().getAndDelete(ticketKey(sessionId, ticket))
-                .map(Long::valueOf)
-                .flatMap(userId -> sessionRepository.findOwnedSessionStatus(sessionId, userId)
+                .map(value -> {
+                    String[] fields = value.split(":", 2);
+                    // 배포 직전에 발급된 티켓은 사용자 ID만 저장돼 있다.
+                    int authVersion = fields.length == 1 ? 0 : Integer.parseInt(fields[1]);
+                    return new TicketOwner(Long.parseLong(fields[0]), authVersion);
+                })
+                .flatMap(owner -> sessionRepository.findOwnedSessionStatus(sessionId, owner.userId(), owner.authVersion())
                         .filter(SessionStatus.READY::equals)
-                        .map(status -> userId));
+                        .map(status -> owner));
     }
 
-    public Mono<Boolean> start(long sessionId, long userId) {
-        return sessionRepository.start(sessionId, userId);
+    // 티켓 소비 후에도 사용자 행을 잠그고, 탈퇴나 비밀번호 변경이 먼저 반영됐으면 시작을 거부한다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<Boolean> start(long sessionId, long userId, int authVersion) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion))
+                .defaultIfEmpty(false);
     }
 
     public Mono<Void> end(long sessionId) {
@@ -106,4 +121,6 @@ public class SessionService {
     }
 
     public record TicketResponse(String ticket, String expiresAt) {}
+
+    public record TicketOwner(long userId, int authVersion) {}
 }

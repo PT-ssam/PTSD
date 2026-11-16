@@ -170,8 +170,8 @@ class SessionWebSocketTest {
         long sessionId = createSession();
         long userId = ownerId();
 
-        var claims = Flux.merge(sessionService.start(sessionId, userId),
-                sessionService.start(sessionId, userId)).collectList().block(TIMEOUT);
+        var claims = Flux.merge(sessionService.start(sessionId, userId, 0),
+                sessionService.start(sessionId, userId, 0)).collectList().block(TIMEOUT);
 
         assertThat(claims).containsExactlyInAnyOrder(true, false);
         assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
@@ -270,7 +270,7 @@ class SessionWebSocketTest {
         var csrf = http.get().uri("/api/user/csrf").exchange()
                 .expectStatus().isOk().expectBody().returnResult();
         var csrfData = mapper.readTree(csrf.getResponseBody()).path("data");
-        String accessToken = jwtService.createAccessToken(ownerId());
+        String accessToken = jwtService.createAccessToken(ownerId(), 0);
         return http.post().uri(path)
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
                 .header(csrfData.path("headerName").asString(), csrfData.path("token").asString())

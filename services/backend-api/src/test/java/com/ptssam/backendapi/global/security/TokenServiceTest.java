@@ -35,7 +35,7 @@ class TokenServiceTest {
         when(store.save(anyString(), eq(7L), any())).thenReturn(Mono.empty());
         var pair = service.issueTokens(user).block(Duration.ofSeconds(5));
         assertNotNull(pair);
-        assertEquals(7L, jwt.validateAccessToken(pair.accessToken()));
+        assertEquals(7L, jwt.validateAccessToken(pair.accessToken()).userId());
         var refresh = jwt.validateRefreshToken(pair.refreshToken());
         verify(store).save(refresh.tokenId(), 7L, pair.refreshExpiresAt());
         verifyNoInteractions(users);
@@ -43,20 +43,20 @@ class TokenServiceTest {
 
     @Test @DisplayName("재발급 시 새 리프레시 토큰으로 원자적 교체를 요청한다")
     void rotatesToken() {
-        var old = jwt.createRefreshToken(7L);
+        var old = jwt.createRefreshToken(7L, 0);
         when(users.findById(7L)).thenReturn(Mono.just(user));
         when(store.rotate(eq(old.tokenId()), anyString(), eq(7L), any())).thenReturn(Mono.just(true));
         var pair = service.refreshTokens(old.token()).block(Duration.ofSeconds(5));
         assertNotNull(pair);
         assertNotEquals(old.token(), pair.refreshToken());
-        assertEquals(7L, jwt.validateAccessToken(pair.accessToken()));
+        assertEquals(7L, jwt.validateAccessToken(pair.accessToken()).userId());
         verify(store).rotate(old.tokenId(), jwt.validateRefreshToken(pair.refreshToken()).tokenId(),
                 7L, pair.refreshExpiresAt());
     }
 
     @Test @DisplayName("저장소에 없거나 이미 소비된 토큰은 401이다")
     void rejectsConsumedToken() {
-        var old = jwt.createRefreshToken(7L);
+        var old = jwt.createRefreshToken(7L, 0);
         when(users.findById(7L)).thenReturn(Mono.just(user));
         when(store.rotate(anyString(), anyString(), eq(7L), any())).thenReturn(Mono.just(false));
         assertUnauthorized(service.refreshTokens(old.token()));
@@ -65,7 +65,7 @@ class TokenServiceTest {
     @Test @DisplayName("사용자가 없으면 교체하지 않는다")
     void rejectsMissingUser() {
         when(users.findById(7L)).thenReturn(Mono.empty());
-        assertUnauthorized(service.refreshTokens(jwt.createRefreshToken(7L).token()));
+        assertUnauthorized(service.refreshTokens(jwt.createRefreshToken(7L, 0).token()));
         verifyNoInteractions(store);
     }
 
@@ -73,20 +73,20 @@ class TokenServiceTest {
     void rejectsDeletedUser() {
         when(users.findById(7L)).thenReturn(Mono.just(User.builder().id(7L)
                 .deletedAt(OffsetDateTime.now()).build()));
-        assertUnauthorized(service.refreshTokens(jwt.createRefreshToken(7L).token()));
+        assertUnauthorized(service.refreshTokens(jwt.createRefreshToken(7L, 0).token()));
         verifyNoInteractions(store);
     }
 
     @Test @DisplayName("없는 쿠키와 액세스 토큰은 DB·Redis 조회 전에 거절한다")
     void rejectsInvalidBeforeStorage() {
         assertUnauthorized(service.refreshTokens(null));
-        assertUnauthorized(service.refreshTokens(jwt.createAccessToken(7L)));
+        assertUnauthorized(service.refreshTokens(jwt.createAccessToken(7L, 0)));
         verifyNoInteractions(users, store);
     }
 
     @Test @DisplayName("로그아웃 시 해당 사용자·토큰 ID를 삭제한다")
     void logoutDeletesToken() {
-        var token = jwt.createRefreshToken(7L);
+        var token = jwt.createRefreshToken(7L, 0);
         when(store.delete(token.tokenId(), 7L)).thenReturn(Mono.empty());
         StepVerifier.create(service.logout(token.token())).verifyComplete();
         verify(store).delete(token.tokenId(), 7L);
@@ -102,7 +102,7 @@ class TokenServiceTest {
 
     @Test @DisplayName("Redis 장애를 로그아웃 성공으로 숨기지 않는다")
     void storageFailurePropagates() {
-        var token = jwt.createRefreshToken(7L);
+        var token = jwt.createRefreshToken(7L, 0);
         when(store.delete(token.tokenId(), 7L)).thenReturn(Mono.error(new IllegalStateException("redis unavailable")));
         StepVerifier.create(service.logout(token.token())).expectError(IllegalStateException.class).verify();
     }

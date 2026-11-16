@@ -1,0 +1,161 @@
+package com.ptssam.backendapi.domain.projects.repository;
+
+
+import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
+import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import io.r2dbc.spi.Row;
+import lombok.RequiredArgsConstructor;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.stereotype.Repository;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+@Repository
+@RequiredArgsConstructor
+public class ProjectRepository {
+
+    private final DatabaseClient databaseClient;
+
+    public Mono<Long> insert(long userId, String title, OffsetDateTime presentationAt) {
+        // 활성 사용자만 생성할 수 있고, 저장 중에는 해당 계정의 탈퇴 갱신을 막는다.
+        var insert = databaseClient.sql("""
+                INSERT INTO projects (user_id, title, presentation_at)
+                SELECT id, :title, :presentationAt
+                FROM users
+                WHERE id = :userId AND deleted_at IS NULL
+                FOR SHARE
+                RETURNING id
+                """)
+                .bind("userId", userId)
+                .bind("title", title);
+        insert = presentationAt == null ? insert.bindNull("presentationAt", OffsetDateTime.class)
+                : insert.bind("presentationAt", presentationAt);
+        return insert.mapValue(Long.class).one();
+    }
+
+    // 업로드 상태 조회용
+    // 오직 상태 조회만 함(현재 업로드 중인지, 다되었는지)
+    public Mono<ProjectStatus> lockOwnedStatus(long projectId, long userId) {
+        return databaseClient.sql("""
+            SELECT p.status::text
+            FROM projects p
+            JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+            FOR NO KEY UPDATE OF p FOR SHARE OF u
+            """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .mapValue(String.class)
+                .one()
+                .map(ProjectStatus::valueOf);
+    }
+
+    public Mono<ProjectStatus> startProcessing(long projectId) {
+        return databaseClient.sql("""
+            UPDATE projects
+            SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
+            WHERE id = :projectId AND status = 'UPLOADING'
+              AND 3 = (
+                  SELECT COUNT(*)
+                  FROM project_files
+                  WHERE project_id = :projectId AND status = 'UPLOADED'
+                    AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA')
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM project_files
+                  WHERE project_id = :projectId AND status = 'UPLOADING'
+              )
+            RETURNING status::text
+            """)
+                .bind("projectId", projectId)
+                .mapValue(String.class)
+                .one()
+                .map(ProjectStatus::valueOf);
+    }
+
+    /**
+     * 필수 PDF 세 종류의 S3 키를 스냅샷으로 저장하고 문서 처리 작업을 PENDING으로 등록한다.
+     * 프로젝트 행을 잠근 트랜잭션에서 호출하며, 재호출 시 기존 작업 ID와 스냅샷을 보존한다.
+     *
+     * UPLOADED는 S3 저장이 끝난 파일의 상태다. AI가 접수한 뒤 실제 처리 성공을 통지하면
+     * 후속 결과 처리에서 작업을 SUCCEEDED로, 프로젝트를 READY로 바꾼다.
+     *
+     * @return 새 작업을 저장했거나 기존 작업이 있으면 true
+     */
+    public Mono<Boolean> ensureDocumentJob(long projectId) {
+        return databaseClient.sql("""
+                WITH inserted AS (
+                    INSERT INTO project_document_jobs (project_id, files)
+                    SELECT :projectId,
+                           jsonb_agg(jsonb_build_object('fileType', file_type, 'storageKey', storage_key)
+                                     ORDER BY file_type)
+                    FROM project_files
+                    WHERE project_id = :projectId AND status = 'UPLOADED'
+                      AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA')
+                    HAVING COUNT(*) = 3
+                    ON CONFLICT (project_id) DO NOTHING
+                    RETURNING job_id
+                )
+                SELECT EXISTS (SELECT 1 FROM inserted)
+                    OR EXISTS (SELECT 1 FROM project_document_jobs WHERE project_id = :projectId)
+                """)
+                .bind("projectId", projectId)
+                .mapValue(Boolean.class)
+                .one();
+    }
+
+    public Flux<ProjectSearchResponse> findAllOwned(long userId) {
+        return databaseClient.sql("""
+            SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at
+            FROM projects p
+            JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            WHERE p.user_id = :userId AND p.deleted_at IS NULL
+            ORDER BY p.created_at DESC, p.id DESC
+            """)
+                .bind("userId", userId)
+                .map((row, metadata) -> mapSummary(row))
+                .all();
+    }
+
+    public Mono<ProjectDetailResponse> findOwnedDetail(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
+                       j.status AS job_status, j.error_code
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN project_document_jobs j ON j.project_id = p.id
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> {
+                    var summary = mapSummary(row);
+                    String jobStatus = row.get("job_status", String.class);
+                    return new ProjectDetailResponse(
+                            summary.projectId(), summary.title(), summary.status(),
+                            summary.createdAt(), summary.presentationAt(),
+                            jobStatus == null ? null : DocumentJobStatus.valueOf(jobStatus),
+                            row.get("error_code", String.class));
+                })
+                .one();
+    }
+
+    private static ProjectSearchResponse mapSummary(Row row) {
+        var presentationAt = row.get("presentation_at", OffsetDateTime.class);
+        return new ProjectSearchResponse(
+                row.get("id", Long.class).toString(),
+                row.get("title", String.class),
+                ProjectStatus.valueOf(row.get("status", String.class)),
+                row.get("created_at", OffsetDateTime.class)
+                        .withOffsetSameInstant(ZoneOffset.UTC)
+                        .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                presentationAt == null ? null : presentationAt.toInstant().toString());
+    }
+}

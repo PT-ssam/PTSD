@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.sessions.controller;
 
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.response.ApiResponse;
+import com.ptssam.backendapi.global.security.JwtService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -10,6 +11,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.annotation.CurrentSecurityContext;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -35,11 +37,11 @@ public class SessionController {
 
     @PostMapping("/ws/sessions/{sessionId}/ticket")
     public Mono<ResponseEntity<ApiResponse<SessionService.TicketResponse>>> issueTicket(
-            @AuthenticationPrincipal Long userId,
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
             @PathVariable("sessionId") @Positive(message = "세션 ID는 양수여야 합니다.") long sessionId
     ) {
         // 티켓이 담긴 응답을 브라우저나 프록시 캐시에 저장하지 않게 한다.
-        return sessionService.issueTicket(sessionId, userId)
+        return sessionService.issueTicket(sessionId, claims.userId(), claims.authVersion())
                 .map(ticket -> ResponseEntity.ok()
                         .cacheControl(CacheControl.noStore())
                         .body(ApiResponse.of(HttpStatus.OK, "접속 티켓을 발급했습니다.", ticket)));

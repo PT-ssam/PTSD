@@ -30,8 +30,8 @@ class TokenGenerationBlockingTest {
         store = mock(RefreshTokenStore.class);
         users = mock(UserRepository.class);
         service = new TokenService(jwt, store, users);
-        when(jwt.createAccessToken(7L)).thenReturn("access");
-        when(jwt.createRefreshToken(7L)).thenAnswer(invocation -> {
+        when(jwt.createAccessToken(7L, 0)).thenReturn("access");
+        when(jwt.createRefreshToken(7L, 0)).thenAnswer(invocation -> {
             // OS 난수 버퍼가 우연히 준비됐는지에 의존하지 않는 블로킹 대조군.
             // 호출 스레드를 잘못 선택하면 BlockHound가 실패시킨다.
             Thread.sleep(5);
@@ -48,7 +48,7 @@ class TokenGenerationBlockingTest {
 
     @Test @DisplayName("DB 결과가 논블로킹 스레드로 돌아와도 재발급 생성을 격리한다")
     void refreshAfterNonBlockingDatabaseCallback() {
-        when(jwt.validateRefreshToken("old-refresh")).thenReturn(new JwtService.RefreshClaims(7L, "old-id"));
+        when(jwt.validateRefreshToken("old-refresh")).thenReturn(new JwtService.RefreshClaims(7L, "old-id", 0));
         when(users.findById(7L)).thenReturn(Mono.just(user).publishOn(Schedulers.parallel()));
         when(store.rotate(eq("old-id"), eq("new-id"), eq(7L), any())).thenReturn(Mono.just(true));
         verifyTokens(service.refreshTokens("old-refresh"));

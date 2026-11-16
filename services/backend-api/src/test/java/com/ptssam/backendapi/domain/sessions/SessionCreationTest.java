@@ -46,7 +46,7 @@ class SessionCreationTest {
                 .responseTimeout(TIMEOUT).build();
         userId = database.sql("SELECT user_id FROM projects WHERE id = :projectId")
                 .bind("projectId", OWN_PROJECT).mapValue(Long.class).one().block(TIMEOUT);
-        accessToken = jwtService.createAccessToken(userId);
+        accessToken = jwtService.createAccessToken(userId, 0);
     }
 
     @Test

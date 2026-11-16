@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.global.config;
 
+import com.ptssam.backendapi.domain.user.entity.UserRole;
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import com.ptssam.backendapi.global.security.JwtAuthenticationFilter;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.global.security.SecurityErrorResponse;
@@ -33,6 +35,7 @@ public class SecurityConfig {
     public SecurityWebFilterChain securityWebFilterChain(
             ServerHttpSecurity http,
             JwtService jwtService,
+            UserRepository userRepository,
             SecurityErrorResponse securityErrorResponse,
             @Value("${app.cookie.secure}") boolean secureCookie
     ) {
@@ -85,6 +88,7 @@ public class SecurityConfig {
                 .addFilterAt(
                         new JwtAuthenticationFilter(
                                 jwtService,
+                                userRepository,
                                 securityErrorResponse
                         ),
                         SecurityWebFiltersOrder.AUTHENTICATION
@@ -98,6 +102,7 @@ public class SecurityConfig {
                                 "/user/refresh",
                                 "/user/logout"
                         ).permitAll()
+                        .pathMatchers("/admin", "/admin/**").hasRole(UserRole.ADMIN.name())
                         .anyExchange().authenticated()
                 )
                 .build();

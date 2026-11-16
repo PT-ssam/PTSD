@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.user.service;
 
 import com.ptssam.backendapi.domain.user.dto.LoginRequest;
 import com.ptssam.backendapi.domain.user.entity.User;
+import com.ptssam.backendapi.domain.user.repository.UserProfileRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -32,7 +33,7 @@ class UserAuthenticationTest {
     void setUp() {
         userRepository = mock(UserRepository.class);
         passwordEncoder = new BCryptPasswordEncoder(4);
-        userService = new UserService(userRepository, passwordEncoder,
+        userService = new UserService(userRepository, mock(UserProfileRepository.class), passwordEncoder,
                 mock(com.ptssam.backendapi.global.security.JwtService.class));
     }
 

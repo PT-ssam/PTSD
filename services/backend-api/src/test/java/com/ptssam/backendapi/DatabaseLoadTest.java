@@ -79,7 +79,7 @@ class DatabaseLoadTest {
                 .block(Duration.ofSeconds(10));
         assertNotNull(user);
         endpoints.userId = user.getId();
-        access = jwt.createAccessToken(user.getId());
+        access = jwt.createAccessToken(user.getId(), 0);
         clientLoops = LoopResources.create("load-client", 2, true);
         client = WebClient.builder().clientConnector(new ReactorClientHttpConnector(
                         HttpClient.create().runOn(clientLoops, false).responseTimeout(Duration.ofSeconds(15))))
@@ -220,7 +220,7 @@ class DatabaseLoadTest {
         String raw = cookie.getValue();
         // Release/consume the response before starting the next rotation, and validate returned access token too.
         return response.bodyToMono(JsonNode.class).map(body -> {
-            assertEquals(user.getId(), jwt.validateAccessToken(body.path("data").path("accessToken").asString()));
+            assertEquals(user.getId(), jwt.validateAccessToken(body.path("data").path("accessToken").asString()).userId());
             refreshIds.add(jwt.validateRefreshToken(raw).tokenId());
             return raw;
         });
