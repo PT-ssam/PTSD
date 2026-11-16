@@ -1,7 +1,7 @@
 # 공통 빌드·배포 workflow (서비스별 workflow 가 호출한다)
 #   1) services/<service> 를 linux/amd64 이미지로 빌드해 Harbor 에 push
-#   2) deploy/overlays/dev/kustomization.yaml 의 이미지 태그를 바꿔 같은 브랜치에 커밋
-#      → Argo CD 가 변경을 감지해 EKS 에 배포
+#   2) deploy/overlays/dev/kustomization.yaml 의 이미지 태그를 바꾼 배포 PR 을 연다 (master 직접 커밋 안 함)
+#      → 사람이 PR 을 병합하면 Argo CD 가 변경을 감지해 EKS 에 배포
 name: build-image (공통)
 
 on:
@@ -60,44 +60,65 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ inputs.service }}
 
   deploy:
-    name: 배포 태그 커밋
+    name: 배포 PR 열기
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write                       # 이 job 에만 쓰기 권한
-    concurrency:                            # 여러 서비스가 동시에 끝나도 태그 커밋은 하나씩
-      group: deploy-tag-${{ github.ref_name }}
+      contents: write                       # 배포용 브랜치(ci/deploy-<서비스>) push
+      pull-requests: write                  # 배포 PR 생성·갱신
+    concurrency:                            # 같은 서비스의 배포 PR 작업은 하나씩
+      group: deploy-pr-${{ inputs.service }}
       cancel-in-progress: false
+    env:
+      SERVICE: ${{ inputs.service }}
+      TAG: ${{ needs.build.outputs.tag }}
+      BASE: ${{ github.ref_name }}          # 배포 기준 브랜치 (master)
+      BRANCH: ci/deploy-${{ inputs.service }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}       # 브랜치 최신 상태에서 커밋 (detached HEAD 방지)
+          ref: ${{ github.ref_name }}       # 기준 브랜치 최신 상태에서 시작
 
       - name: 이미지 태그 수정
-        run: ci/scripts/bump-image-tag.sh "$OVERLAY" "${{ inputs.service }}" "${{ needs.build.outputs.tag }}"
+        run: ci/scripts/bump-image-tag.sh "$OVERLAY" "$SERVICE" "$TAG"
 
-      - name: 커밋 · push
-        env:
-          SERVICE: ${{ inputs.service }}
-          TAG: ${{ needs.build.outputs.tag }}
-          BRANCH: ${{ github.ref_name }}
+      - name: 배포 PR 생성 또는 갱신
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
           git add "$OVERLAY/kustomization.yaml"
           if git diff --cached --quiet; then
-            echo "태그 변경 없음"; exit 0
+            echo "태그 변경 없음 → PR 생략"; exit 0
           fi
-          git commit -m "Ci: ${SERVICE} ${TAG} 배포 [skip ci]"
-          for i in 1 2 3; do
-            git push origin "HEAD:${BRANCH}" && exit 0
-            echo "push 실패 → 최신 내용 받아서 재시도 ($i/3)"
-            git pull --rebase origin "${BRANCH}"
-          done
-          echo "::error::태그 커밋 push 실패 (브랜치 보호 규칙 확인)"; exit 1
+          git commit -m "Ci: ${SERVICE} ${TAG} 배포"
+          # 서비스마다 배포 브랜치 하나. 새 빌드가 나오면 최신 태그로 덮어써서 열린 PR 을 갱신한다
+          git push --force origin "$BRANCH"
 
-      - name: 결과 남기기
-        run: |
-          echo "### ${{ inputs.service }} 배포" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 이미지: \`${REGISTRY}/${HARBOR_PROJECT}/${{ inputs.service }}:${{ needs.build.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Argo CD 가 3분 안에 반영" >> "$GITHUB_STEP_SUMMARY"
+          title="Ci: ${SERVICE} ${TAG} 배포"
+          body=$(cat <<EOF
+          ## 배포 요청 (자동 생성)
+
+          | 항목 | 값 |
+          |---|---|
+          | 서비스 | \`${SERVICE}\` |
+          | 이미지 | \`${REGISTRY}/${HARBOR_PROJECT}/${SERVICE}:${TAG}\` |
+          | 빌드한 커밋 | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA} |
+          | 실행 기록 | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |
+
+          - 이 PR 을 병합하면 Argo CD 가 3분 안에 EKS 에 배포한다.
+          - 바뀌는 파일: \`${OVERLAY}/kustomization.yaml\` 의 \`newTag\` 한 줄
+          - 되돌리기: 병합 커밋을 revert 하는 PR 을 병합한다.
+          EOF
+          )
+
+          if [ "$(gh pr view "$BRANCH" --json state -q .state 2>/dev/null)" = "OPEN" ]; then
+            gh pr edit "$BRANCH" --title "$title" --body "$body"
+            echo "기존 배포 PR 갱신" >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "$body"
+            echo "배포 PR 생성" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- 이미지: \`${REGISTRY}/${HARBOR_PROJECT}/${SERVICE}:${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- PR 을 병합하면 배포된다" >> "$GITHUB_STEP_SUMMARY"

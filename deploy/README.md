@@ -27,7 +27,7 @@ deploy/
 
 ## 수정 규칙
 
-- `overlays/dev/kustomization.yaml` 의 **`images:` 태그는 CI 만 수정**한다. 손으로 고치면 CI 커밋과 충돌한다.
+- `overlays/dev/kustomization.yaml` 의 **`images:` 태그는 CI 가 여는 배포 PR 로만 바꾼다.** 손으로 고치면 배포 PR 과 충돌한다.
 - **Secret 은 이 폴더에 넣지 않는다.** 아래 명령으로 직접 만든다. (YAML 의 base64 는 암호화가 아니다)
 - Namespace · ResourceQuota · Role · RoleBinding 은 넣지 않는다. 강사 관리 항목이라 Argo CD 동기화가 거부된다.
 - backend-api 는 S3 를 쓰므로 ServiceAccount `s3-access` 로 실행한다. 이 SA 에는 `harbor-cred` 가 없어 `imagePullSecrets` 를 직접 넣었다.
@@ -78,8 +78,8 @@ ai-api 가 추가되면 남은 limits(CPU 약 0.3 · 메모리 약 1.8Gi, 배포
 
 ## 배포 · 롤백
 
-- **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push · `images:` 태그 커밋 → Argo CD 가 3분 안에 반영
-- **롤백**: CI 의 태그 커밋을 `git revert` 해서 `master` 에 반영 → Argo CD 가 이전 이미지로 되돌림
+- **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push → **배포 PR**(`ci/deploy-<서비스>` → `master`, `newTag` 한 줄 변경) 자동 생성 → 사람이 PR 병합 → Argo CD 가 3분 안에 반영
+- **롤백**: 배포 PR 의 병합 커밋을 revert 하는 PR 을 병합 → Argo CD 가 이전 이미지로 되돌림
   (Argo CD 화면의 Rollback 버튼은 Self Heal 과 충돌하므로 쓰지 않는다)
 
 ## 처음 켤 때 (backend-api)
