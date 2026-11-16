@@ -42,6 +42,7 @@ class ProfileConfigurationTest {
             assertThat(context).hasNotFailed();
             var environment = context.getEnvironment();
             assertThat(environment.getActiveProfiles()).containsExactly(profile);
+            assertThat(environment.getProperty("app.dev-seed.enabled", Boolean.class)).isEqualTo(profile.equals("dev"));
             assertThat(environment.getProperty("spring.sql.init.mode")).isEqualTo(mode);
             assertThat(environment.getProperty("spring.sql.init.data-locations")).isNull();
             if (profile.equals("dev")) {
@@ -63,7 +64,7 @@ class ProfileConfigurationTest {
 
     @ParameterizedTest
     @CsvSource({"local,never,true", "'local,test',always,false"})
-    @DisplayName("로컬 더미 데이터와 테스트 초기화 범위를 분리한다")
+    @DisplayName("개발 계정 자동 생성과 테스트 초기화 범위를 분리한다")
     void localSeedIsScopedAndTestProfileCanOverrideCommonInit(String profiles, String mode,
                                                             boolean seedExpected) throws IOException {
         runner(Map.of("SPRING_PROFILES_ACTIVE", profiles)).run(context -> {
@@ -71,8 +72,8 @@ class ProfileConfigurationTest {
             var environment = context.getEnvironment();
             assertThat(environment.getActiveProfiles()).containsExactly(profiles.split(","));
             assertThat(environment.getProperty("spring.sql.init.mode")).isEqualTo(mode);
-            assertThat(environment.getProperty("spring.sql.init.data-locations"))
-                    .isEqualTo(seedExpected ? "classpath:db/local/session-seed.sql" : null);
+            assertThat(environment.getProperty("spring.sql.init.data-locations")).isNull();
+            assertThat(environment.getProperty("app.dev-seed.enabled", Boolean.class)).isEqualTo(seedExpected);
         });
     }
 
