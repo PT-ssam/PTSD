@@ -10,9 +10,8 @@ labels:
     includeSelectors: false
 
 resources:
-  - ../../base/smoke
   - ../../base/redis
-  # - ../../base/backend-api               # Harbor 에 backend-api 이미지가 올라가고 Secret 을 만든 뒤 주석 해제
+  - ../../base/backend-api
   - ingress.yaml
 
 patches:
@@ -26,9 +25,6 @@ configMapGenerator:
 # 이미지 태그는 CI 만 수정한다 (ci/scripts/bump-image-tag.sh). 손으로 고치지 않는다.
 # 이미지는 샘플로 넣어둠
 images:
-  - name: smoke
-    newName: harbor.skala-us.com/u1-6/smoke
-    newTag: "0.1"
   - name: backend-api
     newName: harbor.skala-us.com/u1-6/backend-api
-    newTag: "pending"
+    newTag: "0.1.0-b1ca4f4"

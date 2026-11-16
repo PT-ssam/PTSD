@@ -11,7 +11,7 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts: [u1-6.skala-us.com]
-      secretName: team-tls                   # 강사 제공 인증서 (자동 갱신)
+      secretName: team-tls # 강사 제공 인증서 (자동 갱신)
   rules:
     - host: u1-6.skala-us.com
       http:
@@ -20,7 +20,3 @@ spec:
             pathType: Prefix
             backend:
               service: { name: backend-api, port: { number: 8080 } }
-          - path: /
-            pathType: Prefix
-            backend:
-              service: { name: smoke, port: { number: 80 } }   # web 배포 후 web:80 으로 교체
