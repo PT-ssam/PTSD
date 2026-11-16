@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.global.config;
 
+import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
+
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler.SessionPrincipal;
@@ -86,7 +88,7 @@ public class SessionWebSocketConfig {
         // Converter나 매니저에서 인증 오류가 나면 업그레이드 전에 HTTP 401로 응답한다.
         ticketFilter.setAuthenticationFailureHandler((exchange, error) ->
                 securityErrorResponse.write(exchange.getExchange(), HttpStatus.UNAUTHORIZED,
-                        "접속 티켓이 없거나 유효하지 않습니다."));
+                        "접속 티켓이 없거나 유효하지 않습니다.", Reason.INVALID_WS_TICKET));
 
         return http
                 .securityMatcher(matcher)
@@ -100,12 +102,12 @@ public class SessionWebSocketConfig {
                     // 일반 GET이나 허용되지 않은 사이트의 요청에는 티켓을 소비하지 않는다.
                     if (!"websocket".equalsIgnoreCase(headers.getUpgrade())) {
                         return securityErrorResponse.write(exchange, HttpStatus.BAD_REQUEST,
-                                "WebSocket 업그레이드가 필요합니다.");
+                                "WebSocket 업그레이드가 필요합니다.", Reason.WS_UPGRADE_REQUIRED);
                     }
 
                     if (!allowedOrigin.equals(headers.getOrigin())) {
                         return securityErrorResponse.write(exchange, HttpStatus.FORBIDDEN,
-                                "허용되지 않은 접속 출처입니다.");
+                                "허용되지 않은 접속 출처입니다.", Reason.INVALID_WS_ORIGIN);
                     }
 
                     return ticketFilter.filter(exchange, chain);

@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.global.config;
 
+import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
+
 import com.ptssam.backendapi.domain.user.entity.UserRole;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import com.ptssam.backendapi.global.security.JwtAuthenticationFilter;
@@ -65,7 +67,7 @@ public class SecurityConfig {
                                 securityErrorResponse.write(
                                         exchange,
                                         HttpStatus.FORBIDDEN,
-                                        "CSRF 토큰이 없거나 유효하지 않습니다."
+                                        "CSRF 토큰이 없거나 유효하지 않습니다.", Reason.INVALID_CSRF_TOKEN
                                 )
                         )
                 )
@@ -74,14 +76,14 @@ public class SecurityConfig {
                                 securityErrorResponse.write(
                                         exchange,
                                         HttpStatus.UNAUTHORIZED,
-                                        "인증이 필요합니다."
+                                        "인증이 필요합니다.", Reason.AUTHENTICATION_REQUIRED
                                 )
                         )
                         .accessDeniedHandler((exchange, exception) ->
                                 securityErrorResponse.write(
                                         exchange,
                                         HttpStatus.FORBIDDEN,
-                                        "접근 권한이 없습니다."
+                                        "접근 권한이 없습니다.", Reason.ACCESS_DENIED
                                 )
                         )
                 )

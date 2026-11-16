@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.global.response;
 
+import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
+
 import com.ptssam.backendapi.global.exception.GlobalExceptionHandler;
 import com.ptssam.backendapi.global.security.SecurityErrorResponse;
 import org.junit.jupiter.api.Test;
@@ -21,7 +23,7 @@ class ErrorResponseTest {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/protected").build());
 
         new SecurityErrorResponse(mapper)
-                .write(exchange, HttpStatus.FORBIDDEN, "접근 권한이 없습니다.")
+                .write(exchange, HttpStatus.FORBIDDEN, "접근 권한이 없습니다.", Reason.ACCESS_DENIED)
                 .block(Duration.ofSeconds(5));
 
         assertEquals(HttpStatus.FORBIDDEN, exchange.getResponse().getStatusCode());
