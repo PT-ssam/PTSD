@@ -30,6 +30,7 @@ deploy/
 - `overlays/dev/kustomization.yaml` 의 **`images:` 태그는 CI 만 수정**한다. 손으로 고치면 CI 커밋과 충돌한다.
 - **Secret 은 이 폴더에 넣지 않는다.** 아래 명령으로 직접 만든다. (YAML 의 base64 는 암호화가 아니다)
 - Namespace · ResourceQuota · Role · RoleBinding 은 넣지 않는다. 강사 관리 항목이라 Argo CD 동기화가 거부된다.
+- backend-api 는 S3 를 쓰므로 ServiceAccount `s3-access` 로 실행한다. 이 SA 에는 `harbor-cred` 가 없어 `imagePullSecrets` 를 직접 넣었다.
 - 설정값(`*.env`)을 바꿔 push 하면 ConfigMap 이름이 바뀌어 파드가 자동 재시작된다.
 - push 전에 결과를 확인한다: `kubectl kustomize deploy/overlays/dev`
 
@@ -41,12 +42,19 @@ deploy/
 | `team-tls` | 인증서 | Ingress HTTPS | 강사 제공 (만들지 않음) |
 | `harbor-cred` | 레지스트리 인증 | 이미지 pull (default ServiceAccount 에 연결됨) | 강사 제공 (만들지 않음) |
 | `backend-api-secrets` | `JWT_SECRET`, `JWT_REFRESH_SECRET` | backend-api 토큰 서명 | 인프라 담당 |
+| `document-job-tokens` | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당 |
+| `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION` | backend-api S3 업로드 | 강사 제공 (만들지 않음) |
 
 ```bash
 # backend-api-secrets — 값을 그 자리에서 만들어 넣으므로 셸 기록에 값이 남지 않는다
 kubectl create secret generic backend-api-secrets -n u1-6 \
   --from-literal=JWT_SECRET="$(openssl rand -base64 48)" \
   --from-literal=JWT_REFRESH_SECRET="$(openssl rand -base64 48)"
+
+# document-job-tokens — backend-api 와 AI 서비스가 같은 Secret 을 참조한다
+kubectl create secret generic document-job-tokens -n u1-6 \
+  --from-literal=DOCUMENT_JOB_CALLBACK_TOKEN="$(openssl rand -hex 32)" \
+  --from-literal=DOCUMENT_JOB_DISPATCH_TOKEN="$(openssl rand -hex 32)"
 
 # 이미 있는 키(예: 외부 API 키)는 화면·기록에 남지 않게 입력받는다
 read -s OPENAI_API_KEY; echo

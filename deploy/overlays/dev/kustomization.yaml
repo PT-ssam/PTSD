@@ -27,4 +27,4 @@ configMapGenerator:
 images:
   - name: backend-api
     newName: harbor.skala-us.com/u1-6/backend-api
-    newTag: "0.1.0-b1ca4f4"
+    newTag: "1.01-074690d"

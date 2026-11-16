@@ -7,6 +7,10 @@ metadata:
     # WebSocket(/api/ws/...) 연결이 60초 만에 끊기지 않도록 시간 제한을 늘린다
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # 문서 업로드 (백엔드 한도 400MB). nginx 기본 한도는 1MB 라 그대로면 413 오류
+    nginx.ingress.kubernetes.io/proxy-body-size: "410m"
+    # 큰 파일을 nginx 에 다 모으지 않고 바로 백엔드로 흘려보냄
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
 spec:
   ingressClassName: nginx
   tls:
