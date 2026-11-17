@@ -10,7 +10,7 @@ import reactor.test.StepVerifier;
 
 import java.time.Duration;
 
-@DisplayName("BlockHound · 테스트 시작 시 설치")
+@DisplayName("[공통] BlockHound · 초기 설치·타이머 동작")
 class BlockHoundStartupTest {
     @Test
     @DisplayName("Spring 컨텍스트 없이도 이벤트 루프의 블로킹을 감지한다")

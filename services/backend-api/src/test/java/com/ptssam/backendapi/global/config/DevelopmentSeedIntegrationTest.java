@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@DisplayName("PostgreSQL 개발 계정 시드")
+@DisplayName("[저장소] 개발 계정 · 초기 데이터 생성")
 class DevelopmentSeedIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
     private static final String PASSWORD = "Test1234!";
