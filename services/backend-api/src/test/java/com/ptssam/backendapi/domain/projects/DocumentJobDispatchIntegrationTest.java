@@ -6,9 +6,12 @@ import com.ptssam.backendapi.domain.projects.service.DocumentJobDispatcher;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
@@ -29,12 +32,14 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(properties = "app.document-jobs.dispatch.enabled=false")
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
+@DisplayName("[내부통신] 문서 분석 · 전송·재시도·유실 복구")
 class DocumentJobDispatchIntegrationTest {
     private static final String TOKEN = "dispatch-integration-test-token";
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -81,249 +86,279 @@ class DocumentJobDispatchIntegrationTest {
                 .block(TIMEOUT);
     }
 
-    @Test
-    void concurrentDispatchersSendTheJobOnceAndOnlyMarkItDispatched() {
-        var first = startAi((response, attempt) -> response.status(202).send().then());
+    @Nested
+    @DisplayName("분석 요청 전송 · 선점·재시도")
+    class Dispatch {
 
-        Mono.when(first.dispatchDueJobs(), dispatcher().dispatchDueJobs()).block(TIMEOUT);
+        @DisplayName("동시 전송 실행 → 한 번만 전송·접수 상태 반영")
+        @Test
+        void concurrentDispatchersSendTheJobOnceAndOnlyMarkItDispatched() {
+            var first = startAi((response, attempt) -> response.status(202).send().then());
 
-        assertThat(requests).hasSize(1);
-        Request request = requests.getFirst();
-        assertThat(request.path()).isEqualTo("/internal/document-jobs");
-        assertThat(request.authorization()).isEqualTo("Bearer " + TOKEN);
-        var body = mapper.readTree(request.body());
-        assertThat(body.path("jobId").asText()).isEqualTo(jobId.toString());
-        assertThat(body.path("projectId").asText()).isEqualTo(Long.toString(projectId));
-        assertThat(body.path("files")).isEqualTo(mapper.readTree(FILES));
-        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
-        assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
-    }
+            Mono.when(first.dispatchDueJobs(), dispatcher().dispatchDueJobs()).block(TIMEOUT);
 
-    @Test
-    void retriesWithTheSameRequestWhenAiReceivesItButDoesNotRespond() {
-        var dispatcher = startAi((response, attempt) -> attempt == 1
-                ? Mono.never() : response.status(202).send().then());
+            assertThat(requests).hasSize(1);
+            Request request = requests.getFirst();
+            assertThat(request.path()).isEqualTo("/internal/document-jobs");
+            assertThat(request.authorization()).isEqualTo("Bearer " + TOKEN);
+            var body = mapper.readTree(request.body());
+            assertThat(body.path("jobId").asText()).isEqualTo(jobId.toString());
+            assertThat(body.path("projectId").asText()).isEqualTo(Long.toString(projectId));
+            assertThat(body.path("files")).isEqualTo(mapper.readTree(FILES));
+            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+            assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
+        }
 
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 1, null));
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-        assertThat(requests).hasSize(1);
+        @DisplayName("AI 접수 후 응답 유실 → 같은 요청으로 재전송")
+        @Test
+        void retriesWithTheSameRequestWhenAiReceivesItButDoesNotRespond() {
+            var dispatcher = startAi((response, attempt) -> attempt == 1
+                    ? Mono.never() : response.status(202).send().then());
 
-        makeDue();
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-        assertThat(requests).hasSize(2);
-        assertThat(requests.get(1)).isEqualTo(requests.getFirst());
-        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 2, null));
-    }
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+            assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 1, null));
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+            assertThat(requests).hasSize(1);
 
-    @Test
-    void callbackCanCommitBeforeAiAcknowledgesTheRequest() {
-        var dispatcher = startAi((response, attempt) -> jobs.applyResult(jobId,
-                        new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
-                .then(Mono.defer(() -> response.status(202).send().then())));
-
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-
-        assertThat(requests).hasSize(1);
-        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
-    }
-
-    @Test
-    void recoversExpiredClaimAndIgnoresLateAcknowledgmentFromTheOldAttempt() {
-        var dispatcher = startAi((response, attempt) -> response.status(503).send().then());
-        var oldClaim = jobs.claimDispatches(1, 4, Duration.ofSeconds(15), GRACE).block(TIMEOUT).getFirst();
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-        assertThat(requests).isEmpty();
-
-        makeDue();
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-        jobs.markDispatched(oldClaim.claim(), RECONCILE_INTERVAL).block(TIMEOUT);
-
-        assertThat(requests).hasSize(1);
-        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 2, null));
-    }
-
-    @Test
-    void recoversAfterAiAcceptedTheJobButNoPostResponseConfirmedIt() {
-        var dispatcher = startAi((response, attempt) -> switch (attempt) {
-            case 1 -> Mono.never();
-            case 5 -> replyWithResult(response, jobId, "SUCCEEDED", null);
-            default -> response.status(503).send().then();
-        });
-        for (int attempt = 1; attempt <= 4; attempt++) {
             makeDue();
             dispatcher.dispatchDueJobs().block(TIMEOUT);
-            assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", attempt, null));
+            assertThat(requests).hasSize(2);
+            assertThat(requests.get(1)).isEqualTo(requests.getFirst());
+            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 2, null));
         }
-        dispatcher.runDueJobs().block(TIMEOUT);
-        assertThat(state().jobStatus()).isEqualTo("PENDING");
-        assertThat(requests).hasSize(4);
 
-        makeDue();
-        dispatcher(false).runDueJobs().block(TIMEOUT);
-        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
-        assertThat(requests).hasSize(4);
+        @DisplayName("접수 응답보다 결과 통지가 먼저 도착 → 최종 결과 보존")
+        @Test
+        void callbackCanCommitBeforeAiAcknowledgesTheRequest() {
+            var dispatcher = startAi((response, attempt) -> jobs.applyResult(jobId,
+                            new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
+                    .then(Mono.defer(() -> response.status(202).send().then())));
 
-        dispatcher.runDueJobs().block(TIMEOUT);
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
 
-        assertThat(requests.subList(0, 4)).containsOnly(requests.getFirst());
-        assertThat(requests.get(4)).isEqualTo(new Request(
-                "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
-        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 4, null));
+            assertThat(requests).hasSize(1);
+            assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+        }
+
+        @DisplayName("선점 만료 후 재전송 → 이전 시도의 늦은 접수 응답 무시")
+        @Test
+        void recoversExpiredClaimAndIgnoresLateAcknowledgmentFromTheOldAttempt() {
+            var dispatcher = startAi((response, attempt) -> response.status(503).send().then());
+            var oldClaim = jobs.claimDispatches(1, 4, Duration.ofSeconds(15), GRACE).block(TIMEOUT).getFirst();
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+            assertThat(requests).isEmpty();
+
+            makeDue();
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+            jobs.markDispatched(oldClaim.claim(), RECONCILE_INTERVAL).block(TIMEOUT);
+
+            assertThat(requests).hasSize(1);
+            assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 2, null));
+        }
+
+        @DisplayName("서비스 토큰 인증 실패 → 첫 전송에서 실패 처리")
+        @Test
+        void rejectsAnInvalidServiceTokenWithoutRetryingTheFirstAttempt() {
+            var dispatcher = startAi((response, attempt) -> response.status(401).send().then());
+
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+
+            assertThat(requests).hasSize(1);
+            assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 1, "AI_DISPATCH_REJECTED"));
+        }
     }
 
-    @Test
-    void twoPollersConfirmTheSamePendingJobWithOneGet() {
-        setPendingAttempts(4);
-        var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "RUNNING", null));
+    @Nested
+    @DisplayName("접수 응답 유실 · 대기 작업 복구")
+    class PendingRecovery {
 
-        Mono.when(dispatcher.reconcileDueJobs(), dispatcher().reconcileDueJobs()).block(TIMEOUT);
+        @DisplayName("AI 접수 응답 유실 → 조회로 대기 작업 복구")
+        @Test
+        void recoversAfterAiAcceptedTheJobButNoPostResponseConfirmedIt() {
+            var dispatcher = startAi((response, attempt) -> switch (attempt) {
+                case 1 -> Mono.never();
+                case 5 -> replyWithResult(response, jobId, "SUCCEEDED", null);
+                default -> response.status(503).send().then();
+            });
+            for (int attempt = 1; attempt <= 4; attempt++) {
+                makeDue();
+                dispatcher.dispatchDueJobs().block(TIMEOUT);
+                assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", attempt, null));
+            }
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(state().jobStatus()).isEqualTo("PENDING");
+            assertThat(requests).hasSize(4);
 
-        assertThat(requests).containsExactly(new Request(
-                "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
-        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 4, null));
-        assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
-    }
+            makeDue();
+            dispatcher(false).runDueJobs().block(TIMEOUT);
+            assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
+            assertThat(requests).hasSize(4);
 
-    @Test
-    void notFoundKeepsTheJobPendingAndADelayedCallbackCanFinishIt() {
-        setPendingAttempts(4);
-        var dispatcher = startAi((response, attempt) -> response.status(404).send().then());
+            dispatcher.runDueJobs().block(TIMEOUT);
 
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-        assertThat(requests).hasSize(1);
-        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
+            assertThat(requests.subList(0, 4)).containsOnly(requests.getFirst());
+            assertThat(requests.get(4)).isEqualTo(new Request(
+                    "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
+            assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 4, null));
+        }
 
-        jobs.applyResult(jobId, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)).block(TIMEOUT);
+        @DisplayName("대기 작업 동시 조회 → 조회 요청 한 번만 전송")
+        @Test
+        void twoPollersConfirmTheSamePendingJobWithOneGet() {
+            setPendingAttempts(4);
+            var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "RUNNING", null));
 
-        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 4, null));
-    }
+            Mono.when(dispatcher.reconcileDueJobs(), dispatcher().reconcileDueJobs()).block(TIMEOUT);
 
-    @Test
-    void stalePostCannotOverwriteTheGetClaimForTheSameAttempt() {
-        setPendingAttempts(3);
-        var postClaim = jobs.claimDispatches(1, 4, Duration.ofSeconds(15), GRACE).block(TIMEOUT).getFirst().claim();
-        makeDue();
-        var getClaim = jobs.claimUnconfirmedDispatches(4, 1, RECONCILE_INTERVAL).block(TIMEOUT).getFirst();
-
-        jobs.scheduleDispatchRetry(postClaim, Duration.ZERO).block(TIMEOUT);
-        jobs.markDispatched(postClaim, RECONCILE_INTERVAL).block(TIMEOUT);
-
-        assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
-        assertThat(jobs.claimUnconfirmedDispatches(4, 1, RECONCILE_INTERVAL).block(TIMEOUT)).isEmpty();
-        jobs.markDispatched(getClaim, RECONCILE_INTERVAL).block(TIMEOUT);
-        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 4, null));
-    }
-
-    @Test
-    void rejectsAnInvalidServiceTokenWithoutRetryingTheFirstAttempt() {
-        var dispatcher = startAi((response, attempt) -> response.status(401).send().then());
-
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-        dispatcher.dispatchDueJobs().block(TIMEOUT);
-
-        assertThat(requests).hasSize(1);
-        assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 1, "AI_DISPATCH_REJECTED"));
-    }
-
-    @Test
-    void twoPollersRecoverALegacyJobWithOneGetWhenTheCallbackIsLost() {
-        markAsDispatched();
-        var first = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
-
-        Mono.when(first.reconcileDueJobs(), dispatcher().reconcileDueJobs()).block(TIMEOUT);
-
-        assertThat(requests).containsExactly(new Request(
-                "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
-        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
-        assertThat(nextReconcileAt()).isNull();
-    }
-
-    @Test
-    void ignoresMismatchedAndInvalidResultsThenAppliesTheAuthoritativeFailure() {
-        markAsDispatched();
-        // 잘못된 응답용 ID는 테스트 스레드에서 생성한다. 이벤트 루프에서 난수 파일을 읽지 않는다.
-        UUID mismatchedJobId = UUID.randomUUID();
-        var dispatcher = startAi((response, attempt) -> switch (attempt) {
-            case 1 -> replyWithResult(response, mismatchedJobId, "SUCCEEDED", null);
-            case 2 -> replyWithResult(response, jobId, "FAILED", "invalid code");
-            default -> replyWithResult(response, jobId, "FAILED", "DOCUMENT_PARSE_FAILED");
-        });
-
-        for (int attempt = 0; attempt < 2; attempt++) {
-            dispatcher.reconcileDueJobs().block(TIMEOUT);
-            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+            assertThat(requests).containsExactly(new Request(
+                    "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
+            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 4, null));
             assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
-            makeReconciliationDue();
         }
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
 
-        assertThat(requests).hasSize(3);
-        assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 1, "DOCUMENT_PARSE_FAILED"));
-        assertThat(nextReconcileAt()).isNull();
-    }
+        @DisplayName("AI 조회 404 → 대기 상태 유지·늦은 결과 반영")
+        @Test
+        void notFoundKeepsTheJobPendingAndADelayedCallbackCanFinishIt() {
+            setPendingAttempts(4);
+            var dispatcher = startAi((response, attempt) -> response.status(404).send().then());
 
-    @ParameterizedTest
-    @ValueSource(strings = {"SUCCEEDED", "FAILED"})
-    void preservesTheCallbackResultWhenItArrivesBeforeTheGetResponse(String aiStatus) {
-        markAsDispatched();
-        var dispatcher = startAi((response, attempt) -> jobs.applyResult(jobId,
-                        new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
-                .then(Mono.defer(() -> replyWithResult(
-                        response, jobId, aiStatus, "FAILED".equals(aiStatus) ? "DOCUMENT_PARSE_FAILED" : null))));
-
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-
-        assertThat(requests).hasSize(1);
-        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
-        assertThat(nextReconcileAt()).isNull();
-    }
-
-    @Test
-    void waitsAfterRunningAndHttpErrorsWithoutFailingTheProject() {
-        markAsDispatched();
-        var dispatcher = startAi((response, attempt) -> switch (attempt) {
-            case 1 -> replyWithResult(response, jobId, "RUNNING", null);
-            case 2 -> response.status(404).send().then();
-            default -> response.status(503).send().then();
-        });
-
-        for (int attempt = 1; attempt <= 3; attempt++) {
             dispatcher.reconcileDueJobs().block(TIMEOUT);
             dispatcher.reconcileDueJobs().block(TIMEOUT);
-            assertThat(requests).hasSize(attempt);
+            assertThat(requests).hasSize(1);
+            assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
+
+            jobs.applyResult(jobId, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)).block(TIMEOUT);
+
+            assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 4, null));
+        }
+
+        @DisplayName("조회가 선점한 작업 → 늦은 전송 응답이 선점을 덮어쓰지 않음")
+        @Test
+        void stalePostCannotOverwriteTheGetClaimForTheSameAttempt() {
+            setPendingAttempts(3);
+            var postClaim = jobs.claimDispatches(1, 4, Duration.ofSeconds(15), GRACE).block(TIMEOUT).getFirst().claim();
+            makeDue();
+            var getClaim = jobs.claimUnconfirmedDispatches(4, 1, RECONCILE_INTERVAL).block(TIMEOUT).getFirst();
+
+            jobs.scheduleDispatchRetry(postClaim, Duration.ZERO).block(TIMEOUT);
+            jobs.markDispatched(postClaim, RECONCILE_INTERVAL).block(TIMEOUT);
+
+            assertThat(state()).isEqualTo(new State("PENDING", "PROCESSING", 4, null));
+            assertThat(jobs.claimUnconfirmedDispatches(4, 1, RECONCILE_INTERVAL).block(TIMEOUT)).isEmpty();
+            jobs.markDispatched(getClaim, RECONCILE_INTERVAL).block(TIMEOUT);
+            assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 4, null));
+        }
+    }
+
+    @Nested
+    @DisplayName("결과 통지 유실 · 조회 복구")
+    class ResultRecovery {
+
+        @DisplayName("결과 통지가 유실된 기존 작업 → 동시 조회 한 번으로 복구")
+        @Test
+        void twoPollersRecoverALegacyJobWithOneGetWhenTheCallbackIsLost() {
+            markAsDispatched();
+            var first = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
+
+            Mono.when(first.reconcileDueJobs(), dispatcher().reconcileDueJobs()).block(TIMEOUT);
+
+            assertThat(requests).containsExactly(new Request(
+                    "GET", "/internal/document-jobs/" + jobId, "Bearer " + TOKEN, ""));
+            assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+            assertThat(nextReconcileAt()).isNull();
+        }
+
+        @DisplayName("불일치·잘못된 조회 결과 → 무시 후 유효한 실패 결과 반영")
+        @Test
+        void ignoresMismatchedAndInvalidResultsThenAppliesTheAuthoritativeFailure() {
+            markAsDispatched();
+            // 잘못된 응답용 ID는 테스트 스레드에서 생성한다. 이벤트 루프에서 난수 파일을 읽지 않는다.
+            UUID mismatchedJobId = UUID.randomUUID();
+            var dispatcher = startAi((response, attempt) -> switch (attempt) {
+                case 1 -> replyWithResult(response, mismatchedJobId, "SUCCEEDED", null);
+                case 2 -> replyWithResult(response, jobId, "FAILED", "invalid code");
+                default -> replyWithResult(response, jobId, "FAILED", "DOCUMENT_PARSE_FAILED");
+            });
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                dispatcher.reconcileDueJobs().block(TIMEOUT);
+                assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+                assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
+                makeReconciliationDue();
+            }
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+
+            assertThat(requests).hasSize(3);
+            assertThat(state()).isEqualTo(new State("FAILED", "FAILED", 1, "DOCUMENT_PARSE_FAILED"));
+            assertThat(nextReconcileAt()).isNull();
+        }
+
+        @DisplayName("조회 응답보다 결과 통지가 먼저 도착 → 통지 결과 보존")
+        @ParameterizedTest(name = "{index}. {0}")
+        @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobDispatchIntegrationTest#callbackResultCases")
+        void preservesTheCallbackResultWhenItArrivesBeforeTheGetResponse(String aiStatus) {
+            markAsDispatched();
+            var dispatcher = startAi((response, attempt) -> jobs.applyResult(jobId,
+                            new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
+                    .then(Mono.defer(() -> replyWithResult(
+                            response, jobId, aiStatus, "FAILED".equals(aiStatus) ? "DOCUMENT_PARSE_FAILED" : null))));
+
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+
+            assertThat(requests).hasSize(1);
+            assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+            assertThat(nextReconcileAt()).isNull();
+        }
+
+        @DisplayName("분석 진행 중 또는 HTTP 오류 → 실패 확정 없이 대기")
+        @Test
+        void waitsAfterRunningAndHttpErrorsWithoutFailingTheProject() {
+            markAsDispatched();
+            var dispatcher = startAi((response, attempt) -> switch (attempt) {
+                case 1 -> replyWithResult(response, jobId, "RUNNING", null);
+                case 2 -> response.status(404).send().then();
+                default -> response.status(503).send().then();
+            });
+
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                dispatcher.reconcileDueJobs().block(TIMEOUT);
+                dispatcher.reconcileDueJobs().block(TIMEOUT);
+                assertThat(requests).hasSize(attempt);
+                assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
+                assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
+                makeReconciliationDue();
+            }
+        }
+
+        @DisplayName("조회 선점 후 처리기 중단 → 선점 만료 후 재조회")
+        @Test
+        void retriesAfterAClaimedPollerDisappears() {
+            markAsDispatched();
+            var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
+
+            assertThat(jobs.claimReconciliations(1, RECONCILE_INTERVAL).block(TIMEOUT)).containsExactly(jobId);
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+            assertThat(requests).isEmpty();
+
+            makeReconciliationDue();
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+            assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
+        }
+
+        @DisplayName("복구 대상 상태·활성화 설정 → 조건에 맞는 작업만 조회")
+        @Test
+        void recoveryPollsOnlyDispatchedJobsAndHonorsTheFlag() {
+            var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
+            dispatcher.reconcileDueJobs().block(TIMEOUT);
+
+            markAsDispatched();
+            dispatcher(false).reconcileDueJobs().block(TIMEOUT);
+
+            assertThat(requests).isEmpty();
             assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
-            assertThat(nextReconcileAt()).isAfter(OffsetDateTime.now());
-            makeReconciliationDue();
         }
-    }
-
-    @Test
-    void retriesAfterAClaimedPollerDisappears() {
-        markAsDispatched();
-        var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
-
-        assertThat(jobs.claimReconciliations(1, RECONCILE_INTERVAL).block(TIMEOUT)).containsExactly(jobId);
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-        assertThat(requests).isEmpty();
-
-        makeReconciliationDue();
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-        assertThat(state()).isEqualTo(new State("SUCCEEDED", "READY", 1, null));
-    }
-
-    @Test
-    void recoveryPollsOnlyDispatchedJobsAndHonorsTheFlag() {
-        var dispatcher = startAi((response, attempt) -> replyWithResult(response, jobId, "SUCCEEDED", null));
-        dispatcher.reconcileDueJobs().block(TIMEOUT);
-
-        markAsDispatched();
-        dispatcher(false).reconcileDueJobs().block(TIMEOUT);
-
-        assertThat(requests).isEmpty();
-        assertThat(state()).isEqualTo(new State("DISPATCHED", "PROCESSING", 1, null));
     }
 
     private Mono<Void> replyWithResult(HttpServerResponse response, UUID id, String status, String errorCode) {
@@ -393,4 +428,10 @@ class DocumentJobDispatchIntegrationTest {
     private record Request(String method, String path, String authorization, String body) {}
 
     private record State(String jobStatus, String projectStatus, int attempts, String errorCode) {}
+
+    static Stream<Named<String>> callbackResultCases() {
+        return Stream.of(
+                Named.of("성공 조회 응답", "SUCCEEDED"),
+                Named.of("실패 조회 응답", "FAILED"));
+    }
 }
