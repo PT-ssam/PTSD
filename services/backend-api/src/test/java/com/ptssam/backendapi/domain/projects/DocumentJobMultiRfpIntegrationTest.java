@@ -9,6 +9,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.Arguments;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -38,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.document-jobs.callback-token=multi-rfp-callback-test-only"})
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("[내부통신] 문서 분석 · 복수 RFP 전송·결과 반영")
+@DisplayName("[내부통신] 문서 분석 · 복수 RFP·추가자료 전송·결과 반영")
 class DocumentJobMultiRfpIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final String DISPATCH_TOKEN = "multi-rfp-dispatch-test-only";
@@ -73,15 +74,17 @@ class DocumentJobMultiRfpIntegrationTest {
     }
 
     @ParameterizedTest(name = "{index}. {0}")
-    @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobMultiRfpIntegrationTest#optionalQaCases")
+    @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobMultiRfpIntegrationTest#optionalFileCases")
     @DisplayName("등록 완료 목록을 그대로 재전송하고 성공 통지를 받으면 READY로 바꾼다")
-    void completesDispatchesRetriesAndAcceptsCallback(boolean includeQa) {
+    void completesDispatchesRetriesAndAcceptsCallback(boolean includeQa, int additionalCount) {
         var expected = new ArrayList<Map<String, String>>();
         expected.add(storeFile("RFP", "first.pdf"));
         expected.add(storeFile("RFP", "second.pdf"));
         expected.add(storeFile("PROPOSAL", "proposal.pdf"));
         if (includeQa) expected.add(storeFile("EXPECTED_QA", "qa.pdf"));
-        storeFile("PRESENTATION", "slides.pdf"); // 발표자료는 저장되지만 문서 분석 전송에서는 제외한다.
+        for (int index = 0; index < additionalCount; index++) {
+            expected.add(storeFile("ADDITIONAL", "extra-" + index + ".pdf"));
+        }
 
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
         client.post().uri("/api/project/{id}/complete", project)
@@ -91,6 +94,10 @@ class DocumentJobMultiRfpIntegrationTest {
                 .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.status").isEqualTo("PROCESSING");
         UUID job = database.sql("SELECT job_id FROM project_document_jobs WHERE project_id = :id")
                 .bind("id", project).mapValue(UUID.class).one().block(TIMEOUT);
+
+        var snapshot = database.sql("SELECT files::text FROM project_document_jobs WHERE job_id = :job")
+                .bind("job", job).mapValue(String.class).one().block(TIMEOUT);
+        assertThat(mapper.readTree(snapshot)).isEqualTo(mapper.valueToTree(expected));
 
         // 첫 요청은 AI가 받았지만 202 응답을 보내지 않는다. 다음 시도는 같은 작업을 접수한다.
         ai = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
@@ -137,6 +144,8 @@ class DocumentJobMultiRfpIntegrationTest {
                     .bodyValue(Map.of("status", "SUCCEEDED")).exchange().expectStatus().isNoContent();
         }
         assertState("SUCCEEDED", "READY");
+        assertThat(database.sql("SELECT files::text FROM project_document_jobs WHERE job_id = :job")
+                .bind("job", job).mapValue(String.class).one().block(TIMEOUT)).isEqualTo(snapshot);
     }
 
     private Map<String, String> storeFile(String type, String name) {
@@ -168,9 +177,9 @@ class DocumentJobMultiRfpIntegrationTest {
                 .isEqualTo(jobStatus + "/" + projectStatus);
     }
 
-    static Stream<Named<Boolean>> optionalQaCases() {
-        return Stream.of(
-                Named.of("예상 Q&A 미포함", false),
-                Named.of("예상 Q&A 포함", true));
+    static Stream<Arguments> optionalFileCases() {
+        return Stream.of(false, true).flatMap(includeQa -> Stream.of(0, 1, 2)
+                .map(count -> Arguments.of(Named.of("예상 Q&A " + (includeQa ? "포함" : "미포함")
+                        + "·추가자료 " + count + "개", includeQa), count)));
     }
 }
