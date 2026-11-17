@@ -5,6 +5,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -113,6 +115,87 @@ class ProjectHttpIntegrationTest {
     @Nested
     @DisplayName("파일 업로드 · 검증·재시도·중복 요청")
     class FileUpload {
+
+
+        @Test
+        @DisplayName("내용이 같은 TXT·MD → 형식별 두 행, 같은 형식 재전송 → 기존 ID")
+        void distinguishesTextFormatsWithIdenticalBytes() throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "형식별 중복 판정"));
+            String content = "# 동일한 UTF-8 본문\n";
+            String txtId = uploadedId(upload(id, "RFP", "same.txt", "text/plain", content).expectStatus().isCreated());
+            String mdId = uploadedId(upload(id, "RFP", "same.md", "text/markdown", content).expectStatus().isCreated());
+            // 중복은 내용 해시와 형식을 함께 기준으로 판정한다. 같은 바이트도 TXT·MD는 별도 파일이다.
+            assertThat(mdId).isNotEqualTo(txtId);
+            assertThat(uploadedId(upload(id, "RFP", "renamed.txt", "text/plain", content).expectStatus().isOk())).isEqualTo(txtId);
+            assertThat(uploadedId(upload(id, "RFP", "renamed.md", "text/markdown", content).expectStatus().isOk())).isEqualTo(mdId);
+            String prefix = "projects/" + id + "/RFP/" + sha256(content);
+            var rows = database.sql("SELECT storage_key, content_type FROM project_files WHERE project_id = :id")
+                    .bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
+            assertThat(rows).containsExactlyInAnyOrder(
+                    Map.of("storage_key", prefix + ".txt", "content_type", "text/plain; charset=UTF-8"),
+                    Map.of("storage_key", prefix + ".md", "content_type", "text/markdown; charset=UTF-8"));
+            var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+            verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
+            assertThat(requests.getAllValues()).extracting(PutObjectRequest::key)
+                    .containsExactlyInAnyOrder(prefix + ".txt", prefix + ".md");
+            files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(2);
+        }
+
+
+        @ParameterizedTest(name = "{index}. {0} 저장·재시도")
+        @CsvSource({"txt, text/plain; charset=UTF-8", "md, text/markdown; charset=UTF-8"})
+        @DisplayName("TXT·MD 업로드 실패 후 재시도 → 동일 ID·키·MIME 보존")
+        void storesTextFormatsAndRetriesWithoutDuplicate(String extension, String mime) throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 test failure")))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "텍스트 재시도"));
+            String content = "# 자료\n한글 본문\t확인\n";
+            String filename = "document." + extension;
+            String key = "projects/" + id + "/RFP/" + sha256(content) + "." + extension;
+            // 클라이언트 MIME을 신뢰하지 않고 검사 결과로 S3·DB MIME을 결정해야 한다.
+            upload(id, "RFP", filename, "application/octet-stream", content)
+                    .expectStatus().isEqualTo(503).expectBody()
+                    .jsonPath("$.data.fileType").isEqualTo("RFP");
+            var pending = storedFile(id, "RFP");
+            assertThat(pending.get("status")).isEqualTo("UPLOADING");
+            assertThat(pending.get("storage_key")).isEqualTo(key);
+            assertThat(pending.get("content_type")).isEqualTo(mime);
+            String reservedId = pending.get("id").toString();
+
+            assertThat(uploadedId(upload(id, "RFP", filename, "application/octet-stream", content)
+                    .expectStatus().isCreated())).isEqualTo(reservedId);
+            assertThat(uploadedId(upload(id, "RFP", filename, "application/octet-stream", content)
+                    .expectStatus().isOk())).isEqualTo(reservedId);
+            var stored = storedFile(id, "RFP");
+            assertThat(stored.get("status")).isEqualTo("UPLOADED");
+            assertThat(stored.get("storage_key")).isEqualTo(key);
+            assertThat(stored.get("content_type")).isEqualTo(mime);
+            assertThat(((Number) stored.get("file_size")).longValue()).isEqualTo(content.getBytes(StandardCharsets.UTF_8).length);
+            files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(1);
+            var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+            verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
+            assertThat(requests.getAllValues()).allSatisfy(request -> {
+                assertThat(request.key()).isEqualTo(key);
+                assertThat(request.contentType()).isEqualTo(mime);
+            });
+        }
+
+        @Test
+        @DisplayName("확장자 불일치·텍스트 제어 문자 → S3 업로드·DB 예약 없이 거절")
+        void rejectsInvalidDocumentBeforeStorage() {
+            String id = create(Map.of("title", "형식 검증"));
+            upload(id, "RFP", "document.docx", "application/pdf", "%PDF-test")
+                    .expectStatus().isEqualTo(415).expectBody().jsonPath("$.data.fileType").isEqualTo("RFP");
+            upload(id, "RFP", "document.txt", "text/plain", "본문\u0000")
+                    .expectStatus().isEqualTo(415).expectBody().jsonPath("$.data.fileType").isEqualTo("RFP");
+            verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            Long count = database.sql("SELECT count(*) FROM project_files WHERE project_id = :id")
+                    .bind("id", Long.parseLong(id)).mapValue(Long.class).one().block(TIMEOUT);
+            assertThat(count).isZero();
+        }
 
         @Test
         @DisplayName("실패한 파일 종류를 반환하고 해당 파일 재시도 후 등록을 완료한다")
@@ -226,6 +309,36 @@ class ProjectHttpIntegrationTest {
     @Nested
     @DisplayName("발표자료 교체 · 기존 파일 보존·세션 경합")
     class PresentationReplacement {
+
+
+        @Test
+        @DisplayName("PDF 발표자료를 TXT로 교체 → 기존 ID 유지·S3와 DB MIME 갱신")
+        void replacesPdfPresentationWithTextAndUpdatesMime() throws Exception {
+            String id = createReadyProjectWithPresentation();
+            var original = storedFile(id, "PRESENTATION");
+            String originalKey = original.get("storage_key").toString();
+            assertThat(original.get("content_type")).isEqualTo("application/pdf");
+            String content = "새 발표자료\n한글 본문";
+            String fileId = uploadedId(upload(id, "PRESENTATION", "slides.txt", "application/pdf", content)
+                    .expectStatus().isOk());
+            assertThat(fileId).isEqualTo(original.get("id").toString());
+            var replacement = storedFile(id, "PRESENTATION");
+            String key = replacement.get("storage_key").toString();
+            assertThat(key).startsWith("projects/" + id + "/PRESENTATION/")
+                    .endsWith("/" + sha256(content) + ".txt").isNotEqualTo(originalKey);
+            assertThat(replacement.get("content_type")).isEqualTo("text/plain; charset=UTF-8");
+            assertThat(replacement.get("original_name")).isEqualTo("slides.txt");
+            assertThat(((Number) replacement.get("file_size")).longValue()).isEqualTo(content.getBytes(StandardCharsets.UTF_8).length);
+            assertThat(uploadedId(upload(id, "PRESENTATION", "slides.txt", "application/pdf", content)
+                    .expectStatus().isOk())).isEqualTo(fileId);
+            assertThat(presentationKey(id)).isEqualTo(key);
+            var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+            verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
+            assertThat(requests.getAllValues().get(0).contentType()).isEqualTo("application/pdf");
+            assertThat(requests.getAllValues().get(1).key()).isEqualTo(key);
+            assertThat(requests.getAllValues().get(1).contentType()).isEqualTo("text/plain; charset=UTF-8");
+            verify(s3).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
+        }
 
         @Test
         @DisplayName("세션 기록이 없는 준비 완료 프로젝트의 발표자료를 교체한다")
@@ -451,6 +564,18 @@ class ProjectHttpIntegrationTest {
         return id;
     }
 
+    private Map<String, Object> storedFile(String projectId, String type) {
+        return database.sql("""
+                SELECT id, storage_key, content_type, original_name, file_size, status FROM project_files
+                WHERE project_id = :id AND file_type = CAST(:type AS project_file_type)
+                """).bind("id", Long.parseLong(projectId)).bind("type", type).fetch().one().block(TIMEOUT);
+    }
+
+    private String sha256(String contents) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(contents.getBytes(StandardCharsets.UTF_8)));
+    }
+
     private String presentationKey(String id) {
         return database.sql("""
                 SELECT storage_key FROM project_files WHERE project_id = :id AND file_type = 'PRESENTATION'
@@ -474,14 +599,18 @@ class ProjectHttpIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec upload(String id, String type, String contents) {
+        return upload(id, type, "document.pdf", "application/pdf", contents);
+    }
+
+    private WebTestClient.ResponseSpec upload(String id, String type, String filename, String contentType, String contents) {
         // 테스트 클라이언트가 이벤트 루프에서 multipart 경계용 난수를 읽지 않도록 고정한다.
         String boundary = "test-project-pdf";
         String part = contents == null
                 ? "Content-Disposition: form-data; name=\"wrongPart\"\r\n\r\nmissing file"
-                : "Content-Disposition: form-data; name=\"file\"; filename=\"document.pdf\"\r\n"
-                        + "Content-Type: application/pdf\r\n\r\n" + contents;
+                : "Content-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\n"
+                        + "Content-Type: " + contentType + "\r\n\r\n" + contents;
         byte[] body = ("--" + boundary + "\r\n" + part + "\r\n--" + boundary + "--\r\n")
-                .getBytes(StandardCharsets.US_ASCII);
+                .getBytes(StandardCharsets.UTF_8);
         return mutate(HttpMethod.PUT, PROJECT + "/" + id + "/files/" + type)
                 .contentType(MediaType.parseMediaType("multipart/form-data; boundary=" + boundary))
                 .bodyValue(body).exchange();
