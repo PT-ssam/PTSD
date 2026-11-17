@@ -1,7 +1,7 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
-import com.ptssam.backendapi.domain.projects.dto.Pdf;
+import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileSlot;
 import com.ptssam.backendapi.domain.projects.dto.UploadResult;
@@ -11,7 +11,6 @@ import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import com.ptssam.backendapi.global.config.S3ClientConfiguration;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.codec.multipart.FilePart;
@@ -21,7 +20,6 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.util.StringUtils;
-import org.springframework.util.unit.DataSize;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -30,13 +28,8 @@ import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.UUID;
 
 @Slf4j
@@ -48,7 +41,7 @@ public class ProjectFileService {
     private final TransactionalOperator transactions;
     private final S3AsyncClient s3;
     private final String bucket;
-    private final long maxBytes;
+    private final DocumentFileInspector fileInspector;
 
     public ProjectFileService(
             ProjectFileRepository repository,
@@ -56,7 +49,7 @@ public class ProjectFileService {
             ReactiveTransactionManager transactionManager,
             S3AsyncClient s3,
             S3ClientConfiguration.S3Properties properties,
-            @Value("${spring.webflux.multipart.max-disk-usage-per-part}") DataSize maxSize) {
+            DocumentFileInspector fileInspector) {
         this.repository = repository;
         this.projectRepository = projectRepository;
         var definition = new DefaultTransactionDefinition();
@@ -64,7 +57,7 @@ public class ProjectFileService {
         this.transactions = TransactionalOperator.create(transactionManager, definition);
         this.s3 = s3;
         this.bucket = properties.bucket();
-        this.maxBytes = maxSize.toBytes();
+        this.fileInspector = fileInspector;
     }
 
 
@@ -86,50 +79,23 @@ public class ProjectFileService {
                         Mono.fromCallable(() -> Files.createTempFile("ptssam-upload-", ".pdf"))
                                 .subscribeOn(Schedulers.boundedElastic()),
                         path -> file.transferTo(path)
-                                .then(inspect(path))
-                                .flatMap(pdf -> store(path, userId, projectId, type, originalName, pdf)),
+                                .then(fileInspector.inspect(path))
+                                .flatMap(inspected -> store(path, userId, projectId, type, originalName, inspected)),
                         this::deleteTemp,
                         (path, error) -> deleteTemp(path),
                         this::deleteTemp));
     }
 
-    // 파일 크기와 PDF 시그니처를 검사하고, 재시도에서 같은 파일을 식별할 해시를 계산한다.
-    private Mono<Pdf> inspect(Path path) {
-        return Mono.fromCallable(() -> {
-            long size = Files.size(path);
-            if (size > maxBytes) {
-                throw new ResponseStatusException(
-                        HttpStatus.CONTENT_TOO_LARGE, "파일 크기 제한을 초과했습니다.");
-            }
-
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (var input = new DigestInputStream(Files.newInputStream(path), digest)) {
-                byte[] signature = "%PDF-".getBytes(StandardCharsets.US_ASCII);
-                if (!Arrays.equals(input.readNBytes(signature.length), signature)) {
-                    throw new ResponseStatusException(
-                            HttpStatus.UNSUPPORTED_MEDIA_TYPE, "PDF 파일만 업로드할 수 있습니다.");
-                }
-
-                byte[] buffer = new byte[8192];
-                while (input.read(buffer) != -1) {
-                    // DigestInputStream이 읽은 바이트를 SHA-256 계산에 반영한다.
-                }
-            }
-
-            return new Pdf(size, HexFormat.of().formatHex(digest.digest()));
-        }).subscribeOn(Schedulers.boundedElastic());
-    }
-
     // 기존 발표자료가 있으면 교체하고, 그 외에는 일반 업로드로 처리한다.
     private Mono<UploadResult> store(
-            Path path, long userId, long projectId, ProjectFileType type, String name, Pdf pdf) {
+            Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected) {
         // 같은 파일을 재전송하면 동일한 S3 키와 DB 행을 사용한다.
-        String key = "projects/" + projectId + "/" + type.name() + "/" + pdf.sha256() + ".pdf";
+        String key = "projects/" + projectId + "/" + type.name() + "/" + inspected.sha256() + ".pdf";
 
-        Mono<UploadResult> upload = Mono.defer(() -> storeUpload(path, userId, projectId, type, name, key, pdf.size()));
+        Mono<UploadResult> upload = Mono.defer(() -> storeUpload(path, userId, projectId, type, name, key, inspected.size()));
         if (type == ProjectFileType.PRESENTATION) {
             return repository.findPresentation(projectId)
-                    .flatMap(current -> replacePresentation(path, userId, projectId, current, name, pdf))
+                    .flatMap(current -> replacePresentation(path, userId, projectId, current, name, inspected))
                     .switchIfEmpty(upload);
         }
         return upload;
@@ -159,22 +125,22 @@ public class ProjectFileService {
 
     // 새 발표자료가 S3에 저장되면 DB를 갱신하고 기존 S3 파일을 정리한다.
     private Mono<UploadResult> replacePresentation(
-            Path path, long userId, long projectId, ProjectFileSlot current, String name, Pdf pdf) {
-        String suffix = "/" + pdf.sha256() + ".pdf";
+            Path path, long userId, long projectId, ProjectFileSlot current, String name, InspectedFile inspected) {
+        String suffix = "/" + inspected.sha256() + ".pdf";
         return requireNoSessions(projectId).then(Mono.defer(() -> {
             if (current.uploaded() && current.storageKey().endsWith(suffix)) {
                 return Mono.just(new UploadResult(new ProjectFileResponse(Long.toString(current.id()),
-                        ProjectFileType.PRESENTATION, current.originalName(), pdf.size(), "UPLOADED"), false));
+                        ProjectFileType.PRESENTATION, current.originalName(), inspected.size(), "UPLOADED"), false));
             }
             // 각 요청이 다른 키를 쓰므로 경합에서 진 요청도 자기 객체만 정리할 수 있다.
             return Mono.fromSupplier(() -> "projects/" + projectId + "/PRESENTATION/" + UUID.randomUUID() + suffix)
                     .subscribeOn(Schedulers.boundedElastic())
                     .flatMap(key -> put(path, key)
                             .onErrorResume(ResponseStatusException.class, error -> discardObject(key).then(Mono.error(error)))
-                            .then(commitPresentation(userId, projectId, current, name, key, pdf.size()))
+                            .then(commitPresentation(userId, projectId, current, name, key, inspected.size()))
                             .then(discardObject(current.storageKey()))
                             .thenReturn(new UploadResult(new ProjectFileResponse(Long.toString(current.id()),
-                                    ProjectFileType.PRESENTATION, name, pdf.size(), "UPLOADED"), !current.uploaded())));
+                                    ProjectFileType.PRESENTATION, name, inspected.size(), "UPLOADED"), !current.uploaded())));
         }));
     }
 
