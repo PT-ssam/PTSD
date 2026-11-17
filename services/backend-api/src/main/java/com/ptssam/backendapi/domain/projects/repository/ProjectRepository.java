@@ -81,7 +81,7 @@ public class ProjectRepository {
     }
 
     /**
-     * 모든 RFP와 제안서, 등록된 예상 Q&A의 S3 키를 저장하고 문서 처리 작업을 PENDING으로 등록한다.
+     * 모든 RFP와 제안서, 등록된 예상 Q&A·추가자료의 S3 키를 저장하고 문서 처리 작업을 PENDING으로 등록한다.
      * 프로젝트 행을 잠근 트랜잭션에서 호출하며, 재호출 시 기존 작업 ID와 스냅샷을 보존한다.
      *
      * UPLOADED는 S3 저장이 끝난 파일의 상태다. AI가 접수한 뒤 실제 처리 성공을 통지하면
@@ -98,7 +98,7 @@ public class ProjectRepository {
                                      ORDER BY file_type, id)
                     FROM project_files
                     WHERE project_id = :projectId AND status = 'UPLOADED'
-                      AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA')
+                      AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL')
                     HAVING COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
                        AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
                        AND NOT EXISTS (
