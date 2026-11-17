@@ -5,6 +5,9 @@ import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -25,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
+@DisplayName("프로젝트 · 등록 완료")
 class ProjectCompletionTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -47,9 +51,11 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("동시 등록 완료 요청은 필수 파일을 담은 작업 하나를 저장한다")
     void concurrentCompletionsSaveOneJobWithRequiredFiles() {
         long projectId = createProject(ProjectStatus.UPLOADING);
         uploadRequiredFiles(projectId);
+        upload(projectId, ProjectFileType.EXPECTED_QA);
         upload(projectId, ProjectFileType.PRESENTATION);
 
         var results = Mono.zip(service.completeUploads(userId, projectId),
@@ -67,10 +73,11 @@ class ProjectCompletionTest {
                 file(projectId, ProjectFileType.EXPECTED_QA))));
         assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
                 .isEqualTo(ProjectStatus.PROCESSING);
-        assertThat(findJob(projectId).id()).isEqualTo(job.id());
+        assertThat(findJob(projectId)).isEqualTo(job);
     }
 
     @Test
+    @DisplayName("처리 중인 기존 프로젝트에 누락된 작업을 생성한다")
     void replaysLegacyProcessingProjectAndCreatesMissingJob() {
         long projectId = createProject(ProjectStatus.PROCESSING);
         uploadRequiredFiles(projectId);
@@ -82,6 +89,7 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("필수 파일이 부족하면 업로드 상태를 유지하고 작업을 생성하지 않는다")
     void missingFileLeavesProjectUploadingWithoutJob() {
         long projectId = createProject(ProjectStatus.UPLOADING);
         upload(projectId, ProjectFileType.PROPOSAL);
@@ -94,6 +102,7 @@ class ProjectCompletionTest {
     }
 
     @Test
+    @DisplayName("작업 저장 실패 시 프로젝트 상태 변경을 롤백한다")
     void rollsBackProjectStatusWhenJobInsertFails() {
         long projectId = createProject(ProjectStatus.UPLOADING);
         uploadRequiredFiles(projectId);
@@ -113,6 +122,85 @@ class ProjectCompletionTest {
         }
     }
 
+    @Test
+    @DisplayName("RFP와 제안서만 등록해도 완료하고 두 파일을 작업에 저장한다")
+    void completesWithoutOptionalFiles() {
+        long projectId = createProject(ProjectStatus.UPLOADING);
+        uploadRequiredFiles(projectId);
+
+        assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
+                .isEqualTo(ProjectStatus.PROCESSING);
+        var job = findJob(projectId);
+        assertThat(job.status()).isEqualTo("PENDING");
+        assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
+                file(projectId, ProjectFileType.RFP),
+                file(projectId, ProjectFileType.PROPOSAL))));
+    }
+
+    @Test
+    @DisplayName("복수 RFP를 모두 작업에 저장하고 반복 완료 요청은 스냅샷을 보존한다")
+    void snapshotsAllRfpsInStableOrder() {
+        long projectId = createProject(ProjectStatus.UPLOADING);
+        uploadRequiredFiles(projectId);
+        String extraKey = "projects/" + projectId + "/RFP/extra.pdf";
+        upload(projectId, ProjectFileType.RFP, extraKey, "UPLOADED");
+        upload(projectId, ProjectFileType.EXPECTED_QA);
+        upload(projectId, ProjectFileType.PRESENTATION);
+
+        assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
+                .isEqualTo(ProjectStatus.PROCESSING);
+        var job = findJob(projectId);
+        assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
+                file(projectId, ProjectFileType.RFP),
+                Map.of("fileType", "RFP", "storageKey", extraKey),
+                file(projectId, ProjectFileType.PROPOSAL),
+                file(projectId, ProjectFileType.EXPECTED_QA))));
+        service.completeUploads(userId, projectId).block(TIMEOUT);
+        assertThat(findJob(projectId)).isEqualTo(job);
+    }
+
+    @Test
+    @DisplayName("RFP만 세 개 등록하면 제안서 누락으로 완료를 거절한다")
+    void rejectsThreeRfpsWithoutProposal() {
+        long projectId = createProject(ProjectStatus.UPLOADING);
+        for (int index = 0; index < 3; index++) {
+            upload(projectId, ProjectFileType.RFP,
+                    "projects/" + projectId + "/RFP/" + index + ".pdf", "UPLOADED");
+        }
+        assertCompletionRejected(projectId);
+    }
+
+    @Test
+    @DisplayName("파일이 하나도 없으면 완료를 거절한다")
+    void rejectsEmptyProject() {
+        assertCompletionRejected(createProject(ProjectStatus.UPLOADING));
+    }
+
+    @ParameterizedTest(name = "{index} · {0} 업로드 중에는 완료 거절")
+    @EnumSource(ProjectFileType.class)
+    @DisplayName("필수·선택 파일 어느 것이든 업로드 중이면 완료를 거절한다")
+    void rejectsAnyPendingFile(ProjectFileType type) {
+        long projectId = createProject(ProjectStatus.UPLOADING);
+        uploadRequiredFiles(projectId);
+        if (type == ProjectFileType.PROPOSAL) {
+            database.sql("""
+                    UPDATE project_files SET status = 'UPLOADING'
+                    WHERE project_id = :id AND file_type = 'PROPOSAL'
+                    """).bind("id", projectId).then().block(TIMEOUT);
+        } else {
+            upload(projectId, type, "projects/" + projectId + "/" + type + "/pending.pdf", "UPLOADING");
+        }
+        assertCompletionRejected(projectId);
+    }
+
+    private void assertCompletionRejected(long projectId) {
+        assertThatThrownBy(() -> service.completeUploads(userId, projectId).block(TIMEOUT))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
+        assertThat(projectStatus(projectId)).isEqualTo("UPLOADING");
+        assertThat(findJob(projectId)).isNull();
+    }
+
     private long createProject(ProjectStatus status) {
         return database.sql("""
                 INSERT INTO projects (user_id, title, status)
@@ -126,18 +214,21 @@ class ProjectCompletionTest {
     private void uploadRequiredFiles(long projectId) {
         upload(projectId, ProjectFileType.RFP);
         upload(projectId, ProjectFileType.PROPOSAL);
-        upload(projectId, ProjectFileType.EXPECTED_QA);
     }
 
     private void upload(long projectId, ProjectFileType type) {
+        upload(projectId, type, file(projectId, type).get("storageKey"), "UPLOADED");
+    }
+
+    private void upload(long projectId, ProjectFileType type, String storageKey, String status) {
         database.sql("""
                 INSERT INTO project_files
                     (project_id, file_type, original_name, storage_key, content_type, file_size, status)
                 VALUES (:projectId, CAST(:type AS project_file_type), 'test.pdf',
-                        :storageKey, 'application/pdf', 1, 'UPLOADED')
+                        :storageKey, 'application/pdf', 1, :status)
                 """)
                 .bind("projectId", projectId).bind("type", type.name())
-                .bind("storageKey", file(projectId, type).get("storageKey"))
+                .bind("storageKey", storageKey).bind("status", status)
                 .then().block(TIMEOUT);
     }
 

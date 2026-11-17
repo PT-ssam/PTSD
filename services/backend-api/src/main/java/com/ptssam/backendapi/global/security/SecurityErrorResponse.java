@@ -15,8 +15,10 @@ public class SecurityErrorResponse {
 
     private final ObjectMapper objectMapper;
 
-    public Mono<Void> write(ServerWebExchange exchange, HttpStatus status, String message) {
+    public Mono<Void> write(ServerWebExchange exchange, HttpStatus status, String message,
+                            SecurityFailureLog.Reason reason) {
         return Mono.defer(() -> {
+            SecurityFailureLog.write(exchange, status.value(), reason);
             var response = exchange.getResponse();
             response.setStatusCode(status);
             response.getHeaders().setContentType(MediaType.APPLICATION_JSON);

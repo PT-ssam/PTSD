@@ -115,9 +115,16 @@ CREATE TABLE project_files (
     file_size BIGINT NOT NULL CHECK (file_size > 0),
     status VARCHAR(30) NOT NULL CHECK (status IN ('UPLOADING', 'UPLOADED')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project_id, file_type)
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- RFP는 복수 등록하고, 나머지 문서는 종류별로 한 개만 저장한다.
+CREATE UNIQUE INDEX project_files_single_type_uq
+    ON project_files (project_id, file_type) WHERE file_type <> 'RFP';
+
+-- RFP를 포함한 프로젝트 전체 파일 조회와 업로드 상태 검사에 사용한다.
+CREATE INDEX project_files_project_type_id_idx
+    ON project_files (project_id, file_type, id);
 
 CREATE TABLE project_document_jobs (
     job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

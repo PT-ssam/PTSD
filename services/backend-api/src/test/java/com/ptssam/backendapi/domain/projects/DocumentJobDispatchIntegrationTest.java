@@ -243,8 +243,10 @@ class DocumentJobDispatchIntegrationTest {
     @Test
     void ignoresMismatchedAndInvalidResultsThenAppliesTheAuthoritativeFailure() {
         markAsDispatched();
+        // 잘못된 응답용 ID는 테스트 스레드에서 생성한다. 이벤트 루프에서 난수 파일을 읽지 않는다.
+        UUID mismatchedJobId = UUID.randomUUID();
         var dispatcher = startAi((response, attempt) -> switch (attempt) {
-            case 1 -> replyWithResult(response, UUID.randomUUID(), "SUCCEEDED", null);
+            case 1 -> replyWithResult(response, mismatchedJobId, "SUCCEEDED", null);
             case 2 -> replyWithResult(response, jobId, "FAILED", "invalid code");
             default -> replyWithResult(response, jobId, "FAILED", "DOCUMENT_PARSE_FAILED");
         });

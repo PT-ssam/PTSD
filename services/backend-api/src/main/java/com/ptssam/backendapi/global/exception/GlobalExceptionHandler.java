@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.global.exception;
 
 import com.ptssam.backendapi.global.response.ApiResponse;
+import com.ptssam.backendapi.global.security.SecurityFailureLog;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.bind.support.WebExchangeBindException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebInputException;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 @Slf4j
@@ -40,8 +42,15 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(ResponseStatusException.class)
-    public ResponseEntity<ApiResponse<Void>> handleStatus(ResponseStatusException exception) {
+    public ResponseEntity<ApiResponse<Void>> handleStatus(ResponseStatusException exception,
+                                                         ServerWebExchange exchange) {
         HttpStatusCode status = exception.getStatusCode();
+        // 서비스에서 거절한 로그인·비밀번호 확인도 기록하되 실제 예외 메시지는 남기지 않는다.
+        if (status.value() == 401 || status.value() == 403) {
+            SecurityFailureLog.write(exchange, status.value(), status.value() == 401
+                    ? SecurityFailureLog.Reason.SERVICE_AUTHENTICATION_REJECTED
+                    : SecurityFailureLog.Reason.SERVICE_ACCESS_DENIED);
+        }
         String message = exception.getReason();
         if (message == null || message.isBlank()) {
             message = "요청을 처리할 수 없습니다.";
