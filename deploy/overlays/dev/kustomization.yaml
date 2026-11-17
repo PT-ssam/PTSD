@@ -1,0 +1,30 @@
+# Argo CD Application 의 Path. (Repo: PT-ssam/PTSD, Revision: master)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: u1-6 # 리소스에 네임스페이스만 붙인다 (Namespace 리소스는 만들지 않음)
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ptsd
+    includeSelectors: false
+
+resources:
+  - ../../base/redis
+  - ../../base/backend-api
+  - ingress.yaml
+
+patches:
+  - path: patches/resources.yaml
+    target: { kind: Deployment, name: backend-api }
+
+configMapGenerator:
+  - name: backend-api-config
+    envs: [backend-api.env]
+
+# 이미지 태그는 CI 만 수정한다 (ci/scripts/bump-image-tag.sh). 손으로 고치지 않는다.
+# 이미지는 샘플로 넣어둠
+images:
+  - name: backend-api
+    newName: harbor.skala-us.com/u1-6/backend-api
+    newTag: "1.01-074690d"

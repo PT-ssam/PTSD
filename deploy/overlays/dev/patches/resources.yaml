@@ -1,0 +1,14 @@
+# dev 환경 자원 배분. 팀 쿼터: CPU 2 · 메모리 4Gi (requests·limits 각각 합계)
+# 배분표는 deploy/README.md 참고. 서비스가 늘면 여기서 함께 조정한다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: backend-api
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { cpu: 700m, memory: 1Gi }

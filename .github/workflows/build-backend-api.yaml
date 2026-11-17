@@ -1,0 +1,19 @@
+# backend-api 가 master 에 병합되면 빌드 → Harbor push → 배포 태그 커밋
+name: Build backend-api
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "services/backend-api/**"
+  workflow_dispatch: # Actions 화면에서 수동 재실행 (Harbor 꺼진 시간에 실패했을 때)
+
+jobs:
+  build:
+    uses: ./.github/workflows/_build-image.yaml
+    with:
+      service: backend-api
+    secrets: inherit
+    permissions:
+      contents: write
