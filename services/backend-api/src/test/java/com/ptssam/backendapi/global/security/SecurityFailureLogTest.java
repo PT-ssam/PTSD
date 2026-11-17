@@ -20,7 +20,7 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@DisplayName("인증 실패 로그")
+@DisplayName("[공통] 인증 · 실패 로그")
 class SecurityFailureLogTest {
     private final Logger logger = (Logger) LoggerFactory.getLogger(SecurityFailureLog.class);
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();

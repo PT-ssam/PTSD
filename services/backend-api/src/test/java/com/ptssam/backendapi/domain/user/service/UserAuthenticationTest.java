@@ -17,7 +17,7 @@ import java.time.Duration;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-@DisplayName("로그인 자격 증명 검증")
+@DisplayName("[서비스] 회원 · 로그인 자격 검증")
 class UserAuthenticationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
