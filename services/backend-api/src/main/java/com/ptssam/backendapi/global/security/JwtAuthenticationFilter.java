@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.global.security;
 
+import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
+
 import com.ptssam.backendapi.domain.user.entity.UserRole;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.springframework.http.HttpHeaders;
@@ -59,7 +61,7 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
                 securityErrorResponse.write(
                         webFilterExchange.getExchange(),
                         HttpStatus.UNAUTHORIZED,
-                        "유효하지 않거나 만료된 액세스 토큰입니다."
+                        "유효하지 않거나 만료된 액세스 토큰입니다.", Reason.INVALID_ACCESS_TOKEN
                 )
         );
     }

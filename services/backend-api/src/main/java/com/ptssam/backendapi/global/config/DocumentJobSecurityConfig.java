@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.global.config;
 
+import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
+
 import com.ptssam.backendapi.global.security.SecurityErrorResponse;
 import com.ptssam.backendapi.global.web.ApiPaths;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,7 +63,7 @@ public class DocumentJobSecurityConfig {
             return Mono.just(UsernamePasswordAuthenticationToken.unauthenticated(WORKER, header.substring(BEARER.length())));
         });
         filter.setAuthenticationFailureHandler((exchange, error) ->
-                errorResponse.write(exchange.getExchange(), HttpStatus.UNAUTHORIZED, AUTH_ERROR));
+                errorResponse.write(exchange.getExchange(), HttpStatus.UNAUTHORIZED, AUTH_ERROR, Reason.INVALID_SERVICE_TOKEN));
 
         return http.securityMatcher(matcher)
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
@@ -71,7 +73,7 @@ public class DocumentJobSecurityConfig {
                 .securityContextRepository(noSession)
                 .requestCache(cache -> cache.requestCache(NoOpServerRequestCache.getInstance()))
                 .exceptionHandling(spec -> spec.authenticationEntryPoint((exchange, error) ->
-                        errorResponse.write(exchange, HttpStatus.UNAUTHORIZED, AUTH_ERROR)))
+                        errorResponse.write(exchange, HttpStatus.UNAUTHORIZED, AUTH_ERROR, Reason.INVALID_SERVICE_TOKEN)))
                 .addFilterAt(filter, SecurityWebFiltersOrder.AUTHENTICATION)
                 .authorizeExchange(spec -> spec.anyExchange().hasAuthority(RESULT_AUTHORITY))
                 .build();

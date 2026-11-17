@@ -7,11 +7,12 @@ Spring WebFlux 기반 백엔드 서버.
 
 - Java 21
 - PostgreSQL
+- Redis
 
 ## 로컬 실행
 
 1. PostgreSQL을 실행하고 사용할 데이터베이스를 준비한다.
-2. `src/main/resources/application-local.properties` 파일을 만들고 접속 정보를 입력한다.
+2. `src/main/resources/application-local.properties` 개인 설정이 있어야 한다. 기존 파일에 DB 접속 정보와 필요한 비밀값을 설정한다.
 
    ```properties
    spring.r2dbc.url=r2dbc:postgresql://localhost:5432/데이터베이스명
@@ -22,10 +23,10 @@ Spring WebFlux 기반 백엔드 서버.
 3. 아래 BlockHound VM 옵션을 설정한 후 IntelliJ에서 `BackendApiApplication`을 실행한다. 터미널에서는 다음 명령어를 사용한다.
 
    ```bash
-   JAVA_TOOL_OPTIONS='-XX:+AllowRedefinitionToAddDeleteMethods' ./gradlew bootRun
+   SPRING_PROFILES_ACTIVE=local JAVA_TOOL_OPTIONS='-XX:+AllowRedefinitionToAddDeleteMethods' ./gradlew bootRun
    ```
 
-기본 프로필은 `local`, 서버 포트는 `8080`이다. 로컬 설정 파일은 Git에 포함되지 않는다.
+프로필은 명시적으로 선택한다. 미지정 시 `local`로 전환하지 않는다. 서버 포트는 `8080`이고 개인 로컬 설정은 Git과 Docker 빌드에서 제외한다.
 
 ## 로컬 DB SQL 초기화
 
@@ -39,16 +40,22 @@ spring.sql.init.mode=always
 # spring.sql.init.schema-locations=classpath:db/local/schema.sql
 ```
 
-`spring.sql.init.mode=always`를 켜면 시작 시 `schema.sql`이 `users`, `projects`, `sessions` 테이블을 삭제하고 다시 만든다. **기존 데이터가 삭제되므로 개인 로컬 개발용 DB에서만 사용한다.**
+`spring.sql.init.mode=always`를 켜면 시작 시 `schema.sql`이 테이블을 삭제하고 다시 만든다. **개인 로컬 또는 초기화를 허용한 dev DB에서만 사용한다.**
 
-`local` 프로필에서는 초기화 후 아래 계정과 `READY` 프로젝트가 자동으로 생성된다. 두 계정의 로컬 테스트 비밀번호는 `Test1234!`다.
+local·dev에서는 시작 시 없는 개발 계정과 테스트 프로젝트를 생성한다. test·prod에서는 자동 생성하지 않는다.
 
-| 로그인 이메일 | 소유한 프로젝트 ID |
-| --- | --- |
-| `session01@example.invalid` | `1` |
-| `session02@example.invalid` | `2` |
+| 로그인 이메일 | 권한 | 테스트 프로젝트 |
+| --- | --- | --- |
+| `user1@ptsd.demo` | USER | 세션 테스트 프로젝트 1 |
+| `user2@ptsd.demo` | USER | 세션 테스트 프로젝트 2 |
+| `user3@ptsd.demo` | USER | 세션 테스트 프로젝트 3 |
+| `admin1@ptsd.demo` | ADMIN | 없음 |
 
-`local` 프로필로 Spring 컨텍스트를 실행하는 테스트에서도 초기화가 실행될 수 있으므로 별도 테스트 DB를 사용하거나 테스트에서 `spring.sql.init.mode=never`로 끈다. 배포 환경에는 이 설정을 적용하지 않는다.
+local 기본 비밀번호는 네 계정 모두 `Test1234!`다. dev는 `DEV_SEED_PASSWORD`(USER), `DEV_SEED_ADMIN_PASSWORD`(ADMIN)를 Secret으로 반드시 주입한다. 비밀번호는 8자 이상, UTF-8 72바이트 이하다. 기본값을 dev에 제공하지 않는다.
+
+`DEV_SEED_ENABLED=false`로 자동 생성을 끌 수 있다. 기존 활성 계정은 비밀번호·권한을 바꾸지 않고, 새 USER를 생성할 때만 프로젝트를 하나 만든다. 단, `sql.init.mode=always`로 DB를 초기화했다면 기존 계정 자체가 삭제되므로 다시 생성된다. 프로젝트 ID는 응답/조회로 확인한다.
+
+`local` 프로필로 Spring 컨텍스트를 실행하는 테스트에서도 초기화가 실행될 수 있으므로 별도 테스트 DB를 사용하거나 테스트에서 `spring.sql.init.mode=never`로 끈다. prod에서는 초기화를 끈다.
 
 ## BlockHound VM 옵션
 
@@ -79,13 +86,30 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 
 ## 설정과 프로필
 
-- `application.properties`: Git에 올리는 공통 설정. DB 접속 정보는 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` 환경변수로 받는다.
-- `application-local.properties`: 각자 만드는 로컬 설정. `local` 프로필에서는 이 파일에 입력한 DB 설정이 공통 설정보다 우선한다.
-- 프로필은 `ACTIVE` 환경변수로 선택한다. 설정하지 않으면 `local`을 사용한다.
-- Kubernetes 배포 시 `ACTIVE`와 DB 접속 정보를 환경변수로 주입한다. 일반 설정은 ConfigMap, 비밀번호 등 민감한 값은 Secret을 사용한다.
-- `application-dev.properties` 등 프로필별 설정 파일도 Git에서 제외된다. 필요한 설정은 배포 환경에서 별도로 제공한다.
+`SPRING_PROFILES_ACTIVE=dev` 또는 `prod`를 명시한다. 기존 `ACTIVE`도 지원하며, 둘 다 설정하면 `SPRING_PROFILES_ACTIVE`가 우선한다. 미지정 시 공통 설정만 사용하고 SQL 초기화는 꺼진다. 프로필은 하나만 선택한다(테스트의 `local,test` 조합 제외).
 
-## 최초 운영자 등록
+| 프로필 | SQL 초기화 | 설정 파일 |
+| --- | --- | --- |
+| 미지정 | `never` | `application.properties` |
+| `dev` | `always` | 공유 `application-dev.properties` |
+| `prod` | `never` | 공유 `application-prod.properties` |
+| `local` | 개인 설정에 따름(공통 기본은 `never`) | 기존 개인 `application-local.properties` 필요 |
+
+**dev는 재시작할 때마다 `schema.sql`로 DB 테이블과 기존 데이터를 삭제하고 다시 만든다.** 폐기 가능한 개발 DB만 연결한다. 초기화 중 같은 DB를 쓰는 BE 파드가 겹치지 않아야 한다. `replicas: 1`만으로는 롤링 업데이트의 파드 중첩을 막지 못한다. 기존 BE 파드를 완전히 종료한 뒤 새 파드를 시작하는 `Recreate` 방식 등으로 중첩을 막는다. dev에는 위 개발 계정을 생성하고 prod에는 자동 생성하지 않는다. prod 스키마 변경은 배포 전에 별도로 적용한다.
+
+DB(`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`), JWT(`JWT_SECRET`, `JWT_REFRESH_SECRET`), Redis(`REDIS_HOST`, `REDIS_PORT`) 값을 환경변수로 주입한다. 사용하는 기능의 토큰과 S3 설정도 환경변수로 전달한다. Kubernetes에서는 일반 설정은 ConfigMap, 비밀번호·서명키·토큰은 Secret으로 관리한다. dev/prod 파일만 Git과 Docker 빌드에 포함하고 개인 설정과 `.env`는 제외한다.
+
+로그는 stdout으로 출력한다. 공통 root/Spring Security 레벨은 `INFO`, 시간 표시는 `Asia/Seoul`과 오프셋을 포함한 `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`다. 시스템·JVM·DB 시간대는 바꾸지 않는다. 개인 설정이나 환경변수가 공통 로그 설정을 덮어쓸 수 있다.
+
+인증 실패는 `SecurityFailureLog`에 메서드·경로·상태·사유를 한 번 기록한다. JWT, CSRF, WS 티켓/Origin, 내부 서비스 토큰 실패를 구분한다. 쿼리·인증 헤더·쿠키·본문은 기록하지 않는다. 클러스터에서는 `kubectl logs -f <파드명> -n <네임스페이스>`로 확인한다.
+
+DB 없이 프로필 설정만 확인하려면 다음 테스트를 실행한다.
+
+```bash
+./gradlew test --tests com.ptssam.backendapi.config.ProfileConfigurationTest
+```
+
+## prod 최초 운영자 등록
 
 기존 배포 DB에는 새 BE 배포 전에 `src/main/resources/db/migrations/006-add-user-role.sql`을 한 번 적용한다. 기존 회원과 신규 가입의 기본 역할은 `USER`다.
 
