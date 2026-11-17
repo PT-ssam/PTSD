@@ -23,7 +23,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.sql.init.data-locations=classpath:db/local/session-seed.sql")
 @ActiveProfiles("local")
 // local 초기화 동작을 재현하되 DB 주소는 테스트 전용으로 고정한다.
 @TestPropertySource("classpath:application-test.properties")
