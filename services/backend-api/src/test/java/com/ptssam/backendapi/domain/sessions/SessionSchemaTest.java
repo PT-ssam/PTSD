@@ -2,9 +2,11 @@ package com.ptssam.backendapi.domain.sessions;
 
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -17,6 +19,7 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.test.StepVerifier;
 
 import java.time.Duration;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("local")
 // local 초기화 동작을 재현하되 DB 주소는 테스트 전용으로 고정한다.
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("Session 스키마와 로컬 테스트 데이터")
+@DisplayName("[저장소] 세션 · 스키마·로컬 테스트 데이터")
 class SessionSchemaTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -34,8 +37,8 @@ class SessionSchemaTest {
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired ReactiveTransactionManager transactions;
 
-    @ParameterizedTest
-    @CsvSource({"session01@example.invalid, 1", "session02@example.invalid, 2"})
+    @ParameterizedTest(name = "{index}. {0}")
+    @MethodSource("com.ptssam.backendapi.domain.sessions.SessionSchemaTest#seedAccountCases")
     @DisplayName("테스트 계정은 로그인 가능하며 각자 READY 프로젝트 하나를 소유한다")
     void seedsAccountsAndProjects(String email, long projectId) {
         var user = users.findByEmailAndDeletedAtIsNull(email).block(TIMEOUT);
@@ -83,4 +86,10 @@ class SessionSchemaTest {
     }
 
     private record SeedProject(long id, String status) {}
+
+    static Stream<Arguments> seedAccountCases() {
+        return Stream.of(
+                Arguments.of(Named.of("첫 번째 테스트 계정", "session01@example.invalid"), 1L),
+                Arguments.of(Named.of("두 번째 테스트 계정", "session02@example.invalid"), 2L));
+    }
 }
