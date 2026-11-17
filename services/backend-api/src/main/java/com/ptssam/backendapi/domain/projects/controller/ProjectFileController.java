@@ -31,8 +31,8 @@ public class ProjectFileController {
 
     private final ProjectFileService projectFileService;
 
-    // 요청마다 문서 한 개를 올린다. RFP는 서로 다른 파일을 추가하고, 같은 내용·형식의 재전송은 기존 파일을 반환한다.
-    // 기존 발표자료는 세션 기록이 없을 때 교체할 수 있다.
+    // 요청마다 문서 한 개를 올린다. RFP·추가자료는 서로 다른 파일을 추가하고, 같은 내용·형식의 재전송은 기존 파일을 반환한다.
+    // 등록 완료 후 추가·교체 정책은 미정이므로 UPLOADING 상태에서만 허용한다.
     @PutMapping(
             path = "/project/{projectId}/files/{fileType}",
             consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
