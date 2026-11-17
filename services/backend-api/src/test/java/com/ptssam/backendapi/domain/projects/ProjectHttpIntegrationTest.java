@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,7 +22,6 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import software.amazon.awssdk.core.async.AsyncRequestBody;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
-import software.amazon.awssdk.services.s3.model.DeleteObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import tools.jackson.databind.ObjectMapper;
@@ -117,20 +117,21 @@ class ProjectHttpIntegrationTest {
     class FileUpload {
 
 
-        @Test
+        @ParameterizedTest(name = "{index}. {0}")
+        @ValueSource(strings = {"RFP", "ADDITIONAL"})
         @DisplayName("내용이 같은 TXT·MD → 형식별 두 행, 같은 형식 재전송 → 기존 ID")
-        void distinguishesTextFormatsWithIdenticalBytes() throws Exception {
+        void distinguishesTextFormatsWithIdenticalBytes(String type) throws Exception {
             when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                     .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
             String id = create(Map.of("title", "형식별 중복 판정"));
             String content = "# 동일한 UTF-8 본문\n";
-            String txtId = uploadedId(upload(id, "RFP", "same.txt", "text/plain", content).expectStatus().isCreated());
-            String mdId = uploadedId(upload(id, "RFP", "same.md", "text/markdown", content).expectStatus().isCreated());
+            String txtId = uploadedId(upload(id, type, "same.txt", "text/plain", content).expectStatus().isCreated());
+            String mdId = uploadedId(upload(id, type, "same.md", "text/markdown", content).expectStatus().isCreated());
             // 중복은 내용 해시와 형식을 함께 기준으로 판정한다. 같은 바이트도 TXT·MD는 별도 파일이다.
             assertThat(mdId).isNotEqualTo(txtId);
-            assertThat(uploadedId(upload(id, "RFP", "renamed.txt", "text/plain", content).expectStatus().isOk())).isEqualTo(txtId);
-            assertThat(uploadedId(upload(id, "RFP", "renamed.md", "text/markdown", content).expectStatus().isOk())).isEqualTo(mdId);
-            String prefix = "projects/" + id + "/RFP/" + sha256(content);
+            assertThat(uploadedId(upload(id, type, "renamed.txt", "text/plain", content).expectStatus().isOk())).isEqualTo(txtId);
+            assertThat(uploadedId(upload(id, type, "renamed.md", "text/markdown", content).expectStatus().isOk())).isEqualTo(mdId);
+            String prefix = "projects/" + id + "/" + type + "/" + sha256(content);
             var rows = database.sql("SELECT storage_key, content_type FROM project_files WHERE project_id = :id")
                     .bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
             assertThat(rows).containsExactlyInAnyOrder(
@@ -296,132 +297,135 @@ class ProjectHttpIntegrationTest {
         @Test
         @DisplayName("서로 다른 RFP 동시 업로드는 각각 201과 새 ID를 반환한다")
         void acceptsConcurrentDistinctRfps() throws Exception {
-            verifyConcurrentRfps("%PDF-second", false);
+            verifyConcurrentFiles("RFP", "%PDF-second", false);
         }
 
         @Test
         @DisplayName("동일 RFP 동시 업로드는 201과 200 및 같은 ID를 반환한다")
         void deduplicatesConcurrentIdenticalRfps() throws Exception {
-            verifyConcurrentRfps("%PDF-first", true);
+            verifyConcurrentFiles("RFP", "%PDF-first", true);
         }
     }
 
     @Nested
-    @DisplayName("발표자료 교체 · 기존 파일 보존·세션 경합")
-    class PresentationReplacement {
-
+    @DisplayName("추가자료 · 복수 업로드·재시도·소유권·상태 제한")
+    class AdditionalUploads {
 
         @Test
-        @DisplayName("PDF 발표자료를 TXT로 교체 → 기존 ID 유지·S3와 DB MIME 갱신")
-        void replacesPdfPresentationWithTextAndUpdatesMime() throws Exception {
-            String id = createReadyProjectWithPresentation();
-            var original = storedFile(id, "PRESENTATION");
-            String originalKey = original.get("storage_key").toString();
-            assertThat(original.get("content_type")).isEqualTo("application/pdf");
-            String content = "새 발표자료\n한글 본문";
-            String fileId = uploadedId(upload(id, "PRESENTATION", "slides.txt", "application/pdf", content)
-                    .expectStatus().isOk());
-            assertThat(fileId).isEqualTo(original.get("id").toString());
-            var replacement = storedFile(id, "PRESENTATION");
-            String key = replacement.get("storage_key").toString();
-            assertThat(key).startsWith("projects/" + id + "/PRESENTATION/")
-                    .endsWith("/" + sha256(content) + ".txt").isNotEqualTo(originalKey);
-            assertThat(replacement.get("content_type")).isEqualTo("text/plain; charset=UTF-8");
-            assertThat(replacement.get("original_name")).isEqualTo("slides.txt");
-            assertThat(((Number) replacement.get("file_size")).longValue()).isEqualTo(content.getBytes(StandardCharsets.UTF_8).length);
-            assertThat(uploadedId(upload(id, "PRESENTATION", "slides.txt", "application/pdf", content)
-                    .expectStatus().isOk())).isEqualTo(fileId);
-            assertThat(presentationKey(id)).isEqualTo(key);
+        @DisplayName("PDF·TXT 추가자료는 덮어쓰지 않고 각각 저장한다")
+        void storesAdditionalFormatsWithoutOverwriting() throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "복수 추가자료"));
+            String pdfId = uploadedId(upload(id, "ADDITIONAL", "%PDF-original").expectStatus().isCreated());
+            var original = storedFile(id, "ADDITIONAL");
+            String content = "추가 자료\n본문";
+            String txtId = uploadedId(upload(id, "ADDITIONAL", "notes.txt", "application/pdf", content)
+                    .expectStatus().isCreated());
+            assertThat(txtId).isNotEqualTo(pdfId);
+            assertThat(uploadedId(upload(id, "ADDITIONAL", "%PDF-original").expectStatus().isOk())).isEqualTo(pdfId);
+            assertThat(uploadedId(upload(id, "ADDITIONAL", "notes.txt", "text/plain", content)
+                    .expectStatus().isOk())).isEqualTo(txtId);
+            var rows = additionalRows(id);
+            assertThat(rows).hasSize(2);
+            assertThat(rows.get(0)).isEqualTo(original);
+            assertThat(rows.get(1).get("storage_key")).isEqualTo("projects/" + id + "/ADDITIONAL/" + sha256(content) + ".txt");
+            assertThat(rows.get(1).get("content_type")).isEqualTo("text/plain; charset=UTF-8");
             var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
             verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
-            assertThat(requests.getAllValues().get(0).contentType()).isEqualTo("application/pdf");
-            assertThat(requests.getAllValues().get(1).key()).isEqualTo(key);
-            assertThat(requests.getAllValues().get(1).contentType()).isEqualTo("text/plain; charset=UTF-8");
-            verify(s3).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
-        }
-
-        @Test
-        @DisplayName("세션 기록이 없는 준비 완료 프로젝트의 발표자료를 교체한다")
-        void replacesPresentationOnReadyProjectWithoutSessions() {
-            String id = createReadyProjectWithPresentation();
-            String originalKey = presentationKey(id);
-
-            upload(id, "PRESENTATION", "%PDF-new").expectStatus().isOk().expectBody()
-                    .jsonPath("$.data.status").isEqualTo("UPLOADED")
-                    .jsonPath("$.data.fileType").isEqualTo("PRESENTATION");
-            assertThat(presentationKey(id)).isNotEqualTo(originalKey);
-            verify(s3).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
-        }
-
-        @Test
-        @DisplayName("S3 교체 실패 시 기존 발표자료를 보존한다")
-        void keepsOriginalPresentationWhenS3RejectsReplacement() {
-            String id = createReadyProjectWithPresentation();
-            String originalKey = presentationKey(id);
-            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
-                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 test failure")));
-
-            upload(id, "PRESENTATION", "%PDF-new").expectStatus().isEqualTo(503);
-            assertThat(presentationKey(id)).isEqualTo(originalKey);
-            verify(s3, never()).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
-        }
-
-        @Test
-        @DisplayName("최초 업로드 실패 후 발표자료 예약을 교체한다")
-        void replacesPresentationReservationAfterTheFirstUploadFailed() {
-            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
-                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 test failure")))
-                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
-            when(s3.deleteObject(any(DeleteObjectRequest.class)))
-                    .thenReturn(CompletableFuture.completedFuture(DeleteObjectResponse.builder().build()));
-            String id = create(Map.of("title", "Retry presentation with a different file"));
-            upload(id, "PRESENTATION", "%PDF-original").expectStatus().isEqualTo(503);
-            String originalKey = presentationKey(id);
-
-            upload(id, "PRESENTATION", "%PDF-new").expectStatus().isCreated().expectBody()
-                    .jsonPath("$.data.status").isEqualTo("UPLOADED");
-            assertThat(presentationKey(id)).isNotEqualTo(originalKey);
-        }
-
-        @Test
-        @DisplayName("종료된 세션이 있으면 발표자료 교체를 거절한다")
-        void rejectsReplacementWhenAnEndedSessionExists() {
-            String id = createReadyProjectWithPresentation();
-            String originalKey = presentationKey(id);
-            database.sql("""
-                    INSERT INTO sessions (project_id, user_id, status) VALUES (:id, :owner, 'ENDED')
-                    """).bind("id", Long.parseLong(id)).bind("owner", owner).then().block(TIMEOUT);
-
-            upload(id, "PRESENTATION", "%PDF-new").expectStatus().isEqualTo(409)
-                    .expectBody().jsonPath("$.data.fileType").isEqualTo("PRESENTATION");
-            assertThat(presentationKey(id)).isEqualTo(originalKey);
+            assertThat(requests.getAllValues()).extracting(PutObjectRequest::contentType)
+                    .containsExactly("application/pdf", "text/plain; charset=UTF-8");
             verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
         }
 
         @Test
-        @DisplayName("발표자료 업로드 중 세션이 생성되면 교체를 거절한다")
-        void rejectsReplacementIfFirstSessionCommitsWhileTheNewFileIsUploading() throws Exception {
-            String id = createReadyProjectWithPresentation();
-            String originalKey = presentationKey(id);
-            var uploading = new CountDownLatch(1);
-            var s3Result = new CompletableFuture<PutObjectResponse>();
-            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(invocation -> {
-                uploading.countDown();
-                return s3Result;
-            });
+        @DisplayName("실패한 추가자료 재시도는 예약 ID를 재사용하고 다른 파일을 보존한다")
+        void retriesFailedAdditionalWithoutOverwriting() {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 failure")))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "추가자료 재시도"));
+            upload(id, "ADDITIONAL", "%PDF-first").expectStatus().isCreated();
+            var original = additionalRows(id).getFirst();
+            upload(id, "ADDITIONAL", "%PDF-second").expectStatus().isEqualTo(503);
+            var pending = additionalRows(id).get(1);
+            assertThat(pending.get("status")).isEqualTo("UPLOADING");
+            // 실패한 예약이 있어도 다른 추가자료를 별도 행으로 등록할 수 있다.
+            upload(id, "ADDITIONAL", "%PDF-third").expectStatus().isCreated();
+            assertThat(uploadedId(upload(id, "ADDITIONAL", "%PDF-second").expectStatus().isCreated()))
+                    .isEqualTo(pending.get("id").toString());
+            assertThat(uploadedId(upload(id, "ADDITIONAL", "%PDF-second").expectStatus().isOk()))
+                    .isEqualTo(pending.get("id").toString());
+            var rows = additionalRows(id);
+            assertThat(rows).hasSize(3);
+            assertThat(rows.get(0)).isEqualTo(original);
+            assertThat(rows.get(1).get("storage_key")).isEqualTo(pending.get("storage_key"));
+            assertThat(rows).allSatisfy(row -> assertThat(row.get("status")).isEqualTo("UPLOADED"));
+            verify(s3, org.mockito.Mockito.times(4)).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
 
-            var replacement = CompletableFuture.runAsync(() ->
-                    upload(id, "PRESENTATION", "%PDF-new").expectStatus().isEqualTo(409));
-            try {
-                assertThat(uploading.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
-                mutate(HttpMethod.POST, "/api/sessions").bodyValue(Map.of("projectId", Long.parseLong(id)))
-                        .exchange().expectStatus().isCreated();
-            } finally {
-                s3Result.complete(PutObjectResponse.builder().build());
+        @Test
+        @DisplayName("서로 다른 추가자료 동시 업로드 → 두 ID·두 파일")
+        void acceptsConcurrentDistinctAdditionalFiles() throws Exception {
+            verifyConcurrentFiles("ADDITIONAL", "%PDF-second", false);
+        }
+
+        @Test
+        @DisplayName("동일 추가자료 동시 업로드 → 동일 ID·한 파일")
+        void deduplicatesConcurrentIdenticalAdditionalFiles() throws Exception {
+            verifyConcurrentFiles("ADDITIONAL", "%PDF-first", true);
+        }
+
+        @ParameterizedTest(name = "{index}. {0}·종료 세션={1}")
+        @CsvSource({"PROCESSING, false", "READY, false", "FAILED, false", "READY, true"})
+        @DisplayName("등록 완료 후 추가자료 업로드·재전송은 세션 유무와 무관하게 409")
+        void rejectsAdditionalAfterCompletion(String status, boolean endedSession) {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "완료 후 추가자료 금지"));
+            upload(id, "ADDITIONAL", "%PDF-original").expectStatus().isCreated();
+            var original = additionalRows(id);
+            database.sql("UPDATE projects SET status = CAST(:status AS project_status) WHERE id = :id")
+                    .bind("status", status).bind("id", Long.parseLong(id)).then().block(TIMEOUT);
+            if (endedSession) {
+                database.sql("INSERT INTO sessions (project_id, user_id, status) VALUES (:id, :owner, 'ENDED')")
+                        .bind("id", Long.parseLong(id)).bind("owner", owner).then().block(TIMEOUT);
             }
-            replacement.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-            assertThat(presentationKey(id)).isEqualTo(originalKey);
-            verify(s3, never()).deleteObject(DeleteObjectRequest.builder().bucket("test-project-files").key(originalKey).build());
+            for (String content : new String[]{"%PDF-new", "%PDF-original"}) {
+                upload(id, "ADDITIONAL", content).expectStatus().isEqualTo(409).expectBody()
+                        .jsonPath("$.data.fileType").isEqualTo("ADDITIONAL");
+            }
+            assertThat(additionalRows(id)).isEqualTo(original);
+            verify(s3).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("다른 사용자·미인증 추가자료 업로드는 기존 파일을 변경하지 않는다")
+        void rejectsUnownedAndUnauthenticatedAdditionalUpload() {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "추가자료 권한"));
+            upload(id, "ADDITIONAL", "%PDF-original").expectStatus().isCreated();
+            var original = additionalRows(id);
+            long actualOwner = owner;
+            owner = createUser();
+            try {
+                upload(id, "ADDITIONAL", "%PDF-foreign").expectStatus().isNotFound();
+            } finally {
+                owner = actualOwner;
+            }
+            // 유효한 CSRF 토큰을 유지하고 인증 헤더만 제거해 인증 거부를 검증한다.
+            mutate(HttpMethod.PUT, PROJECT + "/" + id + "/files/ADDITIONAL")
+                    .headers(headers -> headers.remove("Authorization"))
+                    .contentType(MediaType.parseMediaType("multipart/form-data; boundary=anonymous-test"))
+                    .bodyValue("--anonymous-test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-test\r\n--anonymous-test--\r\n")
+                    .exchange().expectStatus().isUnauthorized();
+            assertThat(additionalRows(id)).isEqualTo(original);
+            verify(s3).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
         }
     }
 
@@ -429,15 +433,19 @@ class ProjectHttpIntegrationTest {
     @DisplayName("POST /api/project/{projectId}/complete · 등록 완료")
     class Completion {
 
-        @Test
-        @DisplayName("완료 API는 복수 RFP와 제안서로 Q&A 없이 분석을 시작한다")
-        void completesMultipleRfpsWithoutQaThroughHttp() {
+        @ParameterizedTest(name = "{index}. 추가자료 {0}개")
+        @ValueSource(ints = {0, 1, 3})
+        @DisplayName("완료 API는 추가자료 0·1·복수 개와 필수 파일로 분석을 시작한다")
+        void completesMultipleRfpsWithoutQaThroughHttp(int additionalCount) {
             when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                     .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
             String id = create(Map.of("title", "Multiple RFP completion"));
             upload(id, "RFP", "%PDF-first").expectStatus().isCreated();
             upload(id, "RFP", "%PDF-second").expectStatus().isCreated();
             upload(id, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+            for (int index = 0; index < additionalCount; index++) {
+                upload(id, "ADDITIONAL", "%PDF-extra-" + index).expectStatus().isCreated();
+            }
 
             mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete")
                     .exchange().expectStatus().isOk().expectBody()
@@ -458,7 +466,28 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        @DisplayName("선택 파일의 S3 업로드 중에는 완료를 거절하고 저장 후 재요청은 성공한다")
+        @DisplayName("추가자료 저장 실패 → 완료 409·동일 예약 재시도 후 완료 성공")
+        void completesAfterRetryingFailedAdditional() {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "실패한 추가자료 완료 제한"));
+            upload(id, "RFP", "%PDF-rfp").expectStatus().isCreated();
+            upload(id, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("S3 failure")))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            upload(id, "ADDITIONAL", "%PDF-extra").expectStatus().isEqualTo(503);
+            var pending = additionalRows(id).getFirst();
+            mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete").exchange().expectStatus().isEqualTo(409);
+            assertThat(uploadedId(upload(id, "ADDITIONAL", "%PDF-extra").expectStatus().isCreated()))
+                    .isEqualTo(pending.get("id").toString());
+            mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete").exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.data.status").isEqualTo("PROCESSING");
+            assertThat(additionalRows(id)).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("추가자료 S3 업로드 중에는 완료를 거절하고 저장 후 재요청은 성공한다")
         void completionWaitsForOptionalUpload() throws Exception {
             when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                     .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
@@ -474,7 +503,7 @@ class ProjectHttpIntegrationTest {
                         return stored;
                     });
             var upload = CompletableFuture.runAsync(() ->
-                    upload(id, "PRESENTATION", "%PDF-slides").expectStatus().isCreated());
+                    upload(id, "ADDITIONAL", "%PDF-slides").expectStatus().isCreated());
             try {
                 assertThat(enteredS3.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
                 mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete")
@@ -491,17 +520,17 @@ class ProjectHttpIntegrationTest {
         }
     }
 
-    private void verifyConcurrentRfps(String secondContents, boolean sameContent) throws Exception {
-        String id = create(Map.of("title", "Concurrent RFPs"));
+    private void verifyConcurrentFiles(String type, String secondContents, boolean sameContent) throws Exception {
+        String id = create(Map.of("title", "동시 업로드 " + type));
         var enteredS3 = new CountDownLatch(2);
         var stored = new CompletableFuture<PutObjectResponse>();
         when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(invocation -> {
             enteredS3.countDown();
             return stored;
         });
-        var first = CompletableFuture.supplyAsync(() -> upload(id, "RFP", "%PDF-first")
+        var first = CompletableFuture.supplyAsync(() -> upload(id, type, "%PDF-first")
                 .expectStatus().is2xxSuccessful().expectBody().returnResult());
-        var second = CompletableFuture.supplyAsync(() -> upload(id, "RFP", secondContents)
+        var second = CompletableFuture.supplyAsync(() -> upload(id, type, secondContents)
                 .expectStatus().is2xxSuccessful().expectBody().returnResult());
         try {
             assertThat(enteredS3.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
@@ -523,15 +552,15 @@ class ProjectHttpIntegrationTest {
 
         var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
-        String firstKey = expectedRfpKey(id, "%PDF-first");
-        String secondKey = expectedRfpKey(id, secondContents);
+        String firstKey = expectedFileKey(id, type, "%PDF-first");
+        String secondKey = expectedFileKey(id, type, secondContents);
         assertThat(requests.getAllValues()).extracting(PutObjectRequest::key)
                 .containsExactlyInAnyOrder(firstKey, secondKey);
 
         var rows = database.sql("""
                 SELECT storage_key, status FROM project_files
-                WHERE project_id = :id AND file_type = 'RFP'
-                """).bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
+                WHERE project_id = :id AND file_type = CAST(:type AS project_file_type)
+                """).bind("id", Long.parseLong(id)).bind("type", type).fetch().all().collectList().block(TIMEOUT);
         assertThat(rows).hasSize(sameContent ? 1 : 2);
         assertThat(rows).allSatisfy(row -> assertThat(row.get("status")).isEqualTo("UPLOADED"));
         assertThat(rows).extracting(row -> row.get("storage_key"))
@@ -541,10 +570,10 @@ class ProjectHttpIntegrationTest {
                 .jsonPath("$.data.length()").isEqualTo(sameContent ? 1 : 2);
     }
 
-    private String expectedRfpKey(String projectId, String contents) throws Exception {
+    private String expectedFileKey(String projectId, String type, String contents) throws Exception {
         byte[] digest = MessageDigest.getInstance("SHA-256")
                 .digest(contents.getBytes(StandardCharsets.US_ASCII));
-        return "projects/" + projectId + "/RFP/" + HexFormat.of().formatHex(digest) + ".pdf";
+        return "projects/" + projectId + "/" + type + "/" + HexFormat.of().formatHex(digest) + ".pdf";
     }
 
     private String uploadedId(WebTestClient.ResponseSpec response) {
@@ -552,16 +581,11 @@ class ProjectHttpIntegrationTest {
         return mapper.readTree(body).path("data").path("fileId").asString();
     }
 
-    private String createReadyProjectWithPresentation() {
-        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
-                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
-        when(s3.deleteObject(any(DeleteObjectRequest.class)))
-                .thenReturn(CompletableFuture.completedFuture(DeleteObjectResponse.builder().build()));
-        String id = create(Map.of("title", "Presentation replacement"));
-        upload(id, "PRESENTATION", "%PDF-original").expectStatus().isCreated();
-        database.sql("UPDATE projects SET status = 'READY' WHERE id = :id")
-                .bind("id", Long.parseLong(id)).then().block(TIMEOUT);
-        return id;
+    private java.util.List<Map<String, Object>> additionalRows(String id) {
+        return database.sql("""
+                SELECT id, storage_key, content_type, original_name, file_size, status FROM project_files
+                WHERE project_id = :id AND file_type = 'ADDITIONAL' ORDER BY id
+                """).bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
     }
 
     private Map<String, Object> storedFile(String projectId, String type) {
@@ -574,12 +598,6 @@ class ProjectHttpIntegrationTest {
     private String sha256(String contents) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(contents.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    private String presentationKey(String id) {
-        return database.sql("""
-                SELECT storage_key FROM project_files WHERE project_id = :id AND file_type = 'PRESENTATION'
-                """).bind("id", Long.parseLong(id)).mapValue(String.class).one().block(TIMEOUT);
     }
 
     private long createUser() {
