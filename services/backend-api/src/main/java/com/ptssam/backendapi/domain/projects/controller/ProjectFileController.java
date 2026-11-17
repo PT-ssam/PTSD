@@ -31,7 +31,7 @@ public class ProjectFileController {
 
     private final ProjectFileService projectFileService;
 
-    // 요청마다 PDF 한 개를 올린다. RFP는 서로 다른 파일을 추가하고, 같은 내용 재전송은 기존 파일을 반환한다.
+    // 요청마다 문서 한 개를 올린다. RFP는 서로 다른 파일을 추가하고, 같은 내용·형식의 재전송은 기존 파일을 반환한다.
     // 기존 발표자료는 세션 기록이 없을 때 교체할 수 있다.
     @PutMapping(
             path = "/project/{projectId}/files/{fileType}",

@@ -76,10 +76,10 @@ public class ProjectFileService {
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
                 .then(Mono.usingWhen(
-                        Mono.fromCallable(() -> Files.createTempFile("ptssam-upload-", ".pdf"))
+                        Mono.fromCallable(() -> Files.createTempFile("ptssam-upload-", ".upload"))
                                 .subscribeOn(Schedulers.boundedElastic()),
                         path -> file.transferTo(path)
-                                .then(fileInspector.inspect(path))
+                                .then(fileInspector.inspect(path, originalName))
                                 .flatMap(inspected -> store(path, userId, projectId, type, originalName, inspected)),
                         this::deleteTemp,
                         (path, error) -> deleteTemp(path),
@@ -89,10 +89,12 @@ public class ProjectFileService {
     // 기존 발표자료가 있으면 교체하고, 그 외에는 일반 업로드로 처리한다.
     private Mono<UploadResult> store(
             Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected) {
-        // 같은 파일을 재전송하면 동일한 S3 키와 DB 행을 사용한다.
-        String key = "projects/" + projectId + "/" + type.name() + "/" + inspected.sha256() + ".pdf";
+        // 같은 내용·형식의 재전송은 동일한 S3 키와 DB 행을 사용한다.
+        String key = "projects/" + projectId + "/" + type.name() + "/"
+                + inspected.sha256() + "." + inspected.format().extension();
 
-        Mono<UploadResult> upload = Mono.defer(() -> storeUpload(path, userId, projectId, type, name, key, inspected.size()));
+        Mono<UploadResult> upload = Mono.defer(() -> storeUpload(path, userId, projectId, type, name, key,
+                inspected.size(), inspected.format().getContentType()));
         if (type == ProjectFileType.PRESENTATION) {
             return repository.findPresentation(projectId)
                     .flatMap(current -> replacePresentation(path, userId, projectId, current, name, inspected))
@@ -102,10 +104,11 @@ public class ProjectFileService {
     }
 
     // 파일별 DB 행을 예약하고, S3 저장이 끝나면 UPLOADED로 바꾼다.
-    // RFP는 내용이 다른 파일마다 새 행을 만든다. 같은 내용 재시도는 예약된 행과 S3 키를 재사용한다.
+    // RFP는 내용·형식이 다른 파일마다 새 행을 만든다. 같은 내용·형식의 재시도는 예약된 행과 S3 키를 재사용한다.
     private Mono<UploadResult> storeUpload(
-            Path path, long userId, long projectId, ProjectFileType type, String name, String key, long size) {
-        return repository.reserve(projectId, userId, type, name, key, size)
+            Path path, long userId, long projectId, ProjectFileType type, String name, String key,
+            long size, String contentType) {
+        return repository.reserve(projectId, userId, type, name, key, size, contentType)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "이미 다른 파일이 등록되었거나 프로젝트 상태가 변경됐습니다.")))
                 .flatMap(slot -> {
@@ -115,7 +118,7 @@ public class ProjectFileService {
                         return Mono.just(new UploadResult(response, false));
                     }
 
-                    return put(path, key)
+                    return put(path, key, contentType)
                             .then(repository.markUploaded(slot.id(), projectId, userId, key))
                             .switchIfEmpty(Mono.error(new ResponseStatusException(
                                     HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
@@ -126,7 +129,7 @@ public class ProjectFileService {
     // 새 발표자료가 S3에 저장되면 DB를 갱신하고 기존 S3 파일을 정리한다.
     private Mono<UploadResult> replacePresentation(
             Path path, long userId, long projectId, ProjectFileSlot current, String name, InspectedFile inspected) {
-        String suffix = "/" + inspected.sha256() + ".pdf";
+        String suffix = "/" + inspected.sha256() + "." + inspected.format().extension();
         return requireNoSessions(projectId).then(Mono.defer(() -> {
             if (current.uploaded() && current.storageKey().endsWith(suffix)) {
                 return Mono.just(new UploadResult(new ProjectFileResponse(Long.toString(current.id()),
@@ -135,9 +138,10 @@ public class ProjectFileService {
             // 각 요청이 다른 키를 쓰므로 경합에서 진 요청도 자기 객체만 정리할 수 있다.
             return Mono.fromSupplier(() -> "projects/" + projectId + "/PRESENTATION/" + UUID.randomUUID() + suffix)
                     .subscribeOn(Schedulers.boundedElastic())
-                    .flatMap(key -> put(path, key)
+                    .flatMap(key -> put(path, key, inspected.format().getContentType())
                             .onErrorResume(ResponseStatusException.class, error -> discardObject(key).then(Mono.error(error)))
-                            .then(commitPresentation(userId, projectId, current, name, key, inspected.size()))
+                            .then(commitPresentation(userId, projectId, current, name, key,
+                                    inspected.size(), inspected.format().getContentType()))
                             .then(discardObject(current.storageKey()))
                             .thenReturn(new UploadResult(new ProjectFileResponse(Long.toString(current.id()),
                                     ProjectFileType.PRESENTATION, name, inspected.size(), "UPLOADED"), !current.uploaded())));
@@ -146,13 +150,13 @@ public class ProjectFileService {
 
     // 첫 세션이 생성되거나 다른 교체가 먼저 끝났으면 DB 갱신을 거절한다.
     private Mono<Boolean> commitPresentation(
-            long userId, long projectId, ProjectFileSlot current, String name, String key, long size) {
+            long userId, long projectId, ProjectFileSlot current, String name, String key, long size, String contentType) {
         // 프로젝트를 잠근 뒤 별도 쿼리로 확인해야 대기 중 커밋된 첫 세션까지 볼 수 있다.
         return transactions.transactional(projectRepository.lockOwnedStatus(projectId, userId)
                         .switchIfEmpty(Mono.error(new ResponseStatusException(
                                 HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
                         .then(requireNoSessions(projectId))
-                        .then(repository.replacePresentation(projectId, current, name, key, size))
+                        .then(repository.replacePresentation(projectId, current, name, key, size, contentType))
                         .filter(Boolean.TRUE::equals)
                         .switchIfEmpty(Mono.error(new ResponseStatusException(
                                 HttpStatus.CONFLICT, "발표자료가 변경됐습니다. 파일 목록을 다시 확인해 주세요."))))
@@ -171,12 +175,12 @@ public class ProjectFileService {
         });
     }
 
-    // 백엔드의 임시 PDF를 지정한 S3 키에 업로드한다.
-    private Mono<Void> put(Path path, String key) {
+    // 백엔드의 임시 파일를 지정한 S3 키에 업로드한다.
+    private Mono<Void> put(Path path, String key, String contentType) {
         var request = PutObjectRequest.builder()
                 .bucket(bucket)
                 .key(key)
-                .contentType("application/pdf")
+                .contentType(contentType)
                 .build();
 
         // SDK의 최초 자격 증명 조회가 블로킹할 수 있어 이벤트 루프 밖에서 호출한다.
