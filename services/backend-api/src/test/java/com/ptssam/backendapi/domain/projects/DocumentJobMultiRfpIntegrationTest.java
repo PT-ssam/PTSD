@@ -6,8 +6,9 @@ import com.ptssam.backendapi.global.security.JwtService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -36,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "app.document-jobs.callback-token=multi-rfp-callback-test-only"})
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("문서 분석 · 복수 RFP 전송부터 결과 반영")
+@DisplayName("[내부통신] 문서 분석 · 복수 RFP 전송·결과 반영")
 class DocumentJobMultiRfpIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final String DISPATCH_TOKEN = "multi-rfp-dispatch-test-only";
@@ -70,8 +72,8 @@ class DocumentJobMultiRfpIntegrationTest {
                 .then(database.sql("DELETE FROM users WHERE id = :id").bind("id", owner).then()).block(TIMEOUT);
     }
 
-    @ParameterizedTest(name = "예상 Q&A 포함: {0}")
-    @ValueSource(booleans = {false, true})
+    @ParameterizedTest(name = "{index}. {0}")
+    @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobMultiRfpIntegrationTest#optionalQaCases")
     @DisplayName("등록 완료 목록을 그대로 재전송하고 성공 통지를 받으면 READY로 바꾼다")
     void completesDispatchesRetriesAndAcceptsCallback(boolean includeQa) {
         var expected = new ArrayList<Map<String, String>>();
@@ -164,5 +166,11 @@ class DocumentJobMultiRfpIntegrationTest {
                 JOIN projects p ON p.id = j.project_id WHERE p.id = :id
                 """).bind("id", project).mapValue(String.class).one().block(TIMEOUT))
                 .isEqualTo(jobStatus + "/" + projectStatus);
+    }
+
+    static Stream<Named<Boolean>> optionalQaCases() {
+        return Stream.of(
+                Named.of("예상 Q&A 미포함", false),
+                Named.of("예상 Q&A 포함", true));
     }
 }

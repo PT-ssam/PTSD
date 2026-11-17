@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("DB · 연결·조회 지연 진단 (성능 보장 아님)")
+@DisplayName("[진단] DB · 연결·조회 지연 측정 (성능 보장 아님)")
 class DatabaseLatencyTest {
     static { BlockHoundConfig.installBlockHound(); }
     private static final Duration TIMEOUT = Duration.ofSeconds(30);

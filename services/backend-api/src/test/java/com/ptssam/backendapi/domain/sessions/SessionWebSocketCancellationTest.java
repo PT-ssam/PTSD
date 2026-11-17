@@ -1,8 +1,9 @@
 package com.ptssam.backendapi.domain.sessions;
 
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
-import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler.SessionPrincipal;
+import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.web.reactive.socket.HandshakeInfo;
@@ -16,9 +17,11 @@ import java.util.List;
 
 import static org.mockito.Mockito.*;
 
+@DisplayName("[공통] 세션 웹소켓 · 시작 중 연결 취소")
 class SessionWebSocketCancellationTest {
 
     @Test
+    @DisplayName("세션 시작 결과 대기 중 연결 취소 → 시작 성공 확인 후 세션 종료")
     void endsAnOwnedSessionWhenTheBrowserDisconnectsWhileStartIsCommitting() {
         var sessions = mock(SessionService.class);
         var browser = mock(WebSocketSession.class);

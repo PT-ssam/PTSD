@@ -10,7 +10,7 @@ import reactor.test.StepVerifier;
 
 import java.time.Duration;
 
-@DisplayName("Auth · 최초 JWT 검증 BlockHound 회귀")
+@DisplayName("[공통] 인증 · 최초 JWT 검증 블로킹 감지")
 @Tag("cold-start")
 class JwtColdStartBlockingTest {
     @Test

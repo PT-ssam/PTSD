@@ -5,6 +5,7 @@ import com.ptssam.backendapi.domain.user.entity.UserRole;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -47,7 +48,7 @@ import static org.mockito.Mockito.*;
 })
 @ActiveProfiles("test")
 @Import(AuthHttpIntegrationTest.IdentityEndpoint.class)
-@DisplayName("Auth · 실제 HTTP 로그인·쿠키·CSRF·JWT")
+@DisplayName("[API] 인증 · 로그인·재발급·로그아웃")
 class AuthHttpIntegrationTest {
     // 단독 실행해도 local 프로필이나 다른 테스트의 설치 여부에 의존하지 않는다.
     static { BlockHoundConfig.installBlockHound(); }
@@ -79,111 +80,136 @@ class AuthHttpIntegrationTest {
         when(store.delete(anyString(), anyLong())).thenReturn(Mono.empty());
     }
 
-    @Test @DisplayName("CSRF 발급은 인증 없이 가능하고 HttpOnly 쿠키를 설정한다")
-    void csrfCookie() {
-        var result = csrf();
-        var cookie = result.getResponseCookies().getFirst("XSRF-TOKEN");
-        assertNotNull(cookie);
-        assertTrue(cookie.isHttpOnly());
-        assertEquals("/", cookie.getPath());
+    @Nested
+    @DisplayName("GET /api/user/csrf · CSRF 발급")
+    class Csrf {
+
+        @Test @DisplayName("CSRF 발급은 인증 없이 가능하고 HttpOnly 쿠키를 설정한다")
+        void csrfCookie() {
+            var result = csrf();
+            var cookie = result.getResponseCookies().getFirst("XSRF-TOKEN");
+            assertNotNull(cookie);
+            assertTrue(cookie.isHttpOnly());
+            assertEquals("/", cookie.getPath());
+        }
     }
 
-    @Test @DisplayName("로그인 성공은 accessToken JSON과 HttpOnly refreshToken 쿠키를 반환한다")
-    void loginSuccess() {
-        var result = login("Test1234!").expectStatus().isOk().expectBody().returnResult();
-        String access = body(result).path("data").path("accessToken").asString();
-        assertEquals(7L, jwt.validateAccessToken(access).userId());
-        assertTrue(body(result).path("data").path("refreshToken").isMissingNode());
-        var cookie = result.getResponseCookies().getFirst("refreshToken");
-        assertNotNull(cookie);
-        assertTrue(cookie.isHttpOnly());
-        assertFalse(cookie.isSecure());
-        assertEquals("Lax", cookie.getSameSite());
-        assertEquals("/api/user", cookie.getPath());
-        assertTrue(cookie.getMaxAge().toSeconds() > 604790);
-        assertEquals(7L, jwt.validateRefreshToken(cookie.getValue()).userId());
+    @Nested
+    @DisplayName("POST /api/user/login · 로그인")
+    class Login {
+
+        @Test @DisplayName("로그인 성공은 accessToken JSON과 HttpOnly refreshToken 쿠키를 반환한다")
+        void loginSuccess() {
+            var result = login("Test1234!").expectStatus().isOk().expectBody().returnResult();
+            String access = body(result).path("data").path("accessToken").asString();
+            assertEquals(7L, jwt.validateAccessToken(access).userId());
+            assertTrue(body(result).path("data").path("refreshToken").isMissingNode());
+            var cookie = result.getResponseCookies().getFirst("refreshToken");
+            assertNotNull(cookie);
+            assertTrue(cookie.isHttpOnly());
+            assertFalse(cookie.isSecure());
+            assertEquals("Lax", cookie.getSameSite());
+            assertEquals("/api/user", cookie.getPath());
+            assertTrue(cookie.getMaxAge().toSeconds() > 604790);
+            assertEquals(7L, jwt.validateRefreshToken(cookie.getValue()).userId());
+        }
+
+        @Test @DisplayName("잘못된 비밀번호는 401이며 refresh 쿠키를 발급하지 않는다")
+        void loginFailure() {
+            login("Wrong1234!").expectStatus().isUnauthorized()
+                    .expectCookie().doesNotExist("refreshToken")
+                    .expectBody().jsonPath("$.message").isEqualTo("이메일 또는 비밀번호가 올바르지 않습니다.");
+        }
+
+        @Test @DisplayName("로그인 요청에 CSRF가 없으면 403이다")
+        void missingCsrf() {
+            client.post().uri("/api/user/login").contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(credentials("Test1234!")).exchange().expectStatus().isForbidden()
+                    .expectBody().jsonPath("$.message").isEqualTo("CSRF 토큰이 없거나 유효하지 않습니다.");
+            verifyNoInteractions(users, store);
+        }
+
+        @Test @DisplayName("CSRF 쿠키와 헤더가 다르면 403이다")
+        void mismatchedCsrf() {
+            var csrf = csrf();
+            client.post().uri("/api/user/login").contentType(MediaType.APPLICATION_JSON)
+                    .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                    .header("X-XSRF-TOKEN", "invalid")
+                    .bodyValue(credentials("Test1234!")).exchange().expectStatus().isForbidden();
+            verifyNoInteractions(users, store);
+        }
     }
 
-    @Test @DisplayName("잘못된 비밀번호는 401이며 refresh 쿠키를 발급하지 않는다")
-    void loginFailure() {
-        login("Wrong1234!").expectStatus().isUnauthorized()
-                .expectCookie().doesNotExist("refreshToken")
-                .expectBody().jsonPath("$.message").isEqualTo("이메일 또는 비밀번호가 올바르지 않습니다.");
+    @Nested
+    @DisplayName("POST /api/user/refresh · 토큰 재발급")
+    class Refresh {
+
+        @Test @DisplayName("재발급은 쿠키를 교체하고 새 액세스 토큰을 반환한다")
+        void refreshSuccess() {
+            var old = jwt.createRefreshToken(7L, 0);
+            var result = post("/refresh", old.token(), null).expectStatus().isOk().expectBody().returnResult();
+            var cookie = result.getResponseCookies().getFirst("refreshToken");
+            assertNotNull(cookie);
+            assertNotEquals(old.token(), cookie.getValue());
+            assertEquals(7L, jwt.validateAccessToken(body(result).path("data").path("accessToken").asString()).userId());
+            verify(store).rotate(eq(old.tokenId()), anyString(), eq(7L), any());
+        }
+
+        @Test @DisplayName("리프레시 쿠키 누락·위조·재사용은 401이다")
+        void refreshFailures() {
+            post("/refresh", null, null).expectStatus().isUnauthorized();
+            post("/refresh", "broken", null).expectStatus().isUnauthorized();
+            when(store.rotate(anyString(), anyString(), anyLong(), any())).thenReturn(Mono.just(false));
+            post("/refresh", jwt.createRefreshToken(7L, 0).token(), null).expectStatus().isUnauthorized();
+        }
     }
 
-    @Test @DisplayName("로그인 요청에 CSRF가 없으면 403이다")
-    void missingCsrf() {
-        client.post().uri("/api/user/login").contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(credentials("Test1234!")).exchange().expectStatus().isForbidden()
-                .expectBody().jsonPath("$.message").isEqualTo("CSRF 토큰이 없거나 유효하지 않습니다.");
-        verifyNoInteractions(users, store);
+    @Nested
+    @DisplayName("POST /api/user/logout · 로그아웃")
+    class Logout {
+
+        @Test @DisplayName("로그아웃은 저장소에서 삭제하고 쿠키를 만료시킨다")
+        void logout() {
+            var token = jwt.createRefreshToken(7L, 0);
+            var result = post("/logout", token.token(), null).expectStatus().isOk().expectBody().returnResult();
+            var cookie = result.getResponseCookies().getFirst("refreshToken");
+            assertNotNull(cookie);
+            assertEquals(Duration.ZERO, cookie.getMaxAge());
+            assertEquals("/api/user", cookie.getPath());
+            verify(store).delete(token.tokenId(), 7L);
+        }
     }
 
-    @Test @DisplayName("CSRF 쿠키와 헤더가 다르면 403이다")
-    void mismatchedCsrf() {
-        var csrf = csrf();
-        client.post().uri("/api/user/login").contentType(MediaType.APPLICATION_JSON)
-                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
-                .header("X-XSRF-TOKEN", "invalid")
-                .bodyValue(credentials("Test1234!")).exchange().expectStatus().isForbidden();
-        verifyNoInteractions(users, store);
-    }
+    @Nested
+    @DisplayName("보호 API · 인증·관리자 인가")
+    class ProtectedAccess {
 
-    @Test @DisplayName("유효한 Bearer 토큰은 사용자 ID를 인증 주체로 전달한다")
-    void authenticatedPrincipal() {
-        client.get().uri("/api/auth-test/me").headers(h -> h.setBearerAuth(jwt.createAccessToken(7L, 0)))
-                .exchange().expectStatus().isOk().expectBody().json("7");
-    }
+        @Test @DisplayName("유효한 Bearer 토큰은 사용자 ID를 인증 주체로 전달한다")
+        void authenticatedPrincipal() {
+            client.get().uri("/api/auth-test/me").headers(h -> h.setBearerAuth(jwt.createAccessToken(7L, 0)))
+                    .exchange().expectStatus().isOk().expectBody().json("7");
+        }
 
-    @Test @DisplayName("실제 서버에서 /api/admin 경로는 ADMIN만 접근할 수 있다")
-    void adminPathRequiresAdminRole() {
-        String token = jwt.createAccessToken(7L, 0);
-        client.get().uri("/api/admin/auth-test/me").headers(h -> h.setBearerAuth(token))
-                .exchange().expectStatus().isForbidden();
+        @Test @DisplayName("실제 서버에서 /api/admin 경로는 ADMIN만 접근할 수 있다")
+        void adminPathRequiresAdminRole() {
+            String token = jwt.createAccessToken(7L, 0);
+            client.get().uri("/api/admin/auth-test/me").headers(h -> h.setBearerAuth(token))
+                    .exchange().expectStatus().isForbidden();
 
-        when(users.findActiveRoleByIdAndAuthVersion(7L, 0)).thenReturn(Mono.just(UserRole.ADMIN.name()));
-        client.get().uri("/api/admin/auth-test/me").headers(h -> h.setBearerAuth(token))
-                .exchange().expectStatus().isOk().expectBody().json("7");
-    }
+            when(users.findActiveRoleByIdAndAuthVersion(7L, 0)).thenReturn(Mono.just(UserRole.ADMIN.name()));
+            client.get().uri("/api/admin/auth-test/me").headers(h -> h.setBearerAuth(token))
+                    .exchange().expectStatus().isOk().expectBody().json("7");
+        }
 
-    @Test @DisplayName("토큰 없는 보호 API와 잘못된 Bearer 토큰은 401이다")
-    void unauthenticated() {
-        client.get().uri("/api/auth-test/me").exchange().expectStatus().isUnauthorized();
-        client.get().uri("/api/auth-test/me").header(HttpHeaders.AUTHORIZATION, "Bearer broken")
-                .exchange().expectStatus().isUnauthorized();
-        client.get().uri("/api/auth-test/me")
-                .headers(h -> h.setBearerAuth(jwt.createRefreshToken(7L, 0).token()))
-                .exchange().expectStatus().isUnauthorized();
-    }
-
-    @Test @DisplayName("재발급은 쿠키를 교체하고 새 액세스 토큰을 반환한다")
-    void refreshSuccess() {
-        var old = jwt.createRefreshToken(7L, 0);
-        var result = post("/refresh", old.token(), null).expectStatus().isOk().expectBody().returnResult();
-        var cookie = result.getResponseCookies().getFirst("refreshToken");
-        assertNotNull(cookie);
-        assertNotEquals(old.token(), cookie.getValue());
-        assertEquals(7L, jwt.validateAccessToken(body(result).path("data").path("accessToken").asString()).userId());
-        verify(store).rotate(eq(old.tokenId()), anyString(), eq(7L), any());
-    }
-
-    @Test @DisplayName("리프레시 쿠키 누락·위조·재사용은 401이다")
-    void refreshFailures() {
-        post("/refresh", null, null).expectStatus().isUnauthorized();
-        post("/refresh", "broken", null).expectStatus().isUnauthorized();
-        when(store.rotate(anyString(), anyString(), anyLong(), any())).thenReturn(Mono.just(false));
-        post("/refresh", jwt.createRefreshToken(7L, 0).token(), null).expectStatus().isUnauthorized();
-    }
-
-    @Test @DisplayName("로그아웃은 저장소에서 삭제하고 쿠키를 만료시킨다")
-    void logout() {
-        var token = jwt.createRefreshToken(7L, 0);
-        var result = post("/logout", token.token(), null).expectStatus().isOk().expectBody().returnResult();
-        var cookie = result.getResponseCookies().getFirst("refreshToken");
-        assertNotNull(cookie);
-        assertEquals(Duration.ZERO, cookie.getMaxAge());
-        assertEquals("/api/user", cookie.getPath());
-        verify(store).delete(token.tokenId(), 7L);
+        @Test @DisplayName("토큰 없는 보호 API와 잘못된 Bearer 토큰은 401이다")
+        void unauthenticated() {
+            client.get().uri("/api/auth-test/me").exchange().expectStatus().isUnauthorized();
+            client.get().uri("/api/auth-test/me").header(HttpHeaders.AUTHORIZATION, "Bearer broken")
+                    .exchange().expectStatus().isUnauthorized();
+            client.get().uri("/api/auth-test/me")
+                    .headers(h -> h.setBearerAuth(jwt.createRefreshToken(7L, 0).token()))
+                    .exchange().expectStatus().isUnauthorized();
+        }
     }
 
     private WebTestClient.ResponseSpec login(String password) {

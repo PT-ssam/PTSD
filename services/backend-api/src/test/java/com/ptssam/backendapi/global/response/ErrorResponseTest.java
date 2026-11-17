@@ -1,9 +1,9 @@
 package com.ptssam.backendapi.global.response;
 
-import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
-
 import com.ptssam.backendapi.global.exception.GlobalExceptionHandler;
 import com.ptssam.backendapi.global.security.SecurityErrorResponse;
+import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -15,8 +15,10 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@DisplayName("[공통] API · 권한 오류·예외 응답")
 class ErrorResponseTest {
 
+    @DisplayName("접근 권한 거절 → 403·공통 오류 응답 반환")
     @Test
     void accessDeniedResponseUsesCommonFormat() {
         var mapper = new JsonMapper();
@@ -35,6 +37,7 @@ class ErrorResponseTest {
         assertNotNull(Instant.parse(body.path("timestamp").stringValue()));
     }
 
+    @DisplayName("예상하지 못한 예외 → 500·내부 오류 메시지 비노출")
     @Test
     void unexpectedExceptionDoesNotExposeInternalMessage() {
         var response = new GlobalExceptionHandler().handleUnexpected(new RuntimeException("internal detail"));

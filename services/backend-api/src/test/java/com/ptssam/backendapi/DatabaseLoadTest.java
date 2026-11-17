@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestPropertySource("classpath:application-test.properties")
 @Import(DatabaseLoadTest.TestEndpoints.class)
 @EnabledIfEnvironmentVariable(named = "PTSSAM_LOAD_TEST", matches = "true")
-@DisplayName("명시 실행 · HTTP/DB/이벤트 루프 부하 진단")
+@DisplayName("[진단] 명시 실행 · HTTP·DB·이벤트 루프 부하")
 class DatabaseLoadTest {
     static { BlockHoundConfig.installBlockHound(); }
     @Autowired Environment environment;

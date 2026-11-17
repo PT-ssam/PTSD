@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,7 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.sql.init.data-locations=classpath:db/local/session-seed.sql")
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("Session WebSocket 인증과 AI 중계")
+@DisplayName("[API] 세션 웹소켓 · 접속 인증·AI 중계")
 class SessionWebSocketTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -115,129 +116,144 @@ class SessionWebSocketTest {
         if (!keys.isEmpty()) redis.delete(Flux.fromIterable(keys)).block(TIMEOUT);
     }
 
-    @Test
-    @DisplayName("텍스트와 PCM을 양방향 중계하고 같은 티켓의 재접속을 거부한다")
-    void relaysFramesAndRejectsReplay() {
-        long sessionId = createSession();
-        String ticket = issueTicket(sessionId);
-        byte[] pcm = new byte[640];
-        for (int i = 0; i < pcm.length; i++) {
-            pcm[i] = (byte) i;
+    @Nested
+    @DisplayName("FE–BE–AI 중계 · 데이터 전달·티켓 재사용 차단")
+    class Relay {
+
+        @Test
+        @DisplayName("텍스트와 PCM을 양방향 중계하고 같은 티켓의 재접속을 거부한다")
+        void relaysFramesAndRejectsReplay() {
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            byte[] pcm = new byte[640];
+            for (int i = 0; i < pcm.length; i++) {
+                pcm[i] = (byte) i;
+            }
+            var feText = new ConcurrentLinkedQueue<String>();
+            var feAudio = new AtomicReference<byte[]>();
+            var openStatus = new AtomicReference<String>();
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+
+            new ReactorNettyWebSocketClient().execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)), headers,
+                    socket -> Mono.when(
+                            socket.send(Flux.just(socket.textMessage(FE_EVENT),
+                                    socket.binaryMessage(factory -> factory.wrap(pcm)))),
+                            socket.receive().take(3).doOnNext(message -> {
+                                if (message.getType() == WebSocketMessage.Type.TEXT) {
+                                    feText.add(message.getPayloadAsText());
+                                } else {
+                                    byte[] bytes = new byte[message.getPayload().readableByteCount()];
+                                    message.getPayload().read(bytes);
+                                    feAudio.set(bytes);
+                                }
+                            }).then())
+                            .then(status(sessionId).doOnNext(openStatus::set))
+                            .then(Mono.defer(() -> socket.close(CloseStatus.NORMAL))))
+                    .block(TIMEOUT);
+
+            assertThat(AI_TEXT).hasSize(2);
+            var start = mapper.readTree(AI_TEXT.remove());
+            assertThat(start.path("type").asString()).isEqualTo("session.start");
+            assertThat(start.path("data").path("sessionId").asString()).isEqualTo(Long.toString(sessionId));
+            assertThat(AI_TEXT).containsExactly(FE_EVENT);
+            assertThat(AI_AUDIO).hasSize(1);
+            assertThat(AI_AUDIO.element()).containsExactly(pcm);
+            assertThat(feText).containsExactly(AI_READY, AI_ACK);
+            assertThat(feAudio.get()).containsExactly(pcm);
+            assertThat(openStatus.get()).isEqualTo("IN_PROGRESS");
+
+            assertEnded(sessionId);
+            assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
+            upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
         }
-        var feText = new ConcurrentLinkedQueue<String>();
-        var feAudio = new AtomicReference<byte[]>();
-        var openStatus = new AtomicReference<String>();
-        var headers = new HttpHeaders();
-        headers.setOrigin(ORIGIN);
-
-        new ReactorNettyWebSocketClient().execute(
-                URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)), headers,
-                socket -> Mono.when(
-                        socket.send(Flux.just(socket.textMessage(FE_EVENT),
-                                socket.binaryMessage(factory -> factory.wrap(pcm)))),
-                        socket.receive().take(3).doOnNext(message -> {
-                            if (message.getType() == WebSocketMessage.Type.TEXT) {
-                                feText.add(message.getPayloadAsText());
-                            } else {
-                                byte[] bytes = new byte[message.getPayload().readableByteCount()];
-                                message.getPayload().read(bytes);
-                                feAudio.set(bytes);
-                            }
-                        }).then())
-                        .then(status(sessionId).doOnNext(openStatus::set))
-                        .then(Mono.defer(() -> socket.close(CloseStatus.NORMAL))))
-                .block(TIMEOUT);
-
-        assertThat(AI_TEXT).hasSize(2);
-        var start = mapper.readTree(AI_TEXT.remove());
-        assertThat(start.path("type").asString()).isEqualTo("session.start");
-        assertThat(start.path("data").path("sessionId").asString()).isEqualTo(Long.toString(sessionId));
-        assertThat(AI_TEXT).containsExactly(FE_EVENT);
-        assertThat(AI_AUDIO).hasSize(1);
-        assertThat(AI_AUDIO.element()).containsExactly(pcm);
-        assertThat(feText).containsExactly(AI_READY, AI_ACK);
-        assertThat(feAudio.get()).containsExactly(pcm);
-        assertThat(openStatus.get()).isEqualTo("IN_PROGRESS");
-
-        assertEnded(sessionId);
-        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
-        upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
     }
 
-    @Test
-    @DisplayName("두 요청이 동시에 세션을 시작하면 하나만 연결을 획득한다")
-    void claimsSessionOnlyOnce() {
-        long sessionId = createSession();
-        long userId = ownerId();
+    @Nested
+    @DisplayName("세션 시작·종료 · 동시 접속·AI 연결 실패")
+    class Lifecycle {
 
-        var claims = Flux.merge(sessionService.start(sessionId, userId, 0),
-                sessionService.start(sessionId, userId, 0)).collectList().block(TIMEOUT);
+        @Test
+        @DisplayName("두 요청이 동시에 세션을 시작하면 하나만 연결을 획득한다")
+        void claimsSessionOnlyOnce() {
+            long sessionId = createSession();
+            long userId = ownerId();
 
-        assertThat(claims).containsExactlyInAnyOrder(true, false);
-        assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
-        sessionService.end(sessionId).block(TIMEOUT);
+            var claims = Flux.merge(sessionService.start(sessionId, userId, 0),
+                    sessionService.start(sessionId, userId, 0)).collectList().block(TIMEOUT);
+
+            assertThat(claims).containsExactlyInAnyOrder(true, false);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
+            sessionService.end(sessionId).block(TIMEOUT);
+        }
+
+        @Test
+        @DisplayName("AI가 연결을 거절하면 FE에 1011을 보내고 세션을 종료한다")
+        void endsSessionWhenAiRejectsConnection() {
+            REJECT_AI.set(true);
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+            var close = new AtomicReference<CloseStatus>();
+
+            new ReactorNettyWebSocketClient().execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)), headers,
+                    socket -> socket.receive().then(socket.closeStatus()).doOnNext(close::set).then())
+                    .block(TIMEOUT);
+
+            assertThat(close.get()).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
+            assertEnded(sessionId);
+        }
     }
 
-    @Test
-    @DisplayName("AI가 연결을 거절하면 FE에 1011을 보내고 세션을 종료한다")
-    void endsSessionWhenAiRejectsConnection() {
-        REJECT_AI.set(true);
-        long sessionId = createSession();
-        String ticket = issueTicket(sessionId);
-        var headers = new HttpHeaders();
-        headers.setOrigin(ORIGIN);
-        var close = new AtomicReference<CloseStatus>();
+    @Nested
+    @DisplayName("접속 검증 · 티켓·Origin·업그레이드")
+    class Handshake {
 
-        new ReactorNettyWebSocketClient().execute(
-                URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)), headers,
-                socket -> socket.receive().then(socket.closeStatus()).doOnNext(close::set).then())
-                .block(TIMEOUT);
+        @Test
+        @DisplayName("다른 세션의 티켓을 거부하고 원래 티켓은 유지한다")
+        void rejectsTicketForAnotherSession() {
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            upgrade(createSession(), ticket, ORIGIN).expectStatus().isUnauthorized();
+            assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isTrue();
+        }
 
-        assertThat(close.get()).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
-        assertEnded(sessionId);
-    }
+        @Test
+        @DisplayName("허용하지 않은 Origin과 일반 GET은 티켓을 소비하지 않는다")
+        void validatesUpgradeAndOriginBeforeConsumingTicket() {
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            http.get().uri(path(sessionId, ticket)).exchange().expectStatus().isBadRequest();
+            upgrade(sessionId, ticket, "http://example.invalid").expectStatus().isForbidden();
+            assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isTrue();
+        }
 
-    @Test
-    @DisplayName("다른 세션의 티켓을 거부하고 원래 티켓은 유지한다")
-    void rejectsTicketForAnotherSession() {
-        long sessionId = createSession();
-        String ticket = issueTicket(sessionId);
-        upgrade(createSession(), ticket, ORIGIN).expectStatus().isUnauthorized();
-        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isTrue();
-    }
+        @Test
+        @DisplayName("만료된 티켓은 업그레이드 전에 거부한다")
+        void rejectsExpiredTicket() {
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            redis.expire(ticketKey(sessionId, ticket), Duration.ofMillis(1))
+                    .then(Mono.delay(Duration.ofMillis(25))).block(TIMEOUT);
 
-    @Test
-    @DisplayName("허용하지 않은 Origin과 일반 GET은 티켓을 소비하지 않는다")
-    void validatesUpgradeAndOriginBeforeConsumingTicket() {
-        long sessionId = createSession();
-        String ticket = issueTicket(sessionId);
-        http.get().uri(path(sessionId, ticket)).exchange().expectStatus().isBadRequest();
-        upgrade(sessionId, ticket, "http://example.invalid").expectStatus().isForbidden();
-        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isTrue();
-    }
+            upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("READY");
+        }
 
-    @Test
-    @DisplayName("만료된 티켓은 업그레이드 전에 거부한다")
-    void rejectsExpiredTicket() {
-        long sessionId = createSession();
-        String ticket = issueTicket(sessionId);
-        redis.expire(ticketKey(sessionId, ticket), Duration.ofMillis(1))
-                .then(Mono.delay(Duration.ofMillis(25))).block(TIMEOUT);
+        @Test
+        @DisplayName("티켓 발급 후에 세션이 종료됐으면 접속을 거부한다")
+        void checksSessionStatusAgainAtUpgrade() {
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            database.sql("UPDATE sessions SET status = 'ENDED' WHERE id = :sessionId")
+                    .bind("sessionId", sessionId).fetch().rowsUpdated().block(TIMEOUT);
 
-        upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
-        assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("READY");
-    }
-
-    @Test
-    @DisplayName("티켓 발급 후에 세션이 종료됐으면 접속을 거부한다")
-    void checksSessionStatusAgainAtUpgrade() {
-        long sessionId = createSession();
-        String ticket = issueTicket(sessionId);
-        database.sql("UPDATE sessions SET status = 'ENDED' WHERE id = :sessionId")
-                .bind("sessionId", sessionId).fetch().rowsUpdated().block(TIMEOUT);
-
-        upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
-        assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
+            upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
+            assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
+        }
     }
 
     private long createSession() {

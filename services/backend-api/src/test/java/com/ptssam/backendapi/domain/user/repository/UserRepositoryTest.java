@@ -16,7 +16,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@DisplayName("사용자 Repository")
+@DisplayName("[저장소] 회원 · 저장·조회")
 @SpringBootTest
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")

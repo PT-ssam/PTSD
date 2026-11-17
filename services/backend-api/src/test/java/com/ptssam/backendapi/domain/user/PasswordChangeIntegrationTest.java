@@ -10,6 +10,7 @@ import com.ptssam.backendapi.global.security.RefreshTokenStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -43,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         properties = "app.ws.allowed-origin=http://localhost:5173")
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("비밀번호 변경 API와 기존 인증 무효화")
+@DisplayName("[API] 회원 · 비밀번호 변경")
 class PasswordChangeIntegrationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -92,138 +93,148 @@ class PasswordChangeIntegrationTest {
         users.deleteById(user.getId()).block(TIMEOUT);
     }
 
-    @Test
-    @DisplayName("변경 직후 두 브라우저의 기존 access·refresh를 거부하고 새 로그인과 재발급은 성공한다")
-    void invalidatesBothTokensAcrossBrowsers() {
-        var first = readTokens(login(PASSWORD));
-        var second = readTokens(login(PASSWORD));
-        assertThat(second.refresh()).isNotEqualTo(first.refresh());
-        me(first.access()).expectStatus().isOk();
+    @Nested
+    @DisplayName("PATCH /api/user/me/password · 변경·인증 무효화")
+    class ChangePassword {
 
-        var changed = change(first.access(), PASSWORD, NEW_PASSWORD)
-                .expectStatus().isNoContent().expectBody().isEmpty();
-        var cookie = changed.getResponseCookies().getFirst("refreshToken");
-        assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
-        assertThat(cookie.getPath()).isEqualTo("/api/user");
-        var updated = users.findById(user.getId()).block(TIMEOUT);
-        assertThat(updated.getAuthVersion()).isEqualTo(1);
-        assertThat(passwordEncoder.matches(NEW_PASSWORD, updated.getPassword())).isTrue();
+        @Test
+        @DisplayName("변경 직후 두 브라우저의 기존 access·refresh를 거부하고 새 로그인과 재발급은 성공한다")
+        void invalidatesBothTokensAcrossBrowsers() {
+            var first = readTokens(login(PASSWORD));
+            var second = readTokens(login(PASSWORD));
+            assertThat(second.refresh()).isNotEqualTo(first.refresh());
+            me(first.access()).expectStatus().isOk();
 
-        for (var tokens : List.of(first, second)) {
-            me(tokens.access()).expectStatus().isUnauthorized();
-            refresh(tokens.refresh()).expectStatus().isUnauthorized();
+            var changed = change(first.access(), PASSWORD, NEW_PASSWORD)
+                    .expectStatus().isNoContent().expectBody().isEmpty();
+            var cookie = changed.getResponseCookies().getFirst("refreshToken");
+            assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
+            assertThat(cookie.getPath()).isEqualTo("/api/user");
+            var updated = users.findById(user.getId()).block(TIMEOUT);
+            assertThat(updated.getAuthVersion()).isEqualTo(1);
+            assertThat(passwordEncoder.matches(NEW_PASSWORD, updated.getPassword())).isTrue();
+
+            for (var tokens : List.of(first, second)) {
+                me(tokens.access()).expectStatus().isUnauthorized();
+                refresh(tokens.refresh()).expectStatus().isUnauthorized();
+            }
+            login(PASSWORD).expectStatus().isUnauthorized();
+
+            var fresh = readTokens(login(NEW_PASSWORD));
+            assertThat(jwt.validateAccessToken(fresh.access()).authVersion()).isEqualTo(1);
+            assertThat(jwt.validateRefreshToken(fresh.refresh()).authVersion()).isEqualTo(1);
+            me(fresh.access()).expectStatus().isOk();
+
+            var rotated = readTokens(refresh(fresh.refresh()));
+            assertThat(jwt.validateAccessToken(rotated.access()).authVersion()).isEqualTo(1);
+            assertThat(jwt.validateRefreshToken(rotated.refresh()).authVersion()).isEqualTo(1);
+            me(rotated.access()).expectStatus().isOk();
         }
-        login(PASSWORD).expectStatus().isUnauthorized();
 
-        var fresh = readTokens(login(NEW_PASSWORD));
-        assertThat(jwt.validateAccessToken(fresh.access()).authVersion()).isEqualTo(1);
-        assertThat(jwt.validateRefreshToken(fresh.refresh()).authVersion()).isEqualTo(1);
-        me(fresh.access()).expectStatus().isOk();
+        @Test
+        @DisplayName("토큰·CSRF·현재 비밀번호·새 비밀번호 조건을 확인하고 실패하면 인증 버전을 유지한다")
+        void rejectsInvalidRequestsWithoutChangingCredentials() {
+            String access = jwt.createAccessToken(user.getId(), 0);
+            var body = Map.of("currentPassword", PASSWORD, "newPassword", NEW_PASSWORD);
+            csrfRequest(HttpMethod.PATCH, CHANGE_PASSWORD).contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(body).exchange().expectStatus().isUnauthorized();
+            http.patch().uri(CHANGE_PASSWORD).headers(h -> h.setBearerAuth(access))
+                    .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange().expectStatus().isForbidden();
+            change(access, "Wrong1234!", NEW_PASSWORD).expectStatus().isUnauthorized();
+            change(access, PASSWORD, PASSWORD).expectStatus().isBadRequest();
+            change(access, PASSWORD, "short").expectStatus().isBadRequest();
+            change(access, PASSWORD, "한".repeat(25)).expectStatus().isBadRequest();
 
-        var rotated = readTokens(refresh(fresh.refresh()));
-        assertThat(jwt.validateAccessToken(rotated.access()).authVersion()).isEqualTo(1);
-        assertThat(jwt.validateRefreshToken(rotated.refresh()).authVersion()).isEqualTo(1);
-        me(rotated.access()).expectStatus().isOk();
-    }
-
-    @Test
-    @DisplayName("토큰·CSRF·현재 비밀번호·새 비밀번호 조건을 확인하고 실패하면 인증 버전을 유지한다")
-    void rejectsInvalidRequestsWithoutChangingCredentials() {
-        String access = jwt.createAccessToken(user.getId(), 0);
-        var body = Map.of("currentPassword", PASSWORD, "newPassword", NEW_PASSWORD);
-        csrfRequest(HttpMethod.PATCH, CHANGE_PASSWORD).contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(body).exchange().expectStatus().isUnauthorized();
-        http.patch().uri(CHANGE_PASSWORD).headers(h -> h.setBearerAuth(access))
-                .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange().expectStatus().isForbidden();
-        change(access, "Wrong1234!", NEW_PASSWORD).expectStatus().isUnauthorized();
-        change(access, PASSWORD, PASSWORD).expectStatus().isBadRequest();
-        change(access, PASSWORD, "short").expectStatus().isBadRequest();
-        change(access, PASSWORD, "한".repeat(25)).expectStatus().isBadRequest();
-
-        var unchanged = users.findById(user.getId()).block(TIMEOUT);
-        assertThat(unchanged.getAuthVersion()).isZero();
-        assertThat(unchanged.getPassword()).isEqualTo(user.getPassword());
-        me(access).expectStatus().isOk();
-    }
-
-    @Test
-    @DisplayName("비밀번호 변경 전에 발급된 티켓은 핸드셰이크에서 거부한다")
-    void rejectsOldTicketBeforeUpgrade() {
-        createReadySession();
-        String access = jwt.createAccessToken(user.getId(), 0);
-        String ticket = ticket(access);
-        change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
-
-        http.get().uri("/api/ws/sessions/{id}?ticket={ticket}", sessionId, ticket)
-                .header(HttpHeaders.UPGRADE, "websocket")
-                .header(HttpHeaders.ORIGIN, "http://localhost:5173")
-                .exchange().expectStatus().isUnauthorized();
-        var fresh = readTokens(login(NEW_PASSWORD));
-        assertThat(sessions.consumeTicket(sessionId, ticket(fresh.access())).block(TIMEOUT))
-                .isEqualTo(new SessionService.TicketOwner(user.getId(), 1));
-    }
-
-    @Test
-    @DisplayName("티켓 검증 직후 비밀번호가 바뀌면 이전 버전으로 세션을 시작할 수 없다")
-    void rejectsSessionStartWithAlreadyConsumedTicket() {
-        createReadySession();
-        String access = jwt.createAccessToken(user.getId(), 0);
-        var owner = sessions.consumeTicket(sessionId, ticket(access)).block(TIMEOUT);
-
-        change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
-        assertThat(sessions.start(sessionId, owner.userId(), owner.authVersion()).block(TIMEOUT)).isFalse();
-        assertThat(sessions.start(sessionId, user.getId(), 1).block(TIMEOUT)).isTrue();
-    }
-
-    @Test
-    @DisplayName("세션 진행 중에는 변경을 거절하고 세션이 끝나면 변경할 수 있다")
-    void refusesWhileSessionIsInProgress() {
-        createReadySession();
-        assertThat(sessions.start(sessionId, user.getId(), 0).block(TIMEOUT)).isTrue();
-        String access = jwt.createAccessToken(user.getId(), 0);
-
-        change(access, PASSWORD, NEW_PASSWORD).expectStatus().isEqualTo(409);
-        assertThat(users.findById(user.getId()).block(TIMEOUT).getAuthVersion()).isZero();
-        sessions.end(sessionId).block(TIMEOUT);
-        change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
-    }
-
-    @Test
-    @DisplayName("같은 비밀번호로 두 요청이 동시에 검증돼도 한 요청만 변경을 저장한다")
-    void concurrentChangesIncrementVersionOnce() throws Exception {
-        var locked = Sinks.<Void>one();
-        var release = Sinks.<Void>one();
-        var holdingUser = TransactionalOperator.create(transactionManager)
-                .transactional(users.lockActiveUser(user.getId()).flatMap(id -> {
-                    locked.tryEmitEmpty();
-                    return release.asMono();
-                })).toFuture();
-        CompletableFuture<Integer> first;
-        CompletableFuture<Integer> second;
-        try {
-            locked.asMono().block(TIMEOUT);
-            first = changeWhileLocked(NEW_PASSWORD);
-            second = changeWhileLocked("Another1234!");
-            // 두 요청이 기존 해시를 검증하고 실제 사용자 행 잠금에서 대기한 뒤 풀어 준다.
-            var waiting = database.sql("""
-                    SELECT COUNT(*) FROM pg_stat_activity
-                    WHERE datname = current_database() AND wait_event_type = 'Lock'
-                      AND query LIKE 'SELECT id FROM users%FOR UPDATE%'
-                    """).mapValue(Long.class).one();
-            assertThat(waiting.filter(count -> count >= 2)
-                    .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
-                    .block(TIMEOUT)).isEqualTo(2L);
-        } finally {
-            release.tryEmitEmpty();
+            var unchanged = users.findById(user.getId()).block(TIMEOUT);
+            assertThat(unchanged.getAuthVersion()).isZero();
+            assertThat(unchanged.getPassword()).isEqualTo(user.getPassword());
+            me(access).expectStatus().isOk();
         }
-        holdingUser.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        int firstStatus = first.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        int secondStatus = second.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        assertThat(List.of(firstStatus, secondStatus)).containsExactlyInAnyOrder(204, 409);
-        var updated = users.findById(user.getId()).block(TIMEOUT);
-        assertThat(updated.getAuthVersion()).isEqualTo(1);
-        assertThat(passwordEncoder.matches(firstStatus == 204 ? NEW_PASSWORD : "Another1234!", updated.getPassword()))
-                .isTrue();
+
+        @Test
+        @DisplayName("세션 진행 중에는 변경을 거절하고 세션이 끝나면 변경할 수 있다")
+        void refusesWhileSessionIsInProgress() {
+            createReadySession();
+            assertThat(sessions.start(sessionId, user.getId(), 0).block(TIMEOUT)).isTrue();
+            String access = jwt.createAccessToken(user.getId(), 0);
+
+            change(access, PASSWORD, NEW_PASSWORD).expectStatus().isEqualTo(409);
+            assertThat(users.findById(user.getId()).block(TIMEOUT).getAuthVersion()).isZero();
+            sessions.end(sessionId).block(TIMEOUT);
+            change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
+        }
+
+        @Test
+        @DisplayName("같은 비밀번호로 두 요청이 동시에 검증돼도 한 요청만 변경을 저장한다")
+        void concurrentChangesIncrementVersionOnce() throws Exception {
+            var locked = Sinks.<Void>one();
+            var release = Sinks.<Void>one();
+            var holdingUser = TransactionalOperator.create(transactionManager)
+                    .transactional(users.lockActiveUser(user.getId()).flatMap(id -> {
+                        locked.tryEmitEmpty();
+                        return release.asMono();
+                    })).toFuture();
+            CompletableFuture<Integer> first;
+            CompletableFuture<Integer> second;
+            try {
+                locked.asMono().block(TIMEOUT);
+                first = changeWhileLocked(NEW_PASSWORD);
+                second = changeWhileLocked("Another1234!");
+                // 두 요청이 기존 해시를 검증하고 실제 사용자 행 잠금에서 대기한 뒤 풀어 준다.
+                var waiting = database.sql("""
+                        SELECT COUNT(*) FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'
+                          AND query LIKE 'SELECT id FROM users%FOR UPDATE%'
+                        """).mapValue(Long.class).one();
+                assertThat(waiting.filter(count -> count >= 2)
+                        .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                        .block(TIMEOUT)).isEqualTo(2L);
+            } finally {
+                release.tryEmitEmpty();
+            }
+            holdingUser.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            int firstStatus = first.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            int secondStatus = second.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(List.of(firstStatus, secondStatus)).containsExactlyInAnyOrder(204, 409);
+            var updated = users.findById(user.getId()).block(TIMEOUT);
+            assertThat(updated.getAuthVersion()).isEqualTo(1);
+            assertThat(passwordEncoder.matches(firstStatus == 204 ? NEW_PASSWORD : "Another1234!", updated.getPassword()))
+                    .isTrue();
+        }
+    }
+
+    @Nested
+    @DisplayName("세션 접속 · 변경 전 인증 차단")
+    class SessionAuthentication {
+
+        @Test
+        @DisplayName("비밀번호 변경 전에 발급된 티켓은 핸드셰이크에서 거부한다")
+        void rejectsOldTicketBeforeUpgrade() {
+            createReadySession();
+            String access = jwt.createAccessToken(user.getId(), 0);
+            String ticket = ticket(access);
+            change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
+
+            http.get().uri("/api/ws/sessions/{id}?ticket={ticket}", sessionId, ticket)
+                    .header(HttpHeaders.UPGRADE, "websocket")
+                    .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                    .exchange().expectStatus().isUnauthorized();
+            var fresh = readTokens(login(NEW_PASSWORD));
+            assertThat(sessions.consumeTicket(sessionId, ticket(fresh.access())).block(TIMEOUT))
+                    .isEqualTo(new SessionService.TicketOwner(user.getId(), 1));
+        }
+
+        @Test
+        @DisplayName("티켓 검증 직후 비밀번호가 바뀌면 이전 버전으로 세션을 시작할 수 없다")
+        void rejectsSessionStartWithAlreadyConsumedTicket() {
+            createReadySession();
+            String access = jwt.createAccessToken(user.getId(), 0);
+            var owner = sessions.consumeTicket(sessionId, ticket(access)).block(TIMEOUT);
+
+            change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
+            assertThat(sessions.start(sessionId, owner.userId(), owner.authVersion()).block(TIMEOUT)).isFalse();
+            assertThat(sessions.start(sessionId, user.getId(), 1).block(TIMEOUT)).isTrue();
+        }
     }
 
     private CompletableFuture<Integer> changeWhileLocked(String replacement) {

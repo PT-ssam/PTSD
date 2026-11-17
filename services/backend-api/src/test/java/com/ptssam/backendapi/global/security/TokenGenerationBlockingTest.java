@@ -16,7 +16,7 @@ import java.time.OffsetDateTime;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-@DisplayName("Auth · 토큰 생성 블로킹 작업 격리")
+@DisplayName("[공통] 인증 · 토큰 생성 블로킹 격리")
 class TokenGenerationBlockingTest {
     static { BlockHoundConfig.installBlockHound(); }
     private JwtService jwt;

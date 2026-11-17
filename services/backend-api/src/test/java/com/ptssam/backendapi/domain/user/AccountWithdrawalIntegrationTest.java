@@ -9,6 +9,7 @@ import com.ptssam.backendapi.global.security.RefreshTokenStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,7 +43,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         properties = "app.ws.allowed-origin=http://localhost:5173")
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("회원탈퇴 API와 세션 시작 경합")
+@DisplayName("[API] 회원 · 탈퇴·재가입")
 class AccountWithdrawalIntegrationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -92,173 +93,196 @@ class AccountWithdrawalIntegrationTest {
         if (userId != null) users.deleteById(userId).block(TIMEOUT);
     }
 
-    @Test
-    void reregistrationCreatesANewAccountWithoutInheritingOldOwnership() {
-        database.sql("UPDATE users SET role = 'ADMIN' WHERE id = :id")
-                .bind("id", userId).then().block(TIMEOUT);
-        withdraw(PASSWORD).expectStatus().isNoContent();
+    @Nested
+    @DisplayName("POST /api/user/signup · 탈퇴 후 재가입")
+    class Reregistration {
 
-        String newPassword = "Different123!";
-        var registered = signUp(newPassword).expectStatus().isCreated().expectBody().returnResult();
-        newUserId = mapper.readTree(registered.getResponseBody()).path("data").path("userId").asLong();
-        assertThat(newUserId).isNotEqualTo(userId);
-        assertThat(users.findActiveRoleByIdAndAuthVersion(newUserId, 0).block(TIMEOUT)).isEqualTo("USER");
-        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
-        assertThat(database.sql("SELECT user_id FROM projects WHERE id = :id")
-                .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
-        assertThat(database.sql("SELECT user_id FROM sessions WHERE id = :id")
-                .bind("id", sessionId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+        @DisplayName("탈퇴 이메일로 재가입 → 새 회원 ID 발급·기존 소유권 미승계")
+        @Test
+        void reregistrationCreatesANewAccountWithoutInheritingOldOwnership() {
+            database.sql("UPDATE users SET role = 'ADMIN' WHERE id = :id")
+                    .bind("id", userId).then().block(TIMEOUT);
+            withdraw(PASSWORD).expectStatus().isNoContent();
 
-        login(PASSWORD).expectStatus().isUnauthorized();
-        var loggedIn = login(newPassword).expectStatus().isOk().expectBody().returnResult();
-        var tokens = mapper.readTree(loggedIn.getResponseBody()).path("data");
-        String newAccess = tokens.path("accessToken").asString();
-        var newRefresh = jwt.validateRefreshToken(loggedIn.getResponseCookies().getFirst("refreshToken").getValue());
-        try {
-            assertThat(jwt.validateAccessToken(newAccess).userId()).isEqualTo(newUserId);
-            http.get().uri("/api/project/{id}", projectId).headers(headers -> headers.setBearerAuth(newAccess))
-                    .exchange().expectStatus().isNotFound();
+            String newPassword = "Different123!";
+            var registered = signUp(newPassword).expectStatus().isCreated().expectBody().returnResult();
+            newUserId = mapper.readTree(registered.getResponseBody()).path("data").path("userId").asLong();
+            assertThat(newUserId).isNotEqualTo(userId);
+            assertThat(users.findActiveRoleByIdAndAuthVersion(newUserId, 0).block(TIMEOUT)).isEqualTo("USER");
+            assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
+            assertThat(database.sql("SELECT user_id FROM projects WHERE id = :id")
+                    .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+            assertThat(database.sql("SELECT user_id FROM sessions WHERE id = :id")
+                    .bind("id", sessionId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+
+            login(PASSWORD).expectStatus().isUnauthorized();
+            var loggedIn = login(newPassword).expectStatus().isOk().expectBody().returnResult();
+            var tokens = mapper.readTree(loggedIn.getResponseBody()).path("data");
+            String newAccess = tokens.path("accessToken").asString();
+            var newRefresh = jwt.validateRefreshToken(loggedIn.getResponseCookies().getFirst("refreshToken").getValue());
+            try {
+                assertThat(jwt.validateAccessToken(newAccess).userId()).isEqualTo(newUserId);
+                http.get().uri("/api/project/{id}", projectId).headers(headers -> headers.setBearerAuth(newAccess))
+                        .exchange().expectStatus().isNotFound();
+                http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
+                        .exchange().expectStatus().isUnauthorized();
+                signUp(newPassword).expectStatus().isEqualTo(HttpStatus.CONFLICT);
+            } finally {
+                refreshTokens.delete(newRefresh.tokenId(), newUserId).block(TIMEOUT);
+            }
+        }
+
+        @DisplayName("동일 이메일 동시 재가입 → 한 요청만 성공")
+        @Test
+        void concurrentReregistrationsCreateOnlyOneActiveAccount() throws Exception {
+            withdraw(PASSWORD).expectStatus().isNoContent();
+
+            var first = CompletableFuture.supplyAsync(() -> signUp(PASSWORD).returnResult(byte[].class).getStatus().value());
+            var second = CompletableFuture.supplyAsync(() -> signUp(PASSWORD).returnResult(byte[].class).getStatus().value());
+            CompletableFuture.allOf(first, second).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            newUserId = users.findByEmailAndDeletedAtIsNull(email).block(TIMEOUT).getId();
+            assertThat(newUserId).isNotEqualTo(userId);
+            assertThat(java.util.List.of(first.join(), second.join())).containsExactlyInAnyOrder(201, 409);
+        }
+    }
+
+    @Nested
+    @DisplayName("DELETE /api/user/me · 회원탈퇴")
+    class Withdrawal {
+
+        @DisplayName("탈퇴 완료 → 기존 토큰·접속 티켓 차단")
+        @Test
+        void withdrawsAccountAndBlocksExistingAccessRefreshAndWebSocketTicket() {
+            refresh = jwt.createRefreshToken(userId, 0);
+            refreshTokens.save(refresh.tokenId(), userId, refresh.expiresAt()).block(TIMEOUT);
+            String ticket = sessions.issueTicket(sessionId, userId, 0).block(TIMEOUT).ticket();
+
+            var response = withdraw(PASSWORD).expectStatus().isNoContent().expectBody().isEmpty();
+            var cookie = response.getResponseCookies().getFirst("refreshToken");
+            assertThat(cookie).isNotNull();
+            assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
+            assertThat(cookie.getPath()).isEqualTo("/api/user");
+            var deleted = users.findById(userId).block(TIMEOUT);
+            assertThat(deleted.getDeletedAt()).isNotNull().isEqualTo(deleted.getUpdatedAt());
+            assertThat(status()).isEqualTo("READY");
+
             http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
                     .exchange().expectStatus().isUnauthorized();
-            signUp(newPassword).expectStatus().isEqualTo(HttpStatus.CONFLICT);
-        } finally {
-            refreshTokens.delete(newRefresh.tokenId(), newUserId).block(TIMEOUT);
+            withdraw(PASSWORD).expectStatus().isUnauthorized();
+            csrfRequest(HttpMethod.POST, "/api/user/login").contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(Map.of("email", deleted.getEmail(), "password", PASSWORD))
+                    .exchange().expectStatus().isUnauthorized();
+            csrfRequest(HttpMethod.POST, "/api/user/refresh").cookie("refreshToken", refresh.token())
+                    .exchange().expectStatus().isUnauthorized();
+            http.get().uri("/api/ws/sessions/{id}?ticket={ticket}", sessionId, ticket)
+                    .header(HttpHeaders.UPGRADE, "websocket")
+                    .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                    .exchange().expectStatus().isUnauthorized();
+            assertThatThrownBy(() -> sessions.create(projectId, userId).block(TIMEOUT))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        }
+
+        @DisplayName("인증·CSRF·현재 비밀번호 오류 → 탈퇴 거절")
+        @Test
+        void checksAccessCsrfAndCurrentPasswordBeforeDeleting() {
+            csrfRequest(HttpMethod.DELETE, ME).contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(Map.of("currentPassword", PASSWORD)).exchange().expectStatus().isUnauthorized();
+            http.method(HttpMethod.DELETE).uri(ME).headers(headers -> headers.setBearerAuth(access))
+                    .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("currentPassword", PASSWORD))
+                    .exchange().expectStatus().isForbidden();
+            withdraw(" ").expectStatus().isBadRequest();
+            withdraw("Wrong1234!").expectStatus().isUnauthorized();
+            assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
+        }
+
+        @DisplayName("세션 진행 중 탈퇴 → 409, 종료 후 탈퇴 성공")
+        @Test
+        void returnsConflictWhileTheSessionIsInProgress() {
+            assertThat(sessions.start(sessionId, userId, 0).block(TIMEOUT)).isTrue();
+            withdraw(PASSWORD).expectStatus().isEqualTo(HttpStatus.CONFLICT);
+            assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
+            assertThat(status()).isEqualTo("IN_PROGRESS");
+
+            sessions.end(sessionId).block(TIMEOUT);
+            withdraw(PASSWORD).expectStatus().isNoContent();
         }
     }
 
-    @Test
-    void concurrentReregistrationsCreateOnlyOneActiveAccount() throws Exception {
-        withdraw(PASSWORD).expectStatus().isNoContent();
+    @Nested
+    @DisplayName("회원탈퇴 · 세션 시작 경합")
+    class SessionRace {
 
-        var first = CompletableFuture.supplyAsync(() -> signUp(PASSWORD).returnResult(byte[].class).getStatus().value());
-        var second = CompletableFuture.supplyAsync(() -> signUp(PASSWORD).returnResult(byte[].class).getStatus().value());
-        CompletableFuture.allOf(first, second).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        newUserId = users.findByEmailAndDeletedAtIsNull(email).block(TIMEOUT).getId();
-        assertThat(newUserId).isNotEqualTo(userId);
-        assertThat(java.util.List.of(first.join(), second.join())).containsExactlyInAnyOrder(201, 409);
-    }
-
-    @Test
-    void withdrawsAccountAndBlocksExistingAccessRefreshAndWebSocketTicket() {
-        refresh = jwt.createRefreshToken(userId, 0);
-        refreshTokens.save(refresh.tokenId(), userId, refresh.expiresAt()).block(TIMEOUT);
-        String ticket = sessions.issueTicket(sessionId, userId, 0).block(TIMEOUT).ticket();
-
-        var response = withdraw(PASSWORD).expectStatus().isNoContent().expectBody().isEmpty();
-        var cookie = response.getResponseCookies().getFirst("refreshToken");
-        assertThat(cookie).isNotNull();
-        assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
-        assertThat(cookie.getPath()).isEqualTo("/api/user");
-        var deleted = users.findById(userId).block(TIMEOUT);
-        assertThat(deleted.getDeletedAt()).isNotNull().isEqualTo(deleted.getUpdatedAt());
-        assertThat(status()).isEqualTo("READY");
-
-        http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
-                .exchange().expectStatus().isUnauthorized();
-        withdraw(PASSWORD).expectStatus().isUnauthorized();
-        csrfRequest(HttpMethod.POST, "/api/user/login").contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("email", deleted.getEmail(), "password", PASSWORD))
-                .exchange().expectStatus().isUnauthorized();
-        csrfRequest(HttpMethod.POST, "/api/user/refresh").cookie("refreshToken", refresh.token())
-                .exchange().expectStatus().isUnauthorized();
-        http.get().uri("/api/ws/sessions/{id}?ticket={ticket}", sessionId, ticket)
-                .header(HttpHeaders.UPGRADE, "websocket")
-                .header(HttpHeaders.ORIGIN, "http://localhost:5173")
-                .exchange().expectStatus().isUnauthorized();
-        assertThatThrownBy(() -> sessions.create(projectId, userId).block(TIMEOUT))
-                .isInstanceOfSatisfying(ResponseStatusException.class,
-                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
-    }
-
-    @Test
-    void checksAccessCsrfAndCurrentPasswordBeforeDeleting() {
-        csrfRequest(HttpMethod.DELETE, ME).contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("currentPassword", PASSWORD)).exchange().expectStatus().isUnauthorized();
-        http.method(HttpMethod.DELETE).uri(ME).headers(headers -> headers.setBearerAuth(access))
-                .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("currentPassword", PASSWORD))
-                .exchange().expectStatus().isForbidden();
-        withdraw(" ").expectStatus().isBadRequest();
-        withdraw("Wrong1234!").expectStatus().isUnauthorized();
-        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
-    }
-
-    @Test
-    void returnsConflictWhileTheSessionIsInProgress() {
-        assertThat(sessions.start(sessionId, userId, 0).block(TIMEOUT)).isTrue();
-        withdraw(PASSWORD).expectStatus().isEqualTo(HttpStatus.CONFLICT);
-        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
-        assertThat(status()).isEqualTo("IN_PROGRESS");
-
-        sessions.end(sessionId).block(TIMEOUT);
-        withdraw(PASSWORD).expectStatus().isNoContent();
-    }
-
-    @Test
-    void sessionStartWinsAndTheWaitingWithdrawalSeesTheCommittedSession() throws Exception {
-        var ready = Sinks.<Void>one();
-        var release = Sinks.<Void>one();
-        var start = holdBeforeCommit(sessions.start(sessionId, userId, 0), ready, release);
-        CompletableFuture<HttpStatus> outcome;
-        try {
-            ready.asMono().block(TIMEOUT);
-            outcome = withdrawal.withdraw(userId, PASSWORD).toFuture().handle((unused, error) ->
-                    error instanceof ResponseStatusException response ? HttpStatus.valueOf(response.getStatusCode().value()) : null);
-            awaitContendingUserLock();
-        } finally {
-            release.tryEmitEmpty();
-        }
-        assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
-        assertThat(outcome.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(status()).isEqualTo("IN_PROGRESS");
-    }
-
-    @Test
-    void waitingWithdrawalSucceedsWhenSessionStartRollsBack() throws Exception {
-        var ready = Sinks.<Void>one();
-        var release = Sinks.<Void>one();
-        var transaction = TransactionalOperator.create(transactionManager);
-        var start = transaction.execute(tx -> sessions.start(sessionId, userId, 0).flatMap(started -> {
-            assertThat(started).isTrue();
-            tx.setRollbackOnly();
-            ready.tryEmitEmpty();
-            return release.asMono();
-        })).then().toFuture();
-
-        CompletableFuture<Void> deleting;
-        try {
-            ready.asMono().block(TIMEOUT);
-            deleting = withdrawal.withdraw(userId, PASSWORD).toFuture();
-            awaitContendingUserLock();
-        } finally {
-            release.tryEmitEmpty();
+        @DisplayName("세션 시작이 먼저 커밋 → 대기 중인 탈퇴 거절")
+        @Test
+        void sessionStartWinsAndTheWaitingWithdrawalSeesTheCommittedSession() throws Exception {
+            var ready = Sinks.<Void>one();
+            var release = Sinks.<Void>one();
+            var start = holdBeforeCommit(sessions.start(sessionId, userId, 0), ready, release);
+            CompletableFuture<HttpStatus> outcome;
+            try {
+                ready.asMono().block(TIMEOUT);
+                outcome = withdrawal.withdraw(userId, PASSWORD).toFuture().handle((unused, error) ->
+                        error instanceof ResponseStatusException response ? HttpStatus.valueOf(response.getStatusCode().value()) : null);
+                awaitContendingUserLock();
+            } finally {
+                release.tryEmitEmpty();
+            }
+            assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            assertThat(outcome.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(status()).isEqualTo("IN_PROGRESS");
         }
 
-        start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        assertThat(status()).isEqualTo("READY");
-        assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
-    }
+        @DisplayName("세션 시작 롤백 → 대기 중인 탈퇴 성공")
+        @Test
+        void waitingWithdrawalSucceedsWhenSessionStartRollsBack() throws Exception {
+            var ready = Sinks.<Void>one();
+            var release = Sinks.<Void>one();
+            var transaction = TransactionalOperator.create(transactionManager);
+            var start = transaction.execute(tx -> sessions.start(sessionId, userId, 0).flatMap(started -> {
+                assertThat(started).isTrue();
+                tx.setRollbackOnly();
+                ready.tryEmitEmpty();
+                return release.asMono();
+            })).then().toFuture();
 
-    @Test
-    void withdrawalWinsEvenWhenTheWebSocketTicketWasAlreadyConsumed() throws Exception {
-        String ticket = sessions.issueTicket(sessionId, userId, 0).block(TIMEOUT).ticket();
-        assertThat(sessions.consumeTicket(sessionId, ticket).block(TIMEOUT))
-                .isEqualTo(new SessionService.TicketOwner(userId, 0));
+            CompletableFuture<Void> deleting;
+            try {
+                ready.asMono().block(TIMEOUT);
+                deleting = withdrawal.withdraw(userId, PASSWORD).toFuture();
+                awaitContendingUserLock();
+            } finally {
+                release.tryEmitEmpty();
+            }
 
-        var ready = Sinks.<Void>one();
-        var release = Sinks.<Void>one();
-        var deleting = holdBeforeCommit(withdrawal.withdraw(userId, PASSWORD).thenReturn(true), ready, release);
-        CompletableFuture<Boolean> start;
-        try {
-            ready.asMono().block(TIMEOUT);
-            start = sessions.start(sessionId, userId, 0).toFuture();
-            awaitContendingUserLock();
-        } finally {
-            release.tryEmitEmpty();
+            start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(status()).isEqualTo("READY");
+            assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
         }
-        assertThat(deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
-        assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isFalse();
-        assertThat(status()).isEqualTo("READY");
+
+        @DisplayName("티켓 소비 후 탈퇴가 먼저 커밋 → 세션 시작 거절")
+        @Test
+        void withdrawalWinsEvenWhenTheWebSocketTicketWasAlreadyConsumed() throws Exception {
+            String ticket = sessions.issueTicket(sessionId, userId, 0).block(TIMEOUT).ticket();
+            assertThat(sessions.consumeTicket(sessionId, ticket).block(TIMEOUT))
+                    .isEqualTo(new SessionService.TicketOwner(userId, 0));
+
+            var ready = Sinks.<Void>one();
+            var release = Sinks.<Void>one();
+            var deleting = holdBeforeCommit(withdrawal.withdraw(userId, PASSWORD).thenReturn(true), ready, release);
+            CompletableFuture<Boolean> start;
+            try {
+                ready.asMono().block(TIMEOUT);
+                start = sessions.start(sessionId, userId, 0).toFuture();
+                awaitContendingUserLock();
+            } finally {
+                release.tryEmitEmpty();
+            }
+            assertThat(deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isFalse();
+            assertThat(status()).isEqualTo("READY");
+        }
     }
 
     private <T> CompletableFuture<T> holdBeforeCommit(Mono<T> operation, Sinks.One<Void> ready, Sinks.One<Void> release) {
