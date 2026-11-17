@@ -3,10 +3,13 @@ name: Build backend-api
 
 on:
   push:
-    branches: [master]
+    branches:
+      - master
+      - feat/PTSD-91-deploy # 테스트용. 확인 후 삭제
     paths:
       - "services/backend-api/**"
-  workflow_dispatch:                        # Actions 화면에서 수동 재실행 (Harbor 꺼진 시간에 실패했을 때)
+      - ".github/workflows/**" # 테스트용. workflow 수정만으로도 실행되게. 확인 후 삭제
+  workflow_dispatch: # Actions 화면에서 수동 재실행 (Harbor 꺼진 시간에 실패했을 때)
 
 jobs:
   build:
