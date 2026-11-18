@@ -248,14 +248,69 @@ class ProjectHttpIntegrationTest {
             files(projectId, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(1);
             // 중단된 업로드만 옛 S3 키로 다시 저장한다. 이미 완료한 파일은 S3를 호출하지 않는다.
             if (status.equals("UPLOADING")) {
+                assertThat(parsingJob(legacyId)).containsEntry("status", "PENDING");
                 var request = ArgumentCaptor.forClass(PutObjectRequest.class);
                 verify(s3).putObject(request.capture(), any(AsyncRequestBody.class));
                 assertThat(request.getValue().key()).isEqualTo(legacyKey);
                 assertThat(request.getValue().contentType()).isEqualTo("application/pdf");
             } else {
+                assertThat(parsingJob(legacyId)).isNull();
                 verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
             }
             verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("파싱 작업 등록 실패 → 파일 상태 롤백, 재시도 시 같은 파일에 대기 작업 등록")
+        void rollsBackCompletionAndRetriesWithSameFileId() {
+            String project = create(Map.of("title", "파싱 작업 등록 실패"));
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("저장 실패")))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+
+            upload(project, "RFP", "%PDF-retry").expectStatus().isEqualTo(503);
+            var reserved = storedFile(project, "RFP");
+            long fileId = (Long) reserved.get("id");
+            assertThat(reserved).containsEntry("status", "UPLOADING");
+            assertThat(parsingJob(fileId)).isNull();
+
+            // 테스트 파일 한 건의 작업 INSERT만 거절해 S3 저장 이후 DB 실패를 재현한다.
+            String constraint = "test_reject_parsing_" + fileId;
+            database.sql("ALTER TABLE project_file_parsing_jobs ADD CONSTRAINT " + constraint
+                    + " CHECK (file_id <> " + fileId + ") NOT VALID").then().block(TIMEOUT);
+            try {
+                upload(project, "RFP", "%PDF-retry").expectStatus().isEqualTo(500);
+                verify(s3, org.mockito.Mockito.times(2)).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+                assertThat(storedFile(project, "RFP")).containsEntry("status", "UPLOADING");
+                assertThat(parsingJob(fileId)).isNull();
+            } finally {
+                database.sql("ALTER TABLE project_file_parsing_jobs DROP CONSTRAINT " + constraint)
+                        .then().block(TIMEOUT);
+            }
+
+            assertThat(uploadedId(upload(project, "RFP", "%PDF-retry").expectStatus().isCreated()))
+                    .isEqualTo(Long.toString(fileId));
+            assertThat(storedFile(project, "RFP")).containsEntry("status", "UPLOADED");
+            assertThat(parsingJob(fileId)).containsEntry("status", "PENDING");
+        }
+
+        @Test
+        @DisplayName("분석 중인 파일 재전송 → 같은 파일 ID와 진행 중인 작업 유지")
+        void preservesProcessingJobOnReplay() {
+            String project = create(Map.of("title", "분석 중 재전송"));
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = uploadedId(upload(project, "RFP", "%PDF-replay").expectStatus().isCreated());
+            long fileId = Long.parseLong(id);
+            var job = parsingJob(fileId);
+            assertThat(job).containsEntry("status", "PENDING");
+            database.sql("UPDATE project_file_parsing_jobs SET status = 'PROCESSING' WHERE file_id = :id")
+                    .bind("id", fileId).then().block(TIMEOUT);
+
+            assertThat(uploadedId(upload(project, "RFP", "%PDF-replay").expectStatus().isOk())).isEqualTo(id);
+            assertThat(parsingJob(fileId)).containsEntry("job_id", job.get("job_id"))
+                    .containsEntry("status", "PROCESSING");
+            verify(s3).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
         }
 
         @Test
@@ -711,6 +766,7 @@ class ProjectHttpIntegrationTest {
             assertThat(row.get("file_extension")).isEqualTo("pdf");
         });
         for (var row : rows) {
+            assertThat(parsingJob((Long) row.get("id"))).containsEntry("status", "PENDING");
             String content = row.get("id").toString().equals(firstId) ? "%PDF-first" : secondContents;
             assertThat(row.get("content_sha256")).isEqualTo(sha256(content));
         }
@@ -719,6 +775,11 @@ class ProjectHttpIntegrationTest {
                         ? new String[]{firstKey} : new String[]{firstKey, secondKey});
         files(id, owner).expectStatus().isOk().expectBody()
                 .jsonPath("$.data.length()").isEqualTo(sameContent ? 1 : 2);
+    }
+
+    private Map<String, Object> parsingJob(long fileId) {
+        return database.sql("SELECT job_id, status FROM project_file_parsing_jobs WHERE file_id = :id")
+                .bind("id", fileId).fetch().one().block(TIMEOUT);
     }
 
     private String expectedFileKey(String projectId, String fileId, String extension) {
