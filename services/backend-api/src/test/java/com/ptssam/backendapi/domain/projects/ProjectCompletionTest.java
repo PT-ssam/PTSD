@@ -128,8 +128,7 @@ class ProjectCompletionTest {
             expected.add(file(projectId, ProjectFileType.RFP));
             expected.add(file(projectId, ProjectFileType.PROPOSAL));
             for (int index = 0; index < additionalCount; index++) {
-                String key = "projects/" + projectId + "/ADDITIONAL/" + index + ".pdf";
-                upload(projectId, ProjectFileType.ADDITIONAL, key, "UPLOADED");
+                String key = upload(projectId, ProjectFileType.ADDITIONAL, "extra-" + index + ".pdf", "UPLOADED");
                 expected.add(Map.of("fileType", "ADDITIONAL", "storageKey", key));
             }
             assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
@@ -146,8 +145,7 @@ class ProjectCompletionTest {
         void snapshotsAllRfpsInStableOrder() {
             long projectId = createProject(ProjectStatus.UPLOADING);
             uploadRequiredFiles(projectId);
-            String extraKey = "projects/" + projectId + "/RFP/extra.pdf";
-            upload(projectId, ProjectFileType.RFP, extraKey, "UPLOADED");
+            String extraKey = upload(projectId, ProjectFileType.RFP, "extra.pdf", "UPLOADED");
             upload(projectId, ProjectFileType.EXPECTED_QA);
             upload(projectId, ProjectFileType.ADDITIONAL);
 
@@ -188,7 +186,7 @@ class ProjectCompletionTest {
             long projectId = createProject(ProjectStatus.UPLOADING);
             for (int index = 0; index < 3; index++) {
                 upload(projectId, ProjectFileType.RFP,
-                        "projects/" + projectId + "/RFP/" + index + ".pdf", "UPLOADED");
+                        "rfp-" + index + ".pdf", "UPLOADED");
             }
             assertCompletionRejected(projectId);
         }
@@ -205,13 +203,14 @@ class ProjectCompletionTest {
         void rejectsAnyPendingFile(ProjectFileType type) {
             long projectId = createProject(ProjectStatus.UPLOADING);
             uploadRequiredFiles(projectId);
+            String pendingKey = null;
             if (type == ProjectFileType.PROPOSAL) {
                 database.sql("""
                         UPDATE project_files SET status = 'UPLOADING'
                         WHERE project_id = :id AND file_type = 'PROPOSAL'
                         """).bind("id", projectId).then().block(TIMEOUT);
             } else {
-                upload(projectId, type, "projects/" + projectId + "/" + type + "/pending.pdf", "UPLOADING");
+                pendingKey = upload(projectId, type, "pending.pdf", "UPLOADING");
             }
             assertCompletionRejected(projectId);
             database.sql("UPDATE project_files SET status = 'UPLOADED' WHERE project_id = :id AND status = 'UPLOADING'")
@@ -222,7 +221,7 @@ class ProjectCompletionTest {
             if (type == ProjectFileType.ADDITIONAL) {
                 assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
                         file(projectId, ProjectFileType.RFP), file(projectId, ProjectFileType.PROPOSAL),
-                        Map.of("fileType", "ADDITIONAL", "storageKey", "projects/" + projectId + "/ADDITIONAL/pending.pdf"))));
+                        Map.of("fileType", "ADDITIONAL", "storageKey", pendingKey))));
             }
         }
     }
@@ -251,23 +250,21 @@ class ProjectCompletionTest {
     }
 
     private void upload(long projectId, ProjectFileType type) {
-        upload(projectId, type, file(projectId, type).get("storageKey"), "UPLOADED");
+        upload(projectId, type, "test.pdf", "UPLOADED");
     }
 
-    private void upload(long projectId, ProjectFileType type, String storageKey, String status) {
-        database.sql("""
-                INSERT INTO project_files
-                    (project_id, file_type, original_name, storage_key, content_type, file_size, status)
-                VALUES (:projectId, CAST(:type AS project_file_type), 'test.pdf',
-                        :storageKey, 'application/pdf', 1, :status)
-                """)
-                .bind("projectId", projectId).bind("type", type.name())
-                .bind("storageKey", storageKey).bind("status", status)
-                .then().block(TIMEOUT);
+    private String upload(long projectId, ProjectFileType type, String name, String status) {
+        return ProjectFileFixtures.insertPdf(database, projectId, type.name(), name, status);
     }
 
     private Map<String, String> file(long projectId, ProjectFileType type) {
-        return Map.of("fileType", type.name(), "storageKey", "projects/" + projectId + "/" + type + "/test.pdf");
+        String key = database.sql("""
+                SELECT storage_key FROM project_files
+                WHERE project_id = :id AND file_type = CAST(:type AS project_file_type)
+                ORDER BY id LIMIT 1
+                """).bind("id", projectId).bind("type", type.name())
+                .mapValue(String.class).one().block(TIMEOUT);
+        return Map.of("fileType", type.name(), "storageKey", key);
     }
 
     private String projectStatus(long projectId) {

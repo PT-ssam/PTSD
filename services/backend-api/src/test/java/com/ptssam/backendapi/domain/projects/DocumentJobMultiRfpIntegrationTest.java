@@ -149,11 +149,7 @@ class DocumentJobMultiRfpIntegrationTest {
     }
 
     private Map<String, String> storeFile(String type, String name) {
-        String key = "projects/" + project + "/" + type + "/" + name;
-        database.sql("""
-                INSERT INTO project_files (project_id, file_type, original_name, storage_key, content_type, file_size, status)
-                VALUES (:id, CAST(:type AS project_file_type), :name, :key, 'application/pdf', 5, 'UPLOADED')
-                """).bind("id", project).bind("type", type).bind("name", name).bind("key", key).then().block(TIMEOUT);
+        String key = ProjectFileFixtures.insertPdf(database, project, type, name, "UPLOADED");
         return Map.of("fileType", type, "storageKey", key);
     }
 
