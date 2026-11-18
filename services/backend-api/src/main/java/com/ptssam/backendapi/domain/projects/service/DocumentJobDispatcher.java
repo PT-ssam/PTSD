@@ -70,10 +70,14 @@ public class DocumentJobDispatcher {
         if (reconcileInterval.compareTo(REQUEST_TIMEOUT) <= 0) {
             throw new IllegalArgumentException("app.document-jobs.dispatch.reconcile-interval은 3초보다 길어야 합니다.");
         }
+        ai = createAiClient(aiWebSocketUrl, properties.token());
+    }
+
+    static WebClient createAiClient(URI aiWebSocketUrl, String token) {
         // HTTP 클라이언트의 자체 재전송을 끄고 모든 시도를 DB에서 관리한다.
-        ai = WebClient.builder().baseUrl(toHttpBaseUrl(aiWebSocketUrl))
+        return WebClient.builder().baseUrl(toHttpBaseUrl(aiWebSocketUrl))
                 .clientConnector(new ReactorClientHttpConnector(HttpClient.create().disableRetry(true)))
-                .defaultHeaders(headers -> headers.setBearerAuth(properties.token()))
+                .defaultHeaders(headers -> headers.setBearerAuth(token))
                 .build();
     }
 

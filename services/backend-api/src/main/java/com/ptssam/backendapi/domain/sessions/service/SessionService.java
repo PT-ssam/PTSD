@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.service;
 
+import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
@@ -17,7 +18,6 @@ import reactor.core.scheduler.Schedulers;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -69,7 +69,7 @@ public class SessionService {
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "접속할 수 없는 세션 상태입니다.")))
                 // UUID 난수 초기화가 이벤트 루프를 막을 수 있어 별도 스케줄러에서 실행한다.
-                .then(Mono.fromCallable(() -> UUID.randomUUID().toString())
+                .then(Mono.fromCallable(UuidGenerator::newString)
                         .subscribeOn(Schedulers.boundedElastic()))
                 .flatMap(ticket -> {
                     var expiresAt = OffsetDateTime.now(ZoneOffset.UTC).plus(TICKET_TTL);
