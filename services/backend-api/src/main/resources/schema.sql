@@ -111,6 +111,10 @@ CREATE TABLE project_files (
     file_type project_file_type NOT NULL,
     original_name VARCHAR(255) NOT NULL,
     storage_key TEXT NOT NULL UNIQUE,
+    content_sha256 VARCHAR(64) NOT NULL
+        CONSTRAINT project_files_content_sha256_check CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    file_extension VARCHAR(5) NOT NULL
+        CONSTRAINT project_files_file_extension_check CHECK (file_extension IN ('pdf', 'hwp', 'hwpx', 'doc', 'docx', 'ppt', 'pptx', 'md', 'txt')),
     content_type VARCHAR(100) NOT NULL,
     file_size BIGINT NOT NULL CHECK (file_size > 0),
     status VARCHAR(30) NOT NULL CHECK (status IN ('UPLOADING', 'UPLOADED')),
@@ -121,6 +125,11 @@ CREATE TABLE project_files (
 -- RFP·추가자료는 복수 등록하고, 제안서·예상 Q&A는 종류별 한 개만 저장한다.
 CREATE UNIQUE INDEX project_files_single_type_uq
     ON project_files (project_id, file_type) WHERE file_type IN ('PROPOSAL', 'EXPECTED_QA');
+
+-- 단일 파일 종류의 ON CONFLICT arbiter와 경쟁하지 않도록 복수 파일 종류에만 적용한다.
+CREATE UNIQUE INDEX project_files_content_identity_uq
+    ON project_files (project_id, file_type, content_sha256, file_extension)
+    WHERE file_type IN ('RFP', 'ADDITIONAL');
 
 -- RFP를 포함한 프로젝트 전체 파일 조회와 업로드 상태 검사에 사용한다.
 CREATE INDEX project_files_project_type_id_idx

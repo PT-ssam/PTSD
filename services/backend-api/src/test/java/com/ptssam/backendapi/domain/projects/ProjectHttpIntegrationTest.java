@@ -40,7 +40,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -124,7 +123,7 @@ class ProjectHttpIntegrationTest {
     class FileUpload {
 
 
-        @ParameterizedTest(name = "{index}. {0}")
+        @ParameterizedTest(name = "{index}. {0} 파일의 내용·형식별 중복 판정")
         @ValueSource(strings = {"RFP", "ADDITIONAL"})
         @DisplayName("내용이 같은 TXT·MD → 형식별 두 행, 같은 형식 재전송 → 기존 ID")
         void distinguishesTextFormatsWithIdenticalBytes(String type) throws Exception {
@@ -138,16 +137,19 @@ class ProjectHttpIntegrationTest {
             assertThat(mdId).isNotEqualTo(txtId);
             assertThat(uploadedId(upload(id, type, "renamed.txt", "text/plain", content).expectStatus().isOk())).isEqualTo(txtId);
             assertThat(uploadedId(upload(id, type, "renamed.md", "text/markdown", content).expectStatus().isOk())).isEqualTo(mdId);
-            String prefix = "projects/" + id + "/" + type + "/" + sha256(content);
-            var rows = database.sql("SELECT storage_key, content_type FROM project_files WHERE project_id = :id")
+            String txtKey = expectedFileKey(id, txtId, "txt");
+            String mdKey = expectedFileKey(id, mdId, "md");
+            var rows = database.sql("SELECT storage_key, content_type, content_sha256, file_extension FROM project_files WHERE project_id = :id")
                     .bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
             assertThat(rows).containsExactlyInAnyOrder(
-                    Map.of("storage_key", prefix + ".txt", "content_type", "text/plain; charset=UTF-8"),
-                    Map.of("storage_key", prefix + ".md", "content_type", "text/markdown; charset=UTF-8"));
+                    Map.of("storage_key", txtKey, "content_type", "text/plain; charset=UTF-8",
+                            "content_sha256", sha256(content), "file_extension", "txt"),
+                    Map.of("storage_key", mdKey, "content_type", "text/markdown; charset=UTF-8",
+                            "content_sha256", sha256(content), "file_extension", "md"));
             var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
             verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
             assertThat(requests.getAllValues()).extracting(PutObjectRequest::key)
-                    .containsExactlyInAnyOrder(prefix + ".txt", prefix + ".md");
+                    .containsExactlyInAnyOrder(txtKey, mdKey);
             files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(2);
         }
 
@@ -162,13 +164,15 @@ class ProjectHttpIntegrationTest {
             String id = create(Map.of("title", "텍스트 재시도"));
             String content = "# 자료\n한글 본문\t확인\n";
             String filename = "document." + extension;
-            String key = "projects/" + id + "/RFP/" + sha256(content) + "." + extension;
             // 클라이언트 MIME을 신뢰하지 않고 검사 결과로 S3·DB MIME을 결정해야 한다.
             upload(id, "RFP", filename, "application/octet-stream", content)
                     .expectStatus().isEqualTo(503).expectBody()
                     .jsonPath("$.data.fileType").isEqualTo("RFP");
             var pending = storedFile(id, "RFP");
+            String key = expectedFileKey(id, pending.get("id").toString(), extension);
             assertThat(pending.get("status")).isEqualTo("UPLOADING");
+            assertThat(pending.get("content_sha256")).isEqualTo(sha256(content));
+            assertThat(pending.get("file_extension")).isEqualTo(extension);
             assertThat(pending.get("storage_key")).isEqualTo(key);
             assertThat(pending.get("content_type")).isEqualTo(mime);
             String reservedId = pending.get("id").toString();
@@ -191,6 +195,69 @@ class ProjectHttpIntegrationTest {
             });
         }
 
+        @ParameterizedTest(name = "{index}. {2}")
+        @CsvSource({
+                "RFP, UPLOADED, 제안요청서 · 저장 완료 파일 재전송",
+                "RFP, UPLOADING, 제안요청서 · 저장 중단 파일 재시도",
+                "ADDITIONAL, UPLOADED, 추가자료 · 저장 완료 파일 재전송",
+                "ADDITIONAL, UPLOADING, 추가자료 · 저장 중단 파일 재시도",
+                "PROPOSAL, UPLOADED, 제안서 · 저장 완료 파일 재전송",
+                "PROPOSAL, UPLOADING, 제안서 · 저장 중단 파일 재시도",
+                "EXPECTED_QA, UPLOADED, 예상 질의응답 · 저장 완료 파일 재전송",
+                "EXPECTED_QA, UPLOADING, 예상 질의응답 · 저장 중단 파일 재시도"
+        })
+        @DisplayName("기존 키 파일 재시도 → 기존 ID·키·원래 이름 보존, 예약 파일만 기존 키에 저장")
+        void retriesLegacyFileWithoutChangingItsIdentity(String type, String status, String label) throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String projectId = create(Map.of("title", "기존 파일 재시도"));
+            String content = "%PDF-legacy-file";
+            String hash = sha256(content);
+            String legacyKey = "projects/" + projectId + "/" + type + "/" + hash + ".pdf";
+            // 기존 이름의 확장자가 실제 저장 형식과 달라도 중복 여부는 내용 해시와 실제 파일 형식으로 판단한다.
+            String originalName = "legacy-unexpected-name.txt";
+            Long legacyId = database.sql("""
+                    INSERT INTO project_files
+                        (project_id, file_type, original_name, storage_key, content_type, file_size,
+                         content_sha256, file_extension, status)
+                    VALUES (:project, CAST(:type AS project_file_type), :name, :key, 'application/pdf',
+                            :size, :hash, 'pdf', :status)
+                    RETURNING id
+                    """).bind("project", Long.parseLong(projectId)).bind("type", type)
+                    .bind("name", originalName).bind("key", legacyKey)
+                    .bind("size", (long) content.getBytes(StandardCharsets.UTF_8).length)
+                    .bind("hash", hash).bind("status", status).mapValue(Long.class).one().block(TIMEOUT);
+
+            // 응답을 받지 못해 이름을 바꿔 재전송해도 파일 ID와 최초 등록 이름은 유지된다.
+            byte[] response = upload(projectId, type, "renamed.pdf", "application/pdf", content)
+                    .expectStatus().isEqualTo(status.equals("UPLOADED") ? 200 : 201)
+                    .expectBody().returnResult().getResponseBody();
+            var data = mapper.readTree(response).path("data");
+            assertThat(data.path("fileId").asString()).isEqualTo(legacyId.toString());
+            assertThat(data.path("originalName").asString()).isEqualTo(originalName);
+            assertThat(data.path("status").asString()).isEqualTo("UPLOADED");
+            assertThat(uploadedId(upload(projectId, type, "another.pdf", "application/pdf", content)
+                    .expectStatus().isOk())).isEqualTo(legacyId.toString());
+            var row = storedFile(projectId, type);
+            assertThat(row.get("id")).isEqualTo(legacyId);
+            assertThat(row.get("storage_key")).isEqualTo(legacyKey);
+            assertThat(row.get("original_name")).isEqualTo(originalName);
+            assertThat(row.get("content_sha256")).isEqualTo(hash);
+            assertThat(row.get("file_extension")).isEqualTo("pdf");
+            assertThat(row.get("status")).isEqualTo("UPLOADED");
+            files(projectId, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(1);
+            // 중단된 업로드만 옛 S3 키로 다시 저장한다. 이미 완료한 파일은 S3를 호출하지 않는다.
+            if (status.equals("UPLOADING")) {
+                var request = ArgumentCaptor.forClass(PutObjectRequest.class);
+                verify(s3).putObject(request.capture(), any(AsyncRequestBody.class));
+                assertThat(request.getValue().key()).isEqualTo(legacyKey);
+                assertThat(request.getValue().contentType()).isEqualTo("application/pdf");
+            } else {
+                verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            }
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
         @Test
         @DisplayName("확장자 불일치·텍스트 제어 문자 → S3 업로드·DB 예약 없이 거절")
         void rejectsInvalidDocumentBeforeStorage() {
@@ -208,10 +275,9 @@ class ProjectHttpIntegrationTest {
         @Test
         @DisplayName("실패한 파일 종류를 반환하고 해당 파일 재시도 후 등록을 완료한다")
         void reportsFileTypeOnFailureAndCompletesAfterRetryingOnlyThatFile() {
-            AtomicBoolean failProposal = new AtomicBoolean(true);
+            var uploadAttempt = new java.util.concurrent.atomic.AtomicInteger();
             when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(invocation -> {
-                PutObjectRequest request = invocation.getArgument(0);
-                if (request.key().contains("/PROPOSAL/") && failProposal.getAndSet(false)) {
+                if (uploadAttempt.incrementAndGet() == 3) {
                     return CompletableFuture.failedFuture(new IllegalStateException("S3 test failure"));
                 }
                 return CompletableFuture.completedFuture(PutObjectResponse.builder().build());
@@ -270,7 +336,7 @@ class ProjectHttpIntegrationTest {
 
         @Test
         @DisplayName("제안서와 예상 Q&A는 종류별 한 개로 제한한다")
-        void keepsSingleFileConstraintsForOtherTypes() {
+        void keepsSingleFileConstraintsForOtherTypes() throws Exception {
             when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                     .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
             String id = create(Map.of("title", "Single documents"));
@@ -279,6 +345,10 @@ class ProjectHttpIntegrationTest {
                 assertThat(uploadedId(upload(id, type, "%PDF-original").expectStatus().isOk())).isEqualTo(fileId);
                 upload(id, type, "%PDF-other").expectStatus().isEqualTo(409).expectBody()
                         .jsonPath("$.data.fileType").isEqualTo(type);
+                var row = storedFile(id, type);
+                assertThat(row.get("storage_key")).isEqualTo(expectedFileKey(id, fileId, "pdf"));
+                assertThat(row.get("content_sha256")).isEqualTo(sha256("%PDF-original"));
+                assertThat(row.get("file_extension")).isEqualTo("pdf");
             }
         }
 
@@ -336,8 +406,10 @@ class ProjectHttpIntegrationTest {
             var rows = additionalRows(id);
             assertThat(rows).hasSize(2);
             assertThat(rows.get(0)).isEqualTo(original);
-            assertThat(rows.get(1).get("storage_key")).isEqualTo("projects/" + id + "/ADDITIONAL/" + sha256(content) + ".txt");
+            assertThat(rows.get(1).get("storage_key")).isEqualTo(expectedFileKey(id, txtId, "txt"));
             assertThat(rows.get(1).get("content_type")).isEqualTo("text/plain; charset=UTF-8");
+            assertThat(rows.get(1).get("content_sha256")).isEqualTo(sha256(content));
+            assertThat(rows.get(1).get("file_extension")).isEqualTo("txt");
             var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
             verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
             assertThat(requests.getAllValues()).extracting(PutObjectRequest::contentType)
@@ -624,17 +696,24 @@ class ProjectHttpIntegrationTest {
 
         var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(s3, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(AsyncRequestBody.class));
-        String firstKey = expectedFileKey(id, type, "%PDF-first");
-        String secondKey = expectedFileKey(id, type, secondContents);
+        String firstKey = expectedFileKey(id, firstId, "pdf");
+        String secondKey = expectedFileKey(id, secondId, "pdf");
         assertThat(requests.getAllValues()).extracting(PutObjectRequest::key)
                 .containsExactlyInAnyOrder(firstKey, secondKey);
 
         var rows = database.sql("""
-                SELECT storage_key, status FROM project_files
+                SELECT id, storage_key, status, content_sha256, file_extension FROM project_files
                 WHERE project_id = :id AND file_type = CAST(:type AS project_file_type)
                 """).bind("id", Long.parseLong(id)).bind("type", type).fetch().all().collectList().block(TIMEOUT);
         assertThat(rows).hasSize(sameContent ? 1 : 2);
-        assertThat(rows).allSatisfy(row -> assertThat(row.get("status")).isEqualTo("UPLOADED"));
+        assertThat(rows).allSatisfy(row -> {
+            assertThat(row.get("status")).isEqualTo("UPLOADED");
+            assertThat(row.get("file_extension")).isEqualTo("pdf");
+        });
+        for (var row : rows) {
+            String content = row.get("id").toString().equals(firstId) ? "%PDF-first" : secondContents;
+            assertThat(row.get("content_sha256")).isEqualTo(sha256(content));
+        }
         assertThat(rows).extracting(row -> row.get("storage_key"))
                 .containsExactlyInAnyOrder(sameContent
                         ? new String[]{firstKey} : new String[]{firstKey, secondKey});
@@ -642,10 +721,8 @@ class ProjectHttpIntegrationTest {
                 .jsonPath("$.data.length()").isEqualTo(sameContent ? 1 : 2);
     }
 
-    private String expectedFileKey(String projectId, String type, String contents) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-256")
-                .digest(contents.getBytes(StandardCharsets.US_ASCII));
-        return "projects/" + projectId + "/" + type + "/" + HexFormat.of().formatHex(digest) + ".pdf";
+    private String expectedFileKey(String projectId, String fileId, String extension) {
+        return "projects/" + projectId + "/files/" + fileId + "/source." + extension;
     }
 
     private String uploadedId(WebTestClient.ResponseSpec response) {
@@ -655,14 +732,14 @@ class ProjectHttpIntegrationTest {
 
     private java.util.List<Map<String, Object>> additionalRows(String id) {
         return database.sql("""
-                SELECT id, storage_key, content_type, original_name, file_size, status FROM project_files
+                SELECT id, storage_key, content_type, original_name, file_size, status, content_sha256, file_extension FROM project_files
                 WHERE project_id = :id AND file_type = 'ADDITIONAL' ORDER BY id
                 """).bind("id", Long.parseLong(id)).fetch().all().collectList().block(TIMEOUT);
     }
 
     private Map<String, Object> storedFile(String projectId, String type) {
         return database.sql("""
-                SELECT id, storage_key, content_type, original_name, file_size, status FROM project_files
+                SELECT id, storage_key, content_type, original_name, file_size, status, content_sha256, file_extension FROM project_files
                 WHERE project_id = :id AND file_type = CAST(:type AS project_file_type)
                 """).bind("id", Long.parseLong(projectId)).bind("type", type).fetch().one().block(TIMEOUT);
     }
