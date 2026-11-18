@@ -2,7 +2,7 @@ package com.ptssam.backendapi.domain.projects.repository;
 
 import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
-import com.ptssam.backendapi.domain.projects.dto.ProjectFileSlot;
+import com.ptssam.backendapi.domain.projects.dto.ReservedProjectFile;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
@@ -59,7 +59,7 @@ public class ProjectFileRepository {
                 .one();
     }
 
-    public Mono<ProjectFileSlot> reserve(long projectId, long userId, ProjectFileType type,
+    public Mono<ReservedProjectFile> reserve(long projectId, long userId, ProjectFileType type,
                                          String name, InspectedFile file) {
         // 단일 종류는 다른 내용의 두 번째 파일을 거절한다.
         String conflictTarget = (type == ProjectFileType.RFP || type == ProjectFileType.ADDITIONAL)
@@ -95,11 +95,12 @@ public class ProjectFileRepository {
                 .bind("extension", file.format().extension())
                 .bind("size", file.size())
                 .bind("contentType", file.format().getContentType())
-                .map((row, metadata) -> mapSlot(row))
+                .map((row, metadata) -> mapReservedFile(row))
                 .one();
     }
 
-    public Mono<Boolean> markUploaded(long fileId, long projectId, long userId, String key) {
+    // 상태가 UPLOADING에서 바뀐 파일만 같은 SQL 문에서 파싱 작업을 등록한다.
+    public Mono<Boolean> markUploadedAndEnqueueParsing(long fileId, long projectId, long userId, String key) {
         return databaseClient.sql("""
                 WITH owned AS MATERIALIZED (
                     SELECT p.id
@@ -119,6 +120,10 @@ public class ProjectFileRepository {
                     FROM target
                     WHERE f.id = target.id AND target.status = 'UPLOADING'
                     RETURNING f.id
+                ), queued AS (
+                    INSERT INTO project_file_parsing_jobs (file_id)
+                    SELECT id FROM updated
+                    ON CONFLICT (file_id) DO NOTHING
                 )
                 SELECT EXISTS (SELECT 1 FROM updated) FROM target
                 """)
@@ -130,8 +135,8 @@ public class ProjectFileRepository {
                 .one();
     }
 
-    private static ProjectFileSlot mapSlot(Row row) {
-        return new ProjectFileSlot(
+    private static ReservedProjectFile mapReservedFile(Row row) {
+        return new ReservedProjectFile(
                 row.get("id", Long.class),
                 row.get("original_name", String.class),
                 row.get("storage_key", String.class),
