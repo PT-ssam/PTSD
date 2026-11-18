@@ -59,16 +59,16 @@ public class ProjectFileRepository {
     }
 
     public Mono<ProjectFileSlot> reserve(long projectId, long userId, ProjectFileType type,
-                                         String name, String key, long size) {
-        // RFP는 내용 해시가 포함된 S3 키로 중복을 식별한다.
-        // 나머지 문서는 부분 유니크 인덱스로 종류별 한 개를 보장한다.
-        String conflictTarget = type == ProjectFileType.RFP
+                                         String name, String key, long size, String contentType) {
+        // RFP·추가자료는 내용 해시·형식이 포함된 S3 키로 중복을 식별한다.
+        // 제안서·예상 Q&A는 부분 유니크 인덱스로 종류별 한 개를 보장한다.
+        String conflictTarget = (type == ProjectFileType.RFP || type == ProjectFileType.ADDITIONAL)
                 ? "(storage_key)"
-                : "(project_id, file_type) WHERE file_type <> 'RFP'";
+                : "(project_id, file_type) WHERE file_type IN ('PROPOSAL', 'EXPECTED_QA')";
         return databaseClient.sql("""
                 INSERT INTO project_files
                     (project_id, file_type, original_name, storage_key, content_type, file_size, status)
-                SELECT p.id, CAST(:type AS project_file_type), :name, :key, 'application/pdf',
+                SELECT p.id, CAST(:type AS project_file_type), :name, :key, :contentType,
                     :size, 'UPLOADING'
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
@@ -86,44 +86,9 @@ public class ProjectFileRepository {
                 .bind("name", name)
                 .bind("key", key)
                 .bind("size", size)
+                .bind("contentType", contentType)
                 .map((row, metadata) -> mapSlot(row))
                 .one();
-    }
-
-    public Mono<ProjectFileSlot> findPresentation(long projectId) {
-        return databaseClient.sql("""
-                SELECT id, original_name, storage_key, status
-                FROM project_files
-                WHERE project_id = :projectId AND file_type = 'PRESENTATION'
-                """)
-                .bind("projectId", projectId)
-                .map((row, metadata) -> mapSlot(row))
-                .one();
-    }
-
-    public Mono<Boolean> hasSessions(long projectId) {
-        return databaseClient.sql("SELECT EXISTS (SELECT 1 FROM sessions WHERE project_id = :projectId)")
-                .bind("projectId", projectId)
-                .mapValue(Boolean.class)
-                .one();
-    }
-
-    // 프로젝트 잠금을 획득하고 세션이 없는지 확인한 트랜잭션에서 호출한다.
-    public Mono<Boolean> replacePresentation(long projectId, ProjectFileSlot current, String name, String key, long size) {
-        return databaseClient.sql("""
-                UPDATE project_files
-                SET original_name = :name, storage_key = :key, file_size = :size,
-                    status = 'UPLOADED', updated_at = CURRENT_TIMESTAMP
-                WHERE project_id = :projectId AND file_type = 'PRESENTATION'
-                  AND id = :fileId AND storage_key = :previousKey
-                """)
-                .bind("projectId", projectId)
-                .bind("fileId", current.id())
-                .bind("previousKey", current.storageKey())
-                .bind("name", name)
-                .bind("key", key)
-                .bind("size", size)
-                .fetch().rowsUpdated().map(count -> count == 1);
     }
 
     public Mono<Boolean> markUploaded(long fileId, long projectId, long userId, String key) {

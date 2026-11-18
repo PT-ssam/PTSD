@@ -18,7 +18,7 @@ DROP TYPE IF EXISTS user_role;
 
 CREATE TYPE project_status AS ENUM ('UPLOADING', 'PROCESSING', 'READY', 'FAILED');
 CREATE TYPE session_status AS ENUM ('READY', 'IN_PROGRESS', 'ENDED', 'EVALUATING', 'EVALUATED');
-CREATE TYPE project_file_type AS ENUM ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'PRESENTATION');
+CREATE TYPE project_file_type AS ENUM ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL');
 CREATE TYPE user_role AS ENUM ('USER', 'ADMIN');
 
 CREATE TABLE companies (
@@ -118,9 +118,9 @@ CREATE TABLE project_files (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- RFP는 복수 등록하고, 나머지 문서는 종류별로 한 개만 저장한다.
+-- RFP·추가자료는 복수 등록하고, 제안서·예상 Q&A는 종류별 한 개만 저장한다.
 CREATE UNIQUE INDEX project_files_single_type_uq
-    ON project_files (project_id, file_type) WHERE file_type <> 'RFP';
+    ON project_files (project_id, file_type) WHERE file_type IN ('PROPOSAL', 'EXPECTED_QA');
 
 -- RFP를 포함한 프로젝트 전체 파일 조회와 업로드 상태 검사에 사용한다.
 CREATE INDEX project_files_project_type_id_idx

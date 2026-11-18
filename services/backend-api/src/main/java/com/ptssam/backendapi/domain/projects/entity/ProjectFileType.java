@@ -1,8 +1,8 @@
 package com.ptssam.backendapi.domain.projects.entity;
 
-public enum ProjectFileType{
+public enum ProjectFileType {
     RFP,
-    PROPOSAL,//제안서
+    PROPOSAL, // 제안서
     EXPECTED_QA,
-    PRESENTATION//선택사항
+    ADDITIONAL // 선택 추가자료, 여러 개 허용
 }

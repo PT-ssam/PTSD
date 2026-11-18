@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -63,7 +64,7 @@ class ProjectCompletionTest {
             long projectId = createProject(ProjectStatus.UPLOADING);
             uploadRequiredFiles(projectId);
             upload(projectId, ProjectFileType.EXPECTED_QA);
-            upload(projectId, ProjectFileType.PRESENTATION);
+            upload(projectId, ProjectFileType.ADDITIONAL);
 
             var results = Mono.zip(service.completeUploads(userId, projectId),
                     service.completeUploads(userId, projectId)).block(TIMEOUT);
@@ -77,7 +78,8 @@ class ProjectCompletionTest {
             assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
                     file(projectId, ProjectFileType.RFP),
                     file(projectId, ProjectFileType.PROPOSAL),
-                    file(projectId, ProjectFileType.EXPECTED_QA))));
+                    file(projectId, ProjectFileType.EXPECTED_QA),
+                    file(projectId, ProjectFileType.ADDITIONAL))));
             assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
                     .isEqualTo(ProjectStatus.PROCESSING);
             assertThat(findJob(projectId)).isEqualTo(job);
@@ -116,19 +118,27 @@ class ProjectCompletionTest {
             }
         }
 
-        @Test
-        @DisplayName("RFP와 제안서만 등록해도 완료하고 두 파일을 작업에 저장한다")
-        void completesWithoutOptionalFiles() {
+        @ParameterizedTest(name = "{index}. 추가자료 {0}개")
+        @ValueSource(ints = {0, 1, 3})
+        @DisplayName("추가자료 0·1·복수 개 모두 등록 완료하고 전체 파일을 스냅샷에 저장한다")
+        void completesWithOptionalAdditionalFiles(int additionalCount) {
             long projectId = createProject(ProjectStatus.UPLOADING);
             uploadRequiredFiles(projectId);
-
+            var expected = new java.util.ArrayList<Map<String, String>>();
+            expected.add(file(projectId, ProjectFileType.RFP));
+            expected.add(file(projectId, ProjectFileType.PROPOSAL));
+            for (int index = 0; index < additionalCount; index++) {
+                String key = "projects/" + projectId + "/ADDITIONAL/" + index + ".pdf";
+                upload(projectId, ProjectFileType.ADDITIONAL, key, "UPLOADED");
+                expected.add(Map.of("fileType", "ADDITIONAL", "storageKey", key));
+            }
             assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
                     .isEqualTo(ProjectStatus.PROCESSING);
             var job = findJob(projectId);
             assertThat(job.status()).isEqualTo("PENDING");
-            assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
-                    file(projectId, ProjectFileType.RFP),
-                    file(projectId, ProjectFileType.PROPOSAL))));
+            assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(expected));
+            service.completeUploads(userId, projectId).block(TIMEOUT);
+            assertThat(findJob(projectId)).isEqualTo(job);
         }
 
         @Test
@@ -139,7 +149,7 @@ class ProjectCompletionTest {
             String extraKey = "projects/" + projectId + "/RFP/extra.pdf";
             upload(projectId, ProjectFileType.RFP, extraKey, "UPLOADED");
             upload(projectId, ProjectFileType.EXPECTED_QA);
-            upload(projectId, ProjectFileType.PRESENTATION);
+            upload(projectId, ProjectFileType.ADDITIONAL);
 
             assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
                     .isEqualTo(ProjectStatus.PROCESSING);
@@ -148,7 +158,8 @@ class ProjectCompletionTest {
                     file(projectId, ProjectFileType.RFP),
                     Map.of("fileType", "RFP", "storageKey", extraKey),
                     file(projectId, ProjectFileType.PROPOSAL),
-                    file(projectId, ProjectFileType.EXPECTED_QA))));
+                    file(projectId, ProjectFileType.EXPECTED_QA),
+                    file(projectId, ProjectFileType.ADDITIONAL))));
             service.completeUploads(userId, projectId).block(TIMEOUT);
             assertThat(findJob(projectId)).isEqualTo(job);
         }
@@ -203,6 +214,16 @@ class ProjectCompletionTest {
                 upload(projectId, type, "projects/" + projectId + "/" + type + "/pending.pdf", "UPLOADING");
             }
             assertCompletionRejected(projectId);
+            database.sql("UPDATE project_files SET status = 'UPLOADED' WHERE project_id = :id AND status = 'UPLOADING'")
+                    .bind("id", projectId).then().block(TIMEOUT);
+            assertThat(service.completeUploads(userId, projectId).block(TIMEOUT)).isEqualTo(ProjectStatus.PROCESSING);
+            var job = findJob(projectId);
+            assertThat(job.status()).isEqualTo("PENDING");
+            if (type == ProjectFileType.ADDITIONAL) {
+                assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
+                        file(projectId, ProjectFileType.RFP), file(projectId, ProjectFileType.PROPOSAL),
+                        Map.of("fileType", "ADDITIONAL", "storageKey", "projects/" + projectId + "/ADDITIONAL/pending.pdf"))));
+            }
         }
     }
 
@@ -273,7 +294,7 @@ class ProjectCompletionTest {
                     case RFP -> "RFP 업로드 중";
                     case PROPOSAL -> "제안서 업로드 중";
                     case EXPECTED_QA -> "예상 Q&A 업로드 중";
-                    case PRESENTATION -> "발표자료 업로드 중";
+                    case ADDITIONAL -> "추가자료 업로드 중";
                 }, type));
     }
 }
