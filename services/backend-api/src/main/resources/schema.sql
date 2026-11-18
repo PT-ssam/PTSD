@@ -141,9 +141,14 @@ CREATE TABLE project_file_parsing_jobs (
     file_id BIGINT NOT NULL UNIQUE REFERENCES project_files (id),
     status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED')),
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
+    next_dispatch_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX project_file_parsing_jobs_pending_dispatch_idx
+    ON project_file_parsing_jobs (next_dispatch_at, job_id) WHERE status = 'PENDING';
 
 CREATE TABLE project_document_jobs (
     job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
