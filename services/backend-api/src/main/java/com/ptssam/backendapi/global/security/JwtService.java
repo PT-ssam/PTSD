@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.global.security;
 
+import com.ptssam.backendapi.global.util.UuidGenerator;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.JwtParser;
@@ -17,7 +18,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
-import java.util.UUID;
 
 @Service
 public class JwtService {
@@ -77,7 +77,7 @@ public class JwtService {
                 .truncatedTo(ChronoUnit.SECONDS);
 
         OffsetDateTime expiresAt = now.plusSeconds(refreshExpirationSeconds);
-        String tokenId = UUID.randomUUID().toString();
+        String tokenId = UuidGenerator.newString();
 
         String token = Jwts.builder()
                 .subject(userId.toString())
