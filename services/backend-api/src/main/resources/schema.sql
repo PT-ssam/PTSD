@@ -1,5 +1,6 @@
 -- 로컬·테스트 DB를 초기화한다. 외래 키가 걸린 하위 테이블부터 삭제한다.
 DROP TABLE IF EXISTS project_document_jobs;
+DROP TABLE IF EXISTS project_file_parsing_jobs;
 DROP TABLE IF EXISTS project_files;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS projects;
@@ -134,6 +135,15 @@ CREATE UNIQUE INDEX project_files_content_identity_uq
 -- RFP를 포함한 프로젝트 전체 파일 조회와 업로드 상태 검사에 사용한다.
 CREATE INDEX project_files_project_type_id_idx
     ON project_files (project_id, file_type, id);
+
+CREATE TABLE project_file_parsing_jobs (
+    job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    file_id BIGINT NOT NULL UNIQUE REFERENCES project_files (id),
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE project_document_jobs (
     job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
