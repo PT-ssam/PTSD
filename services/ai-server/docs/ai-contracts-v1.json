@@ -1,0 +1,892 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ptssam.local/schemas/ai-contracts-v1.json",
+  "title": "PT쌤 AI v1 model I/O contracts",
+  "description": "Provider-neutral structured output contracts. API calls and DB persistence are not implemented here.",
+  "$defs": {
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file_id",
+        "source_type",
+        "locator",
+        "quote"
+      ],
+      "properties": {
+        "file_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_type": {
+          "enum": [
+            "RFP",
+            "PROPOSAL",
+            "EXPECTED_QA",
+            "PRESENTATION"
+          ]
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Page, slide, section, or paragraph locator."
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "questionCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question_text",
+        "criterion_key",
+        "purpose",
+        "attitude",
+        "expert_roles",
+        "priority",
+        "evidence_refs"
+      ],
+      "properties": {
+        "question_text": {
+          "type": "string",
+          "minLength": 5
+        },
+        "criterion_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attitude": {
+          "enum": [
+            "FRIENDLY",
+            "NEUTRAL",
+            "CHALLENGING"
+          ]
+        },
+        "expert_roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "BIZ",
+              "TEC",
+              "OPS",
+              "QSS",
+              "PRF"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "1 is highest priority; 5 is lowest."
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "initialQuestionBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected_qa_item_id",
+        "generation_stage",
+        "questions"
+      ],
+      "properties": {
+        "expected_qa_item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation_stage": {
+          "type": "string",
+          "const": "INITIAL_25"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 25,
+          "maxItems": 25,
+          "items": {
+            "$ref": "#/$defs/questionCandidate"
+          }
+        }
+      }
+    },
+    "dynamicQuestionBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "criterion_key",
+        "generation_stage",
+        "questions"
+      ],
+      "properties": {
+        "criterion_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation_stage": {
+          "type": "string",
+          "const": "DYNAMIC"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/questionCandidate"
+          }
+        }
+      }
+    },
+    "answerJudgment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "criterion_key",
+        "satisfied_points",
+        "missing_points",
+        "rationale",
+        "confidence"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "unclassified"
+          ]
+        },
+        "criterion_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "satisfied_points": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "missing_points": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "similarityPropagationDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_question_id",
+        "cosine_similarity",
+        "semantic_relation",
+        "propagate_status",
+        "reason"
+      ],
+      "properties": {
+        "candidate_question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cosine_similarity": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "semantic_relation": {
+          "enum": [
+            "same_criterion",
+            "different_criterion",
+            "uncertain"
+          ]
+        },
+        "propagate_status": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "judgeEvaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "judge_id",
+        "question_id",
+        "score",
+        "rationale",
+        "evidence_refs"
+      ],
+      "properties": {
+        "judge_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "expertFeedback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "judge_id",
+        "question_id",
+        "feedback",
+        "claims",
+        "evidence_refs"
+      ],
+      "properties": {
+        "judge_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "feedback": {
+          "type": "string",
+          "minLength": 1
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "feedbackAudit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "checked_claims",
+        "revision_number",
+        "rewrite_instructions"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "PASS",
+            "REWRITE"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checked_claims": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "claim",
+              "supported",
+              "evidence_refs",
+              "reason"
+            ],
+            "properties": {
+              "claim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "supported": {
+                "type": "boolean"
+              },
+              "evidence_refs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidenceRef"
+                }
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "revision_number": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rewrite_instructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "REWRITE"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "rewrite_instructions"
+            ],
+            "properties": {
+              "rewrite_instructions": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "nextQuestionDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selected_question_id",
+        "why_selected",
+        "deferred_question_ids"
+      ],
+      "properties": {
+        "selected_question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why_selected": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deferred_question_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "evaluationItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "name",
+        "points",
+        "description",
+        "evidence_refs"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "I1, I2 ... in RFP order. The server re-numbers keys."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Evaluation item name as written in the RFP."
+        },
+        "points": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "Points written in the RFP; null when the RFP gives no points. Never normalized to 100."
+        },
+        "description": {
+          "type": "string",
+          "description": "What the item evaluates, summarized only from the RFP evidence."
+        },
+        "evidence_refs": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "evaluationItemExtraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evaluation_items",
+        "points_found",
+        "notes"
+      ],
+      "properties": {
+        "evaluation_items": {
+          "type": "array",
+          "maxItems": 15,
+          "items": {
+            "$ref": "#/$defs/evaluationItem"
+          }
+        },
+        "points_found": {
+          "type": "boolean",
+          "description": "True when at least one item has points stated in the RFP."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Short explanation (e.g. only an importance order was stated)."
+        }
+      }
+    },
+    "judgeProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "name",
+        "focus",
+        "base_role",
+        "item_keys",
+        "persona_prompt"
+      ],
+      "properties": {
+        "key": {
+          "enum": [
+            "J1",
+            "J2",
+            "J3",
+            "J4",
+            "J5"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Short Korean title, e.g. '기술 위원'."
+        },
+        "focus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Areas joined with ' · '."
+        },
+        "base_role": {
+          "enum": [
+            "BIZ",
+            "TEC",
+            "OPS",
+            "QSS",
+            "PRF"
+          ]
+        },
+        "item_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "persona_prompt": {
+          "type": "string",
+          "minLength": 20
+        }
+      }
+    },
+    "judgeComposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "judges"
+      ],
+      "properties": {
+        "judges": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/judgeProfile"
+          }
+        }
+      }
+    },
+    "questionCandidateV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question_text",
+        "criterion_key",
+        "purpose",
+        "attitude",
+        "asker",
+        "expert_roles",
+        "item_key",
+        "priority",
+        "evidence_refs"
+      ],
+      "properties": {
+        "question_text": {
+          "type": "string",
+          "minLength": 5
+        },
+        "criterion_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "'상위 평가기준/세부 확인항목'."
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attitude": {
+          "enum": [
+            "FRIENDLY",
+            "NEUTRAL",
+            "CHALLENGING"
+          ]
+        },
+        "asker": {
+          "enum": [
+            "J1",
+            "J2",
+            "J3",
+            "J4",
+            "J5"
+          ],
+          "description": "Judge who asks this question."
+        },
+        "expert_roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "J1",
+              "J2",
+              "J3",
+              "J4",
+              "J5"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Judges whose expertise covers this question; their scores are never trimmed."
+        },
+        "item_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "RFP evaluation item key (I1..) or null when the question is outside every item."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "1 is highest priority; 5 is lowest."
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "initialQuestionBatchV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected_qa_item_id",
+        "generation_stage",
+        "questions"
+      ],
+      "properties": {
+        "expected_qa_item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation_stage": {
+          "type": "string",
+          "const": "INITIAL_25"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 25,
+          "maxItems": 25,
+          "items": {
+            "$ref": "#/$defs/questionCandidateV2"
+          }
+        }
+      }
+    },
+    "rfpRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "rfp_ref",
+        "item_key",
+        "mandatory"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 5,
+          "description": "One concrete, checkable obligation restated in Korean from the RFP."
+        },
+        "rfp_ref": {
+          "$ref": "#/$defs/evidenceRef"
+        },
+        "item_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Related evaluation item key (I1..) or null."
+        },
+        "mandatory": {
+          "type": "boolean",
+          "description": "True for shall/must/필수 obligations."
+        }
+      }
+    },
+    "rfpRequirementExtraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirements"
+      ],
+      "properties": {
+        "requirements": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "$ref": "#/$defs/rfpRequirement"
+          }
+        }
+      }
+    },
+    "alignmentJudgment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirement_id",
+        "status",
+        "item_key",
+        "proposal_refs",
+        "reason",
+        "severity"
+      ],
+      "properties": {
+        "requirement_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "ADDRESSED",
+            "PARTIAL",
+            "CONTRADICTED",
+            "MISSING",
+            "UNVERIFIABLE"
+          ]
+        },
+        "item_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Evaluation item key (I1..) this requirement belongs to, or null."
+        },
+        "proposal_refs": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One Korean sentence."
+        },
+        "severity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "3 = most serious gap."
+        }
+      }
+    },
+    "alignmentJudgmentBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "judgments"
+      ],
+      "properties": {
+        "judgments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/alignmentJudgment"
+          }
+        }
+      }
+    },
+    "gapQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "question_text",
+        "criterion_key",
+        "purpose",
+        "attitude"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question_text": {
+          "type": "string",
+          "minLength": 5
+        },
+        "criterion_key": {
+          "type": "string",
+          "minLength": 3,
+          "description": "'상위 평가기준/세부 확인항목'."
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attitude": {
+          "enum": [
+            "FRIENDLY",
+            "NEUTRAL",
+            "CHALLENGING"
+          ]
+        }
+      }
+    },
+    "gapQuestionBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "questions"
+      ],
+      "properties": {
+        "questions": {
+          "type": "array",
+          "maxItems": 15,
+          "items": {
+            "$ref": "#/$defs/gapQuestion"
+          }
+        }
+      }
+    },
+    "expectedQaItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "question",
+        "answer",
+        "item_key",
+        "evidence_refs"
+      ],
+      "properties": {
+        "question": {
+          "type": "string",
+          "minLength": 5,
+          "description": "A question an evaluator is likely to ask in the oral review, in Korean."
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 5,
+          "description": "Model answer drawn only from PROPOSAL evidence; if the proposal does not cover it, say so."
+        },
+        "item_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Related evaluation item key (I1..) or null."
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "expectedQaGeneration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "$ref": "#/$defs/expectedQaItem"
+          }
+        }
+      }
+    }
+  }
+}

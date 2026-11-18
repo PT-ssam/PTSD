@@ -1,0 +1,39 @@
+[project]
+name = "poc-realtime-qna"
+version = "0.1.0"
+description = "실시간 TTS->STT->RAG 꼬리질문 루프 지연시간 검증 POC (6조 PT쌤)"
+authors = [
+    { name = "jun394647", email = "jun394647@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "faiss-cpu>=1.15.1",
+    "fastapi>=0.162.0",
+    "httpx>=0.28",
+    "jsonschema>=4.25.1",
+    "langgraph>=1.2.20",
+    "langsmith>=0.14.17",
+    "numpy>=2.5.4",
+    "openai>=3.42.1",
+    "pdfplumber>=0.11.10",
+    "pymysql>=1.2.4",
+    "pypdf>=6.21.4",
+    "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.33",
+    "redis>=8.1.0",
+    "rich>=15.0.0",
+    "sounddevice>=0.5.6",
+    "soundfile>=0.14.0",
+    "uvicorn[standard]>=0.54.0",
+    "websockets>=17.4",
+]
+
+[project.optional-dependencies]
+bge = ["sentence-transformers>=3.0"]
+voice-lab = [
+    "faster-whisper>=1.2.1",
+    "laya>=0.4.22",
+    "onnxruntime>=1.31.1",
+    "sherpa-onnx>=2.0.1",
+    "tokenizers>=0.23.3",
+]
