@@ -20,7 +20,17 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.ReactiveTransactionManager;
 import org.springframework.transaction.reactive.TransactionalOperator;
+import com.ptssam.backendapi.domain.projects.service.FileParsingDispatcher;
+import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
+import reactor.netty.http.server.HttpServer;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import java.net.URI;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -28,7 +38,9 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest(properties = "app.document-jobs.dispatch.enabled=false")
+@SpringBootTest(properties = {
+        "app.document-jobs.dispatch.enabled=false", "app.file-parsing.dispatch.enabled=false"
+})
 @ActiveProfiles({"local", "test"})
 @TestPropertySource(locations = "classpath:application-test.properties", properties = {
         "spring.sql.init.mode=never", "app.dev-seed.enabled=false"
@@ -40,6 +52,7 @@ class FileParsingJobClaimTest {
 
     @Autowired DatabaseClient admin;
     @Autowired Environment environment;
+    @Autowired ObjectMapper mapper;
     private DatabaseClient db;
     private FileParsingJobRepository jobs;
     private ReactiveTransactionManager transactions;
@@ -73,19 +86,7 @@ class FileParsingJobClaimTest {
     @Test
     @DisplayName("제출 전 파일도 선점하고 잠긴 작업을 건너뛴 뒤 만료 작업만 같은 ID로 재선점한다")
     void claimsIndependentFilesAndFencesExpiredAttempt() throws Exception {
-        long owner = db.sql("""
-                INSERT INTO users (email, password, name) VALUES (gen_random_uuid()::text, 'test', '테스트')
-                RETURNING id
-                """).mapValue(Long.class).one().block(WAIT);
-        long project = db.sql("INSERT INTO projects (user_id, title) VALUES (:owner, '선점 테스트') RETURNING id")
-                .bind("owner", owner).mapValue(Long.class).one().block(WAIT);
-        String keyA = ProjectFileFixtures.insertPdf(db, project, "RFP", "A.pdf", "UPLOADED");
-        String keyB = ProjectFileFixtures.insertPdf(db, project, "RFP", "B.pdf", "UPLOADED");
-        db.sql("""
-                INSERT INTO project_file_parsing_jobs (file_id)
-                SELECT id FROM project_files WHERE project_id = :project
-                """).bind("project", project).then().block(WAIT);
-
+        var keys = seedFiles();
         // 첫 파드의 DB 트랜잭션을 열어 둔 동안 두 번째 연결에서 다른 작업을 선점한다.
         var locked = Sinks.<FileParsingDispatch>one();
         var release = Sinks.<Void>empty();
@@ -101,7 +102,7 @@ class FileParsingJobClaimTest {
             assertThat(first.claim().jobId()).isNotEqualTo(second.claim().jobId());
             assertThat(first.fileId()).isNotEqualTo(second.fileId());
             assertThat(java.util.List.of(first.storageKey(), second.storageKey()))
-                    .containsExactlyInAnyOrder(keyA, keyB);
+                    .containsExactlyInAnyOrderElementsOf(keys);
         } finally {
             release.tryEmitEmpty();
             firstTransaction.get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
@@ -114,5 +115,92 @@ class FileParsingJobClaimTest {
         assertThat(jobs.scheduleRetry(first.claim(), Duration.ZERO).block(WAIT)).isZero();
         assertThat(jobs.scheduleRetry(retry.claim(), Duration.ZERO).block(WAIT)).isEqualTo(1);
         assertThat(jobs.claimDue(1, 2, LEASE).collectList().block(WAIT)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("프로젝트 제출 전 두 요청을 모두 받은 뒤에만 응답해도 두 파일 모두 접수된다")
+    void dispatchesBothFilesBeforeEitherResponse() {
+        seedFiles();
+        var received = new CountDownLatch(2);
+        var bothReceived = Sinks.<Void>empty();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) ->
+                req.receive().aggregate().then(Mono.defer(() -> {
+                    received.countDown();
+                    if (received.getCount() == 0) {
+                        bothReceived.tryEmitEmpty();
+                    }
+                    return bothReceived.asMono().then(res.status(202).send().then());
+                }))).bindNow(WAIT);
+        try {
+            var dispatcher = new FileParsingDispatcher(jobs,
+                    URI.create("ws://127.0.0.1:" + server.port() + "/ws"), "file-test");
+            dispatcher.runDueJobs().block(WAIT);
+            assertThat(db.sql("SELECT status FROM project_file_parsing_jobs").mapValue(String.class)
+                    .all().collectList().block(WAIT)).containsExactly("PROCESSING", "PROCESSING");
+        } finally {
+            bothReceived.tryEmitEmpty();
+            server.disposeNow(WAIT);
+        }
+    }
+
+    @Test
+    @DisplayName("한 파일의 응답 유실 → 다른 파일은 정상 접수하고 유실된 요청만 같은 작업 ID로 재전송")
+    void retriesLostResponseWithSameJobId() {
+        var keys = seedFiles();
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            if (!"POST".equals(req.method().name()) || !"/internal/file-parsing-jobs".equals(req.uri())
+                    || !"Bearer file-test".equals(req.requestHeaders().get("Authorization"))) {
+                return res.status(403).send();
+            }
+            // 병렬 첫 요청의 Jackson 캐시 초기화는 모의 서버 이벤트 루프 밖에서 수행한다.
+            return req.receive().aggregate().asString().publishOn(Schedulers.boundedElastic()).flatMap(body -> {
+                var payload = mapper.readTree(body);
+                requests.add(payload);
+                if (keys.getFirst().equals(payload.path("storageKey").asString())
+                        && requests.stream().filter(payload::equals).count() == 1) {
+                    return Mono.<Void>never();
+                }
+                return res.status(202).send().then();
+            });
+        }).bindNow(WAIT);
+        try {
+            var dispatcher = new FileParsingDispatcher(jobs,
+                    URI.create("ws://127.0.0.1:" + server.port() + "/ws"), "file-test");
+            dispatcher.runDueJobs().block(WAIT);
+            var lost = requests.stream().filter(r -> keys.getFirst().equals(r.path("storageKey").asString()))
+                    .findFirst().orElseThrow();
+            var job = UUID.fromString(lost.path("jobId").asString());
+            assertThat(db.sql("SELECT status FROM project_file_parsing_jobs WHERE job_id <> :job")
+                    .bind("job", job).mapValue(String.class).one().block(WAIT)).isEqualTo("PROCESSING");
+            assertThat(db.sql("""
+                    UPDATE project_file_parsing_jobs SET next_dispatch_at = CURRENT_TIMESTAMP
+                    WHERE job_id = :job AND status = 'PENDING' AND dispatch_attempts = 1
+                    """).bind("job", job).fetch().rowsUpdated().block(WAIT)).isEqualTo(1);
+            dispatcher.runDueJobs().block(WAIT);
+            assertThat(requests).hasSize(3);
+            assertThat(requests.getLast()).isEqualTo(lost);
+            assertThat(db.sql("SELECT status FROM project_file_parsing_jobs WHERE job_id = :job")
+                    .bind("job", job).mapValue(String.class).one().block(WAIT)).isEqualTo("PROCESSING");
+        } finally {
+            server.disposeNow(WAIT);
+        }
+    }
+
+    private List<String> seedFiles() {
+        long owner = db.sql("""
+                INSERT INTO users (email, password, name) VALUES (gen_random_uuid()::text, 'test', '테스트')
+                RETURNING id
+                """).mapValue(Long.class).one().block(WAIT);
+        long project = db.sql("INSERT INTO projects (user_id, title) VALUES (:owner, '선점 테스트') RETURNING id")
+                .bind("owner", owner).mapValue(Long.class).one().block(WAIT);
+        String keyA = ProjectFileFixtures.insertPdf(db, project, "RFP", "A.pdf", "UPLOADED");
+        String keyB = ProjectFileFixtures.insertPdf(db, project, "RFP", "B.pdf", "UPLOADED");
+        db.sql("""
+                INSERT INTO project_file_parsing_jobs (file_id)
+                SELECT id FROM project_files WHERE project_id = :project
+                """).bind("project", project).then().block(WAIT);
+
+        return List.of(keyA, keyB);
     }
 }
