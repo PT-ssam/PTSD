@@ -1,6 +1,11 @@
 package com.ptssam.backendapi.domain.projects;
 
 import com.ptssam.backendapi.global.security.JwtService;
+import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.projects.service.ProjectService;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Sinks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -59,6 +64,8 @@ class ProjectHttpIntegrationTest {
     @Autowired DatabaseClient database;
     @Autowired JwtService jwt;
     @Autowired ObjectMapper mapper;
+    @Autowired ProjectService projects;
+    @Autowired ReactiveTransactionManager transactionManager;
     @MockitoBean S3AsyncClient s3;
 
     private WebTestClient client;
@@ -433,6 +440,69 @@ class ProjectHttpIntegrationTest {
     @DisplayName("POST /api/project/{projectId}/complete · 등록 완료")
     class Completion {
 
+
+        @Test
+        @DisplayName("완료 트랜잭션이 먼저 잠금 → 추가자료 예약 대기·커밋 후 409·스냅샷 보존")
+        void completionLockWinsAgainstWaitingAdditionalReservation() throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "완료가 먼저 잠근 프로젝트"));
+            upload(id, "RFP", "%PDF-rfp").expectStatus().isCreated();
+            upload(id, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+            upload(id, "ADDITIONAL", "%PDF-existing").expectStatus().isCreated();
+            var originalFiles = additionalRows(id);
+            org.mockito.Mockito.clearInvocations(s3);
+
+            var held = Sinks.<CompletionSnapshot>one();
+            var release = Sinks.<Void>one();
+            // 실제 서비스 완료 로직을 외부 트랜잭션에 참여시키고 커밋 직전에만 멈춘다.
+            // 다른 연결에서는 아직 UPLOADING이므로 HTTP 요청이 reserve까지 진입한다.
+            var completion = TransactionalOperator.create(transactionManager).transactional(
+                    database.sql("SELECT pg_backend_pid()").mapValue(Integer.class).one()
+                            .flatMap(pid -> projects.completeUploads(owner, Long.parseLong(id))
+                                    .doOnNext(status -> assertThat(status).isEqualTo(ProjectStatus.PROCESSING))
+                                    .then(database.sql("SELECT files::text FROM project_document_jobs WHERE project_id = :id")
+                                            .bind("id", Long.parseLong(id)).mapValue(String.class).one())
+                                    .map(files -> new CompletionSnapshot(pid, files)))
+                            .flatMap(snapshot -> {
+                                held.tryEmitValue(snapshot);
+                                return release.asMono().thenReturn(snapshot);
+                            })).toFuture();
+            CompletableFuture<Void> uploading;
+            CompletionSnapshot snapshot;
+            try {
+                snapshot = held.asMono().block(TIMEOUT);
+                uploading = CompletableFuture.runAsync(() -> upload(id, "ADDITIONAL", "%PDF-late")
+                        .expectStatus().isEqualTo(409).expectBody()
+                        .jsonPath("$.data.fileType").isEqualTo("ADDITIONAL"));
+                // 해당 완료 연결이 INSERT를 실제로 막는 것을 확인한다. 시간 경과로 순서를 추측하지 않는다.
+                var waiting = database.sql("""
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND :pid = ANY(pg_blocking_pids(pid))
+                              AND query LIKE '%INSERT INTO project_files%')
+                        """).bind("pid", snapshot.backendPid()).mapValue(Boolean.class).one();
+                assertThat(waiting.filter(Boolean.TRUE::equals)
+                        .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                        .block(TIMEOUT)).isTrue();
+                assertThat(uploading.isDone()).isFalse();
+                verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            } finally {
+                release.tryEmitEmpty();
+            }
+            assertThat(completion.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isEqualTo(snapshot);
+            uploading.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            assertThat(additionalRows(id)).isEqualTo(originalFiles);
+            assertThat(database.sql("SELECT files::text FROM project_document_jobs WHERE project_id = :id")
+                    .bind("id", Long.parseLong(id)).mapValue(String.class).one().block(TIMEOUT))
+                    .isEqualTo(snapshot.files());
+            assertThat(database.sql("SELECT status::text FROM projects WHERE id = :id")
+                    .bind("id", Long.parseLong(id)).mapValue(String.class).one().block(TIMEOUT))
+                    .isEqualTo("PROCESSING");
+            verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
         @ParameterizedTest(name = "{index}. 추가자료 {0}개")
         @ValueSource(ints = {0, 1, 3})
         @DisplayName("완료 API는 추가자료 0·1·복수 개와 필수 파일로 분석을 시작한다")
@@ -519,6 +589,8 @@ class ProjectHttpIntegrationTest {
             upload(id, "RFP", "%PDF-late").expectStatus().isEqualTo(409);
         }
     }
+
+    private record CompletionSnapshot(int backendPid, String files) {}
 
     private void verifyConcurrentFiles(String type, String secondContents, boolean sameContent) throws Exception {
         String id = create(Map.of("title", "동시 업로드 " + type));
