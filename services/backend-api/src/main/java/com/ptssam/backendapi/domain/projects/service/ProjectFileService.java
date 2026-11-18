@@ -77,15 +77,16 @@ public class ProjectFileService {
         return repository.reserve(projectId, userId, type, name, inspected)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "이미 다른 파일이 등록되었거나 프로젝트 상태가 변경됐습니다.")))
-                .flatMap(slot -> {
+                .flatMap(reservedFile -> {
                     var response = new ProjectFileResponse(
-                            Long.toString(slot.id()), type, slot.originalName(), inspected.size(), "UPLOADED");
-                    if (slot.uploaded()) {
+                            Long.toString(reservedFile.fileId()), type, reservedFile.originalName(), inspected.size(), "UPLOADED");
+                    if (reservedFile.uploaded()) {
                         return Mono.just(new UploadResult(response, false));
                     }
 
-                    return put(path, slot.storageKey(), inspected.format().getContentType())
-                            .then(repository.markUploaded(slot.id(), projectId, userId, slot.storageKey()))
+                    return put(path, reservedFile.storageKey(), inspected.format().getContentType())
+                            .then(repository.markUploadedAndEnqueueParsing(
+                                    reservedFile.fileId(), projectId, userId, reservedFile.storageKey()))
                             .switchIfEmpty(Mono.error(new ResponseStatusException(
                                     HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
                             .map(created -> new UploadResult(response, created));
