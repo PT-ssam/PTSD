@@ -71,34 +71,21 @@ public class ProjectFileService {
                         this::deleteTemp));
     }
 
-    // 기존 파일을 덮어쓰지 않고 내용·형식별 키로 업로드한다.
+    // 같은 내용·형식이면 기존 ID와 키를 재사용한다. 예약이 끝난 뒤 S3에 전송한다.
     private Mono<UploadResult> store(
             Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected) {
-        // 같은 내용·형식의 재전송은 동일한 S3 키와 DB 행을 사용한다.
-        String key = "projects/" + projectId + "/" + type.name() + "/"
-                + inspected.sha256() + "." + inspected.format().extension();
-
-        return storeUpload(path, userId, projectId, type, name, key,
-                inspected.size(), inspected.format().getContentType());
-    }
-
-    // 파일별 DB 행을 예약하고, S3 저장이 끝나면 UPLOADED로 바꾼다.
-    // RFP·추가자료는 내용·형식이 다른 파일마다 새 행을 만든다. 같은 내용·형식의 재시도는 예약된 행과 S3 키를 재사용한다.
-    private Mono<UploadResult> storeUpload(
-            Path path, long userId, long projectId, ProjectFileType type, String name, String key,
-            long size, String contentType) {
-        return repository.reserve(projectId, userId, type, name, key, size, contentType)
+        return repository.reserve(projectId, userId, type, name, inspected)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "이미 다른 파일이 등록되었거나 프로젝트 상태가 변경됐습니다.")))
                 .flatMap(slot -> {
                     var response = new ProjectFileResponse(
-                            Long.toString(slot.id()), type, slot.originalName(), size, "UPLOADED");
+                            Long.toString(slot.id()), type, slot.originalName(), inspected.size(), "UPLOADED");
                     if (slot.uploaded()) {
                         return Mono.just(new UploadResult(response, false));
                     }
 
-                    return put(path, key, contentType)
-                            .then(repository.markUploaded(slot.id(), projectId, userId, key))
+                    return put(path, slot.storageKey(), inspected.format().getContentType())
+                            .then(repository.markUploaded(slot.id(), projectId, userId, slot.storageKey()))
                             .switchIfEmpty(Mono.error(new ResponseStatusException(
                                     HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
                             .map(created -> new UploadResult(response, created));

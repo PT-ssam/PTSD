@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
+import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileSlot;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
@@ -59,34 +60,41 @@ public class ProjectFileRepository {
     }
 
     public Mono<ProjectFileSlot> reserve(long projectId, long userId, ProjectFileType type,
-                                         String name, String key, long size, String contentType) {
-        // RFP·추가자료는 내용 해시·형식이 포함된 S3 키로 중복을 식별한다.
-        // 제안서·예상 Q&A는 부분 유니크 인덱스로 종류별 한 개를 보장한다.
+                                         String name, InspectedFile file) {
+        // 단일 종류는 다른 내용의 두 번째 파일을 거절한다.
         String conflictTarget = (type == ProjectFileType.RFP || type == ProjectFileType.ADDITIONAL)
-                ? "(storage_key)"
+                ? "(project_id, file_type, content_sha256, file_extension) WHERE file_type IN ('RFP', 'ADDITIONAL')"
                 : "(project_id, file_type) WHERE file_type IN ('PROPOSAL', 'EXPECTED_QA')";
         return databaseClient.sql("""
+                WITH candidate AS MATERIALIZED (
+                    SELECT p.id AS project_id, nextval(pg_get_serial_sequence('project_files', 'id')) AS file_id
+                    FROM projects p
+                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    WHERE p.id = :projectId AND p.user_id = :userId
+                      AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
+                    FOR SHARE OF p, u
+                )
                 INSERT INTO project_files
-                    (project_id, file_type, original_name, storage_key, content_type, file_size, status)
-                SELECT p.id, CAST(:type AS project_file_type), :name, :key, :contentType,
-                    :size, 'UPLOADING'
-                FROM projects p
-                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                WHERE p.id = :projectId AND p.user_id = :userId
-                  AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
-                FOR SHARE OF p, u
+                    (id, project_id, file_type, original_name, storage_key, content_sha256,
+                     file_extension, content_type, file_size, status)
+                SELECT file_id, project_id, CAST(:type AS project_file_type), :name,
+                       'projects/' || project_id || '/files/' || file_id || '/source.' || :extension,
+                       :sha256, :extension, :contentType, :size, 'UPLOADING'
+                FROM candidate
                 ON CONFLICT %s DO UPDATE
-                    SET storage_key = EXCLUDED.storage_key
-                    WHERE project_files.storage_key = EXCLUDED.storage_key
+                    SET content_sha256 = EXCLUDED.content_sha256
+                    WHERE project_files.content_sha256 = EXCLUDED.content_sha256
+                      AND project_files.file_extension = EXCLUDED.file_extension
                 RETURNING id, original_name, storage_key, status
                 """.formatted(conflictTarget))
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .bind("type", type.name())
                 .bind("name", name)
-                .bind("key", key)
-                .bind("size", size)
-                .bind("contentType", contentType)
+                .bind("sha256", file.sha256())
+                .bind("extension", file.format().extension())
+                .bind("size", file.size())
+                .bind("contentType", file.format().getContentType())
                 .map((row, metadata) -> mapSlot(row))
                 .one();
     }
