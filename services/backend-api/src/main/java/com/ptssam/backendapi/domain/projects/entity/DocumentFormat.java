@@ -15,6 +15,8 @@ public enum DocumentFormat {
     HWPX("application/hwp+zip"),
     DOC("application/msword"),
     DOCX("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    PPT("application/vnd.ms-powerpoint"),
+    PPTX("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
     MD("text/markdown; charset=UTF-8"),
     TXT("text/plain; charset=UTF-8");
 
@@ -31,7 +33,7 @@ public enum DocumentFormat {
             return valueOf(filename.substring(dot + 1).toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException error) {
             throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
-                    "PDF, HWP, HWPX, DOC, DOCX, MD, TXT 파일만 업로드할 수 있습니다.");
+                    "PDF, HWP, HWPX, DOC, DOCX, PPT, PPTX, MD, TXT 파일만 업로드할 수 있습니다.");
         }
     }
 }

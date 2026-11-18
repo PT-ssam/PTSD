@@ -73,8 +73,8 @@ public class DocumentFileInspector {
                     }
                 }
             }
-            case HWP, DOC -> validateOle(path, format);
-            case HWPX, DOCX -> validateZip(path, format);
+            case HWP, DOC, PPT -> validateOle(path, format);
+            case HWPX, DOCX, PPTX -> validateZip(path, format);
             case MD, TXT -> validateText(path);
         }
     }
@@ -91,6 +91,14 @@ public class DocumentFileInspector {
                 try (var header = root.createDocumentInputStream("FileHeader")) {
                     byte[] signature = "HWP Document File".getBytes(StandardCharsets.US_ASCII);
                     if (!Arrays.equals(header.readNBytes(signature.length), signature)) throw invalidFormat();
+                }
+            } else if (format == DocumentFormat.PPT) {
+                // PowerPoint 97–2003의 CurrentUserAtom 헤더와 본문 스트림을 확인한다.
+                try (var user = root.createDocumentInputStream("Current User");
+                     var document = root.createDocumentInputStream("PowerPoint Document")) {
+                    byte[] header = user.readNBytes(8);
+                    if (header.length != 8 || header[2] != (byte) 0xF6 || header[3] != 0x0F
+                            || document.readNBytes(8).length != 8) throw invalidFormat();
                 }
             } else {
                 if (!root.hasEntry("WordDocument") || (!root.hasEntry("0Table") && !root.hasEntry("1Table"))) {
@@ -109,14 +117,20 @@ public class DocumentFileInspector {
     // 압축을 풀어 저장하지 않고 문서별 XML 종류를 확인한다.
     private void validateZip(Path path, DocumentFormat format) {
         try (var zip = new ZipFile(path.toFile())) {
-            if (format == DocumentFormat.DOCX) {
+            if (format == DocumentFormat.DOCX || format == DocumentFormat.PPTX) {
                 validateXmlRoot(zip, "[Content_Types].xml", "Types",
                         "http://schemas.openxmlformats.org/package/2006/content-types");
                 validateXmlRoot(zip, "_rels/.rels", "Relationships",
                         "http://schemas.openxmlformats.org/package/2006/relationships");
-                validateXmlRoot(zip, "word/document.xml", "document",
-                        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-                        "http://purl.oclc.org/ooxml/wordprocessingml/main");
+                if (format == DocumentFormat.PPTX) {
+                    validateXmlRoot(zip, "ppt/presentation.xml", "presentation",
+                            "http://schemas.openxmlformats.org/presentationml/2006/main",
+                            "http://purl.oclc.org/ooxml/presentationml/main");
+                } else {
+                    validateXmlRoot(zip, "word/document.xml", "document",
+                            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                            "http://purl.oclc.org/ooxml/wordprocessingml/main");
+                }
             } else {
                 validateXmlRoot(zip, "Contents/content.hpf", "package", "http://www.idpf.org/2007/opf/");
                 validateXmlRoot(zip, "Contents/header.xml", "head", "http://www.hancom.co.kr/hwpml/2011/head");

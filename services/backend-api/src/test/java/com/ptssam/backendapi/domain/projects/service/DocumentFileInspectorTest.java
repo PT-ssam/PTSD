@@ -38,13 +38,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DocumentFileInspectorTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final String INVALID_CONTENT = "파일 내용과 확장자를 확인해 주세요. TXT·MD는 UTF-8만 지원합니다.";
-    private static final String INVALID_EXTENSION = "PDF, HWP, HWPX, DOC, DOCX, MD, TXT 파일만 업로드할 수 있습니다.";
+    private static final String INVALID_EXTENSION = "PDF, HWP, HWPX, DOC, DOCX, PPT, PPTX, MD, TXT 파일만 업로드할 수 있습니다.";
 
     @TempDir Path directory;
 
     @ParameterizedTest(name = "{index}. {0}")
     @MethodSource("supportedFiles")
-    @DisplayName("일곱 형식의 최소 식별 구조 → 형식·전체 해시·정확한 크기 한도 확인")
+    @DisplayName("아홉 형식의 최소 식별 구조 → 형식·전체 해시·정확한 크기 한도 확인")
     void recognizesBasicStructure(String label, String filename, byte[] content, DocumentFormat format) throws Exception {
         // 본문 파싱의 유효성 대신 업로드 단계의 기본 형식 식별만 검증한다.
         Path path = Files.write(directory.resolve("upload.bin"), content);
@@ -67,6 +67,8 @@ class DocumentFileInspectorTest {
                 Arguments.of("HWPX · ZIP 필수 항목", "자료.hwpx", zip(hwpxEntries()), DocumentFormat.HWPX),
                 Arguments.of("DOC · OLE 0Table", "자료.doc", ole(false, true, true), DocumentFormat.DOC),
                 Arguments.of("DOCX · ZIP 필수 항목", "자료.docx", zip(docxEntries()), DocumentFormat.DOCX),
+                Arguments.of("PPT · OLE 발표 문서", "자료.PPT", ppt(true), DocumentFormat.PPT),
+                Arguments.of("PPTX · 발표 문서", "자료.PPTX", zip(pptxEntries()), DocumentFormat.PPTX),
                 Arguments.of("MD · UTF-8 한글·탭·개행", "자료.Md", utf8("# 제목\r\n\t본문\n"), DocumentFormat.MD),
                 Arguments.of("TXT · UTF-8 한글·버퍼 초과", "자료.txt", utf8("한글\t본문\r\n".repeat(3000)), DocumentFormat.TXT));
     }
@@ -77,6 +79,14 @@ class DocumentFileInspectorTest {
         var entries = new LinkedHashMap<>(docxEntries());
         entries.put("word/document.xml", "<w:document xmlns:w=\"http://purl.oclc.org/ooxml/wordprocessingml/main\"/>");
         recognizesBasicStructure("Strict DOCX", "strict.docx", zip(entries), DocumentFormat.DOCX);
+    }
+
+    @Test
+    @DisplayName("PPTX Strict 네임스페이스 → 발표 문서로 식별")
+    void acceptsStrictPptxNamespace() throws Exception {
+        var entries = pptxEntries();
+        entries.put("ppt/presentation.xml", "<presentation xmlns=\"http://purl.oclc.org/ooxml/presentationml/main\"/>");
+        recognizesBasicStructure("Strict PPTX", "strict.pptx", zip(entries), DocumentFormat.PPTX);
     }
 
     @ParameterizedTest(name = "{index}. {0}")
@@ -132,6 +142,11 @@ class DocumentFileInspectorTest {
                 cases.add(Arguments.of("HWPX 루트·namespace·DTD·길이 위반: " + entry, "a.hwpx", zip(entries)));
             }
         }
+        var pptx = pptxEntries();
+        pptx.put("ppt/presentation.xml", "<slide xmlns=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>");
+        cases.add(Arguments.of("PPTX 발표 문서 루트 불일치", "wrong-root.pptx", zip(pptx)));
+        pptx.put("ppt/presentation.xml", "<presentation xmlns=\"urn:wrong\"/>");
+        cases.add(Arguments.of("PPTX 발표 문서 네임스페이스 불일치", "wrong-namespace.pptx", zip(pptx)));
         var missingOpfSlash = new LinkedHashMap<>(hwpxEntries());
         missingOpfSlash.put("Contents/content.hpf", "<package xmlns=\"http://www.idpf.org/2007/opf\"/>");
         cases.add(Arguments.of("HWPX OPF namespace 끝 슬래시 누락", "a.hwpx", zip(missingOpfSlash)));
@@ -176,6 +191,9 @@ class DocumentFileInspectorTest {
         var wrongHwpx = new LinkedHashMap<>(hwpxEntries());
         wrongHwpx.put("mimetype", "application/zip");
         return Stream.of(
+                invalid("PPTX 확장자의 DOCX", "a.pptx", zip(docxEntries())),
+                invalid("PPT 확장자의 DOC", "a.ppt", ole(false, true, true)),
+                invalid("PPT 사용자 레코드 식별자 오류", "wrong.ppt", ppt(false)),
                 invalid("빈 PDF", "a.pdf", new byte[0]),
                 invalid("빈 텍스트", "a.txt", new byte[0]),
                 invalid("잘린 PDF 시그니처", "a.pdf", utf8("%PDF")),
@@ -246,6 +264,23 @@ class DocumentFileInspectorTest {
 
     private static Map<String, String> docxEntries() {
         return Map.of("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>", "_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>", "word/document.xml", "<document xmlns=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>");
+    }
+
+    private static byte[] ppt(boolean validHeader) throws Exception {
+        try (var ole = new POIFSFileSystem(); var output = new ByteArrayOutputStream()) {
+            byte[] currentUser = {0, 0, (byte) (validHeader ? 0xF6 : 0), 0x0F, 0, 0, 0, 0};
+            ole.getRoot().createDocument("Current User", new ByteArrayInputStream(currentUser));
+            ole.getRoot().createDocument("PowerPoint Document", new ByteArrayInputStream(new byte[8]));
+            ole.writeFilesystem(output);
+            return output.toByteArray();
+        }
+    }
+
+    private static Map<String, String> pptxEntries() {
+        var entries = new LinkedHashMap<>(docxEntries());
+        entries.remove("word/document.xml");
+        entries.put("ppt/presentation.xml", "<presentation xmlns=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>");
+        return entries;
     }
 
     private static Map<String, String> hwpxEntries() {
