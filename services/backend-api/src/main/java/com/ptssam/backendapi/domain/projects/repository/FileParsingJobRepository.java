@@ -46,6 +46,17 @@ public class FileParsingJobRepository {
                         row.get("file_type", String.class), row.get("storage_key", String.class))).all();
     }
 
+    // 선점 이후 도착한 이전 응답이나 종료된 작업은 갱신하지 않는다.
+    public Mono<Long> recordAcceptance(DocumentJobClaim claim, boolean accepted) {
+        return database.sql("""
+                UPDATE project_file_parsing_jobs SET status = :status, updated_at = CURRENT_TIMESTAMP
+                WHERE job_id = :job AND status = 'PENDING'
+                  AND dispatch_attempts = :attempt AND next_dispatch_at = :deadline
+                """).bind("status", accepted ? "PROCESSING" : "FAILED").bind("job", claim.jobId())
+                .bind("attempt", claim.attempt()).bind("deadline", claim.nextDispatchAt())
+                .fetch().rowsUpdated();
+    }
+
     // 현재 선점의 다음 전송 시각만 바꾼다. 늦게 도착한 이전 시도의 결과는 무시한다.
     public Mono<Long> scheduleRetry(DocumentJobClaim claim, Duration delay) {
         return database.sql("""
