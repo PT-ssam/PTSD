@@ -1,4 +1,6 @@
-# PT쌤 웹 서버(화면 + API + 음성 회차 + BGE-M3 임베딩 + 최종 STT) 이미지
+# PT쌤 AI 워커 이미지. 기본 CMD = 운영 앱(service_app: BE 내부 API /internal/* + /health)
+# PoC 화면 서버(web_demo: 화면 + /api/* + 음성 회차)는 같은 이미지에서 CMD 만 바꿔 띄운다:
+#   docker run ... ai-server /app/poc-realtime-qna/.venv/bin/python -m src.run_local
 # 빌드(이 폴더 = 빌드 컨텍스트, 노드는 x86): docker build --platform linux/amd64 -t ai-server services/ai-server
 # 모델 가중치(BGE-M3, faster-whisper)는 이미지에 넣지 않는다. 처음 실행 때 HF_HOME 볼륨에 내려받고 이후 재사용한다.
 FROM python:3.12-slim
@@ -28,11 +30,12 @@ ENV PYTHONUNBUFFERED=1 \
     PTSSAM_HOST=0.0.0.0 \
     PTSSAM_PORT=8000 \
     PTSSAM_LAB_DB_PATH=/data/ai-lab.sqlite3 \
-    PTSSAM_DATA_DIR=/data/files
+    PTSSAM_DATA_DIR=/data/files \
+    PTSSAM_JOB_DB_PATH=/data/document-jobs.sqlite3
 
 RUN mkdir -p /data /models && chown -R app:app /data /models
 USER 10001
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=180s --retries=5 \
-    CMD curl -fsS http://127.0.0.1:8000/ai-lab >/dev/null || exit 1
-CMD ["/app/poc-realtime-qna/.venv/bin/python", "-m", "src.run_local"]
+    CMD curl -fsS http://127.0.0.1:8000/health >/dev/null || exit 1
+CMD ["/app/poc-realtime-qna/.venv/bin/python", "-m", "src.run_service"]
