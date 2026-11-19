@@ -4,6 +4,7 @@ package com.ptssam.backendapi.domain.projects.repository;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
+import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +16,7 @@ import reactor.core.publisher.Mono;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Map;
 
 @Repository
 @RequiredArgsConstructor
@@ -117,10 +119,29 @@ public class ProjectRepository {
     }
 
     public Flux<ProjectSearchResponse> findAllOwned(long userId) {
+        // 파일과 회차를 따로 집계해 여러 파일과 회차가 있는 프로젝트도 한 행으로 반환한다.
         return databaseClient.sql("""
-            SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at
+            SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
+                   f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed,
+                   s.session_count, s.last_started_at
             FROM projects p
             JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            CROSS JOIN LATERAL (
+                SELECT COUNT(*) FILTER (WHERE file_type = 'RFP') AS rfp,
+                       COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') AS proposal,
+                       COUNT(*) FILTER (WHERE file_type = 'EXPECTED_QA') AS expected_qa,
+                       COUNT(*) FILTER (WHERE file_type = 'ADDITIONAL') AS additional,
+                       COUNT(*) FILTER (WHERE pf.status = 'UPLOADED') AS uploaded,
+                       COUNT(*) FILTER (WHERE j.status = 'SUCCEEDED') AS parsed
+                FROM project_files pf
+                LEFT JOIN project_file_parsing_jobs j ON j.file_id = pf.id
+                WHERE pf.project_id = p.id
+            ) f
+            CROSS JOIN LATERAL (
+                SELECT COUNT(*) AS session_count, MAX(started_at) AS last_started_at
+                FROM sessions
+                WHERE project_id = p.id AND started_at IS NOT NULL
+            ) s
             WHERE p.user_id = :userId AND p.deleted_at IS NULL
             ORDER BY p.created_at DESC, p.id DESC
             """)
@@ -141,11 +162,11 @@ public class ProjectRepository {
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .map((row, metadata) -> {
-                    var summary = mapSummary(row);
                     String jobStatus = row.get("job_status", String.class);
                     return new ProjectDetailResponse(
-                            summary.projectId(), summary.title(), summary.status(),
-                            summary.createdAt(), summary.presentationAt(),
+                            row.get("id", Long.class).toString(), row.get("title", String.class),
+                            ProjectStatus.valueOf(row.get("status", String.class)),
+                            createdAt(row), utc(row, "presentation_at"),
                             jobStatus == null ? null : DocumentJobStatus.valueOf(jobStatus),
                             row.get("error_code", String.class));
                 })
@@ -153,14 +174,27 @@ public class ProjectRepository {
     }
 
     private static ProjectSearchResponse mapSummary(Row row) {
-        var presentationAt = row.get("presentation_at", OffsetDateTime.class);
         return new ProjectSearchResponse(
                 row.get("id", Long.class).toString(),
                 row.get("title", String.class),
                 ProjectStatus.valueOf(row.get("status", String.class)),
-                row.get("created_at", OffsetDateTime.class)
-                        .withOffsetSameInstant(ZoneOffset.UTC)
-                        .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
-                presentationAt == null ? null : presentationAt.toInstant().toString());
+                createdAt(row), utc(row, "presentation_at"),
+                Map.of(ProjectFileType.RFP, row.get("rfp", Long.class),
+                        ProjectFileType.PROPOSAL, row.get("proposal", Long.class),
+                        ProjectFileType.EXPECTED_QA, row.get("expected_qa", Long.class),
+                        ProjectFileType.ADDITIONAL, row.get("additional", Long.class)),
+                row.get("uploaded", Long.class), row.get("parsed", Long.class),
+                row.get("session_count", Long.class), utc(row, "last_started_at"));
+    }
+
+    private static String createdAt(Row row) {
+        return row.get("created_at", OffsetDateTime.class)
+                .withOffsetSameInstant(ZoneOffset.UTC)
+                .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+    }
+
+    private static String utc(Row row, String column) {
+        var value = row.get(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant().toString();
     }
 }

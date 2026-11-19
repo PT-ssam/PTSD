@@ -82,6 +82,92 @@ class ProjectHttpIntegrationTest {
     class ProjectCreation {
 
         @Test
+        @DisplayName("업로드된 파일의 파싱 작업이 PENDING이면 파싱 완료 수는 0이다")
+        void excludesPendingJobsFromParsedCount() {
+            String id = create(Map.of("title", "파싱 대기"));
+            String key = ProjectFileFixtures.insertPdf(database, Long.parseLong(id), "RFP", "pending.pdf", "UPLOADED");
+            insertParsingJob(key, "PENDING", null);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(id)
+                    .jsonPath("$.data[0].uploadedFileCount").isEqualTo(1)
+                    .jsonPath("$.data[0].parsedFileCount").isEqualTo(0);
+        }
+
+        @Test
+        @DisplayName("인증 없이 프로젝트 목록을 요청하면 401을 반환한다")
+        void requiresAuthenticationToListProjects() {
+            client.get().uri("/api/projects").exchange().expectStatus().isUnauthorized();
+        }
+
+        @Test
+        @DisplayName("파일과 회차가 여러 개인 프로젝트와 빈 프로젝트의 집계를 구분한다")
+        void countsFilesAndStartedSessionsPerProject() {
+            long project = Long.parseLong(create(Map.of("title", "연습 중")));
+            String empty = create(Map.of("title", "신규"));
+            String first = ProjectFileFixtures.insertPdf(database, project, "RFP", "first.pdf", "UPLOADED");
+            String second = ProjectFileFixtures.insertPdf(database, project, "RFP", "second.pdf", "UPLOADED");
+            String failed = ProjectFileFixtures.insertPdf(database, project, "PROPOSAL", "proposal.pdf", "UPLOADED");
+            ProjectFileFixtures.insertPdf(database, project, "EXPECTED_QA", "qa.pdf", "UPLOADED");
+            ProjectFileFixtures.insertPdf(database, project, "ADDITIONAL", "extra.pdf", "UPLOADING");
+            insertParsingJob(first, "SUCCEEDED", null);
+            insertParsingJob(second, "PROCESSING", null);
+            insertParsingJob(failed, "FAILED", "DOCUMENT_PARSE_FAILED");
+            database.sql("""
+                    INSERT INTO sessions (project_id, user_id, status, started_at)
+                    VALUES (:project, :owner, 'IN_PROGRESS', '2026-11-19T14:00:00+09:00'),
+                           (:project, :owner, 'ENDED', '2026-11-18T14:00:00+09:00'),
+                           (:project, :owner, 'READY', NULL)
+                    """).bind("project", project).bind("owner", owner).then().block(TIMEOUT);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(2)
+                    .jsonPath("$.data[0].projectId").isEqualTo(empty)
+                    .jsonPath("$.data[0].fileCounts").isEqualTo(Map.of("RFP", 0, "PROPOSAL", 0, "EXPECTED_QA", 0, "ADDITIONAL", 0))
+                    .jsonPath("$.data[0].uploadedFileCount").isEqualTo(0)
+                    .jsonPath("$.data[0].parsedFileCount").isEqualTo(0)
+                    .jsonPath("$.data[0].sessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].lastSessionStartedAt").hasJsonPath()
+                    .jsonPath("$.data[0].lastSessionStartedAt").isEqualTo(null)
+                    .jsonPath("$.data[1].projectId").isEqualTo(Long.toString(project))
+                    .jsonPath("$.data[1].fileCounts").isEqualTo(Map.of("RFP", 2, "PROPOSAL", 1, "EXPECTED_QA", 1, "ADDITIONAL", 1))
+                    .jsonPath("$.data[1].uploadedFileCount").isEqualTo(4)
+                    .jsonPath("$.data[1].parsedFileCount").isEqualTo(1)
+                    .jsonPath("$.data[1].sessionCount").isEqualTo(2)
+                    .jsonPath("$.data[1].lastSessionStartedAt").isEqualTo("2026-11-19T05:00:00Z");
+        }
+
+        @Test
+        @DisplayName("타인 프로젝트와 삭제된 내 프로젝트의 파일·회차는 목록과 집계에서 제외한다")
+        void excludesOtherUsersAndDeletedProjects() {
+            String visible = create(Map.of("title", "조회할 내 프로젝트"));
+            long other = projects.create(createUser(), "타인 프로젝트", null).block(TIMEOUT);
+            long deleted = projects.create(owner, "삭제할 내 프로젝트", null).block(TIMEOUT);
+            for (long hidden : new long[]{other, deleted}) {
+                String key = ProjectFileFixtures.insertPdf(database, hidden, "RFP", "hidden.pdf", "UPLOADED");
+                insertParsingJob(key, "SUCCEEDED", null);
+                database.sql("""
+                        INSERT INTO sessions (project_id, user_id, status, started_at)
+                        SELECT id, user_id, 'IN_PROGRESS', CURRENT_TIMESTAMP FROM projects WHERE id = :id
+                        """).bind("id", hidden).then().block(TIMEOUT);
+            }
+            database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
+                    .bind("id", deleted).then().block(TIMEOUT);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].projectId").isEqualTo(visible)
+                    .jsonPath("$.data[0].fileCounts.RFP").isEqualTo(0)
+                    .jsonPath("$.data[0].uploadedFileCount").isEqualTo(0)
+                    .jsonPath("$.data[0].parsedFileCount").isEqualTo(0)
+                    .jsonPath("$.data[0].sessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].lastSessionStartedAt").isEqualTo(null);
+        }
+
+        @Test
         @DisplayName("발표일을 한국 정오로 저장하고 미지정 날짜는 null로 반환한다")
         void storesSeoulNoonAndReturnsNullForProjectsWithoutDate() {
             create(Map.of("title", "First", "presentationAt", "2026-12-31T14:59:59Z"));
@@ -102,6 +188,62 @@ class ProjectHttpIntegrationTest {
     @Nested
     @DisplayName("GET /api/project/{projectId}/files · 파일 조회")
     class FileList {
+
+        @Test
+        @DisplayName("업로드 중인 파일은 UPLOADING이고 파싱 상태와 실패 코드는 null이다")
+        void returnsUploadingFileBeforeParsingJobExists() {
+            String id = create(Map.of("title", "업로드 진행 중"));
+            ProjectFileFixtures.insertPdf(database, Long.parseLong(id), "RFP", "uploading.pdf", "UPLOADING");
+
+            files(id, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].originalName").isEqualTo("uploading.pdf")
+                    .jsonPath("$.data[0].status").isEqualTo("UPLOADING")
+                    .jsonPath("$.data[0].parsingStatus").hasJsonPath()
+                    .jsonPath("$.data[0].parsingStatus").isEqualTo(null)
+                    .jsonPath("$.data[0].parsingErrorCode").hasJsonPath()
+                    .jsonPath("$.data[0].parsingErrorCode").isEqualTo(null);
+        }
+
+        @ParameterizedTest(name = "{index}. {0}")
+        @CsvSource({
+                "파싱 대기, PENDING",
+                "파싱 진행 중, PROCESSING",
+                "파싱 성공, SUCCEEDED",
+                "오류 코드가 없는 기존 실패 작업, FAILED"
+        })
+        @DisplayName("업로드 상태와 파싱 상태를 각각 반환한다")
+        void returnsParsingStatusWithNullErrorCode(String description, String status) {
+            String projectId = create(Map.of("title", description));
+            String key = ProjectFileFixtures.insertPdf(database, Long.parseLong(projectId), "RFP", "rfp.pdf", "UPLOADED");
+            insertParsingJob(key, status, null);
+
+            files(projectId, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].status").isEqualTo("UPLOADED")
+                    .jsonPath("$.data[0].parsingStatus").isEqualTo(status)
+                    .jsonPath("$.data[0].parsingErrorCode").hasJsonPath()
+                    .jsonPath("$.data[0].parsingErrorCode").isEqualTo(null);
+        }
+
+        @Test
+        @DisplayName("업로드된 파일의 파싱 실패 코드와 작업이 없는 기존 파일을 함께 반환한다")
+        void listsParsingFailureAndLegacyFile() {
+            String projectId = create(Map.of("title", "파일 파싱"));
+            long project = Long.parseLong(projectId);
+            String failed = ProjectFileFixtures.insertPdf(database, project, "RFP", "failed.pdf", "UPLOADED");
+            ProjectFileFixtures.insertPdf(database, project, "RFP", "legacy.pdf", "UPLOADED");
+            insertParsingJob(failed, "FAILED", "DOCUMENT_PARSE_FAILED");
+
+            files(projectId, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(2)
+                    .jsonPath("$.data[0].status").isEqualTo("UPLOADED")
+                    .jsonPath("$.data[0].parsingStatus").isEqualTo("FAILED")
+                    .jsonPath("$.data[0].parsingErrorCode").isEqualTo("DOCUMENT_PARSE_FAILED")
+                    .jsonPath("$.data[1].originalName").isEqualTo("legacy.pdf")
+                    .jsonPath("$.data[1].parsingStatus").isEqualTo(null)
+                    .jsonPath("$.data[1].parsingErrorCode").isEqualTo(null);
+        }
 
         @Test
         @DisplayName("활성 상태인 본인 프로젝트의 파일만 조회한다")
@@ -775,6 +917,15 @@ class ProjectHttpIntegrationTest {
                         ? new String[]{firstKey} : new String[]{firstKey, secondKey});
         files(id, owner).expectStatus().isOk().expectBody()
                 .jsonPath("$.data.length()").isEqualTo(sameContent ? 1 : 2);
+    }
+
+    private void insertParsingJob(String storageKey, String status, String errorCode) {
+        var insert = database.sql("""
+                INSERT INTO project_file_parsing_jobs (file_id, status, error_code)
+                SELECT id, :status, :code FROM project_files WHERE storage_key = :key
+                """).bind("key", storageKey).bind("status", status);
+        var bound = errorCode == null ? insert.bindNull("code", String.class) : insert.bind("code", errorCode);
+        assertThat(bound.fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1L);
     }
 
     private Map<String, Object> parsingJob(long fileId) {

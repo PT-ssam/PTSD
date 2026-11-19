@@ -2,7 +2,7 @@ package com.ptssam.backendapi.domain.projects.service;
 
 
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
-import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
@@ -81,7 +81,7 @@ public class ProjectService {
     }
 
     // 파일 정보는 DB에서 조회한다. 내 프로젝트에 파일이 없으면 빈 목록, 접근할 수 없으면 404로 처리한다.
-    public Mono<List<ProjectFileResponse>> listFiles(long userId, long projectId) {
+    public Mono<List<ProjectFileListItem>> listFiles(long userId, long projectId) {
         return projectFileRepository.findAllOwned(projectId, userId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));

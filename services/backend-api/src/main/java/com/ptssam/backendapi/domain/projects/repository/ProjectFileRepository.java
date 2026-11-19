@@ -1,7 +1,7 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
 import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
-import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ReservedProjectFile;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import io.r2dbc.spi.Row;
@@ -18,27 +18,30 @@ import java.util.Optional;
 public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
 
-    public Mono<List<ProjectFileResponse>> findAllOwned(long projectId, long userId) {
+    public Mono<List<ProjectFileListItem>> findAllOwned(long projectId, long userId) {
         return databaseClient.sql("""
-                SELECT f.id, f.file_type::text AS file_type, f.original_name, f.file_size, f.status
+                SELECT f.id, f.file_type::text AS file_type, f.original_name, f.file_size, f.status,
+                       j.status AS parsing_status, j.error_code AS parsing_error_code
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 LEFT JOIN project_files f ON f.project_id = p.id
+                LEFT JOIN project_file_parsing_jobs j ON j.file_id = f.id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 ORDER BY f.file_type, f.id
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
-                .<Optional<ProjectFileResponse>>map((row, metadata) -> {
+                .<Optional<ProjectFileListItem>>map((row, metadata) -> {
                     // 프로젝트는 있지만 파일이 없으면 LEFT JOIN이 파일 ID를 null로 반환한다.
                     Long fileId = row.get("id", Long.class);
                     if (fileId == null) {
                         return Optional.empty();
                     }
-                    return Optional.of(new ProjectFileResponse(fileId.toString(),
+                    return Optional.of(new ProjectFileListItem(fileId.toString(),
                             ProjectFileType.valueOf(row.get("file_type", String.class)),
                             row.get("original_name", String.class), row.get("file_size", Long.class),
-                            row.get("status", String.class)));
+                            row.get("status", String.class), row.get("parsing_status", String.class),
+                            row.get("parsing_error_code", String.class)));
                 })
                 .all()
                 .collectList()
