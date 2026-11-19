@@ -26,6 +26,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -246,6 +249,36 @@ class DocumentJobHttpIntegrationTest {
             });
             postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
             assertThat(resultRow(job)).containsEntry("error_code", "DOCUMENT_PARSE_FAILED");
+        }
+
+        @Nested
+        @DisplayName("서버 기동 직후 파일 파싱 콜백")
+        @TestPropertySource(properties = "app.document-jobs.callback-token=cold-callback-test-token")
+        class FirstCallbacks {
+            @Test
+            @DisplayName("서로 다른 파일의 최초 성공 콜백 두 건 → 둘 다 204, 두 작업 모두 성공")
+            void acceptsBothFirstCallbacks(@LocalServerPort int freshPort) throws Exception {
+                var http = WebTestClient.bindToServer().baseUrl("http://localhost:" + freshPort)
+                        .responseTimeout(TIMEOUT).build();
+                var project = createProject("UPLOADING");
+                var first = createFileJob(project, "first.pdf", "PROCESSING", 1).jobId();
+                var second = createFileJob(project, "second.pdf", "PROCESSING", 1).jobId();
+                var gate = new CyclicBarrier(2);
+                try (var workers = Executors.newFixedThreadPool(2)) {
+                    var responses = Stream.of(first, second).map(job -> workers.submit(() -> {
+                        gate.await(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                        return http.post().uri(PATH, job)
+                                .headers(h -> h.setBearerAuth("cold-callback-test-token"))
+                                .contentType(MediaType.APPLICATION_JSON).bodyValue(SUCCESS)
+                                .exchange().expectBody().returnResult().getStatus().value();
+                    })).toList();
+                    for (var response : responses) {
+                        assertThat(response.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(204);
+                    }
+                }
+                assertThat(resultRow(first)).containsEntry("status", "SUCCEEDED");
+                assertThat(resultRow(second)).containsEntry("status", "SUCCEEDED");
+            }
         }
 
         @Nested
