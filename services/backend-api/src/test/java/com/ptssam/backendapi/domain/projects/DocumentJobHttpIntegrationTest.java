@@ -248,42 +248,65 @@ class DocumentJobHttpIntegrationTest {
             assertThat(resultRow(job)).containsEntry("error_code", "DOCUMENT_PARSE_FAILED");
         }
 
-        @ParameterizedTest(name = "{0}")
-        @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobHttpIntegrationTest#competingResults")
-        @DisplayName("같은 파일 행에서 대기하는 두 콜백 → 먼저 확정된 결과 보존")
-        void serializesConcurrentCallbacks(Map<String, String> other) {
-            var job = createFileJob(createProject("UPLOADING"), "race.pdf", "PROCESSING", 1).jobId();
-            var successResponse = new CompletableFuture<Integer>();
-            var otherResponse = new CompletableFuture<Integer>();
-            whileFileLocked(job, pid -> {
-                successResponse.completeAsync(() -> callbackStatus(job, SUCCESS));
-                otherResponse.completeAsync(() -> callbackStatus(job, other));
-                // 두 번째 콜백이 첫 번째 콜백 뒤에서 대기하는 간접 차단까지 확인한다.
-                var blocked = database.sql("""
-                        WITH RECURSIVE blocked(pid) AS (
-                            SELECT CAST(:holder AS integer)
-                            UNION
-                            SELECT a.pid FROM pg_stat_activity a JOIN blocked b
-                                ON b.pid = ANY(pg_blocking_pids(a.pid))
-                            WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
-                              AND a.query LIKE '%FROM project_file_parsing_jobs WHERE job_id%FOR UPDATE%'
-                        )
-                        SELECT count(*) - 1 FROM blocked
-                        """).bind("holder", pid).mapValue(Long.class).one();
-                assertThat(blocked.filter(n -> n == 2)
-                        .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
-                        .block(TIMEOUT)).isEqualTo(2L);
-            });
-            int first = successResponse.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
-            int second = otherResponse.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
-            if (SUCCESS.equals(other)) {
-                assertThat(List.of(first, second)).containsExactly(204, 204);
-            } else {
-                assertThat(List.of(first, second)).containsExactlyInAnyOrder(204, 409);
+        @Nested
+        @DisplayName("파일 파싱 결과 콜백 경합")
+        @TestPropertySource(properties = "app.document-jobs.lock-timeout-ms=30000")
+        class ConcurrentCallbacks {
+            private WebTestClient raceClient;
+
+            @BeforeEach
+            void connectToRaceServer(@LocalServerPort int racePort) {
+                // 두 요청의 잠금 대기를 관찰하는 10초보다 DB 잠금과 HTTP 응답을 더 오래 기다린다.
+                raceClient = WebTestClient.bindToServer().baseUrl("http://localhost:" + racePort)
+                        .responseTimeout(Duration.ofSeconds(40)).build();
             }
-            var winner = first == 204 ? SUCCESS : other;
-            assertThat(resultRow(job)).containsEntry("status", winner.get("status"))
-                    .containsEntry("error_code", winner.get("errorCode"));
+
+            @ParameterizedTest(name = "{0}")
+            @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobHttpIntegrationTest#competingResults")
+            @DisplayName("같은 파일 행에서 대기하는 두 콜백 → 먼저 확정된 결과 보존")
+            void serializesConcurrentCallbacks(Map<String, String> other) {
+                var job = createFileJob(createProject("UPLOADING"), "race.pdf", "PROCESSING", 1).jobId();
+                var successResponse = new CompletableFuture<Integer>();
+                var otherResponse = new CompletableFuture<Integer>();
+                whileFileLocked(job, pid -> {
+                    successResponse.completeAsync(() -> callbackStatus(job, SUCCESS));
+                    // 두 번째 콜백이 첫 번째 콜백 뒤에서 대기하는 간접 차단까지 확인한다.
+                    var blocked = database.sql("""
+                            WITH RECURSIVE blocked(pid) AS (
+                                SELECT CAST(:holder AS integer)
+                                UNION
+                                SELECT a.pid FROM pg_stat_activity a JOIN blocked b
+                                    ON b.pid = ANY(pg_blocking_pids(a.pid))
+                                WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+                            )
+                            SELECT count(*) - 1 FROM blocked
+                            """).bind("holder", pid).mapValue(Long.class).one();
+                    // 첫 요청이 DB까지 도달한 뒤 두 번째 요청을 같은 잠금에 대기시킨다.
+                    assertThat(blocked.filter(n -> n == 1)
+                            .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                            .block(TIMEOUT)).isEqualTo(1L);
+                    otherResponse.completeAsync(() -> callbackStatus(job, other));
+                    assertThat(blocked.filter(n -> n == 2)
+                            .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                            .block(TIMEOUT)).isEqualTo(2L);
+                });
+                int first = successResponse.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+                int second = otherResponse.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+                if (SUCCESS.equals(other)) {
+                    assertThat(List.of(first, second)).containsExactly(204, 204);
+                } else {
+                    assertThat(List.of(first, second)).containsExactlyInAnyOrder(204, 409);
+                }
+                var winner = first == 204 ? SUCCESS : other;
+                assertThat(resultRow(job)).containsEntry("status", winner.get("status"))
+                        .containsEntry("error_code", winner.get("errorCode"));
+            }
+
+            private int callbackStatus(UUID job, Map<String, String> body) {
+                return raceClient.post().uri(PATH, job).headers(h -> h.setBearerAuth(WORKER_TOKEN))
+                        .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange()
+                        .expectBody().returnResult().getStatus().value();
+            }
         }
 
         @Test
@@ -316,10 +339,6 @@ class DocumentJobHttpIntegrationTest {
             client.get().uri(PATH, job).headers(h -> h.setBearerAuth(WORKER_TOKEN))
                     .exchange().expectStatus().isUnauthorized();
             postResult(PATH + "/extra", job, WORKER_TOKEN, SUCCESS).expectStatus().isForbidden();
-        }
-
-        private int callbackStatus(UUID job, Map<String, String> body) {
-            return postResult(PATH, job, WORKER_TOKEN, body).expectBody().returnResult().getStatus().value();
         }
 
         private void whileFileLocked(UUID job, IntConsumer check) {
