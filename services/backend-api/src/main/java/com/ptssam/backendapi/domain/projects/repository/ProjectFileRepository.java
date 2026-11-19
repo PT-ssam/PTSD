@@ -138,6 +138,24 @@ public class ProjectFileRepository {
                 .one();
     }
 
+    public Mono<Void> deleteParsingJob(long projectId, long fileId) {
+        return databaseClient.sql("""
+                DELETE FROM project_file_parsing_jobs j USING project_files f
+                WHERE j.file_id = f.id AND f.id = :fileId AND f.project_id = :projectId
+                """)
+                .bind("projectId", projectId).bind("fileId", fileId)
+                .fetch().rowsUpdated().then();
+    }
+
+    public Mono<Long> cancelFile(long projectId, long fileId) {
+        return databaseClient.sql("""
+                UPDATE project_files SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE project_id = :projectId AND id = :fileId AND deleted_at IS NULL
+                """)
+                .bind("projectId", projectId).bind("fileId", fileId)
+                .fetch().rowsUpdated();
+    }
+
     private static ReservedProjectFile mapReservedFile(Row row) {
         return new ReservedProjectFile(
                 row.get("id", Long.class),

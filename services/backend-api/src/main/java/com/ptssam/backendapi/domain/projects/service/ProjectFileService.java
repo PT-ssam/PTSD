@@ -7,12 +7,14 @@ import com.ptssam.backendapi.domain.projects.dto.UploadResult;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
+import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import com.ptssam.backendapi.global.config.S3ClientConfiguration;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
@@ -29,16 +31,19 @@ import java.nio.file.Path;
 @ConditionalOnProperty(prefix = "aws.s3", name = "enabled", havingValue = "true")
 public class ProjectFileService {
     private final ProjectFileRepository repository;
+    private final ProjectRepository projects;
     private final S3AsyncClient s3;
     private final String bucket;
     private final DocumentFileInspector fileInspector;
 
     public ProjectFileService(
             ProjectFileRepository repository,
+            ProjectRepository projects,
             S3AsyncClient s3,
             S3ClientConfiguration.S3Properties properties,
             DocumentFileInspector fileInspector) {
         this.repository = repository;
+        this.projects = projects;
         this.s3 = s3;
         this.bucket = properties.bucket();
         this.fileInspector = fileInspector;
@@ -69,6 +74,20 @@ public class ProjectFileService {
                         this::deleteTemp,
                         (path, error) -> deleteTemp(path),
                         this::deleteTemp));
+    }
+
+    // /complete와 같은 프로젝트 잠금으로 파일 취소와 파싱 작업 제거를 함께 반영한다.
+    // 원본 키와 파일 행은 운영자가 일괄 정리할 때까지 보존한다.
+    @Transactional
+    public Mono<Void> delete(long userId, long projectId, long fileId) {
+        return projects.lockOwnedStatus(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
+                .filter(ProjectStatus.UPLOADING::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "등록 중인 프로젝트만 파일을 취소할 수 있습니다.")))
+                .flatMap(status -> repository.cancelFile(projectId, fileId))
+                .filter(count -> count == 1)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "파일을 찾을 수 없습니다.")))
+                .then(repository.deleteParsingJob(projectId, fileId));
     }
 
     // 같은 내용·형식이면 기존 ID와 키를 재사용한다. 예약이 끝난 뒤 S3에 전송한다.
