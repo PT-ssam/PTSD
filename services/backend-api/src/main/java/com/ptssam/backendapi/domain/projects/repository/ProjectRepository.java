@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.projects.repository;
 
 
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
@@ -39,6 +40,29 @@ public class ProjectRepository {
         insert = presentationAt == null ? insert.bindNull("presentationAt", OffsetDateTime.class)
                 : insert.bind("presentationAt", presentationAt);
         return insert.mapValue(Long.class).one();
+    }
+
+    public Mono<ProjectInfoResponse> updateInfo(long userId, long projectId, String title,
+                                                boolean hasPresentationAt, OffsetDateTime presentationAt) {
+        // 활성 사용자 행에 공유 잠금을 잡아 탈퇴와 수정 중 먼저 시작된 갱신이 끝날 때까지 기다린다.
+        var update = databaseClient.sql("""
+                WITH active_owner AS MATERIALIZED (
+                    SELECT id FROM users WHERE id = :userId AND deleted_at IS NULL FOR SHARE
+                )
+                UPDATE projects p
+                SET title = COALESCE(:title, p.title),
+                    presentation_at = CASE WHEN :hasDate THEN :date ELSE p.presentation_at END,
+                    updated_at = CURRENT_TIMESTAMP
+                FROM active_owner u
+                WHERE p.id = :projectId AND p.user_id = u.id AND p.deleted_at IS NULL
+                RETURNING p.id, p.title, p.presentation_at
+                """)
+                .bind("projectId", projectId).bind("userId", userId).bind("hasDate", hasPresentationAt);
+        update = title == null ? update.bindNull("title", String.class) : update.bind("title", title);
+        update = presentationAt == null ? update.bindNull("date", OffsetDateTime.class) : update.bind("date", presentationAt);
+        return update.map((row, metadata) -> new ProjectInfoResponse(
+                        row.get("id", Long.class).toString(), row.get("title", String.class), utc(row, "presentation_at")))
+                .one();
     }
 
     // 소유자의 프로젝트 상태를 조회하고, 완료 검증 중 파일 등록과 상태 변경을 잠금으로 조율한다.
