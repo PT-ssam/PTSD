@@ -12,12 +12,14 @@ DROP TABLE IF EXISTS companies;
 DROP FUNCTION IF EXISTS create_company_unassigned_position();
 DROP FUNCTION IF EXISTS create_department_unassigned_position();
 
+DROP TYPE IF EXISTS session_mode;
 DROP TYPE IF EXISTS session_status;
 DROP TYPE IF EXISTS project_status;
 DROP TYPE IF EXISTS project_file_type;
 DROP TYPE IF EXISTS user_role;
 
 CREATE TYPE project_status AS ENUM ('UPLOADING', 'PROCESSING', 'READY', 'FAILED');
+CREATE TYPE session_mode AS ENUM ('PRACTICE', 'REAL');
 CREATE TYPE session_status AS ENUM ('READY', 'IN_PROGRESS', 'ENDED', 'EVALUATING', 'EVALUATED');
 CREATE TYPE project_file_type AS ENUM ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL');
 CREATE TYPE user_role AS ENUM ('USER', 'ADMIN');
@@ -101,6 +103,7 @@ CREATE TABLE sessions (
     project_id BIGINT NOT NULL REFERENCES projects (id),
     user_id BIGINT NOT NULL REFERENCES users (id),
     status session_status NOT NULL DEFAULT 'READY',
+    mode session_mode NOT NULL DEFAULT 'PRACTICE',
     started_at TIMESTAMPTZ,
     ended_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP

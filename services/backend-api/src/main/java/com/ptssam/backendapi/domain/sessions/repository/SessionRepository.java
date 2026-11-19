@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -29,15 +30,16 @@ public class SessionRepository {
                 .map(ProjectStatus::valueOf);
     }
 
-    public Mono<Long> insert(long projectId, long userId) {
+    public Mono<Long> insert(long projectId, long userId, SessionMode mode) {
         return databaseClient.sql("""
-                INSERT INTO sessions (project_id, user_id, status)
-                VALUES (:projectId, :userId, CAST(:status AS session_status))
+                INSERT INTO sessions (project_id, user_id, status, mode)
+                VALUES (:projectId, :userId, CAST(:status AS session_status), CAST(:mode AS session_mode))
                 RETURNING id
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .bind("status", SessionStatus.READY.name())
+                .bind("mode", mode.name())
                 .mapValue(Long.class)
                 .one();
     }

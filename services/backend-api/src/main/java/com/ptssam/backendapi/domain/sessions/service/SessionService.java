@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.sessions.service;
 
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
@@ -38,17 +39,18 @@ public class SessionService {
      *
      * @param projectId 세션을 생성할 프로젝트 ID
      * @param userId 액세스 토큰으로 인증된 사용자 ID
+     * @param mode 생성할 세션의 연습·실전 모드
      * @return PostgreSQL에 READY 상태로 저장된 세션 ID를 전달하는 Mono
      */
     @Transactional
-    public Mono<Long> create(long projectId, long userId) {
+    public Mono<Long> create(long projectId, long userId, SessionMode mode) {
         return sessionRepository.findOwnedProjectStatus(projectId, userId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
                 .filter(ProjectStatus.READY::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "프로젝트가 연습 가능한 상태가 아닙니다.")))
-                .flatMap(status -> sessionRepository.insert(projectId, userId));
+                .flatMap(status -> sessionRepository.insert(projectId, userId, mode));
     }
 
     /**
