@@ -67,12 +67,12 @@ public class ProjectRepository {
                   SELECT COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
                      AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
                   FROM project_files
-                  WHERE project_id = :projectId AND status = 'UPLOADED'
+                  WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'
               )
               AND NOT EXISTS (
                   SELECT 1
                   FROM project_files
-                  WHERE project_id = :projectId AND status = 'UPLOADING'
+                  WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADING'
               )
             RETURNING status::text
             """)
@@ -99,13 +99,13 @@ public class ProjectRepository {
                            jsonb_agg(jsonb_build_object('fileType', file_type, 'storageKey', storage_key)
                                      ORDER BY file_type, id)
                     FROM project_files
-                    WHERE project_id = :projectId AND status = 'UPLOADED'
+                    WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'
                       AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL')
                     HAVING COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
                        AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
                        AND NOT EXISTS (
                            SELECT 1 FROM project_files
-                           WHERE project_id = :projectId AND status = 'UPLOADING'
+                           WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADING'
                        )
                     ON CONFLICT (project_id) DO NOTHING
                     RETURNING job_id
@@ -135,7 +135,7 @@ public class ProjectRepository {
                        COUNT(*) FILTER (WHERE j.status = 'SUCCEEDED') AS parsed
                 FROM project_files pf
                 LEFT JOIN project_file_parsing_jobs j ON j.file_id = pf.id
-                WHERE pf.project_id = p.id
+                WHERE pf.project_id = p.id AND pf.deleted_at IS NULL
             ) f
             CROSS JOIN LATERAL (
                 SELECT COUNT(*) AS session_count, MAX(started_at) AS last_started_at

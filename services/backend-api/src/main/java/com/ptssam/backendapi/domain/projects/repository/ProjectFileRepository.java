@@ -24,7 +24,7 @@ public class ProjectFileRepository {
                        j.status AS parsing_status, j.error_code AS parsing_error_code
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                LEFT JOIN project_files f ON f.project_id = p.id
+                LEFT JOIN project_files f ON f.project_id = p.id AND f.deleted_at IS NULL
                 LEFT JOIN project_file_parsing_jobs j ON j.file_id = f.id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 ORDER BY f.file_type, f.id
@@ -84,7 +84,7 @@ public class ProjectFileRepository {
                        'projects/' || project_id || '/files/' || file_id || '/source.' || :extension,
                        :sha256, :extension, :contentType, :size, 'UPLOADING'
                 FROM candidate
-                ON CONFLICT %s DO UPDATE
+                ON CONFLICT %s AND deleted_at IS NULL DO UPDATE
                     SET content_sha256 = EXCLUDED.content_sha256
                     WHERE project_files.content_sha256 = EXCLUDED.content_sha256
                       AND project_files.file_extension = EXCLUDED.file_extension
@@ -115,7 +115,7 @@ public class ProjectFileRepository {
                 ), target AS MATERIALIZED (
                     SELECT f.id, f.status
                     FROM project_files f JOIN owned ON f.project_id = owned.id
-                    WHERE f.id = :fileId AND f.storage_key = :key
+                    WHERE f.id = :fileId AND f.storage_key = :key AND f.deleted_at IS NULL
                     FOR NO KEY UPDATE OF f
                 ), updated AS (
                     UPDATE project_files f

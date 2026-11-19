@@ -24,7 +24,7 @@ public class FileParsingJobRepository {
                 WITH due AS (
                     SELECT j.job_id, f.id AS file_id, f.project_id, f.file_type::text AS file_type, f.storage_key
                     FROM project_file_parsing_jobs j
-                    JOIN project_files f ON f.id = j.file_id AND f.status = 'UPLOADED'
+                    JOIN project_files f ON f.id = j.file_id AND f.status = 'UPLOADED' AND f.deleted_at IS NULL
                     JOIN projects p ON p.id = f.project_id AND p.deleted_at IS NULL
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                     WHERE j.status = 'PENDING' AND j.dispatch_attempts < :maxAttempts
