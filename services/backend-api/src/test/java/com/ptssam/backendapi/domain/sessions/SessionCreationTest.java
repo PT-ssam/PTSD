@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -56,10 +57,16 @@ class SessionCreationTest {
     @DisplayName("세션 생성 · 프로젝트 상태·소유권")
     class Creation {
 
-        @Test
-        @DisplayName("소유한 READY 프로젝트에 세션을 생성하고 ID를 반환한다")
-        void createsReadySession() {
-            var response = create(Map.of("projectId", OWN_PROJECT), accessToken)
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "기존 요청은 연습 모드, '{\"projectId\":1}', PRACTICE",
+                "명시적 null은 연습 모드, '{\"projectId\":1,\"mode\":null}', PRACTICE",
+                "연습 모드 지정, '{\"projectId\":1,\"mode\":\"PRACTICE\"}', PRACTICE",
+                "실전 모드 지정, '{\"projectId\":1,\"mode\":\"REAL\"}', REAL"
+        })
+        @DisplayName("요청한 모드로 준비 세션을 생성하고 ID를 반환한다")
+        void createsReadySession(String description, String json, String expectedMode) {
+            var response = create(json, accessToken)
                     .expectStatus().isCreated()
                     .expectBody().jsonPath("$.data.sessionId").isNotEmpty().returnResult();
             // 응답의 ID가 실제 저장된 세션을 가리키는지 확인한다.
@@ -67,17 +74,17 @@ class SessionCreationTest {
                     .path("data").path("sessionId").asString());
 
             var stored = database.sql("""
-                    SELECT project_id, user_id, status::text AS status
+                    SELECT project_id, user_id, status::text AS status, mode::text AS mode
                     FROM sessions WHERE id = :sessionId
                     """)
                     .bind("sessionId", sessionId)
                     .map((row, metadata) -> new StoredSession(
                             row.get("project_id", Long.class),
                             row.get("user_id", Long.class),
-                            row.get("status", String.class)))
+                            row.get("status", String.class), row.get("mode", String.class)))
                     .one().block(TIMEOUT);
 
-            assertThat(stored).isEqualTo(new StoredSession(OWN_PROJECT, userId, "READY"));
+            assertThat(stored).isEqualTo(new StoredSession(OWN_PROJECT, userId, "READY", expectedMode));
         }
 
         @ParameterizedTest(name = "{index}. {0}")
@@ -125,6 +132,14 @@ class SessionCreationTest {
             create(mapper.readTree(body), accessToken).expectStatus().isBadRequest();
         }
 
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({"미지원 모드, CUSTOM", "숫자 모드, 1"})
+        @DisplayName("지원하지 않는 모드는 400을 반환한다")
+        void rejectsUnknownMode(String description, String mode) {
+            Object input = mode.equals("1") ? 1 : mode;
+            create(Map.of("projectId", OWN_PROJECT, "mode", input), accessToken).expectStatus().isBadRequest();
+        }
+
         @Test
         @DisplayName("액세스 토큰이 없으면 401을 반환한다")
         void requiresAuthentication() {
@@ -147,7 +162,7 @@ class SessionCreationTest {
         return request.bodyValue(body).exchange();
     }
 
-    private record StoredSession(long projectId, long userId, String status) {}
+    private record StoredSession(long projectId, long userId, String status, String mode) {}
 
     static Stream<Named<Long>> unavailableProjectCases() {
         return Stream.of(

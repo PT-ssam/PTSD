@@ -1,6 +1,8 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
@@ -17,7 +19,10 @@ import reactor.core.publisher.Mono;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Repository
 @RequiredArgsConstructor
@@ -40,6 +45,37 @@ public class ProjectRepository {
         insert = presentationAt == null ? insert.bindNull("presentationAt", OffsetDateTime.class)
                 : insert.bind("presentationAt", presentationAt);
         return insert.mapValue(Long.class).one();
+    }
+
+    public Mono<List<ProjectSessionSummary>> findSessionHistory(long projectId, long userId, SessionMode mode) {
+        // 시작한 회차 전체에 번호를 매긴 뒤 평가 완료만 표시한다. 같은 시각에는 ID로 순서를 고정한다.
+        var query = databaseClient.sql("""
+                SELECT h.id, h.mode::text AS mode, h.round_number, h.status::text AS status, h.started_at, h.ended_at
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN LATERAL (
+                    SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
+                           ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
+                    FROM sessions s
+                    WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                      AND (CAST(:mode AS session_mode) IS NULL OR s.mode = CAST(:mode AS session_mode))
+                ) h ON h.status = 'EVALUATED'
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                ORDER BY h.started_at DESC, h.id DESC
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId);
+        query = mode == null ? query.bindNull("mode", String.class) : query.bind("mode", mode.name());
+        return query.<Optional<ProjectSessionSummary>>map((row, metadata) -> {
+                    Long id = row.get("id", Long.class);
+                    if (id == null) return Optional.empty();
+                    return Optional.of(new ProjectSessionSummary(id.toString(),
+                            SessionMode.valueOf(row.get("mode", String.class)), row.get("round_number", Long.class),
+                            SessionStatus.valueOf(row.get("status", String.class)), utc(row, "started_at"), utc(row, "ended_at")));
+                })
+                .all().collectList()
+                .filter(rows -> !rows.isEmpty())
+                .map(rows -> rows.stream().flatMap(Optional::stream).toList());
     }
 
     public Mono<ProjectInfoResponse> updateInfo(long userId, long projectId, String title,

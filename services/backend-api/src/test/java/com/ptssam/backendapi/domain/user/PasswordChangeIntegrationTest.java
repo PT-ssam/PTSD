@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.user;
 
 import com.ptssam.backendapi.support.TestHttp;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.user.dto.ChangePasswordRequest;
 import com.ptssam.backendapi.domain.user.entity.User;
@@ -247,7 +248,7 @@ class PasswordChangeIntegrationTest {
     private void createReadySession() {
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", user.getId()).mapValue(Long.class).one().block(TIMEOUT);
-        sessionId = sessions.create(projectId, user.getId()).block(TIMEOUT);
+        sessionId = sessions.create(projectId, user.getId(), SessionMode.PRACTICE).block(TIMEOUT);
     }
 
     private String ticket(String access) {

@@ -188,6 +188,90 @@ class ProjectHttpIntegrationTest {
     }
 
     @Nested
+    @DisplayName("GET /api/project/{projectId}/sessions · 평가 완료 회차 조회")
+    class SessionList {
+
+        @Test
+        @DisplayName("모드별 시작 순서로 회차를 매기고 평가 완료 세션만 최신순으로 반환한다")
+        void numbersAllStartedSessionsBeforeFiltering() {
+            String project = create(Map.of("title", "회차 조회"));
+            String otherProject = create(Map.of("title", "별도 프로젝트"));
+            insertSession(otherProject, "PRACTICE", "EVALUATED", "2026-10-01T00:00:00Z");
+            insertSession(project, "PRACTICE", "READY", null);
+
+            String earlier = "2026-10-02T00:00:00Z";
+            String later = "2026-10-03T00:00:00Z";
+            // 늦게 시작한 세션을 먼저 삽입해 ID 순서와 시작 시각 순서를 구분한다.
+            String firstTie = insertSession(project, "PRACTICE", "EVALUATED", later);
+            String lastTie = insertSession(project, "PRACTICE", "EVALUATED", later);
+            insertSession(project, "PRACTICE", "IN_PROGRESS", earlier);
+            insertSession(project, "PRACTICE", "EVALUATING", earlier);
+            insertSession(project, "REAL", "ENDED", earlier);
+            String realId = insertSession(project, "REAL", "EVALUATED", earlier);
+
+            var newest = expectedSession(lastTie, "PRACTICE", 4, later);
+            var next = expectedSession(firstTie, "PRACTICE", 3, later);
+            var real = expectedSession(realId, "REAL", 2, earlier);
+            sessions(project, "").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data").isEqualTo(java.util.List.of(newest, next, real));
+            sessions(project, "?mode=PRACTICE").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data").isEqualTo(java.util.List.of(newest, next));
+            sessions(project, "?mode=REAL").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data").isEqualTo(java.util.List.of(real));
+        }
+
+        @Test
+        @DisplayName("평가 완료 회차가 없으면 빈 배열을 반환하고 알 수 없는 모드는 400을 반환한다")
+        void returnsEmptyArrayAndRejectsInvalidMode() {
+            String project = create(Map.of("title", "빈 목록"));
+            sessions(project, "").expectStatus().isOk().expectBody().jsonPath("$.data").isEqualTo(java.util.List.of());
+            insertSession(project, "REAL", "EVALUATING", "2026-10-01T00:00:00Z");
+            sessions(project, "?mode=REAL").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data").isEqualTo(java.util.List.of());
+            sessions(project, "?mode=UNKNOWN").expectStatus().isBadRequest();
+        }
+
+        @Test
+        @DisplayName("미인증은 401, 타인 소유·존재하지 않거나 삭제된 프로젝트는 404를 반환한다")
+        void requiresActiveOwnedProject() {
+            String project = create(Map.of("title", "접근 제한"));
+            String path = PROJECT + "/" + project + "/sessions";
+            client.get().uri(path).exchange().expectStatus().isUnauthorized();
+            long other = createUser();
+            client.get().uri(path).headers(h -> h.setBearerAuth(jwt.createAccessToken(other, 0)))
+                    .exchange().expectStatus().isNotFound();
+            sessions(Long.toString(Long.MAX_VALUE), "").expectStatus().isNotFound();
+            database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
+                    .bind("id", Long.parseLong(project)).then().block(TIMEOUT);
+            sessions(project, "").expectStatus().isNotFound();
+        }
+
+        private WebTestClient.ResponseSpec sessions(String project, String query) {
+            return client.get().uri(PROJECT + "/" + project + "/sessions" + query)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0))).exchange();
+        }
+
+        private String insertSession(String project, String mode, String status, String startedAt) {
+            var insert = database.sql("""
+                    INSERT INTO sessions (project_id, user_id, mode, status, started_at, ended_at)
+                    VALUES (:project, :owner, CAST(:mode AS session_mode), CAST(:status AS session_status),
+                            CAST(:start AS timestamptz), CAST(:end AS timestamptz))
+                    RETURNING id
+                    """).bind("project", Long.parseLong(project)).bind("owner", owner)
+                    .bind("mode", mode).bind("status", status);
+            insert = startedAt == null ? insert.bindNull("start", String.class) : insert.bind("start", startedAt);
+            insert = startedAt == null || status.equals("IN_PROGRESS") ? insert.bindNull("end", String.class)
+                    : insert.bind("end", java.time.Instant.parse(startedAt).plusSeconds(60).toString());
+            return insert.mapValue(Long.class).one().block(TIMEOUT).toString();
+        }
+
+        private Map<String, Object> expectedSession(String id, String mode, int round, String startedAt) {
+            return Map.of("sessionId", id, "mode", mode, "roundNumber", round, "status", "EVALUATED",
+                    "startedAt", startedAt, "endedAt", java.time.Instant.parse(startedAt).plusSeconds(60).toString());
+        }
+    }
+
+    @Nested
     @DisplayName("PATCH /api/project/{projectId} · 제목·발표일 수정")
     class ProjectUpdate {
 
