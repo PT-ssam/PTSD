@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.security.JwtService;
 import io.netty.buffer.ByteBufUtil;
@@ -107,8 +108,7 @@ class SessionWebSocketTest {
         AI_TEXT.clear();
         AI_AUDIO.clear();
         REJECT_AI.set(false);
-        http = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
-                .responseTimeout(TIMEOUT).build();
+        http = TestHttp.client(port, TIMEOUT);
     }
 
     @AfterEach

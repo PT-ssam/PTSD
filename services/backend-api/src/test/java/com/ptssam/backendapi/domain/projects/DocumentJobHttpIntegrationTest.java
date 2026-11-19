@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
@@ -61,7 +62,7 @@ class DocumentJobHttpIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port).responseTimeout(TIMEOUT).build();
+        client = TestHttp.client(port, TIMEOUT);
         owner = createUser();
     }
 
@@ -258,8 +259,7 @@ class DocumentJobHttpIntegrationTest {
             @Test
             @DisplayName("서로 다른 파일의 최초 성공 콜백 두 건 → 둘 다 204, 두 작업 모두 성공")
             void acceptsBothFirstCallbacks(@LocalServerPort int freshPort) throws Exception {
-                var http = WebTestClient.bindToServer().baseUrl("http://localhost:" + freshPort)
-                        .responseTimeout(TIMEOUT).build();
+                var http = TestHttp.client(freshPort, TIMEOUT);
                 var project = createProject("UPLOADING");
                 var first = createFileJob(project, "first.pdf", "PROCESSING", 1).jobId();
                 var second = createFileJob(project, "second.pdf", "PROCESSING", 1).jobId();
@@ -290,8 +290,7 @@ class DocumentJobHttpIntegrationTest {
             @BeforeEach
             void connectToRaceServer(@LocalServerPort int racePort) {
                 // 두 요청의 잠금 대기를 관찰하는 10초보다 DB 잠금과 HTTP 응답을 더 오래 기다린다.
-                raceClient = WebTestClient.bindToServer().baseUrl("http://localhost:" + racePort)
-                        .responseTimeout(Duration.ofSeconds(40)).build();
+                raceClient = TestHttp.client(racePort, Duration.ofSeconds(40));
             }
 
             @ParameterizedTest(name = "{0}")

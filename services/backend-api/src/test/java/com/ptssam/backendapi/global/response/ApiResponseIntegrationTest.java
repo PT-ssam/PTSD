@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.global.response;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +40,7 @@ class ApiResponseIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+        client = TestHttp.client(port);
     }
 
     @AfterEach

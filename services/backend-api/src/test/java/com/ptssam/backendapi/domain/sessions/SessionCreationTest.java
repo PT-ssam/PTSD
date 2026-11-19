@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.global.security.JwtService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,8 +46,7 @@ class SessionCreationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port)
-                .responseTimeout(TIMEOUT).build();
+        client = TestHttp.client(port, TIMEOUT);
         userId = database.sql("SELECT user_id FROM projects WHERE id = :projectId")
                 .bind("projectId", OWN_PROJECT).mapValue(Long.class).one().block(TIMEOUT);
         accessToken = jwtService.createAccessToken(userId, 0);
