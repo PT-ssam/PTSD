@@ -49,10 +49,13 @@ public class FileParsingJobRepository {
     // 선점 이후 도착한 이전 응답이나 종료된 작업은 갱신하지 않는다.
     public Mono<Long> recordAcceptance(DocumentJobClaim claim, boolean accepted) {
         return database.sql("""
-                UPDATE project_file_parsing_jobs SET status = :status, updated_at = CURRENT_TIMESTAMP
+                UPDATE project_file_parsing_jobs
+                SET status = CASE WHEN :accepted THEN 'PROCESSING' ELSE 'FAILED' END,
+                    error_code = CASE WHEN :accepted THEN NULL ELSE 'AI_DISPATCH_REJECTED' END,
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE job_id = :job AND status = 'PENDING'
                   AND dispatch_attempts = :attempt AND next_dispatch_at = :deadline
-                """).bind("status", accepted ? "PROCESSING" : "FAILED").bind("job", claim.jobId())
+                """).bind("accepted", accepted).bind("job", claim.jobId())
                 .bind("attempt", claim.attempt()).bind("deadline", claim.nextDispatchAt())
                 .fetch().rowsUpdated();
     }
