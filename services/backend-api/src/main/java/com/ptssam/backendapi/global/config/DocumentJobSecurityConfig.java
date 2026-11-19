@@ -3,7 +3,6 @@ package com.ptssam.backendapi.global.config;
 import com.ptssam.backendapi.global.security.SecurityFailureLog.Reason;
 
 import com.ptssam.backendapi.global.security.SecurityErrorResponse;
-import com.ptssam.backendapi.global.web.ApiPaths;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,7 +20,7 @@ import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.authentication.AuthenticationWebFilter;
 import org.springframework.security.web.server.context.NoOpServerSecurityContextRepository;
 import org.springframework.security.web.server.savedrequest.NoOpServerRequestCache;
-import org.springframework.security.web.server.util.matcher.PathPatternParserServerWebExchangeMatcher;
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
@@ -41,7 +40,9 @@ public class DocumentJobSecurityConfig {
     @Order(-2)
     SecurityWebFilterChain documentJobResultSecurity(ServerHttpSecurity http, SecurityErrorResponse errorResponse,
                                                      @Value("${app.document-jobs.callback-token}") String token) {
-        var matcher = new PathPatternParserServerWebExchangeMatcher(ApiPaths.INTERNAL_DOCUMENT_JOB_RESULT, HttpMethod.POST);
+        var matcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
+                "/internal/document-jobs/{jobId}/result",
+                "/internal/file-parsing-jobs/{jobId}/result");
         var noSession = NoOpServerSecurityContextRepository.getInstance();
         byte[] expected = token.getBytes(StandardCharsets.UTF_8);
         ReactiveAuthenticationManager authenticate = request -> {

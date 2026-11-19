@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobDispatcher;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.global.security.JwtService;
@@ -56,8 +57,7 @@ class DocumentJobMultiRfpIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
-                .responseTimeout(TIMEOUT).build();
+        client = TestHttp.client(port, TIMEOUT);
         owner = database.sql("INSERT INTO users (email, password, name) VALUES (:email, 'unused', 'Owner') RETURNING id")
                 .bind("email", UUID.randomUUID() + "@example.invalid").mapValue(Long.class).one().block(TIMEOUT);
         project = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:owner, 'Docs', 'UPLOADING') RETURNING id")

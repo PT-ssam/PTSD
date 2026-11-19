@@ -1,6 +1,9 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.global.security.JwtService;
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
+import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
@@ -21,12 +24,21 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "app.document-jobs.callback-token=" + DocumentJobHttpIntegrationTest.WORKER_TOKEN)
+        properties = {"app.document-jobs.callback-token=" + DocumentJobHttpIntegrationTest.WORKER_TOKEN,
+                "app.document-jobs.lock-timeout-ms=3000"})
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
 @DisplayName("[API] 프로젝트 · 상세 조회·문서 분석 결과 수신")
@@ -39,6 +51,7 @@ class DocumentJobHttpIntegrationTest {
     private static final Map<String, String> FAILURE = Map.of("status", "FAILED", "errorCode", "DOCUMENT_PARSE_FAILED");
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
+    @Autowired FileParsingJobRepository fileJobs;
     @Autowired DatabaseClient database;
     @Autowired JwtService jwt;
     @Autowired ReactiveTransactionManager transactions;
@@ -49,7 +62,7 @@ class DocumentJobHttpIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port).responseTimeout(TIMEOUT).build();
+        client = TestHttp.client(port, TIMEOUT);
         owner = createUser();
     }
 
@@ -168,8 +181,236 @@ class DocumentJobHttpIntegrationTest {
         }
     }
 
+    @Nested
+    @DisplayName("POST /api/internal/file-parsing-jobs/{jobId}/result · 파일 파싱 결과")
+    class FileParsingResult {
+        private static final String PATH = "/api/internal/file-parsing-jobs/{jobId}/result";
+
+        @Test
+        @DisplayName("성공 콜백 선도착 · 재전송 → 204, 늦은 202·다른 파일·프로젝트 상태 보존")
+        void preservesEarlySuccess() {
+            long project = createProject("UPLOADING");
+            var claim = createFileJob(project, "first.pdf", "PENDING", 1);
+            var other = createFileJob(project, "second.pdf", "PENDING", 0);
+            postResult(PATH, claim.jobId(), WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+
+            assertThat(fileJobs.recordAcceptance(claim, true).block(TIMEOUT)).isZero();
+            var saved = resultRow(claim.jobId());
+            assertThat(saved).containsEntry("status", "SUCCEEDED").containsEntry("error_code", null);
+            postResult(PATH, claim.jobId(), WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+            postResult(PATH, claim.jobId(), WORKER_TOKEN, FAILURE).expectStatus().isEqualTo(409);
+            assertThat(resultRow(claim.jobId())).isEqualTo(saved);
+            assertThat(resultRow(other.jobId())).containsEntry("status", "PENDING");
+            detail(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.status").isEqualTo("UPLOADING");
+        }
+
+        @Test
+        @DisplayName("실패 통지 → 같은 오류 코드 재전송은 204, 다른 오류 코드는 409")
+        void comparesFailureCode() {
+            var job = createFileJob(createProject("UPLOADING"), "failed.pdf", "PROCESSING", 1).jobId();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "FAILED")).expectStatus().isBadRequest();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "SUCCEEDED", "errorCode", "E"))
+                    .expectStatus().isBadRequest();
+            postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
+            postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "FAILED", "errorCode", "OTHER"))
+                    .expectStatus().isEqualTo(409);
+            assertThat(resultRow(job)).containsEntry("status", "FAILED").containsEntry("error_code", "DOCUMENT_PARSE_FAILED");
+        }
+
+        @Test
+        @DisplayName("토큰 누락·사용자 JWT는 401, 미전송 작업은 409, 없는 작업은 404")
+        void rejectsInvalidCallerOrJob() {
+            var job = createFileJob(createProject("UPLOADING"), "reserved.pdf", "PENDING", 0).jobId();
+            postResult(PATH, job, null, SUCCESS).expectStatus().isUnauthorized();
+            postResult(PATH, job, jwt.createAccessToken(owner, 0), SUCCESS).expectStatus().isUnauthorized();
+            postResult(PATH, job, WORKER_TOKEN, SUCCESS).expectStatus().isEqualTo(409);
+            postResult(PATH, UUID.randomUUID(), WORKER_TOKEN, SUCCESS).expectStatus().isNotFound();
+        }
+
+        @Test
+        @DisplayName("숫자 상태와 숫자 문자열 → 400, 기존 작업 보존")
+        void rejectsNumericStatus() {
+            var job = createFileJob(createProject("UPLOADING"), "status.pdf", "PROCESSING", 1).jobId();
+            var before = resultRow(job);
+            for (Object status : List.of(2, "2")) {
+                postResult(PATH, job, WORKER_TOKEN, Map.of("status", status)).expectStatus().isBadRequest();
+                assertThat(resultRow(job)).isEqualTo(before);
+            }
+        }
+
+        @Test
+        @DisplayName("파일 작업 잠금 만료 → 503과 기존 행 보존, 해제 후 같은 콜백은 204")
+        void retriesAfterFileLockTimeout() {
+            var job = createFileJob(createProject("UPLOADING"), "locked.pdf", "PENDING", 1).jobId();
+            var before = resultRow(job);
+            whileFileLocked(job, pid -> {
+                postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isEqualTo(503);
+                assertThat(resultRow(job)).isEqualTo(before);
+            });
+            postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
+            assertThat(resultRow(job)).containsEntry("error_code", "DOCUMENT_PARSE_FAILED");
+        }
+
+        @Nested
+        @DisplayName("서버 기동 직후 파일 파싱 콜백")
+        @TestPropertySource(properties = "app.document-jobs.callback-token=cold-callback-test-token")
+        class FirstCallbacks {
+            @Test
+            @DisplayName("서로 다른 파일의 최초 성공 콜백 두 건 → 둘 다 204, 두 작업 모두 성공")
+            void acceptsBothFirstCallbacks(@LocalServerPort int freshPort) throws Exception {
+                var http = TestHttp.client(freshPort, TIMEOUT);
+                var project = createProject("UPLOADING");
+                var first = createFileJob(project, "first.pdf", "PROCESSING", 1).jobId();
+                var second = createFileJob(project, "second.pdf", "PROCESSING", 1).jobId();
+                var gate = new CyclicBarrier(2);
+                try (var workers = Executors.newFixedThreadPool(2)) {
+                    var responses = Stream.of(first, second).map(job -> workers.submit(() -> {
+                        gate.await(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                        return http.post().uri(PATH, job)
+                                .headers(h -> h.setBearerAuth("cold-callback-test-token"))
+                                .contentType(MediaType.APPLICATION_JSON).bodyValue(SUCCESS)
+                                .exchange().expectBody().returnResult().getStatus().value();
+                    })).toList();
+                    for (var response : responses) {
+                        assertThat(response.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(204);
+                    }
+                }
+                assertThat(resultRow(first)).containsEntry("status", "SUCCEEDED");
+                assertThat(resultRow(second)).containsEntry("status", "SUCCEEDED");
+            }
+        }
+
+        @Nested
+        @DisplayName("파일 파싱 결과 콜백 경합")
+        @TestPropertySource(properties = "app.document-jobs.lock-timeout-ms=30000")
+        class ConcurrentCallbacks {
+            private WebTestClient raceClient;
+
+            @BeforeEach
+            void connectToRaceServer(@LocalServerPort int racePort) {
+                // 두 요청의 잠금 대기를 관찰하는 10초보다 DB 잠금과 HTTP 응답을 더 오래 기다린다.
+                raceClient = TestHttp.client(racePort, Duration.ofSeconds(40));
+            }
+
+            @ParameterizedTest(name = "{0}")
+            @MethodSource("com.ptssam.backendapi.domain.projects.DocumentJobHttpIntegrationTest#competingResults")
+            @DisplayName("같은 파일 행에서 대기하는 두 콜백 → 먼저 확정된 결과 보존")
+            void serializesConcurrentCallbacks(Map<String, String> other) {
+                var job = createFileJob(createProject("UPLOADING"), "race.pdf", "PROCESSING", 1).jobId();
+                var successResponse = new CompletableFuture<Integer>();
+                var otherResponse = new CompletableFuture<Integer>();
+                whileFileLocked(job, pid -> {
+                    successResponse.completeAsync(() -> callbackStatus(job, SUCCESS));
+                    // 두 번째 콜백이 첫 번째 콜백 뒤에서 대기하는 간접 차단까지 확인한다.
+                    var blocked = database.sql("""
+                            WITH RECURSIVE blocked(pid) AS (
+                                SELECT CAST(:holder AS integer)
+                                UNION
+                                SELECT a.pid FROM pg_stat_activity a JOIN blocked b
+                                    ON b.pid = ANY(pg_blocking_pids(a.pid))
+                                WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+                            )
+                            SELECT count(*) - 1 FROM blocked
+                            """).bind("holder", pid).mapValue(Long.class).one();
+                    // 첫 요청이 DB까지 도달한 뒤 두 번째 요청을 같은 잠금에 대기시킨다.
+                    assertThat(blocked.filter(n -> n == 1)
+                            .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                            .block(TIMEOUT)).isEqualTo(1L);
+                    otherResponse.completeAsync(() -> callbackStatus(job, other));
+                    assertThat(blocked.filter(n -> n == 2)
+                            .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))
+                            .block(TIMEOUT)).isEqualTo(2L);
+                });
+                int first = successResponse.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+                int second = otherResponse.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+                if (SUCCESS.equals(other)) {
+                    assertThat(List.of(first, second)).containsExactly(204, 204);
+                } else {
+                    assertThat(List.of(first, second)).containsExactlyInAnyOrder(204, 409);
+                }
+                var winner = first == 204 ? SUCCESS : other;
+                assertThat(resultRow(job)).containsEntry("status", winner.get("status"))
+                        .containsEntry("error_code", winner.get("errorCode"));
+            }
+
+            private int callbackStatus(UUID job, Map<String, String> body) {
+                return raceClient.post().uri(PATH, job).headers(h -> h.setBearerAuth(WORKER_TOKEN))
+                        .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange()
+                        .expectBody().returnResult().getStatus().value();
+            }
+        }
+
+        @Test
+        @DisplayName("미지정·비종료 상태와 65자 오류 코드는 400, 64자 오류 코드는 허용")
+        void validatesBoundaries() {
+            var job = createFileJob(createProject("UPLOADING"), "boundary.pdf", "PROCESSING", 1).jobId();
+            var before = resultRow(job);
+            postResult(PATH, job, WORKER_TOKEN, Map.of()).expectStatus().isBadRequest();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "PENDING")).expectStatus().isBadRequest();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "FAILED", "errorCode", "A".repeat(65)))
+                    .expectStatus().isBadRequest();
+            assertThat(resultRow(job)).isEqualTo(before);
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "FAILED", "errorCode", "A".repeat(64)))
+                    .expectStatus().isNoContent();
+        }
+
+        @Test
+        @DisplayName("이전 버전의 원인 미상 실패 행 → 뒤늦은 실패 통지는 409, 기존 값 유지")
+        void preservesLegacyFailure() {
+            var job = createFileJob(createProject("UPLOADING"), "legacy.pdf", "FAILED", 1).jobId();
+            var before = resultRow(job);
+            postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isEqualTo(409);
+            assertThat(resultRow(job)).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("워커 토큰은 결과 GET에서 401, 인접 POST는 일반 CSRF 검사 적용")
+        void limitsWorkerAuthenticationToResultPost() {
+            var job = UUID.randomUUID();
+            client.get().uri(PATH, job).headers(h -> h.setBearerAuth(WORKER_TOKEN))
+                    .exchange().expectStatus().isUnauthorized();
+            postResult(PATH + "/extra", job, WORKER_TOKEN, SUCCESS).expectStatus().isForbidden();
+        }
+
+        private void whileFileLocked(UUID job, IntConsumer check) {
+            var locked = Sinks.<Integer>one();
+            var release = Sinks.<Void>one();
+            var hold = TransactionalOperator.create(transactions).transactional(
+                    database.sql("SELECT pg_backend_pid() FROM project_file_parsing_jobs WHERE job_id = :id FOR UPDATE")
+                            .bind("id", job).mapValue(Integer.class).one().doOnNext(locked::tryEmitValue)
+                            .then(release.asMono())).toFuture();
+            try {
+                check.accept(locked.asMono().block(TIMEOUT));
+            } finally {
+                release.tryEmitEmpty();
+                hold.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+            }
+        }
+
+        private DocumentJobClaim createFileJob(long project, String name, String status, int attempts) {
+            var key = ProjectFileFixtures.insertPdf(database, project, "RFP", name, "UPLOADED");
+            return database.sql("""
+                    INSERT INTO project_file_parsing_jobs(file_id, status, dispatch_attempts)
+                    SELECT id, :status, :attempts FROM project_files WHERE storage_key = :key
+                    RETURNING job_id, next_dispatch_at
+                    """).bind("key", key).bind("status", status).bind("attempts", attempts)
+                    .map((row, metadata) -> new DocumentJobClaim(row.get("job_id", UUID.class), attempts,
+                            row.get("next_dispatch_at", java.time.OffsetDateTime.class))).one().block(TIMEOUT);
+        }
+
+        private Map<String, Object> resultRow(UUID job) {
+            return database.sql("SELECT status, error_code, updated_at FROM project_file_parsing_jobs WHERE job_id = :job")
+                    .bind("job", job).fetch().one().block(TIMEOUT);
+        }
+    }
+
     private WebTestClient.ResponseSpec callback(UUID jobId, String token, Map<String, String> body) {
-        return client.post().uri(CALLBACK, jobId).headers(headers -> {
+        return postResult(CALLBACK, jobId, token, body);
+    }
+
+    private WebTestClient.ResponseSpec postResult(String path, UUID jobId, String token, Map<String, ?> body) {
+        return client.post().uri(path, jobId).headers(headers -> {
             if (token != null) headers.setBearerAuth(token);
         }).contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
     }
@@ -197,6 +438,10 @@ class DocumentJobHttpIntegrationTest {
                 VALUES (:project, '[]'::jsonb, :status, :attempts) RETURNING job_id
                 """).bind("project", project).bind("status", status).bind("attempts", attempts)
                 .mapValue(UUID.class).one().block(TIMEOUT);
+    }
+
+    static Stream<Named<Map<String, String>>> competingResults() {
+        return Stream.of(Named.of("성공과 성공", SUCCESS), Named.of("성공과 실패", FAILURE));
     }
 
     static Stream<Named<Boolean>> lockedRowCases() {

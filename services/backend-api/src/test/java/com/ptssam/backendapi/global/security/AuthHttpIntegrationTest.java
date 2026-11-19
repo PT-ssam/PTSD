@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.global.security;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.user.entity.User;
 import com.ptssam.backendapi.domain.user.entity.UserRole;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
@@ -67,8 +68,7 @@ class AuthHttpIntegrationTest {
     private WebTestClient client;
 
     @BeforeEach void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port)
-                .responseTimeout(Duration.ofSeconds(10)).build();
+        client = TestHttp.client(port, Duration.ofSeconds(10));
         User user = User.builder().id(7L).email("test01@example.com")
                 .password(encoder.encode("Test1234!")).name("테스트").build();
         when(users.findByEmailAndDeletedAtIsNull("test01@example.com")).thenReturn(Mono.just(user));

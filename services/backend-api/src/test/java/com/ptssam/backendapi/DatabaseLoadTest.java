@@ -1,5 +1,6 @@
 package com.ptssam.backendapi;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.user.entity.User;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import com.ptssam.backendapi.global.config.BlockHoundConfig;
@@ -83,7 +84,7 @@ class DatabaseLoadTest {
         clientLoops = LoopResources.create("load-client", 2, true);
         client = WebClient.builder().clientConnector(new ReactorClientHttpConnector(
                         HttpClient.create().runOn(clientLoops, false).responseTimeout(Duration.ofSeconds(15))))
-                .baseUrl("http://localhost:" + port).build();
+                .baseUrl(TestHttp.baseUrl(port)).build();
     }
 
     @AfterEach void cleanUp() {

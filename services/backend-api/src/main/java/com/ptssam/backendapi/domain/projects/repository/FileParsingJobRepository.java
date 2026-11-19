@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.projects.repository;
 
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.FileParsingDispatch;
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
@@ -49,12 +50,38 @@ public class FileParsingJobRepository {
     // 선점 이후 도착한 이전 응답이나 종료된 작업은 갱신하지 않는다.
     public Mono<Long> recordAcceptance(DocumentJobClaim claim, boolean accepted) {
         return database.sql("""
-                UPDATE project_file_parsing_jobs SET status = :status, updated_at = CURRENT_TIMESTAMP
+                UPDATE project_file_parsing_jobs
+                SET status = CASE WHEN :accepted THEN 'PROCESSING' ELSE 'FAILED' END,
+                    error_code = CASE WHEN :accepted THEN NULL ELSE 'AI_DISPATCH_REJECTED' END,
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE job_id = :job AND status = 'PENDING'
                   AND dispatch_attempts = :attempt AND next_dispatch_at = :deadline
-                """).bind("status", accepted ? "PROCESSING" : "FAILED").bind("job", claim.jobId())
+                """).bind("accepted", accepted).bind("job", claim.jobId())
                 .bind("attempt", claim.attempt()).bind("deadline", claim.nextDispatchAt())
                 .fetch().rowsUpdated();
+    }
+
+    // 작업 행을 잠그고 상태와 오류 코드가 모두 같은지 확인한다. 작업이 없으면 빈 결과다.
+    public Mono<Boolean> lockAndMatchResult(UUID jobId, DocumentJobResult result) {
+        var query = database.sql("""
+                SELECT status = :status AND error_code IS NOT DISTINCT FROM CAST(:code AS varchar)
+                FROM project_file_parsing_jobs WHERE job_id = :job FOR UPDATE
+                """).bind("job", jobId).bind("status", result.status().name());
+        return bindErrorCode(query, result).mapValue(Boolean.class).one();
+    }
+
+    public Mono<Long> finishParsing(UUID jobId, DocumentJobResult result) {
+        var query = database.sql("""
+                UPDATE project_file_parsing_jobs
+                SET status = :status, error_code = :code, updated_at = CURRENT_TIMESTAMP
+                WHERE job_id = :job AND (status = 'PROCESSING' OR (status = 'PENDING' AND dispatch_attempts > 0))
+                """).bind("job", jobId).bind("status", result.status().name());
+        return bindErrorCode(query, result).fetch().rowsUpdated();
+    }
+
+    private static DatabaseClient.GenericExecuteSpec bindErrorCode(DatabaseClient.GenericExecuteSpec query,
+                                                                    DocumentJobResult result) {
+        return result.errorCode() == null ? query.bindNull("code", String.class) : query.bind("code", result.errorCode());
     }
 
     // 현재 선점의 다음 전송 시각만 바꾼다. 늦게 도착한 이전 시도의 결과는 무시한다.

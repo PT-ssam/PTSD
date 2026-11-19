@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.user;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.user.entity.User;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import com.ptssam.backendapi.global.security.JwtService;
@@ -59,8 +60,7 @@ class UserProfileHttpIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port)
-                .responseTimeout(TIMEOUT).build();
+        client = TestHttp.client(port, TIMEOUT);
         member = createMember("기존 이름");
         accessToken = jwt.createAccessToken(member.getId(), 0);
     }

@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.user;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.user.dto.ChangePasswordRequest;
 import com.ptssam.backendapi.domain.user.entity.User;
@@ -72,8 +73,7 @@ class PasswordChangeIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        http = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
-                .responseTimeout(TIMEOUT).build();
+        http = TestHttp.client(port, TIMEOUT);
         user = users.save(User.builder().email(UUID.randomUUID() + "@example.invalid")
                 .name("비밀번호 테스트").password(passwordEncoder.encode(PASSWORD)).build()).block(TIMEOUT);
     }

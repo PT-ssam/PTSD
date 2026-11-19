@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
@@ -72,8 +73,7 @@ class ProjectHttpIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port)
-                .responseTimeout(TIMEOUT).build();
+        client = TestHttp.client(port, TIMEOUT);
         owner = createUser();
     }
 
