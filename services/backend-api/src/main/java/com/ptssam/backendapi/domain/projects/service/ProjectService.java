@@ -1,6 +1,8 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
@@ -103,6 +105,13 @@ public class ProjectService {
     // 내 프로젝트의 기본 정보와 문서 분석 상태를 조회한다.
     public Mono<ProjectDetailResponse> getDetail(long userId, long projectId) {
         return projectRepository.findOwnedDetail(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
+    }
+
+    // 내 프로젝트에 완료된 회차가 없으면 빈 목록, 프로젝트에 접근할 수 없으면 404를 반환한다.
+    public Mono<List<ProjectSessionSummary>> listSessions(long userId, long projectId, SessionMode mode) {
+        return projectRepository.findSessionHistory(projectId, userId, mode)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
     }
