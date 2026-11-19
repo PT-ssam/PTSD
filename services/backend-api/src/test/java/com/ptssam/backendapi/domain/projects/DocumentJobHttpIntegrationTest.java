@@ -1,6 +1,8 @@
 package com.ptssam.backendapi.domain.projects;
 
 import com.ptssam.backendapi.global.security.JwtService;
+import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
+import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
@@ -25,6 +27,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "app.document-jobs.callback-token=" + DocumentJobHttpIntegrationTest.WORKER_TOKEN)
 @ActiveProfiles({"local", "test"})
@@ -39,6 +43,7 @@ class DocumentJobHttpIntegrationTest {
     private static final Map<String, String> FAILURE = Map.of("status", "FAILED", "errorCode", "DOCUMENT_PARSE_FAILED");
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
+    @Autowired FileParsingJobRepository fileJobs;
     @Autowired DatabaseClient database;
     @Autowired JwtService jwt;
     @Autowired ReactiveTransactionManager transactions;
@@ -168,8 +173,79 @@ class DocumentJobHttpIntegrationTest {
         }
     }
 
+    @Nested
+    @DisplayName("POST /api/internal/file-parsing-jobs/{jobId}/result · 파일 파싱 결과")
+    class FileParsingResult {
+        private static final String PATH = "/api/internal/file-parsing-jobs/{jobId}/result";
+
+        @Test
+        @DisplayName("성공 콜백 선도착 · 동시 재전송 → 204, 늦은 202·다른 파일·프로젝트 상태 보존")
+        void preservesEarlySuccess() {
+            long project = createProject("UPLOADING");
+            var claim = createFileJob(project, "first.pdf", "PENDING", 1);
+            var other = createFileJob(project, "second.pdf", "PENDING", 0);
+            var first = java.util.concurrent.CompletableFuture.runAsync(() ->
+                    postResult(PATH, claim.jobId(), WORKER_TOKEN, SUCCESS).expectStatus().isNoContent());
+            postResult(PATH, claim.jobId(), WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+            first.orTimeout(TIMEOUT.toSeconds(), java.util.concurrent.TimeUnit.SECONDS).join();
+
+            assertThat(fileJobs.recordAcceptance(claim, true).block(TIMEOUT)).isZero();
+            var saved = resultRow(claim.jobId());
+            assertThat(saved).containsEntry("status", "SUCCEEDED").containsEntry("error_code", null);
+            postResult(PATH, claim.jobId(), WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+            postResult(PATH, claim.jobId(), WORKER_TOKEN, FAILURE).expectStatus().isEqualTo(409);
+            assertThat(resultRow(claim.jobId())).isEqualTo(saved);
+            assertThat(resultRow(other.jobId())).containsEntry("status", "PENDING");
+            detail(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.status").isEqualTo("UPLOADING");
+        }
+
+        @Test
+        @DisplayName("실패 통지 → 같은 오류 코드 재전송은 204, 다른 오류 코드는 409")
+        void comparesFailureCode() {
+            var job = createFileJob(createProject("UPLOADING"), "failed.pdf", "PROCESSING", 1).jobId();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "FAILED")).expectStatus().isBadRequest();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "SUCCEEDED", "errorCode", "E"))
+                    .expectStatus().isBadRequest();
+            postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
+            postResult(PATH, job, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
+            postResult(PATH, job, WORKER_TOKEN, Map.of("status", "FAILED", "errorCode", "OTHER"))
+                    .expectStatus().isEqualTo(409);
+            assertThat(resultRow(job)).containsEntry("status", "FAILED").containsEntry("error_code", "DOCUMENT_PARSE_FAILED");
+        }
+
+        @Test
+        @DisplayName("토큰 누락·사용자 JWT는 401, 미전송 작업은 409, 없는 작업은 404")
+        void rejectsInvalidCallerOrJob() {
+            var job = createFileJob(createProject("UPLOADING"), "reserved.pdf", "PENDING", 0).jobId();
+            postResult(PATH, job, null, SUCCESS).expectStatus().isUnauthorized();
+            postResult(PATH, job, jwt.createAccessToken(owner, 0), SUCCESS).expectStatus().isUnauthorized();
+            postResult(PATH, job, WORKER_TOKEN, SUCCESS).expectStatus().isEqualTo(409);
+            postResult(PATH, UUID.randomUUID(), WORKER_TOKEN, SUCCESS).expectStatus().isNotFound();
+        }
+
+        private DocumentJobClaim createFileJob(long project, String name, String status, int attempts) {
+            var key = ProjectFileFixtures.insertPdf(database, project, "RFP", name, "UPLOADED");
+            return database.sql("""
+                    INSERT INTO project_file_parsing_jobs(file_id, status, dispatch_attempts)
+                    SELECT id, :status, :attempts FROM project_files WHERE storage_key = :key
+                    RETURNING job_id, next_dispatch_at
+                    """).bind("key", key).bind("status", status).bind("attempts", attempts)
+                    .map((row, metadata) -> new DocumentJobClaim(row.get("job_id", UUID.class), attempts,
+                            row.get("next_dispatch_at", java.time.OffsetDateTime.class))).one().block(TIMEOUT);
+        }
+
+        private Map<String, Object> resultRow(UUID job) {
+            return database.sql("SELECT status, error_code, updated_at FROM project_file_parsing_jobs WHERE job_id = :job")
+                    .bind("job", job).fetch().one().block(TIMEOUT);
+        }
+    }
+
     private WebTestClient.ResponseSpec callback(UUID jobId, String token, Map<String, String> body) {
-        return client.post().uri(CALLBACK, jobId).headers(headers -> {
+        return postResult(CALLBACK, jobId, token, body);
+    }
+
+    private WebTestClient.ResponseSpec postResult(String path, UUID jobId, String token, Map<String, String> body) {
+        return client.post().uri(path, jobId).headers(headers -> {
             if (token != null) headers.setBearerAuth(token);
         }).contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
     }
