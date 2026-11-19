@@ -188,6 +188,95 @@ class ProjectHttpIntegrationTest {
     }
 
     @Nested
+    @DisplayName("PATCH /api/project/{projectId} · 제목·발표일 수정")
+    class ProjectUpdate {
+
+        private String path;
+
+        @BeforeEach
+        void createDatedProject() {
+            path = PROJECT + "/" + create(Map.of("title", "기존 제목", "presentationAt", "2026-06-01T03:00:00Z"));
+        }
+
+        @Test
+        @DisplayName("제목만 수정하면 기존 발표일을 유지한다")
+        void changesOnlyTitle() {
+            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", "새 제목")).exchange().expectStatus().isOk();
+            assertStoredInfo("새 제목", "2026-06-01T03:00:00Z");
+        }
+
+        @Test
+        @DisplayName("발표일을 null로 보내면 기존 제목을 유지하고 발표일을 해제한다")
+        void clearsPresentationDate() {
+            mutate(HttpMethod.PATCH, path).contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue("{\"presentationAt\":null}").exchange().expectStatus().isOk();
+            assertStoredInfo("기존 제목", null);
+        }
+
+        @Test
+        @DisplayName("타인의 프로젝트 수정은 404를 반환하고 기존 정보를 유지한다")
+        void rejectsOtherOwner() {
+            long other = createUser();
+            mutate(HttpMethod.PATCH, path).headers(h -> h.setBearerAuth(jwt.createAccessToken(other, 0)))
+                    .bodyValue(Map.of("title", "새 제목")).exchange().expectStatus().isNotFound();
+            assertStoredInfo("기존 제목", "2026-06-01T03:00:00Z");
+        }
+
+        @Test
+        @DisplayName("삭제된 프로젝트 수정은 404를 반환한다")
+        void rejectsDeletedProject() {
+            database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
+                    .bind("id", Long.parseLong(path.substring(path.lastIndexOf('/') + 1)))
+                    .fetch().rowsUpdated().block(TIMEOUT);
+            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", "새 제목")).exchange().expectStatus().isNotFound();
+        }
+
+        @Test
+        @DisplayName("제목에 U+0000이 있으면 400을 반환하고 제목과 발표일을 유지한다")
+        void rejectsNullCharacterInTitle() {
+            assertRejectedWithoutChanges(Map.of("title", "새\0제목", "presentationAt", "2027-01-01T03:00:00Z"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "PostgreSQL 하한 미만, -5000-01-01T00:00:00Z",
+                "드라이버가 음의 무한대로 바꾸는 마지막 서울 날짜, -4713-12-31T00:00:00Z",
+                "PostgreSQL 상한 초과, +294277-01-01T00:00:00Z",
+                "OffsetDateTime 최댓값의 서울 날짜 변환 초과, +999999999-12-31T23:59:59.999999999-18:00"
+        })
+        @DisplayName("저장할 수 없는 ISO 발표일은 400을 반환하고 제목과 발표일을 유지한다")
+        void rejectsUnrepresentableDates(String description, String date) {
+            assertRejectedWithoutChanges(Map.of("title", "새 제목", "presentationAt", date));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "서울 자정 직전, 2026-12-31T14:59:59Z, 2026-12-31T03:00:00Z",
+                "서울 자정, 2026-12-31T15:00:00Z, 2027-01-01T03:00:00Z",
+                "저장 가능한 첫 서울 날짜, -4712-01-01T00:00:00Z, -4712-01-01T03:32:08Z",
+                "저장 가능한 마지막 서울 날짜, +294276-12-31T00:00:00Z, +294276-12-31T03:00:00Z"
+        })
+        @DisplayName("서울 자정을 기준으로 해당 날짜의 정오를 반환하고 저장한다")
+        void storesNoonOfSeoulDate(String description, String input, String expected) {
+            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("presentationAt", input)).exchange()
+                    .expectStatus().isOk().expectBody().jsonPath("$.data.presentationAt").isEqualTo(expected);
+            assertStoredInfo("기존 제목", expected);
+        }
+
+        private void assertRejectedWithoutChanges(Map<String, String> body) {
+            mutate(HttpMethod.PATCH, path).bodyValue(body).exchange().expectStatus().isBadRequest();
+            assertStoredInfo("기존 제목", "2026-06-01T03:00:00Z");
+        }
+
+        private void assertStoredInfo(String expectedTitle, String expectedDate) {
+            client.get().uri(path).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.title").isEqualTo(expectedTitle)
+                    .jsonPath("$.data.presentationAt").isEqualTo(expectedDate);
+        }
+    }
+
+    @Nested
     @DisplayName("GET /api/project/{projectId}/files · 파일 조회")
     class FileList {
 

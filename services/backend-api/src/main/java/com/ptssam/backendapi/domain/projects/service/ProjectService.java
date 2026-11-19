@@ -2,8 +2,10 @@ package com.ptssam.backendapi.domain.projects.service;
 
 
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
@@ -15,6 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -26,18 +30,41 @@ public class ProjectService {
 
     private static final ZoneId PRESENTATION_ZONE = ZoneId.of("Asia/Seoul");
 
+    // 서울 정오는 UTC로도 같은 날짜다. 하한은 R2DBC가 -infinity로 변환하지 않는 첫날, 상한은 PostgreSQL 기준이다.
+    private static final Instant FIRST_PRESENTATION_DAY = LocalDate.of(-4712, 1, 1)
+            .atStartOfDay(PRESENTATION_ZONE).toInstant();
+    private static final Instant END_PRESENTATION_DAY = LocalDate.of(294277, 1, 1)
+            .atStartOfDay(PRESENTATION_ZONE).toInstant();
+
     private final ProjectRepository projectRepository;
     private final ProjectFileRepository projectFileRepository;
 
     // 프로젝트를 UPLOADING 상태로 만든다. 발표일이 있으면 한국시간 기준 해당 날짜의 정오를 저장한다.
     public Mono<Long> create(long userId, String title, OffsetDateTime presentationAt) {
-        OffsetDateTime noon = presentationAt == null ? null : presentationAt
-                .atZoneSameInstant(PRESENTATION_ZONE).toLocalDate().atTime(LocalTime.NOON)
-                .atZone(PRESENTATION_ZONE).toOffsetDateTime();
-        return projectRepository.insert(userId, title.strip(), noon)
+        return projectRepository.insert(userId, title.strip(), presentationNoon(presentationAt))
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.UNAUTHORIZED,"활성 사용자 계정이 필요합니다.")
                 ));
+    }
+
+    // 소유자의 활성 프로젝트만 수정한다. 분석 상태와 연습 기록에 관계없이 수정할 수 있다.
+    public Mono<ProjectInfoResponse> update(long userId, long projectId, UpdateProjectRequest request) {
+        return projectRepository.updateInfo(userId, projectId, request.title(),
+                        request.hasPresentationAt(), presentationNoon(request.presentationAt()))
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
+    }
+
+    private static OffsetDateTime presentationNoon(OffsetDateTime value) {
+        if (value == null) {
+            return null;
+        }
+        Instant instant = value.toInstant();
+        if (instant.isBefore(FIRST_PRESENTATION_DAY) || !instant.isBefore(END_PRESENTATION_DAY)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "저장할 수 없는 발표 예정일입니다.");
+        }
+        return value.atZoneSameInstant(PRESENTATION_ZONE).toLocalDate()
+                .atTime(LocalTime.NOON).atZone(PRESENTATION_ZONE).toOffsetDateTime();
     }
 
     // RFP 1개 이상과 제안서 1개가 저장되면 분석을 요청할 수 있다.

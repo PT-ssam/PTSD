@@ -3,9 +3,11 @@ package com.ptssam.backendapi.domain.projects.controller;
 
 import com.ptssam.backendapi.domain.projects.dto.CreateProjectRequest;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import com.ptssam.backendapi.global.response.ApiResponse;
@@ -37,6 +39,15 @@ public class ProjectController {
                         "프로젝트를 생성했습니다",
                         new ProjectResponse(id.toString(), ProjectStatus.UPLOADING)
                 ));
+    }
+
+    // 프로젝트 수정 화면에서 보낸 이름·발표 예정일을 저장한다.
+    @PatchMapping("/project/{projectId}")
+    public Mono<ResponseEntity<ApiResponse<ProjectInfoResponse>>> update(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @RequestBody UpdateProjectRequest request) {
+        return projectService.update(userId, projectId, request)
+                .map(project -> ApiResponse.respond(HttpStatus.OK, "프로젝트 정보를 수정했습니다.", project));
     }
 
     // 파일 업로드가 끝나면 문서 분석 작업을 등록하고 프로젝트 상태를 반환한다.
