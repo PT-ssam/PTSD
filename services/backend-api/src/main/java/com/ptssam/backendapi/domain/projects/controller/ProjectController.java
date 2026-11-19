@@ -3,7 +3,7 @@ package com.ptssam.backendapi.domain.projects.controller;
 
 import com.ptssam.backendapi.domain.projects.dto.CreateProjectRequest;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
-import com.ptssam.backendapi.domain.projects.dto.ProjectFileResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
@@ -60,9 +60,9 @@ public class ProjectController {
                         HttpStatus.OK, "프로젝트 목록을 조회했습니다.", projects));
     }
 
-    // 내 프로젝트에 등록된 파일의 종류와 업로드 상태를 반환한다.
+    // 내 프로젝트에 등록된 파일의 업로드 상태와 파일별 파싱 결과를 반환한다.
     @GetMapping("/project/{projectId}/files")
-    public Mono<ResponseEntity<ApiResponse<List<ProjectFileResponse>>>> listFiles(
+    public Mono<ResponseEntity<ApiResponse<List<ProjectFileListItem>>>> listFiles(
             @AuthenticationPrincipal Long userId,
             @PathVariable("projectId") long projectId) {
         return projectService.listFiles(userId, projectId)
