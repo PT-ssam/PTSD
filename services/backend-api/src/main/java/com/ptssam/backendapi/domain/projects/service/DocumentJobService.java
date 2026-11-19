@@ -3,8 +3,10 @@ package com.ptssam.backendapi.domain.projects.service;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
+import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
+import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import io.r2dbc.spi.R2dbcException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -16,22 +18,22 @@ import reactor.core.publisher.Mono;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 @Service
 public class DocumentJobService {
 
-    private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
+    private final FileParsingJobRepository fileJobs;
 
     private final DocumentJobRepository repository;
     private final long lockTimeoutMillis;
 
-    public DocumentJobService(DocumentJobRepository repository,
+    public DocumentJobService(DocumentJobRepository repository, FileParsingJobRepository fileJobs,
                               @Value("${app.document-jobs.lock-timeout-ms}") long lockTimeoutMillis) {
         if (lockTimeoutMillis <= 0) {
             throw new IllegalArgumentException("문서 작업 잠금 대기 제한은 양수여야 합니다.");
         }
         this.repository = repository;
+        this.fileJobs = fileJobs;
         this.lockTimeoutMillis = lockTimeoutMillis;
     }
 
@@ -74,16 +76,11 @@ public class DocumentJobService {
     // 작업과 프로젝트의 상태를 함께 바꾼다. 이미 반영한 동일한 결과는 성공으로 응답한다.
     @Transactional
     public Mono<Void> applyResult(UUID jobId, DocumentJobResult result) {
-        String errorCode = result.errorCode();
-        // GET 복구와 워커 콜백을 같은 규칙으로 검증한다.
-        ProjectStatus projectStatus = switch (result.status()) {
-            case SUCCEEDED -> errorCode == null ? ProjectStatus.READY : null;
-            case FAILED -> errorCode != null && ERROR_CODE.matcher(errorCode).matches() ? ProjectStatus.FAILED : null;
-            case null, default -> null;
-        };
-        if (projectStatus == null) {
-            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "문서 처리 결과와 오류 코드를 확인해 주세요."));
+        if (!result.validTerminalResult()) {
+            return Mono.error(invalidResult());
         }
+        ProjectStatus projectStatus = result.status() == DocumentJobStatus.SUCCEEDED
+                ? ProjectStatus.READY : ProjectStatus.FAILED;
 
         return withLockTimeout(repository.lockProjectForJob(jobId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "문서 처리 작업을 찾을 수 없습니다.")))
@@ -98,6 +95,24 @@ public class DocumentJobService {
                                             HttpStatus.CONFLICT, "문서 처리 결과를 반영할 수 없는 상태입니다.")))
                                     .then();
                         })));
+    }
+
+    // 202보다 먼저 온 결과도 선점 이력이 있으면 반영한다. 프로젝트 상태는 파일 콜백과 독립적임
+    @Transactional
+    public Mono<Void> applyFileResult(UUID jobId, DocumentJobResult result) {
+        if (!result.validTerminalResult()) {
+            return Mono.error(invalidResult());
+        }
+        return withLockTimeout(fileJobs.lockAndMatchResult(jobId, result)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "파일 파싱 작업을 찾을 수 없습니다.")))
+                .flatMap(matches -> matches ? Mono.empty() : fileJobs.finishParsing(jobId, result)
+                        .filter(updated -> updated == 1)
+                        .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                HttpStatus.CONFLICT, "파일 파싱 결과를 반영할 수 없는 상태입니다."))).then()));
+    }
+
+    private static ResponseStatusException invalidResult() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "문서 처리 결과와 오류 코드를 확인해 주세요.");
     }
 
     // true로 지정한 set_config는 현재 트랜잭션의 연결에만 적용된다.
