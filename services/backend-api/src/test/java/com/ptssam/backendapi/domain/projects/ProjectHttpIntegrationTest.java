@@ -7,6 +7,7 @@ import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import org.springframework.transaction.ReactiveTransactionManager;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Sinks;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -49,6 +50,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "app.document-jobs.callback-token=" + DocumentJobHttpIntegrationTest.WORKER_TOKEN,
         "aws.s3.enabled=true", "aws.s3.region=ap-northeast-2", "aws.s3.bucket=test-project-files",
         "spring.webflux.multipart.max-disk-usage-per-part=400MB", "spring.webflux.multipart.max-parts=1"
 })
@@ -257,6 +259,224 @@ class ProjectHttpIntegrationTest {
             database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
                     .bind("id", Long.parseLong(projectId)).then().block(TIMEOUT);
             files(projectId, owner).expectStatus().isNotFound();
+        }
+    }
+
+    @Nested
+    @DisplayName("DELETE /api/project/{projectId}/files/{fileId} · 파일 삭제")
+    class FileDeletion {
+
+        private static final String CONTENT = "%PDF-delete";
+        private String projectId;
+        private String fileId;
+
+        @BeforeEach
+        void uploadFile() {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            projectId = create(Map.of("title", "파일 삭제"));
+            fileId = uploadedId(upload(projectId, "RFP", CONTENT).expectStatus().isCreated());
+        }
+
+        @AfterEach
+        void retainsS3Objects() {
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"RFP", "ADDITIONAL", "PROPOSAL", "EXPECTED_QA"})
+        @DisplayName("취소된 행과 키는 보존하고 동일 파일 재등록 후 중복 요청은 새 ID를 반환한다")
+        void reuploadsCancelledFileAndReusesOnlyActiveReplacement(String type) {
+            String original = type.equals("RFP") ? fileId
+                    : uploadedId(upload(projectId, type, CONTENT).expectStatus().isCreated());
+            assertThat(parsingJob(Long.parseLong(original))).containsEntry("status", "PENDING");
+            delete(projectId, original).expectStatus().isOk();
+            assertCancelled(original);
+
+            String replacement = uploadedId(upload(projectId, type, CONTENT).expectStatus().isCreated());
+            assertThat(replacement).isNotEqualTo(original);
+            assertThat(uploadedId(upload(projectId, type, CONTENT).expectStatus().isOk())).isEqualTo(replacement);
+            assertThat(parsingJob(Long.parseLong(replacement))).containsEntry("status", "PENDING");
+            assertCancelled(original);
+        }
+
+        @Test
+        @DisplayName("취소된 완료·전송 중 파일은 목록·집계·완료 스냅샷에서 제외한다")
+        void excludesCancelledUploadsFromCountsAndCompletionSnapshot() {
+            String activeRfp = uploadedId(upload(projectId, "RFP", "%PDF-active").expectStatus().isCreated());
+            String proposal = uploadedId(upload(projectId, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated());
+            database.sql("UPDATE project_file_parsing_jobs SET status = 'SUCCEEDED' WHERE file_id IN (:old, :active)")
+                    .bind("old", Long.parseLong(fileId)).bind("active", Long.parseLong(activeRfp)).then().block(TIMEOUT);
+            ProjectFileFixtures.insertPdf(database, Long.parseLong(projectId), "ADDITIONAL", "pending.pdf", "UPLOADING");
+            String pending = storedFile(projectId, "ADDITIONAL").get("id").toString();
+            delete(projectId, fileId).expectStatus().isOk();
+            delete(projectId, pending).expectStatus().isOk();
+            assertCancelled(fileId);
+            assertCancelled(pending);
+
+            files(projectId, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(2)
+                    .jsonPath("$.data[0].fileId").isEqualTo(activeRfp)
+                    .jsonPath("$.data[1].fileId").isEqualTo(proposal);
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(projectId)
+                    .jsonPath("$.data[0].fileCounts").isEqualTo(Map.of("RFP", 1, "PROPOSAL", 1, "EXPECTED_QA", 0, "ADDITIONAL", 0))
+                    .jsonPath("$.data[0].uploadedFileCount").isEqualTo(2)
+                    .jsonPath("$.data[0].parsedFileCount").isEqualTo(1);
+
+            mutate(HttpMethod.POST, PROJECT + "/" + projectId + "/complete")
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.status").isEqualTo("PROCESSING");
+            var keys = database.sql("""
+                    SELECT entry->>'storageKey' FROM project_document_jobs j, jsonb_array_elements(j.files) entry
+                    WHERE j.project_id = :id
+                    """).bind("id", Long.parseLong(projectId)).mapValue(String.class).all().collectList().block(TIMEOUT);
+            assertThat(keys).containsExactlyInAnyOrder(expectedFileKey(projectId, activeRfp, "pdf"),
+                    expectedFileKey(projectId, proposal, "pdf"));
+        }
+
+        @Test
+        @DisplayName("타인 소유, 다른 프로젝트 소속, 존재하지 않는 프로젝트·파일은 404를 반환한다")
+        void rejectsUnownedOrMissingFile() {
+            mutate(HttpMethod.DELETE, filePath(projectId, fileId))
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(createUser(), 0)))
+                    .exchange().expectStatus().isNotFound();
+            delete(create(Map.of("title", "다른 프로젝트")), fileId).expectStatus().isNotFound();
+            delete(Long.toString(Long.MAX_VALUE), fileId).expectStatus().isNotFound();
+            delete(projectId, Long.toString(Long.MAX_VALUE)).expectStatus().isNotFound();
+            assertFilePreserved();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"PROCESSING", "READY", "FAILED"})
+        @DisplayName("UPLOADING 이외의 프로젝트는 409를 반환한다")
+        void rejectsDeletionAfterUploading(String status) {
+            database.sql("UPDATE projects SET status = CAST(:status AS project_status) WHERE id = :id")
+                    .bind("status", status).bind("id", Long.parseLong(projectId)).then().block(TIMEOUT);
+
+            delete(projectId, fileId).expectStatus().isEqualTo(409);
+            assertFilePreserved();
+        }
+
+        @Test
+        @DisplayName("인증된 소유자도 CSRF 토큰 없이 삭제하면 403을 반환한다")
+        void requiresCsrfToken() {
+            client.delete().uri(filePath(projectId, fileId))
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isForbidden();
+            assertFilePreserved();
+        }
+
+        @Test
+        @DisplayName("취소 뒤 완료된 PUT은 409이고 취소 행과 원본 키를 보존하며 파싱 작업을 만들지 않는다")
+        void rejectsPendingPutAfterCancellation() throws Exception {
+            var entered = new CountDownLatch(1);
+            var put = new CompletableFuture<PutObjectResponse>();
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class))).thenAnswer(call -> {
+                entered.countDown();
+                return put;
+            });
+            var uploadResult = CompletableFuture.supplyAsync(() -> upload(projectId, "ADDITIONAL", "%PDF-pending"));
+            String pendingId;
+            try {
+                assertThat(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+                var reserved = storedFile(projectId, "ADDITIONAL");
+                assertThat(reserved).containsEntry("status", "UPLOADING");
+                pendingId = reserved.get("id").toString();
+
+                delete(projectId, pendingId).expectStatus().isOk();
+                assertCancelled(pendingId);
+                assertThat(uploadResult.isDone()).isFalse();
+            } finally {
+                put.complete(PutObjectResponse.builder().build());
+            }
+
+            uploadResult.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).expectStatus().isEqualTo(409);
+            assertCancelled(pendingId);
+        }
+
+        @Test
+        @DisplayName("삭제된 파싱 작업의 늦은 결과는 404이고 재업로드한 파일에 영향을 주지 않는다")
+        void rejectsLateCallbackForDeletedJob() {
+            UUID dispatched = database.sql("""
+                    UPDATE project_file_parsing_jobs SET status = 'PROCESSING', dispatch_attempts = 1
+                    WHERE file_id = :id RETURNING job_id
+                    """).bind("id", Long.parseLong(fileId)).mapValue(UUID.class).one().block(TIMEOUT);
+            assertThat(dispatched).isNotNull();
+            delete(projectId, fileId).expectStatus().isOk();
+            String replacement = uploadedId(upload(projectId, "RFP", CONTENT).expectStatus().isCreated());
+            var newJob = parsingJob(Long.parseLong(replacement));
+            assertThat(newJob).containsEntry("status", "PENDING");
+
+            client.post().uri("/api/internal/file-parsing-jobs/{jobId}/result", dispatched)
+                    .headers(h -> h.setBearerAuth(DocumentJobHttpIntegrationTest.WORKER_TOKEN))
+                    .bodyValue(Map.of("status", "SUCCEEDED")).exchange().expectStatus().isNotFound();
+
+            assertThat(parsingJob(Long.parseLong(fileId))).isNull();
+            assertThat(parsingJob(Long.parseLong(replacement))).isEqualTo(newJob);
+        }
+
+        @Test
+        @DisplayName("필수 RFP 삭제와 완료 요청이 겹치면 삭제 커밋 후 완료는 409를 반환한다")
+        void completionWaitsForRequiredFileDeletion() throws Exception {
+            upload(projectId, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+            var held = Sinks.<Integer>one();
+            var release = Sinks.<Void>one();
+            // 파싱 행에서 DELETE를 멈춰 프로젝트 잠금을 보유한 채 /complete를 받게 한다.
+            var hold = TransactionalOperator.create(transactionManager).transactional(
+                    database.sql("SELECT pg_backend_pid() FROM project_file_parsing_jobs WHERE file_id = :id FOR UPDATE")
+                            .bind("id", Long.parseLong(fileId)).mapValue(Integer.class).one()
+                            .doOnNext(held::tryEmitValue).then(release.asMono())).toFuture();
+            CompletableFuture<WebTestClient.ResponseSpec> deleting;
+            CompletableFuture<WebTestClient.ResponseSpec> completing;
+            try {
+                int holder = held.asMono().block(TIMEOUT);
+                deleting = CompletableFuture.supplyAsync(() -> delete(projectId, fileId));
+                int deleter = awaitBlockedConnection(holder);
+                completing = CompletableFuture.supplyAsync(() ->
+                        mutate(HttpMethod.POST, PROJECT + "/" + projectId + "/complete").exchange());
+                awaitBlockedConnection(deleter);
+            } finally {
+                release.tryEmitEmpty();
+                hold.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            }
+            deleting.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).expectStatus().isOk();
+            completing.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).expectStatus().isEqualTo(409);
+            assertCancelled(fileId);
+            assertThat(database.sql("""
+                    SELECT p.status::text FROM projects p WHERE p.id = :id
+                    AND NOT EXISTS (SELECT 1 FROM project_document_jobs j WHERE j.project_id = p.id)
+                    """).bind("id", Long.parseLong(projectId)).mapValue(String.class).one().block(TIMEOUT))
+                    .isEqualTo("UPLOADING");
+        }
+
+        private int awaitBlockedConnection(int blocker) {
+            return database.sql("""
+                    SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+                    AND wait_event_type = 'Lock' AND :pid = ANY(pg_blocking_pids(pid))
+                    """).bind("pid", blocker).mapValue(Integer.class).one()
+                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))).block(TIMEOUT);
+        }
+
+        private String filePath(String project, String file) {
+            return PROJECT + "/" + project + "/files/" + file;
+        }
+
+        private WebTestClient.ResponseSpec delete(String project, String file) {
+            return mutate(HttpMethod.DELETE, filePath(project, file)).exchange();
+        }
+
+        private void assertCancelled(String id) {
+            var row = database.sql("SELECT deleted_at, storage_key FROM project_files WHERE project_id = :project AND id = :id")
+                    .bind("project", Long.parseLong(projectId)).bind("id", Long.parseLong(id)).fetch().one().block(TIMEOUT);
+            assertThat(row).containsEntry("storage_key", expectedFileKey(projectId, id, "pdf"));
+            assertThat(row.get("deleted_at")).isNotNull();
+            assertThat(parsingJob(Long.parseLong(id))).isNull();
+        }
+
+        private void assertFilePreserved() {
+            files(projectId, owner).expectStatus().isOk().expectBody().jsonPath("$.data[0].fileId").isEqualTo(fileId);
+            assertThat(parsingJob(Long.parseLong(fileId))).containsEntry("status", "PENDING");
         }
     }
 

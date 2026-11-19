@@ -11,6 +11,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -46,6 +47,16 @@ public class ProjectFileController {
                         result.created() ? HttpStatus.CREATED : HttpStatus.OK,
                         "프로젝트 파일을 저장했습니다.",
                         result.file()));
+    }
+
+    // 등록 화면에서 선택한 파일 한 개를 취소한다. 완료된 프로젝트의 자료는 고정된다.
+    @DeleteMapping("/project/{projectId}/files/{fileId}")
+    public Mono<ResponseEntity<ApiResponse<Void>>> delete(
+            @AuthenticationPrincipal Long userId,
+            @PathVariable("projectId") long projectId,
+            @PathVariable("fileId") long fileId) {
+        return projectFileService.delete(userId, projectId, fileId)
+                .thenReturn(ApiResponse.respond(HttpStatus.OK, "파일 등록을 취소했습니다.", null));
     }
 
     // 업로드 오류에 문서 종류를 담아 프론트에서 실패한 파일을 표시할 수 있게 한다.

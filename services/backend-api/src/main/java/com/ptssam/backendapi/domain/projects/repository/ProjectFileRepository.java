@@ -24,7 +24,7 @@ public class ProjectFileRepository {
                        j.status AS parsing_status, j.error_code AS parsing_error_code
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                LEFT JOIN project_files f ON f.project_id = p.id
+                LEFT JOIN project_files f ON f.project_id = p.id AND f.deleted_at IS NULL
                 LEFT JOIN project_file_parsing_jobs j ON j.file_id = f.id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 ORDER BY f.file_type, f.id
@@ -84,7 +84,7 @@ public class ProjectFileRepository {
                        'projects/' || project_id || '/files/' || file_id || '/source.' || :extension,
                        :sha256, :extension, :contentType, :size, 'UPLOADING'
                 FROM candidate
-                ON CONFLICT %s DO UPDATE
+                ON CONFLICT %s AND deleted_at IS NULL DO UPDATE
                     SET content_sha256 = EXCLUDED.content_sha256
                     WHERE project_files.content_sha256 = EXCLUDED.content_sha256
                       AND project_files.file_extension = EXCLUDED.file_extension
@@ -115,7 +115,7 @@ public class ProjectFileRepository {
                 ), target AS MATERIALIZED (
                     SELECT f.id, f.status
                     FROM project_files f JOIN owned ON f.project_id = owned.id
-                    WHERE f.id = :fileId AND f.storage_key = :key
+                    WHERE f.id = :fileId AND f.storage_key = :key AND f.deleted_at IS NULL
                     FOR NO KEY UPDATE OF f
                 ), updated AS (
                     UPDATE project_files f
@@ -136,6 +136,24 @@ public class ProjectFileRepository {
                 .bind("key", key)
                 .mapValue(Boolean.class)
                 .one();
+    }
+
+    public Mono<Void> deleteParsingJob(long projectId, long fileId) {
+        return databaseClient.sql("""
+                DELETE FROM project_file_parsing_jobs j USING project_files f
+                WHERE j.file_id = f.id AND f.id = :fileId AND f.project_id = :projectId
+                """)
+                .bind("projectId", projectId).bind("fileId", fileId)
+                .fetch().rowsUpdated().then();
+    }
+
+    public Mono<Long> cancelFile(long projectId, long fileId) {
+        return databaseClient.sql("""
+                UPDATE project_files SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE project_id = :projectId AND id = :fileId AND deleted_at IS NULL
+                """)
+                .bind("projectId", projectId).bind("fileId", fileId)
+                .fetch().rowsUpdated();
     }
 
     private static ReservedProjectFile mapReservedFile(Row row) {
