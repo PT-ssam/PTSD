@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.user;
 
 import com.ptssam.backendapi.support.TestHttp;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.user.entity.User;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
@@ -81,7 +82,7 @@ class AccountWithdrawalIntegrationTest {
         access = jwt.createAccessToken(userId, 0);
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", userId).mapValue(Long.class).one().block(TIMEOUT);
-        sessionId = sessions.create(projectId, userId).block(TIMEOUT);
+        sessionId = sessions.create(projectId, userId, SessionMode.PRACTICE).block(TIMEOUT);
     }
 
     @AfterEach
@@ -178,7 +179,7 @@ class AccountWithdrawalIntegrationTest {
                     .header(HttpHeaders.UPGRADE, "websocket")
                     .header(HttpHeaders.ORIGIN, "http://localhost:5173")
                     .exchange().expectStatus().isUnauthorized();
-            assertThatThrownBy(() -> sessions.create(projectId, userId).block(TIMEOUT))
+            assertThatThrownBy(() -> sessions.create(projectId, userId, SessionMode.PRACTICE).block(TIMEOUT))
                     .isInstanceOfSatisfying(ResponseStatusException.class,
                             error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
         }
