@@ -7,8 +7,8 @@ import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
-import io.r2dbc.spi.R2dbcException;
-import org.springframework.beans.factory.annotation.Value;
+import com.ptssam.backendapi.global.db.JobLockTimeout;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,22 +20,13 @@ import java.util.List;
 import java.util.UUID;
 
 @Service
+@RequiredArgsConstructor
 public class DocumentJobService {
 
     private final FileParsingJobRepository fileJobs;
 
     private final DocumentJobRepository repository;
-    private final long lockTimeoutMillis;
-
-    public DocumentJobService(DocumentJobRepository repository, FileParsingJobRepository fileJobs,
-                              @Value("${app.document-jobs.lock-timeout-ms}") long lockTimeoutMillis) {
-        if (lockTimeoutMillis <= 0) {
-            throw new IllegalArgumentException("문서 작업 잠금 대기 제한은 양수여야 합니다.");
-        }
-        this.repository = repository;
-        this.fileJobs = fileJobs;
-        this.lockTimeoutMillis = lockTimeoutMillis;
-    }
+    private final JobLockTimeout lockTimeout;
 
     // 선점 정보를 커밋한 뒤에 스케줄러가 AI에 요청할 수 있도록 작업 목록을 모아서 반환한다.
     @Transactional
@@ -115,20 +106,8 @@ public class DocumentJobService {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, "문서 처리 결과와 오류 코드를 확인해 주세요.");
     }
 
-    // true로 지정한 set_config는 현재 트랜잭션의 연결에만 적용된다.
     private <T> Mono<T> withLockTimeout(Mono<T> operation) {
-        return repository.setLocalLockTimeout(lockTimeoutMillis).then(operation)
-                .onErrorMap(DocumentJobService::isLockUnavailable, error -> new ResponseStatusException(
-                        HttpStatus.SERVICE_UNAVAILABLE, "문서 작업을 잠시 후 다시 시도해 주세요.", error));
-    }
-
-    private static boolean isLockUnavailable(Throwable error) {
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof R2dbcException r2dbc && "55P03".equals(r2dbc.getSqlState())) {
-                return true;
-            }
-        }
-        return false;
+        return lockTimeout.apply(operation, "문서 작업을 잠시 후 다시 시도해 주세요.");
     }
 
     private Mono<Void> transitionProject(long projectId, ProjectStatus status) {
