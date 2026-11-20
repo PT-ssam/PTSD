@@ -10,7 +10,10 @@ on:
   workflow_dispatch: # Actions 화면에서 수동 재실행 (Harbor 꺼진 시간에 실패했을 때)
 
 jobs:
+  secret-scan:
+    uses: ./.github/workflows/secret-scan.yml
   build:
+    needs: secret-scan
     uses: ./.github/workflows/_build-image.yaml
     with:
       service: backend-api
