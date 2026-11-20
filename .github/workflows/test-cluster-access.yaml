@@ -1,0 +1,25 @@
+# .github/workflows/test-cluster-access.yaml (테스트 전용 브랜치에만 존재, 테스트 후 브랜치째 삭제)
+name: Test cluster access
+on:
+  push:
+    branches: [feat/PTSD-185-secret] # 이 브랜치에 push 할 때만 실행
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 러너 공인 IP
+        run: curl -s https://checkip.amazonaws.com
+      - name: AWS 인증 → kubectl 역할 → 클러스터 조회 (읽기만)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ap-northeast-2
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity --query Arn --output text
+          aws eks update-kubeconfig --name skala-us --region ap-northeast-2 \
+            --role-arn arn:aws:iam::430986759212:role/skala-lab/kube/skala-us-kube-u1-6
+          kubectl auth can-i list pods -n u1-6
