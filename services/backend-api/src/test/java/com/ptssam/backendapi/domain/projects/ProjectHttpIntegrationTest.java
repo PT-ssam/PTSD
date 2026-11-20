@@ -658,6 +658,27 @@ class ProjectHttpIntegrationTest {
     class FileUpload {
 
 
+        @ParameterizedTest(name = "{index}. {0}")
+        @ValueSource(strings = {"RFP", "PROPOSAL", "EXPECTED_QA", "ADDITIONAL"})
+        @DisplayName("엑셀 업로드 후 같은 파일 재전송 → 동일 파일·파싱 작업 유지")
+        void uploadsWorkbook(String type) throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            byte[] workbook = new org.springframework.core.io.ClassPathResource("fixtures/project-document.xlsx").getContentAsByteArray();
+            String project = create(Map.of("title", "엑셀 자료"));
+            String file = uploadedId(uploadBytes(project, type, "자료.XLSX", "application/octet-stream", workbook)
+                    .expectStatus().isCreated());
+            var job = parsingJob(Long.parseLong(file));
+            assertThat(job).containsEntry("status", "PENDING");
+            assertThat(uploadedId(uploadBytes(project, type, "다른이름.xlsx", "application/octet-stream", workbook)
+                    .expectStatus().isOk())).isEqualTo(file);
+            assertThat(parsingJob(Long.parseLong(file))).isEqualTo(job);
+            var request = ArgumentCaptor.forClass(PutObjectRequest.class);
+            verify(s3).putObject(request.capture(), any(AsyncRequestBody.class));
+            assertThat(request.getValue().key()).isEqualTo(expectedFileKey(project, file, "xlsx"));
+            assertThat(request.getValue().contentType()).isEqualTo("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        }
+
         @ParameterizedTest(name = "{index}. {0} 파일의 내용·형식별 중복 판정")
         @ValueSource(strings = {"RFP", "ADDITIONAL"})
         @DisplayName("내용이 같은 TXT·MD → 형식별 두 행, 같은 형식 재전송 → 기존 ID")
@@ -1375,17 +1396,23 @@ class ProjectHttpIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec upload(String id, String type, String filename, String contentType, String contents) {
-        // 테스트 클라이언트가 이벤트 루프에서 multipart 경계용 난수를 읽지 않도록 고정한다.
+        return uploadBytes(id, type, filename, contentType, contents == null ? null : contents.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private WebTestClient.ResponseSpec uploadBytes(String id, String type, String filename, String contentType, byte[] contents) {
+        // 바이너리 원본을 보존하고 이벤트 루프에서 경계용 난수를 생성하지 않는다.
         String boundary = "test-project-pdf";
-        String part = contents == null
+        String header = contents == null
                 ? "Content-Disposition: form-data; name=\"wrongPart\"\r\n\r\nmissing file"
                 : "Content-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\n"
-                        + "Content-Type: " + contentType + "\r\n\r\n" + contents;
-        byte[] body = ("--" + boundary + "\r\n" + part + "\r\n--" + boundary + "--\r\n")
-                .getBytes(StandardCharsets.UTF_8);
+                        + "Content-Type: " + contentType + "\r\n\r\n";
+        var body = new java.io.ByteArrayOutputStream();
+        body.writeBytes(("--" + boundary + "\r\n" + header).getBytes(StandardCharsets.UTF_8));
+        if (contents != null) body.writeBytes(contents);
+        body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return mutate(HttpMethod.PUT, PROJECT + "/" + id + "/files/" + type)
                 .contentType(MediaType.parseMediaType("multipart/form-data; boundary=" + boundary))
-                .bodyValue(body).exchange();
+                .bodyValue(body.toByteArray()).exchange();
     }
 
     private WebTestClient.RequestBodySpec mutate(HttpMethod method, String path) {
