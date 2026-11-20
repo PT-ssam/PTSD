@@ -16,13 +16,12 @@ import reactor.core.publisher.Mono;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class PersonaService {
-    private static final Set<String> REQUIRED_FIELDS = Set.of("FINANCE", "TECHNOLOGY", "SECURITY", "DOMAIN", "OPERATIONS");
+    static final int INITIAL_MEMBER_COUNT = 5;
     private final PersonaRepository repository;
 
     /** AI가 생성한 최초 5명을 등록한다. 최초 구성 공개는 생성 작업 성공을 처리하는 쪽에서 담당한다. */
@@ -46,9 +45,8 @@ public class PersonaService {
             return Mono.error(conflict());
         }
         return repository.members(set.id()).collectList().map(members -> {
-            if (members.size() != REQUIRED_FIELDS.size() || input.size() != members.size()
-                    || members.stream().anyMatch(member -> member.projectId() != projectId)
-                    || !members.stream().map(Member::fieldCode).collect(Collectors.toSet()).equals(REQUIRED_FIELDS)) {
+            if (members.size() != INITIAL_MEMBER_COUNT || input.size() != members.size()
+                    || members.stream().anyMatch(member -> member.projectId() != projectId)) {
                 throw conflict();
             }
             var saved = members.stream().map(Member::draft).collect(Collectors.toSet());
@@ -58,17 +56,18 @@ public class PersonaService {
     }
 
     private Mono<Long> create(long projectId, List<PersonaDraft> input) {
-        if (input.size() != REQUIRED_FIELDS.size() || input.stream().anyMatch(draft ->
+        if (input.size() != INITIAL_MEMBER_COUNT || input.stream().anyMatch(draft ->
                 draft == null || draft.name() == null || draft.name().isBlank() || draft.name().indexOf(0) >= 0)) {
             return Mono.error(invalidDrafts());
         }
-        return Flux.fromIterable(input)
-                .concatMap(draft -> repository.lockActiveFieldCode(projectId, draft)
-                        .switchIfEmpty(Mono.error(invalidDrafts())))
-                .collect(Collectors.toSet())
-                .filter(REQUIRED_FIELDS::equals)
+        var requestedFields = input.stream().map(PersonaDraft::fieldId).collect(Collectors.toSet());
+        return repository.requiredInitialFieldIds().collect(Collectors.toSet())
+                .filter(required -> requestedFields.size() == INITIAL_MEMBER_COUNT && required.equals(requestedFields))
                 .switchIfEmpty(Mono.error(invalidDrafts()))
-                .flatMap(fields -> repository.insertSet(projectId))
+                .thenMany(Flux.fromIterable(input)
+                        .concatMap(draft -> repository.lockActiveFieldId(projectId, draft)
+                                .switchIfEmpty(Mono.error(invalidDrafts()))))
+                .then(repository.insertSet(projectId))
                 .flatMap(setId -> Flux.fromIterable(input)
                         .concatMap(draft -> repository.insertPersona(projectId, draft))
                         .sort().index()

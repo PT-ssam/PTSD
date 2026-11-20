@@ -14,7 +14,7 @@ public class PersonaRepository {
 
     public record LockedProject(Long initialSetId) {}
     public record ExistingSet(long id, String jobStatus) {}
-    public record Member(long projectId, String fieldCode, PersonaDraft draft) {}
+    public record Member(long projectId, PersonaDraft draft) {}
 
     public Mono<LockedProject> lockProject(long projectId) {
         return database.sql("""
@@ -43,22 +43,28 @@ public class PersonaRepository {
         // 프로젝트가 다른 구성원도 읽어야 손상된 구성을 재전송 성공으로 오인하지 않는다.
         return database.sql("""
                 SELECT p.project_id, p.name, p.persona_position_id, p.persona_field_id, p.project_persona_specialty_id,
-                       p.persona_gender_id, p.persona_affinity_id, f.code
+                       p.persona_gender_id, p.persona_affinity_id
                 FROM persona_set_members m
                 JOIN personas p ON p.persona_id = m.persona_id
-                JOIN persona_fields f ON f.persona_field_id = p.persona_field_id
                 WHERE m.persona_set_id = :set
                 """).bind("set", setId).map((row, meta) -> new Member(
-                        row.get("project_id", Long.class), row.get("code", String.class),
+                        row.get("project_id", Long.class),
                         new PersonaDraft(row.get("name", String.class), row.get("persona_position_id", Long.class),
                                 row.get("persona_field_id", Long.class), row.get("project_persona_specialty_id", Long.class),
                                 row.get("persona_gender_id", Long.class), row.get("persona_affinity_id", Long.class)))).all();
     }
 
-    public Mono<String> lockActiveFieldCode(long projectId, PersonaDraft draft) {
+    public Flux<Long> requiredInitialFieldIds() {
+        return database.sql("""
+                SELECT persona_field_id FROM persona_fields
+                WHERE required_for_initial ORDER BY persona_field_id FOR SHARE
+                """).mapValue(Long.class).all();
+    }
+
+    public Mono<Long> lockActiveFieldId(long projectId, PersonaDraft draft) {
         // 검증한 선택지를 커밋까지 공유 잠금으로 보호한다. 선택한 세부분야도 같은 프로젝트·분야여야 한다.
         var query = database.sql("""
-                SELECT f.code FROM persona_fields f
+                SELECT f.persona_field_id FROM persona_fields f
                 JOIN persona_positions p ON p.persona_position_id = :position AND p.is_active
                 JOIN persona_genders g ON g.persona_gender_id = :gender AND g.is_active
                 JOIN persona_affinities a ON a.persona_affinity_id = :affinity AND a.is_active
@@ -71,7 +77,7 @@ public class PersonaRepository {
                 FOR SHARE OF f, p, g, a
                 """).bind("project", projectId).bind("field", draft.fieldId()).bind("position", draft.positionId())
                 .bind("gender", draft.genderId()).bind("affinity", draft.affinityId());
-        return bindSpecialty(query, draft.specialtyId()).mapValue(String.class).one();
+        return bindSpecialty(query, draft.specialtyId()).mapValue(Long.class).one();
     }
 
     public Mono<Long> insertPersona(long projectId, PersonaDraft draft) {
