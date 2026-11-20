@@ -1,0 +1,60 @@
+<!-- 고르기 상자: 브라우저 기본 select 대신 일정 화면의 시간 고르기와 같은 모양의 목록.
+     목록은 body로 옮겨 띄워서(Teleport) 모달 · 스크롤 상자에 잘리지 않습니다. -->
+<template>
+  <button ref="btn" type="button" class="sb-btn" :class="{ on: open }" @click.stop="toggle">
+    <span>{{ label(modelValue) }}</span>
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6" /></svg>
+  </button>
+  <Teleport to="body">
+    <ul v-if="open" ref="listEl" class="sb-list" :style="pos" @click.stop>
+      <li v-for="o in opts" :key="o.v" :class="{ on: o.v === modelValue }" @click="choose(o.v)">{{ o.t }}</li>
+    </ul>
+  </Teleport>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+
+// options: ['값', ...] 또는 [{ v, t }, ...]
+const props = defineProps({ modelValue: String, options: Array })
+const emit = defineEmits(['update:modelValue', 'change'])
+const open = ref(false)
+const btn = ref(null)
+const listEl = ref(null)
+const pos = ref({})
+const opts = computed(() => props.options.map((o) => (typeof o === 'string' ? { v: o, t: o } : o)))
+const label = (v) => opts.value.find((o) => o.v === v)?.t ?? v
+
+function toggle() {
+  if (open.value) return (open.value = false)
+  document.dispatchEvent(new Event('click')) // 다른 열린 목록 닫기
+  const r = btn.value.getBoundingClientRect()
+  const h = Math.min(240, opts.value.length * 34 + 10)
+  const up = r.bottom + 4 + h > window.innerHeight - 8
+  pos.value = { left: r.left + 'px', width: Math.max(r.width, 140) + 'px', top: (up ? r.top - 4 - h : r.bottom + 4) + 'px', maxHeight: h + 'px' }
+  open.value = true
+  nextTick(() => listEl.value?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }))
+}
+function choose(v) {
+  open.value = false
+  if (v === props.modelValue) return
+  emit('update:modelValue', v)
+  emit('change', v)
+}
+const close = () => (open.value = false)
+const onScroll = (e) => { if (open.value && !listEl.value?.contains(e.target)) close() } // 바깥이 스크롤되면 닫기
+onMounted(() => { document.addEventListener('click', close); window.addEventListener('resize', close); window.addEventListener('scroll', onScroll, true) })
+onBeforeUnmount(() => { document.removeEventListener('click', close); window.removeEventListener('resize', close); window.removeEventListener('scroll', onScroll, true) })
+</script>
+
+<style scoped>
+.sb-btn { width: 100%; min-width: 0; height: 32px; padding: 0 9px 0 11px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; text-align: left }
+.sb-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.sb-btn svg { flex: none; color: var(--ink3); transition: transform .15s }
+.sb-btn:hover, .sb-btn.on { border-color: var(--pri) }
+.sb-btn.on svg { transform: rotate(180deg) }
+.sb-list { position: fixed; z-index: 1000; overflow: auto; list-style: none; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4) }
+.sb-list li { padding: 5px 10px; border-radius: 6px; font-size: 13px; color: var(--ink); cursor: pointer; white-space: nowrap }
+.sb-list li:hover { background: var(--seg) }
+.sb-list li.on { background: var(--chip); color: var(--chipT); font-weight: 700 }
+</style>

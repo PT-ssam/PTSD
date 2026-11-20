@@ -1,0 +1,32 @@
+<template>
+  <AuthCard @submit="submit">
+    <h1>로그인</h1>
+    <div class="row"><span class="lab">이메일</span>
+      <label class="fld"><input v-model="email" type="email" autocomplete="username" /></label></div>
+    <div class="row"><span class="lab">비밀번호</span>
+      <PwInput v-model="pw" autocomplete="current-password" /></div>
+    <div v-if="err" class="badbar" style="margin-bottom:14px"><Icon n="alert" :s="15" />{{ err }}</div>
+    <button class="btn pri full lg" type="submit">로그인</button>
+    <div class="lgft"><p class="lgf">계정이 없으신가요? <b @click="router.push('/signup')">회원가입</b></p><p class="lgf2">비밀번호를 잊으셨다면 관리자에게 문의해 주세요.</p></div>
+  </AuthCard>
+</template>
+
+<script setup>
+import { ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { login } from '../lib/store'
+import AuthCard from '../components/AuthCard.vue'
+import PwInput from '../components/PwInput.vue'
+import Icon from '../components/Icon.vue'
+
+const router = useRouter()
+const email = ref('')
+const pw = ref('')
+const err = ref('')
+function submit() {
+  if (!email.value.trim() || !pw.value) return (err.value = '이메일과 비밀번호를 입력해 주세요.')
+  if (!login(email.value, pw.value)) return (err.value = '이메일 또는 비밀번호가 맞지 않습니다.')
+  router.push('/')
+}
+</script>
+

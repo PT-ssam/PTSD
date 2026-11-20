@@ -1,0 +1,552 @@
+// 화면 상태 저장소. 실제 서비스에서는 API 호출로 바꿉니다.
+import { reactive, watch } from 'vue'
+import { TEMPLATES } from './templates.js'
+import { defaultPanel, sameSetup, MODES } from './panel.js'
+
+const KEY = 'ptsd-state-v1'
+// 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
+const DATA_VER = 38 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+
+// 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
+// 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
+// 배포(dev) · 로컬 같은 계정으로 통일 (2026-11-18). 비밀번호는 모두 같음
+const DEMO_PW = 'Test1234!'
+export const DEMO_USERS = [
+  { email: 'admin1@ptsd.demo', password: DEMO_PW, name: '김한솔', dept: '시스템 운영', title: '관리자', role: 'admin' },
+  { email: 'user1@ptsd.demo', password: DEMO_PW, name: '이성환', dept: '공공사업본부', title: 'PM', role: 'user' },
+  { email: 'user2@ptsd.demo', password: DEMO_PW, name: '박준형', dept: '금융사업본부', title: 'PL', role: 'user' },
+  { email: 'user3@ptsd.demo', password: DEMO_PW, name: '원종현', dept: '제조사업본부', title: '차장', role: 'user' },
+]
+// 예전 데모 계정: 저장된 상태에 남아 있으면 지웁니다
+const OLD_DEMO = ['user4@ptsd.demo', 'user5@ptsd.demo', 'admin@ptsd.demo', 'pm1@ptsd.demo', 'pm2@ptsd.demo', 'pm3@ptsd.demo', 'pm4@ptsd.demo']
+const DAY = 86400000
+
+function ymd(d) {
+  const z = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`
+}
+const plusDays = (n) => ymd(new Date(Date.now() + n * DAY))
+// 발표 예정일은 오늘부터 미래만 고를 수 있습니다.
+export const todayYmd = () => ymd(new Date())
+export const isPast = (date) => !!date && date < todayYmd()
+const ago = (days, h, m) => {
+  const d = new Date(Date.now() - days * DAY)
+  d.setHours(h, m, 0, 0)
+  return d.getTime()
+}
+
+// 시안용 회차 만들기. setup: { cats: 고른 질문 분야(빈 배열 = 전체), panel: 심사위원 5명 구성 }
+function mk(tplKey, list) {
+  const tpl = TEMPLATES[tplKey]
+  const seq = { practice: 0, real: 0 }
+  const base = defaultPanel(tpl) // 자료 분석 때 RFP 평가 항목으로 만든 기본 구성 (모든 회차가 같은 얼굴)
+  const out = list.map(([mode, at, dur, cats = [], stances = {}], i) => {
+    const full = base.map((j) => ({ ...j, stance: stances[j.key] || '중립' })) // 그 회차의 전체 구성
+    return {
+      no: i + 1, mode, seq: ++seq[mode], at, dur, report: 100, counts: { q: 6, tail: 2, intr: 1 },
+      setup: { cats, panel: full.filter((j) => !cats.length || cats.includes(j.key)), full },
+    }
+  })
+  // base: 기본값(최적 구성) / prep: 다음 회차를 열 때 보이는 구성 = 직전 회차의 전체 구성
+  const clone = (x) => JSON.parse(JSON.stringify(x))
+  out.extra = { base: clone(base), prep: out.length ? { panel: clone(out.at(-1).setup.full), progress: 100 } : undefined }
+  return out
+}
+const panelsFrom = (sessions) => {
+  const out = []
+  for (const s of sessions) if (!out.some((x) => x.mode === s.mode && sameSetup(x, s.setup))) out.push({ id: 'k' + s.no, mode: s.mode, at: s.at, from: `${MODES[s.mode].label} ${s.seq}회차`, cats: [...s.setup.cats], panel: JSON.parse(JSON.stringify(s.setup.panel)) })
+  return out.reverse()
+}
+
+// 일정 (사용자가 넣는 것). 발표일은 제안에서 바로 읽어 캘린더에 함께 보여 줍니다.
+//   { id, pid, title, start, end (YYYY-MM-DD), allDay, t1, t2 (HH:MM) }  - 여러 날에 걸친 기간도 됩니다.
+// 일정 분류: '발표'는 제안 발표일에서 자동으로 나오고(고정), '일정'은 기본. 나머지는 사용자가 이름 · 색을 정해 추가합니다.
+// 색은 달력 칸(연하게 섞은 바탕)에서도 확실히 구별되는 5가지만: 빨강 · 파랑 · 초록 · 노랑 · 검정
+// (주황은 빨강, 보라 · 청록은 파랑 · 초록과 칸에서 비슷해 보여서 뺌). 같은 색을 여러 항목에 써도 됨
+export const CAT_COLORS = ['#dc2626', '#2563eb', '#16a34a', '#eab308', '#1f2937', '#06b6d4', '#92400e'] // + 하늘(청록빛) · 갈색. 보라는 파랑과 헷갈려 뺌
+const seedPres = () => ({ name: '발표', color: '#dc2626' }) // 제안 발표일 항목(이름 · 색만 바꿀 수 있고 지울 수 없음)
+const seedCats = () => [
+  { id: 'ev', name: '일정', color: '#2563eb', fixed: true }, // 기본 항목(지울 수 없음). 파랑
+]
+function seedEvents() {
+  return [
+    { id: 'e1', pid: 'p1', title: '발표자료 최종 검토', start: plusDays(1), end: plusDays(1), allDay: false, t1: '14:00', t2: '16:00' },
+    { id: 'e2', pid: 'p1', title: '보안 파트 리허설', start: plusDays(0), end: plusDays(0), allDay: false, t1: '16:00', t2: '17:30' },
+    { id: 'e3', pid: 'p2', title: '통합관제 데모 점검', start: plusDays(5), end: plusDays(7), allDay: true, t1: '', t2: '' },
+    { id: 'e4', pid: 'p3', title: '클라우드 전환 착수 회의', start: plusDays(12), end: plusDays(12), allDay: true, t1: '', t2: '' },
+    { id: 'e5', pid: 'p1', title: '제안서 2차 검토', start: plusDays(-4), end: plusDays(-2), allDay: true, t1: '', t2: '' },
+  ]
+}
+// 예전 모양(date · time · kind) 일정을 기간 모양으로
+const fixEvent = (e) => (e.start ? e : { id: e.id, pid: e.pid || '', title: e.title, start: e.date, end: e.date, allDay: !e.time, t1: e.time || '', t2: '' })
+
+function seed() {
+  // 우호도는 회차마다 다르게 (모드별로 쌓인 우호도가 대시보드에 모두 나옴)
+  const p1s = mk('A', [
+    ['practice', ago(9, 15, 10), 1668],
+    ['practice', ago(8, 9, 30), 1210, ['보안', '재무'], { 보안: '공격' }],
+    ['practice', ago(6, 16, 40), 1745, [], { 보안: '공격', 재무: '공격', 기술: '우호' }],
+    ['real', ago(4, 10, 5), 1840, [], { 보안: '공격', 기술: '우호', 운영: '우호' }],
+    ['practice', ago(3, 14, 20), 980, ['보안'], { 보안: '공격', 재무: '공격', 기술: '우호' }],
+    ['real', ago(1, 10, 0), 1790, [], { 보안: '공격', 재무: '공격', 기술: '우호', 도메인: '우호' }],
+  ])
+  const p2s = mk('B', [['practice', ago(3, 14, 0), 1790]])
+  return {
+    ver: DATA_VER,
+    users: DEMO_USERS.map((u) => ({ ...u, createdAt: Date.now() })),
+    user: null,
+    theme: 'light',
+    skin: 'basic', // 'basic' 기존 디자인 | 'sheet' 시트형(보관용, 지금은 안 씀)
+    sideCollapsed: false,
+    sort: 'recent',
+    events: seedEvents(),
+    cats: seedCats(),
+    presCat: seedPres(),
+    proposals: [
+      {
+        id: 'p1', name: '○○공단 차세대 데이터 플랫폼', date: plusDays(2), dOff: 2, template: 'A', status: 'ready', progress: 100,
+        files: {
+          rfp: [{ name: '데이터플랫폼_제안요청서.pdf', meta: 'PDF · 96쪽' }],
+          proposal: [{ name: '기술제안서_v5.pdf', meta: 'PDF · 188쪽' }],
+          qa: [{ name: '예상질문.xlsx', meta: 'XLSX · 28문항' }],
+          deck: [{ name: '발표자료_최종.pptx', meta: 'PPTX · 22장' }],
+        },
+        sessions: p1s, panels: panelsFrom(p1s), ...p1s.extra,
+        run: null, createdAt: ago(9, 10, 0),
+      },
+      {
+        id: 'p2', name: '△△시 스마트시티 통합관제', date: plusDays(15), dOff: 15, template: 'B', status: 'ready', progress: 100,
+        files: {
+          rfp: [{ name: '스마트시티_제안요청서.pdf', meta: 'PDF · 120쪽' }],
+          proposal: [{ name: '통합관제_기술제안서.pdf', meta: 'PDF · 204쪽' }],
+          qa: [{ name: '예상질문_통합관제.xlsx', meta: 'XLSX · 24문항' }],
+          deck: [],
+        },
+        sessions: p2s, panels: panelsFrom(p2s), ...p2s.extra,
+        run: null, createdAt: ago(5, 11, 0),
+      },
+      {
+        id: 'p3', name: '◇◇원 클라우드 전환', date: plusDays(29), dOff: 29, template: 'B', status: 'ready', progress: 100,
+        files: {
+          rfp: [{ name: '클라우드전환_제안요청서.pdf', meta: 'PDF · 88쪽' }],
+          proposal: [{ name: '클라우드전환_제안서.pdf', meta: 'PDF · 160쪽' }],
+          qa: [], // 예상 Q&A는 선택
+          deck: [{ name: '클라우드전환_발표.pptx', meta: 'PPTX · 18장' }],
+        },
+        sessions: [], panels: [], run: null, createdAt: ago(4, 9, 0),
+      },
+      {
+        id: 'p4', name: '□□청 민원 AI 상담', date: plusDays(22), dOff: 22, template: null, status: 'analyzing', progress: 46,
+        files: {
+          rfp: [{ name: '□□청_민원AI상담_제안요청서.pdf', meta: 'PDF · 132쪽' }, { name: '평가기준_배점표.xlsx', meta: 'XLSX · 2시트' }],
+          proposal: [{ name: '민원AI상담_기술제안서_최종.pdf', meta: 'PDF · 188쪽' }],
+          qa: [{ name: '예상질문_정리.xlsx', meta: 'XLSX · 31문항' }],
+          deck: [{ name: '민원AI상담_발표자료_v3.pptx', meta: 'PPTX · 24장' }],
+        },
+        sessions: [], panels: [], run: null, createdAt: ago(0, 9, 0),
+      },
+    ],
+  }
+}
+
+// 예전에 저장된 상태에도 데모 계정과 권한(role)을 채워 넣습니다.
+function migrate(st) {
+  if (st.ver !== DATA_VER) {
+    // 시험하다 남은 '멈춘 회차' 같은 기록을 지우고 시안 처음 상태로
+    st.proposals = seed().proposals
+    st.trash = []
+    // 시험하며 추가한 제안(위에서 예시 제안으로 교체)과 직접 추가한 일정 항목만 뺌.
+    // 일정은 그대로 두되, 빠진 항목으로 넣은 일정만 함께 뺌 (기본 '일정' 항목 · 발표 이름/색은 유지)
+    const added = (st.cats || []).filter((c) => !c.fixed).map((c) => c.id)
+    st.events = (st.events || []).filter((e) => !added.includes(e.cat))
+    st.cats = (st.cats || []).filter((c) => c.fixed)
+    if (!st.cats.length) st.cats = null
+    st.ver = DATA_VER
+  }
+  // 시안 제안의 발표일은 항상 오늘 기준 미래로
+  for (const p of st.proposals) if (p.dOff != null) p.date = plusDays(p.dOff)
+  st.users ||= []
+  st.users = st.users.filter((u) => !OLD_DEMO.includes(u.email))
+  if (st.user && OLD_DEMO.includes(st.user.email)) st.user = null
+  for (const d of DEMO_USERS) if (!st.users.some((u) => u.email === d.email)) st.users.push({ ...d, createdAt: Date.now() })
+  // 데모 계정 이름은 늘 최신으로 (2026-11-20 이름 변경)
+  for (const d of DEMO_USERS) { const u = st.users.find((x) => x.email === d.email); if (u) u.name = d.name }
+  if (st.user) { const d = DEMO_USERS.find((x) => x.email === st.user.email); if (d) st.user.name = d.name }
+  for (const u of st.users) u.role ||= 'user'
+  for (const p of st.proposals) {
+    p.panels ||= []
+    p.marks ||= []
+    for (const r of Object.values(p.qrate || {})) r.reason = null // 세부 이유는 없앰 (좋아요 · 별로예요만)
+    if (!p.panels.length && p.sessions.length) p.panels = panelsFrom(p.sessions) // 연습 기록이 있으면 구성 기록도 보이게
+    // 예전 구성 기록엔 모드가 없어서 '연습 3회차' 같은 이름으로 채움
+    for (const k of p.panels) k.mode ||= k.from?.startsWith('실전') ? 'real' : 'practice'
+    // 분석이 끝난 제안은 자동 구성(심사위원 + 질문)이 있어야 바로 시작할 수 있음
+    if (p.status === 'ready' && p.template && !p.prep) autoPrep(p)
+  }
+  st.events = (st.events || seedEvents()).map(fixEvent)
+  st.cats ||= seedCats()
+  st.presCat ||= seedPres()
+  const ev = st.cats.find((c) => c.id === 'ev')
+  if (ev && ['#7c5cff', '#3b82f6'].includes(ev.color)) ev.color = '#2563eb'
+  if (ev && ev.name === '내 일정') ev.name = '일정'
+  // 빠진 색을 쓰던 항목은 가까운 색으로
+  const MAP = { '#9333ea': '#06b6d4', '#7c3aed': '#2563eb', '#ea580c': '#dc2626', '#0d9488': '#16a34a', '#f59e0b': '#eab308', '#374151': '#1f2937' }
+  for (const c of st.cats) if (MAP[c.color]) c.color = MAP[c.color]
+  // 예전 기본 분류 '기타'는 쓰는 일정이 없으면 지움(2026-11-18: 기타 없이 직접 추가하는 방식으로)
+  if (!st.events.some((e) => e.cat === 'etc')) st.cats = st.cats.filter((c) => c.id !== 'etc')
+  for (const e of st.events) e.cat ||= 'ev'
+  st.trash ||= []
+  delete st.site
+  st.skin = 'basic' // 시트형 · 토스풍은 쓰지 않기로 함 (토스풍 시안은 _보관/2026-11-18_토스풍)
+  if (st.user) st.user.role = st.users.find((u) => u.email === st.user.email)?.role || 'user'
+  return st
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY)
+    if (raw) return migrate(JSON.parse(raw))
+  } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
+  return seed()
+}
+
+export const store = reactive(load())
+export const ui = reactive({ toast: null, add: null, start: null })
+
+watch(store, (v) => {
+  try { localStorage.setItem(KEY, JSON.stringify(v)) } catch (e) { /* noop */ }
+}, { deep: true })
+
+export function resetDemo() {
+  Object.assign(store, seed())
+}
+
+// ───────── 테마
+export function applyTheme() {
+  document.documentElement.dataset.theme = store.theme
+  // 시트형은 라이트 모드 전용. 다크 모드에서는 기존 디자인을 씁니다.
+  document.documentElement.dataset.skin = isSheet() ? 'sheet' : 'basic'
+}
+export const isSheet = () => store.skin === 'sheet' && store.theme !== 'dark'
+export function toggleSkin() {
+  store.skin = store.skin === 'sheet' ? 'basic' : 'sheet'
+  applyTheme()
+}
+export function toggleTheme() {
+  store.theme = store.theme === 'dark' ? 'light' : 'dark'
+  applyTheme()
+}
+
+// ───────── 알림: 모든 알림은 같은 시간(3.5초) 동안 보입니다
+export const TOAST_MS = 3500
+let tt
+export function toast(msg) {
+  if (!store.user) return // 로그인 전(로그인 · 시작 화면)에는 알림을 띄우지 않음
+  ui.toast = msg
+  clearTimeout(tt)
+  tt = setTimeout(() => (ui.toast = null), TOAST_MS)
+}
+
+// ───────── 인증
+export function login(email, password) {
+  const u = store.users.find((x) => x.email === email.trim() && x.password === password)
+  if (!u) return false
+  const { password: _, ...rest } = u
+  store.user = rest
+  return true
+}
+export const isAdmin = () => store.user?.role === 'admin'
+
+// ───────── 관리자: 계정 관리
+export function adminCreateUser(data) {
+  const email = data.email.trim()
+  if (store.users.some((x) => x.email === email)) return '이미 등록된 이메일입니다.'
+  store.users.push({ ...data, email, name: data.name.trim(), role: data.role || 'user', createdAt: Date.now() })
+  return null
+}
+export function adminUpdateUser(email, patch) {
+  const u = store.users.find((x) => x.email === email)
+  if (!u) return
+  Object.assign(u, patch)
+  if (store.user?.email === email) { const { password: _, ...rest } = u; store.user = rest }
+}
+export function adminDeleteUser(email) {
+  if (store.user?.email === email) return
+  store.users = store.users.filter((u) => u.email !== email)
+}
+
+export function signup(data) {
+  if (store.users.some((x) => x.email === data.email)) return '이미 가입된 이메일입니다.'
+  store.users.push({ ...data, role: 'user', createdAt: Date.now() })
+  const { password: _, ...rest } = data
+  store.user = rest
+  return null
+}
+export function logout() { store.user = null }
+export function withdraw() {
+  store.users = store.users.filter((u) => u.email !== store.user.email)
+  store.user = null
+}
+export function saveAccount(patch) {
+  Object.assign(store.user, patch)
+  const u = store.users.find((x) => x.email === store.user.email)
+  if (u) Object.assign(u, patch)
+}
+export function changePassword(cur, next) {
+  const u = store.users.find((x) => x.email === store.user.email)
+  if (!u || u.password !== cur) return false
+  u.password = next
+  return true
+}
+export const PW_RULE = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/
+
+// ───────── 제안
+export const getProposal = (id) => store.proposals.find((p) => p.id === id)
+
+export function dday(date) {
+  if (!date) return { n: Infinity, label: '' }
+  const t = new Date(date + 'T00:00:00').getTime()
+  const today = new Date(ymd(new Date()) + 'T00:00:00').getTime()
+  const n = Math.round((t - today) / DAY)
+  return { n, label: n === 0 ? 'D-DAY' : n > 0 ? `D-${n}` : `D+${-n}` }
+}
+export const fmtDate = (date) => date.slice(2).replaceAll('-', '.') // 26.12.08
+export function fmtMD(ts) {
+  const d = new Date(ts)
+  return `${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
+}
+export function fmtMDHM(ts) {
+  const d = new Date(ts)
+  return `${fmtMD(ts)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+export function fmtDur(sec) {
+  return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
+}
+export const lastAt = (p) => (p.sessions.length ? p.sessions[p.sessions.length - 1].at : 0)
+
+export function createProposal(name, date) {
+  const p = {
+    id: 'p' + Date.now().toString(36), name, date, template: null, status: 'nofiles', progress: 0,
+    files: { rfp: [], proposal: [], qa: [], deck: [] }, sessions: [], panels: [], run: null, createdAt: Date.now(),
+  }
+  store.proposals.push(p)
+  return p
+}
+export function registerFiles(id, files) {
+  const p = getProposal(id)
+  p.files = files
+  p.status = 'analyzing'
+  p.progress = 0
+}
+export function updateProposal(id, patch) {
+  const p = getProposal(id)
+  if ('date' in patch && patch.date !== p.date) delete p.dOff // 사용자가 날짜를 직접 바꾸면 그 날짜를 그대로 씀
+  Object.assign(p, patch)
+}
+// 삭제한 제안은 바로 지우지 않고 삭제 내역(store.trash)으로. 지운 사람이 계정 정보 > 삭제 내역에서 되돌리거나 완전히 지웁니다.
+// 지울 때 안내: 제안이 어디까지 진행됐는지에 따라 무엇이 함께 지워지는지 다르게
+export function lossText(p) {
+  const files = Object.values(p.files || {}).flat().length
+  const n = (p.sessions || []).length
+  if (!files && !n) return '아직 올린 자료와 기록이 없는 제안입니다.'
+  if (!n) return `올린 자료 ${files}개가 함께 삭제됩니다.`
+  return `올린 자료와 기록 ${n}회(녹음 포함)가 함께 삭제됩니다.`
+}
+export function deleteProposal(id) {
+  const p = getProposal(id)
+  if (!p) return
+  store.trash.unshift({ ...JSON.parse(JSON.stringify(p)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
+  store.proposals = store.proposals.filter((x) => x.id !== id)
+}
+export function restoreProposal(id) {
+  const t = store.trash.find((x) => x.id === id)
+  if (!t) return
+  const { deletedAt, deletedBy, deletedByEmail, ...p } = t
+  store.proposals.push(p)
+  store.trash = store.trash.filter((x) => x.id !== id)
+}
+export function purgeProposal(id) { store.trash = store.trash.filter((x) => x.id !== id) }
+export function deleteSession(id, no) {
+  const p = getProposal(id)
+  p.sessions = p.sessions.filter((s) => s.no !== no)
+}
+
+// ───────── 일정
+export { ymd }
+export function addEvent(ev) { store.events.push({ id: 'e' + Date.now().toString(36), ...ev, title: ev.title.trim() }) }
+// 일정 수정: 이름 · 관련 제안 · 항목 · 기간 · 시간
+export function updateEvent(id, patch) { const e = store.events.find((x) => x.id === id); if (e) Object.assign(e, patch, { title: (patch.title ?? e.title).trim() }) }
+export function deleteEvent(id) { store.events = store.events.filter((e) => e.id !== id) }
+// 할 일처럼 완료 체크 (일정 화면 오른쪽 목록에서)
+export function toggleDone(id) { const e = store.events.find((x) => x.id === id); if (e) e.done = !e.done }
+// 질문 북마크: 제안마다 따로 모읍니다. 같은 질문(제목)은 하나만. { title, no(북마크한 회차), at }
+export const isMarked = (p, title) => !!p.marks?.some((m) => m.title === title)
+// ───────── 질문 평가 (사용자가 받은 질문에 좋아요 · 별로예요 + 이유 하나)
+//   p.qrate[질문 제목] = { v: 'up' | 'down', reason: 이유 | null, at }
+//   다음 회차 반영은 '좋아요 · 별로예요'가 아니라 고른 이유로 정합니다. (이유가 없으면 기록만)
+//   skip: 회차를 시작할 때 setup.skip 으로 넘겨 그 질문을 뺌 (시안에서 바로 동작)
+//   include · more · deeper · easier · harder · reword: 질문 생성(서버)에 넘김
+//   너무 쉬워요(harder): 이 질문을 어려운 질문으로 바꿈 / 더 깊게(deeper): 이 질문은 두고 꼬리 질문을 깊게
+export const QRATE = {
+  up: [
+    { r: '실전에 나올 법해요.', act: 'more', say: '이 질문과 관련된 질문을 더 냅니다.' },
+    { r: '다시 연습하고 싶어요.', act: 'include', say: '다음 회차에 이 질문을 포함합니다.' },
+    { r: '더 깊게 물어봐 주세요.', act: 'deeper', say: '(꼬리)질문을 더 깊게 합니다.' },
+  ],
+  down: [
+    { r: '실전에 안 나올 것 같아요.', act: 'skip', say: '다음 회차부터 이 질문을 뺍니다.' },
+    { r: '이미 충분히 준비했어요.', act: 'skip', say: '다음 회차부터 이 질문을 뺍니다.' },
+    { r: '너무 어려워요.', act: 'easier', say: '같은 주제의 쉬운 질문을 냅니다.' },
+    { r: '너무 쉬워요.', act: 'harder', say: '같은 주제의 어려운 질문을 냅니다.' },
+    { r: '질문이 이해하기 어려워요.', act: 'reword', say: '같은 내용을 다른 표현으로 묻습니다.' },
+  ],
+}
+export const qRate = (p, title) => p.qrate?.[title]
+export const rateInfo = (x) => (x?.reason ? QRATE[x.v].find((o) => o.r === x.reason) : null)
+export function rateQuestion(p, title, v, no) {
+  p.qrate ||= {}
+  if (p.qrate[title]?.v === v) return delete p.qrate[title] // 같은 버튼을 다시 누르면 취소
+  p.qrate[title] = { v, reason: null, at: Date.now(), no } // no: 평가한 회차
+}
+export function unrate(p, title) { if (p.qrate) delete p.qrate[title] }
+export function pickRateReason(p, title, r) {
+  const x = p.qrate?.[title]
+  if (x) x.reason = x.reason === r ? null : r
+}
+const titlesBy = (p, act) => Object.entries(p.qrate || {}).filter(([, x]) => rateInfo(x)?.act === act).map(([t]) => t)
+export const skipTitles = (p) => titlesBy(p, 'skip')
+// 시작 창 요약: 다음 회차에 바뀌는 것만
+export function rateSummary(p) {
+  const n = (...acts) => acts.reduce((t, a) => t + titlesBy(p, a).length, 0)
+  return [
+    n('skip') && `빼기 ${n('skip')}개`, n('include') && `포함 ${n('include')}개`, n('more') && `관련 질문 더 ${n('more')}개`,
+    n('deeper') && `더 깊게 ${n('deeper')}개`, n('easier', 'harder', 'reword') && `바꿔 묻기 ${n('easier', 'harder', 'reword')}개`,
+  ].filter(Boolean).join(' · ')
+}
+export function toggleMark(p, title, no) {
+  p.marks ||= []
+  if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 뺐습니다.') }
+  else { p.marks.unshift({ title, no, at: Date.now() }); toast('북마크했습니다. 대시보드에서 모아 볼 수 있습니다.') }
+}
+export const catOf = (id) => store.cats.find((c) => c.id === id) || store.cats[0]
+export function addCat(name, color) {
+  const c = { id: 'c' + Date.now().toString(36), name: name.trim(), color }
+  store.cats.push(c)
+  return c
+}
+// 범례를 지우면 그 범례의 일정은 '일정'으로 옮깁니다(일정은 지우지 않음).
+export function removeCat(id) {
+  store.events = store.events.filter((e) => e.cat !== id) // 그 항목으로 넣은 일정도 함께 지움
+  store.cats = store.cats.filter((c) => c.id !== id)
+}
+export const catCount = (id) => store.events.filter((e) => e.cat === id).length
+
+// ───────── 모드 · 회차
+// 회차 번호(no)는 제안 안에서 하나로 이어지는 기록 번호이고, 화면에는 모드별 회차(seq)를 보여 줍니다.
+export const modeSessions = (p, mode) => p.sessions.filter((s) => s.mode === mode)
+export const nextSeq = (p, mode) => modeSessions(p, mode).length + 1
+export const sessLabel = (s) => `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차`
+export const nextNo = (p) => (p.sessions.at(-1)?.no || 0) + 1
+export const generating = (p) => p.sessions.find((s) => s.report < 100)
+
+// 시작 화면에서 고른 모드 · 분야 · 심사위원. 질의응답 화면이 이 값을 씁니다.
+export function setPending(id, setup) { getProposal(id).pending = JSON.parse(JSON.stringify(setup)) }
+
+// 심사위원 구성 기록: 연습 · 실전 따로 쌓습니다. 같은 모드에서 같은 구성은 한 번만 남깁니다.
+export function savePanel(p, setup, from, mode = 'practice') {
+  const clean = JSON.parse(JSON.stringify({ cats: setup.cats, panel: setup.panel }))
+  const i = p.panels.findIndex((x) => x.mode === mode && sameSetup(x, clean))
+  const prev = i >= 0 ? p.panels.splice(i, 1)[0] : null
+  p.panels.unshift({ id: prev?.id || 'k' + Date.now().toString(36), mode, name: prev?.name, at: Date.now(), from, ...clean })
+}
+
+// ───────── 회차 준비
+//   자료 분석이 끝나면 RFP 평가 항목에 맞춘 심사위원 · 질문이 자동으로 만들어집니다(p.base = 자동 구성).
+//   p.prep = { panel, progress }: 지금 쓰는 구성. 시작 모달에서 '심사위원 설정'으로 바꾸면 질문을 다시 만듭니다(progress 0 → 100).
+export const MAX_JUDGES = 10
+export function autoPrep(p) {
+  const panel = defaultPanel(TEMPLATES[p.template])
+  p.base = JSON.parse(JSON.stringify(panel))
+  p.prep = { panel, progress: 100 }
+}
+export const prepStep = (p) => (p.prep && p.prep.progress < 100 ? 'gen' : 'ready')
+export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(panel)), progress: 0 } }
+// cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
+export function openStart(p, mode, cats) {
+  if (!p.prep && p.template) autoPrep(p)
+  if (prepStep(p) === 'gen') return toast(`질문을 만드는 중입니다. (${p.prep.progress}%)`)
+  ui.start = { id: p.id, step: 'start', mode, cats }
+}
+export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
+export function startLabel(p) {
+  return prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작'
+}
+export function renamePanel(p, id, name) { const k = p.panels.find((x) => x.id === id); if (k) k.name = name.trim() || undefined }
+export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
+
+// 질의응답이 끝나면 회차를 기록하고 보고서를 만들기 시작합니다.
+export function finishSession(id, { dur, counts, setup }) {
+  const p = getProposal(id)
+  const no = nextNo(p)
+  const mode = setup?.mode || 'practice'
+  const seq = nextSeq(p, mode)
+  const st = { cats: setup?.cats || [], panel: setup?.panel || defaultPanel(TEMPLATES[p.template]) }
+  st.full = setup?.full || st.panel // 연습에서 일부만 골랐어도 그 회차의 전체 구성
+  if (setup?.skip?.length) st.skip = [...setup.skip] // 이 회차에서 뺀 질문 (결과 계산에 그대로 씀)
+  p.sessions.push({ no, mode, seq, at: Date.now(), dur, counts, report: 0, setup: st })
+  savePanel(p, { cats: st.cats, panel: st.panel }, `${MODES[mode].label} ${seq}회차`, mode)
+  // 다음 회차의 심사위원 설정은 이 회차 구성으로 열림 (기본값 버튼은 처음 자동 구성)
+  p.prep = { panel: JSON.parse(JSON.stringify(st.full)), progress: 100 }
+  p.run = null
+  p.pending = null
+  return no
+}
+// 서버 작업 흉내: 자료 분석, 보고서 생성
+setInterval(() => {
+  for (const p of store.proposals) {
+    if (p.status === 'analyzing') {
+      p.progress = Math.min(100, p.progress + 10) // 시험용: 10초면 끝 (실제 서버 붙이면 서버 진행률로)
+      if (p.progress >= 100) {
+        p.status = 'ready'
+        p.template = 'B'
+        autoPrep(p)
+        toast(`${p.name} 자료 분석이 끝났습니다. 바로 시작할 수 있습니다.`)
+      }
+    }
+    for (const s of p.sessions) if (s.report < 100) s.report = Math.min(100, s.report + 4)
+    if (p.prep && p.prep.progress < 100) {
+      p.prep.progress = Math.min(100, p.prep.progress + 10)
+      if (p.prep.progress >= 100) toast(`${p.name} 질문을 다 만들었습니다. 시작할 수 있습니다.`)
+    }
+  }
+}, 1000)
+
+// ───────── 목록 정렬 · 상태 문구 · 이동
+export const SORTS = [['recent', '최근 연습순'], ['date', '발표일 가까운 순'], ['created', '등록순']]
+export function sorted(list = store.proposals) {
+  const xs = [...list]
+  if (store.sort === 'date') xs.sort((a, b) => a.date.localeCompare(b.date))
+  else if (store.sort === 'created') xs.sort((a, b) => a.createdAt - b.createdAt)
+  else xs.sort((a, b) => (lastAt(b) || b.createdAt) - (lastAt(a) || a.createdAt))
+  return xs
+}
+export function statusLine(p) {
+  const g = generating(p)
+  if (p.status === 'analyzing') return { t: `자료 분석 중 · ${p.progress}%`, hl: true }
+  if (p.status === 'nofiles') return { t: '자료 없음', hl: true }
+  if (p.run) return { t: `${p.run.label || p.run.no + '회차'} 진행 중 · 질문 ${p.run.q + 1}에서 멈춤`, hl: true }
+  if (g) return { t: `보고서 생성 중 · ${g.report}%`, hl: true }
+  if (p.sessions.length) return { t: `${countText(p)} · 최근 ${fmtMD(lastAt(p))}`, hl: false }
+  return { t: '기록 없음', hl: false }
+}
+export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
+export function openAdd(id = null) { ui.add = { id } }
+export function openProposal(router, p) {
+  if (p.status === 'analyzing') return toast('자료 분석이 끝나면 시작 버튼이 활성화됩니다.')
+  if (p.status === 'nofiles') return openAdd(p.id)
+  const g = generating(p)
+  if (g) return router.push(`/proposals/${p.id}/report`)
+  if (p.run) return router.push({ path: '/', query: { resume: p.id } })
+  if (p.sessions.length) return router.push(`/proposals/${p.id}/dashboard`)
+  return openStart(p)
+}
