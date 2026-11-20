@@ -54,3 +54,22 @@ uv run --no-sync python -m pytest -q tests/test_document_jobs.py   # 문서 분�
 - 음성 회차용 모델(sensevoice, zipformer, smart-turn)은 `poc-realtime-qna/models/voice` 에 둡니다. `VOICE_MODELS.md` 참고.
 - 메모리: CPU 추론 기준 약 3~7Gi.
 - 이 브랜치에 push 해도 CI는 돌지 않습니다(`build-backend-api.yaml` 은 master 의 backend-api 변경에만 반응).
+
+### 파일 파싱·임베딩 워커
+
+`PTSSAM_PROFILE` 기본값은 `legacy`다. `local`, `dev`, `prod`에서는 파일별 작업 API를 사용한다. 파싱 성공 후 BE가 별도 임베딩 작업을 요청한다.
+
+| 요청 | 결과 |
+| --- | --- |
+| `POST /internal/file-parsing-jobs` | S3 원본을 읽고 `parsed/assets/`와 `parsed/doc.json` 저장 |
+| `POST /internal/file-embedding-jobs` | `jobId`, `projectId`, `fileId`를 받아 `doc.json`을 읽고 `embeddings/{jobId}.json` 저장 |
+| 각 요청 경로 뒤에 `/{jobId}`를 붙여 GET | 해당 단계의 상태와 결과 키 조회 |
+
+**추론 위치**는 `FILE_EMBEDDING_PROVIDER`로 선택한다.
+
+- `local`은 워커에 설치된 BGE-M3를 사용한다. 모델을 미리 받은 환경에서 `PTSSAM_BGE_MODEL_PATH`로 경로를 지정할 수 있다.
+- `remote`는 `FILE_EMBEDDING_URL`의 `/v1/embed`를 호출한다. PC 쪽 `PTSSAM_INFERENCE_TOKEN`과 워커 쪽 `FILE_EMBEDDING_TOKEN`에 같은 32자 이상 비밀값을 설정한다. PC에서는 BGE 의존성과 모델을 준비한 뒤 `poc-realtime-qna`에서 `python -m uvicorn src.ai_eval.inference_service:app --host 127.0.0.1 --port 8011`로 실행한다. EKS에서는 PC까지 연결되는 사설망과 HTTPS 프록시 주소가 필요하다.
+
+이 디렉터리에서 `docker build -f Dockerfile.file-jobs -t ptssam-file-worker .`로 원격 임베딩 워커를 만든다. 기본 이미지에는 Docling·LibreOffice가 들어간다. Office 파일 처리가 필요 없는 환경은 `--target remote-core`로 빌드한다. PDF 스캔본 OCR은 별도 검증이 필요하다.
+
+워커에는 `PTSSAM_S3_BUCKET`, `AWS_REGION`, `PTSSAM_BE_BASE_URL`, `DOCUMENT_JOB_DISPATCH_TOKEN`, `DOCUMENT_JOB_CALLBACK_TOKEN`을 설정한다. 현재 SQLite 작업 큐는 단일 워커 파드와 영속 `/data` 볼륨을 전제로 한다. 임베딩 결과의 파일·페이지·이미지 근거는 벡터와 같은 S3 객체에 저장한다. 임베딩 콜백은 BE 수신 경로를 구현한 뒤 `PTSSAM_EMBEDDING_CALLBACK_ENABLED=true`로 켠다. 프로젝트 단위 `/complete`가 발행하는 기존 분석 요청까지 사용하는 환경은 파일 워커에 전환하기 전 프로젝트 요청 라우팅을 따로 구성한다.
