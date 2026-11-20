@@ -1,15 +1,5 @@
 # deploy — 쿠버네티스 배포 정의
 
-Argo CD 가 이 폴더를 보고 EKS 네임스페이스 `u1-6` 에 배포한다.
-
-| Argo CD 설정 | 값 |
-|---|---|
-| Repository | `git@github.com:PT-ssam/PTSD.git` |
-| Revision | `master` |
-| Path | `deploy/overlays/dev` |
-| Project / Namespace | `u1-6` / `u1-6` |
-| Sync | Automatic · Prune · Self Heal |
-
 ## 구조
 
 ```text
@@ -36,14 +26,14 @@ deploy/
 
 ## Secret 목록 (값은 Git 밖에서 관리)
 
-| Secret | 키 | 사용 | 만드는 사람 |
-|---|---|---|---|
-| `rds-credentials` | `PGUSER`, `PGPASSWORD` 등 | backend-api DB 접속 | 강사 제공 (만들지 않음) |
-| `team-tls` | 인증서 | Ingress HTTPS | 강사 제공 (만들지 않음) |
-| `harbor-cred` | 레지스트리 인증 | 이미지 pull (default ServiceAccount 에 연결됨) | 강사 제공 (만들지 않음) |
-| `backend-api-secrets` | `JWT_SECRET`, `JWT_REFRESH_SECRET` | backend-api 토큰 서명 | 인프라 담당 |
-| `document-job-tokens` | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당 |
-| `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION` | backend-api S3 업로드 | 강사 제공 (만들지 않음) |
+| Secret                  | 키                                                           | 사용                                                       | 만드는 사람             |
+| ----------------------- | ------------------------------------------------------------ | ---------------------------------------------------------- | ----------------------- |
+| `rds-credentials`       | `PGUSER`, `PGPASSWORD` 등                                    | backend-api DB 접속                                        | 강사 제공 (만들지 않음) |
+| `team-tls`              | 인증서                                                       | Ingress HTTPS                                              | 강사 제공 (만들지 않음) |
+| `harbor-cred`           | 레지스트리 인증                                              | 이미지 pull (default ServiceAccount 에 연결됨)             | 강사 제공 (만들지 않음) |
+| `backend-api-secrets`   | `JWT_SECRET`, `JWT_REFRESH_SECRET`                           | backend-api 토큰 서명                                      | 인프라 담당             |
+| `document-job-tokens`   | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당             |
+| `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION`                                    | backend-api S3 업로드                                      | 강사 제공 (만들지 않음) |
 
 ```bash
 # backend-api-secrets — 값을 그 자리에서 만들어 넣으므로 셸 기록에 값이 남지 않는다
@@ -66,21 +56,20 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 
 ## 자원 배분 (팀 쿼터 CPU 2 · 메모리 4Gi)
 
-| 서비스 | requests CPU / 메모리 | limits CPU / 메모리 |
-|---|---|---|
-| backend-api | 200m / 512Mi | 700m / 1Gi |
-| redis | 50m / 64Mi | 200m / 128Mi |
-| smoke (→ web) | 50m / 32Mi | 100m / 64Mi |
-| **합계** | 300m / 608Mi | **1000m / 약 1.2Gi** |
-| 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi | +700m / +1Gi |
+| 서비스                               | requests CPU / 메모리 | limits CPU / 메모리  |
+| ------------------------------------ | --------------------- | -------------------- |
+| backend-api                          | 200m / 512Mi          | 700m / 1Gi           |
+| redis                                | 50m / 64Mi            | 200m / 128Mi         |
+| web                                  | 50m / 32Mi            | 100m / 64Mi          |
+| **합계**                             | 300m / 608Mi          | **1000m / 약 1.2Gi** |
+| 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi        | +700m / +1Gi         |
 
 ai-api 가 추가되면 남은 limits(CPU 약 0.3 · 메모리 약 1.8Gi, 배포 여유 제외)에 맞춰 다시 나눈다.
 
 ## 배포 · 롤백
 
-- **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push · 배포 브랜치(`ci/deploy-<서비스>`, `newTag` 한 줄 변경) push → **사람이 그 브랜치로 `master` PR 생성**(리뷰어는 review-assign.yml 이 지정) → 병합 → Argo CD 가 3분 안에 반영
-- **롤백**: 배포 PR 의 병합 커밋을 revert 하는 PR 을 병합 → Argo CD 가 이전 이미지로 되돌림
-  (Argo CD 화면의 Rollback 버튼은 Self Heal 과 충돌하므로 쓰지 않는다)
+- **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push · 배포 브랜치(`ci/deploy-<서비스>`, `newTag` 한 줄 변경) push → **사람이 그 브랜치로 `master` PR 생성**(리뷰어는 review-assign.yml 이 지정) → 병합
+- **롤백**: 배포 PR 의 병합 커밋을 revert 하는 PR 을 병합
 
 ## 처음 켤 때 (backend-api)
 

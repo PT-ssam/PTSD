@@ -53,9 +53,9 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: services/${{ inputs.service }}
-          platforms: linux/amd64            # EKS 노드가 x86
+          platforms: linux/amd64 # EKS 노드가 x86
           push: true
-          provenance: false                 # 부가 정보 생략 → Harbor 10GiB 절약
+          provenance: false # 부가 정보 생략 → Harbor 10GiB 절약
           tags: ${{ env.REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ inputs.service }}:${{ steps.tag.outputs.tag }}
           cache-from: type=gha,scope=${{ inputs.service }}
           cache-to: type=gha,mode=max,scope=${{ inputs.service }}
@@ -65,19 +65,19 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write                       # 배포용 브랜치(ci/deploy-<서비스>) push 만. master 에는 쓰지 않는다
-    concurrency:                            # 같은 서비스의 배포 브랜치 작업은 하나씩
+      contents: write # 배포용 브랜치(ci/deploy-<서비스>) push 만. master 에는 쓰지 않는다
+    concurrency: # 같은 서비스의 배포 브랜치 작업은 하나씩
       group: deploy-branch-${{ inputs.service }}
       cancel-in-progress: false
     env:
       SERVICE: ${{ inputs.service }}
       TAG: ${{ needs.build.outputs.tag }}
-      BASE: ${{ github.ref_name }}          # 배포 기준 브랜치 (master)
+      BASE: ${{ github.ref_name }} # 배포 기준 브랜치 (master)
       BRANCH: ci/deploy-${{ inputs.service }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}       # 기준 브랜치 최신 상태에서 시작
+          ref: ${{ github.ref_name }} # 기준 브랜치 최신 상태에서 시작
 
       - name: 이미지 태그 수정
         run: ci/scripts/bump-image-tag.sh "$OVERLAY" "$SERVICE" "$TAG"
@@ -103,5 +103,5 @@ jobs:
             echo "- 이미지: \`${REGISTRY}/${HARBOR_PROJECT}/${SERVICE}:${TAG}\`"
             echo "- 배포 브랜치: \`${BRANCH}\` (\`newTag\` 한 줄 변경)"
             echo "- **[PR 만들기](${url})** → 제목 예: \`Ci: ${SERVICE} ${TAG} 배포\`"
-            echo "- PR 이 열리면 review-assign.yml 이 리뷰어를 지정하고, 병합하면 Argo CD 가 3분 안에 배포한다"
+            echo "- PR 이 열리면 review-assign.yml 이 리뷰어를 지정한다."
           } >> "$GITHUB_STEP_SUMMARY"
