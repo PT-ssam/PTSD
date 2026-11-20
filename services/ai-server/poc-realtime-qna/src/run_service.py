@@ -5,10 +5,12 @@
 import os
 import time
 
+from .service_profile import profile
+
 
 def main():
     import uvicorn
-    if os.environ.get('PTSSAM_WARM_EMBEDDING', '1') != '0':
+    if profile() == 'legacy' and os.environ.get('PTSSAM_WARM_EMBEDDING', '1') != '0':
         from .ai_eval.embeddings import configured_embedding_provider
         started = time.perf_counter()
         vectors = configured_embedding_provider().embed(['발표 연습을 준비합니다.'])

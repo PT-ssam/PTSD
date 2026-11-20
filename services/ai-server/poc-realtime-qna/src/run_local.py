@@ -6,6 +6,10 @@ from dotenv import load_dotenv
 
 def main():
     load_dotenv(Path(__file__).resolve().parents[1] / '.env')
+    from .service_profile import profile
+    if profile() != 'legacy':
+        from .run_service import main as run_service
+        return run_service()
     from .ai_eval.embeddings import configured_embedding_provider
     import uvicorn
     started = time.perf_counter()

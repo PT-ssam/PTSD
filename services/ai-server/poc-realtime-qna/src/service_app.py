@@ -19,21 +19,34 @@ from fastapi.responses import JSONResponse
 
 from .ai_eval import document_jobs
 from .ai_eval.object_storage import configured_bucket
+from .service_profile import profile
+
+legacy = profile() == 'legacy'
+if legacy:
+    runner = document_jobs.runner
+    router = document_jobs.router
+else:
+    from .file_jobs import api, store
+    from .file_jobs.worker import Runner
+    runner = Runner()
+    router = api.router
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # 재시작으로 끊긴 작업 정리 + QUEUED 재투입 + 못 보낸 콜백 재전송
-    document_jobs.runner.start()
+    if not legacy:
+        validate_file_config()
+    runner.start()
     try:
         yield
     finally:
-        document_jobs.runner.stop()
+        runner.stop()
 
 
 app = FastAPI(title='PT쌤 AI 워커 (내부 API)', version='1.0.0', lifespan=lifespan)
 app.add_exception_handler(document_jobs.InternalAuthError, document_jobs.internal_auth_error_handler)
-app.include_router(document_jobs.router)
+app.include_router(router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -50,6 +63,40 @@ def health():
     return {'status': 'ok'}
 
 
+def file_config_checks():
+    from urllib.parse import urlsplit
+
+    def url_ok(name):
+        try:
+            value = urlsplit(os.getenv(name, ''))
+            return bool(value.scheme in {'http', 'https'} and value.hostname)
+        except ValueError:
+            return False
+
+    from .file_jobs.embedding import embedding_provider
+    # Constructor validates credentials/URL/model configuration. Inference and
+    # local weight loading happen only when the worker calls embed().
+    try:
+        embedding_provider()
+        embedding_ok = True
+    except (ValueError, RuntimeError):
+        embedding_ok = False
+    return {
+        'internalToken': bool(api.dispatch_token().strip()),
+        's3Bucket': bool(configured_bucket()),
+        'beBaseUrl': url_ok('PTSSAM_BE_BASE_URL'),
+        'callbackToken': bool((os.getenv('DOCUMENT_JOB_CALLBACK_TOKEN') or
+                               os.getenv('PTSSAM_BE_CALLBACK_TOKEN', '')).strip()),
+        'embeddingConfig': embedding_ok,
+    }
+
+
+def validate_file_config():
+    missing = [name for name, ok in file_config_checks().items() if not ok]
+    if missing:
+        raise ValueError('Invalid file-job configuration: ' + ', '.join(missing))
+
+
 @app.get('/health/ready')
 def ready():
     """BE 연동에 필요한 설정이 들어왔는지 본다(값은 노출하지 않고 있음/없음만)."""
@@ -57,13 +104,13 @@ def ready():
         'internalToken': bool(os.environ.get('PTSSAM_INTERNAL_TOKEN')),
         's3Bucket': bool(configured_bucket()),
         'beBaseUrl': bool(os.environ.get('PTSSAM_BE_BASE_URL', '').strip()),
-    }
+    } if legacy else file_config_checks()
     try:
-        with document_jobs._db() as db:
+        with (document_jobs._db() if legacy else store.connection()) as db:
             db.execute('SELECT 1')
         checks['jobStore'] = True
     except Exception:
         checks['jobStore'] = False
-    ok = checks['internalToken'] and checks['s3Bucket'] and checks['jobStore']
+    ok = (checks['internalToken'] and checks['s3Bucket'] and checks['jobStore']) if legacy else all(checks.values())
     return JSONResponse(status_code=200 if ok else 503, content={'status': 'ready' if ok else 'not_ready',
                                                                  'checks': checks})

@@ -104,3 +104,15 @@ class S3Storage:
             if self._code(exc) in {'NoSuchKey', '404', 'NotFound'}:
                 return None
             raise
+
+    def put_if_absent(self, key: str, data: bytes, content_type: str) -> bool:
+        """Publish an immutable artifact. False means another PUT already succeeded."""
+        from botocore.exceptions import ClientError
+        try:
+            self._client.put_object(Bucket=self.bucket, Key=key, Body=data,
+                                    ContentType=content_type, IfNoneMatch='*')
+        except ClientError as exc:
+            if self._code(exc) in {'412', 'PreconditionFailed'}:
+                return False
+            raise
+        return True
