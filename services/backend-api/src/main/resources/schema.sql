@@ -248,7 +248,7 @@ CREATE TABLE project_files (
     content_sha256 VARCHAR(64) NOT NULL
         CONSTRAINT project_files_content_sha256_check CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
     file_extension VARCHAR(5) NOT NULL
-        CONSTRAINT project_files_file_extension_check CHECK (file_extension IN ('pdf', 'hwp', 'hwpx', 'doc', 'docx', 'ppt', 'pptx', 'md', 'txt')),
+        CONSTRAINT project_files_file_extension_check CHECK (file_extension IN ('pdf', 'hwp', 'hwpx', 'doc', 'docx', 'ppt', 'pptx', 'xlsx', 'md', 'txt')),
     content_type VARCHAR(100) NOT NULL,
     file_size BIGINT NOT NULL CHECK (file_size > 0),
     status VARCHAR(30) NOT NULL CHECK (status IN ('UPLOADING', 'UPLOADED')),

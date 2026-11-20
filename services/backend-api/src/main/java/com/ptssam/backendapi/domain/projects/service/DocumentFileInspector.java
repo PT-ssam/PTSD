@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.projects.service;
 
 import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.entity.DocumentFormat;
+import org.apache.commons.io.input.BoundedInputStream;
 import org.apache.poi.poifs.filesystem.POIFSFileSystem;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -18,6 +19,9 @@ import javax.xml.stream.XMLStreamException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
+import javax.xml.stream.XMLStreamReader;
+import java.util.function.Function;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -25,6 +29,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.zip.ZipFile;
 
 @Component
@@ -74,7 +80,7 @@ public class DocumentFileInspector {
                 }
             }
             case HWP, DOC, PPT -> validateOle(path, format);
-            case HWPX, DOCX, PPTX -> validateZip(path, format);
+            case HWPX, DOCX, PPTX, XLSX -> validateZip(path, format);
             case MD, TXT -> validateText(path);
         }
     }
@@ -117,12 +123,17 @@ public class DocumentFileInspector {
     // 압축을 풀어 저장하지 않고 문서별 XML 종류를 확인한다.
     private void validateZip(Path path, DocumentFormat format) {
         try (var zip = new ZipFile(path.toFile())) {
-            if (format == DocumentFormat.DOCX || format == DocumentFormat.PPTX) {
+            if (format != DocumentFormat.HWPX) {
                 validateXmlRoot(zip, "[Content_Types].xml", "Types",
                         "http://schemas.openxmlformats.org/package/2006/content-types");
                 validateXmlRoot(zip, "_rels/.rels", "Relationships",
                         "http://schemas.openxmlformats.org/package/2006/relationships");
-                if (format == DocumentFormat.PPTX) {
+                if (format == DocumentFormat.XLSX) {
+                    String workbook = xlsxWorkbookPath(zip);
+                    validateXmlRoot(zip, workbook, "workbook",
+                            "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+                            "http://purl.oclc.org/ooxml/spreadsheetml/main");
+                } else if (format == DocumentFormat.PPTX) {
                     validateXmlRoot(zip, "ppt/presentation.xml", "presentation",
                             "http://schemas.openxmlformats.org/presentationml/2006/main",
                             "http://purl.oclc.org/ooxml/presentationml/main");
@@ -149,20 +160,106 @@ public class DocumentFileInspector {
         }
     }
 
+    // 패키지가 주 문서로 지정한 파트의 경로와 MIME을 함께 확인한다.
+    private String xlsxWorkbookPath(ZipFile zip) throws IOException {
+        var relationships = declarations(zip, "_rels/.rels", "Target",
+                "http://schemas.openxmlformats.org/package/2006/relationships", reader -> {
+                    if (!"Relationship".equals(reader.getLocalName())) return null;
+                    String type = reader.getAttributeValue(null, "Type");
+                    if (!"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument".equals(type)
+                            && !"http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument".equals(type)) return null;
+                    String mode = reader.getAttributeValue(null, "TargetMode");
+                    if (mode != null && !"Internal".equals(mode)) throw invalidFormat();
+                    return "officeDocument";
+                });
+        String target = relationships.get("officeDocument");
+        if (target == null) throw invalidFormat();
+        URI part = URI.create("/").resolve(target).normalize();
+        String path = part.getRawPath();
+        if (part.isAbsolute() || part.getRawAuthority() != null || part.getRawQuery() != null
+                || part.getRawFragment() != null || path == null || !path.startsWith("/")
+                || path.startsWith("/../") || path.endsWith("/")) throw invalidFormat();
+
+        String filename = path.substring(path.lastIndexOf('/') + 1);
+        int dot = filename.lastIndexOf('.');
+        String extension = dot < 0 ? null : filename.substring(dot + 1);
+        var types = declarations(zip, "[Content_Types].xml", "ContentType",
+                "http://schemas.openxmlformats.org/package/2006/content-types", reader -> switch (reader.getLocalName()) {
+                    case "Override" -> samePartName(path, reader.getAttributeValue(null, "PartName")) ? "Override" : null;
+                    case "Default" -> extension != null && extension.equalsIgnoreCase(reader.getAttributeValue(null, "Extension"))
+                            ? "Default" : null;
+                    default -> null;
+                });
+        String mime = types.getOrDefault("Override", types.get("Default"));
+        if (!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml".equals(mime)) throw invalidFormat();
+        return path.substring(1);
+    }
+
+    // OPC 파트 이름은 ASCII 영문 대소문자만 구분하지 않는다.
+    private static boolean samePartName(String path, String declaredPath) {
+        if (declaredPath == null || path.length() != declaredPath.length()) return false;
+        for (int i = 0; i < path.length(); i++) {
+            if (asciiLower(path.charAt(i)) != asciiLower(declaredPath.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    private static char asciiLower(char value) {
+        return value >= 'A' && value <= 'Z' ? (char) (value + ('a' - 'A')) : value;
+    }
+
+    // 같은 대상의 중복 선언을 거절하고 압축 해제 후 실제 읽는 양도 제한한다.
+    private Map<String, String> declarations(ZipFile zip, String entryName, String attribute, String namespace,
+                                              Function<XMLStreamReader, String> keyFor) throws IOException {
+        var entry = zip.getEntry(entryName);
+        if (entry.getSize() > maxBytes) throw invalidFormat();
+        try (var raw = zip.getInputStream(entry);
+             var input = BoundedInputStream.builder().setInputStream(raw).setMaxCount(maxBytes)
+                     .setPropagateClose(false).get()) {
+            var reader = xmlFactory().createXMLStreamReader(input);
+            try {
+                var result = new HashMap<String, String>();
+                int depth = 0;
+                while (reader.hasNext()) {
+                    int event = reader.next();
+                    if (event == XMLStreamConstants.DTD || event == XMLStreamConstants.ENTITY_REFERENCE) throw invalidFormat();
+                    if (event == XMLStreamConstants.END_ELEMENT) depth--;
+                    if (event != XMLStreamConstants.START_ELEMENT) continue;
+                    depth++;
+                    if (depth != 2 || !namespace.equals(reader.getNamespaceURI())) continue;
+                    String key = keyFor.apply(reader);
+                    if (key == null) continue;
+                    String value = reader.getAttributeValue(null, attribute);
+                    if (value == null || value.isBlank() || result.putIfAbsent(key, value) != null) throw invalidFormat();
+                }
+                if (input.getCount() == maxBytes && raw.read() != -1) throw invalidFormat();
+                return result;
+            } finally {
+                reader.close();
+            }
+        } catch (XMLStreamException error) {
+            throw invalidFormat();
+        }
+    }
+
+    private static XMLInputFactory xmlFactory() {
+        var factory = XMLInputFactory.newDefaultFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setXMLResolver((publicId, systemId, baseUri, namespace) -> {
+            throw new XMLStreamException("외부 XML 참조는 허용하지 않습니다.");
+        });
+        return factory;
+    }
+
     // 최대 64KiB에서 첫 태그·네임스페이스만 확인한다. 본문 전체를 파싱하지 않는다.
     private void validateXmlRoot(ZipFile zip, String name, String root, String... namespaces) throws IOException {
         var entry = zip.getEntry(name);
         if (entry == null || entry.isDirectory() || entry.getSize() <= 0) throw invalidFormat();
         try (var input = zip.getInputStream(entry)) {
             byte[] prefix = input.readNBytes(XML_PREFIX_LIMIT);
-            var factory = XMLInputFactory.newDefaultFactory();
-            factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-            factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-            factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-            factory.setXMLResolver((publicId, systemId, baseUri, namespace) -> {
-                throw new XMLStreamException("외부 XML 참조는 허용하지 않습니다.");
-            });
-            var reader = factory.createXMLStreamReader(new ByteArrayInputStream(prefix));
+            var reader = xmlFactory().createXMLStreamReader(new ByteArrayInputStream(prefix));
             try {
                 while (reader.hasNext()) {
                     int event = reader.next();
