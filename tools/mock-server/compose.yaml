@@ -2,7 +2,7 @@ name: ptssam-mock-server
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: pgvector/pgvector:pg17
     environment:
       POSTGRES_DB: ${PTSSAM_POSTGRES_DB:-ptssam_ws_local}
       POSTGRES_USER: ptssam
