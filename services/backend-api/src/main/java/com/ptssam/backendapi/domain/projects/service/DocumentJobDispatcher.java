@@ -73,7 +73,7 @@ public class DocumentJobDispatcher {
         ai = createAiClient(aiWebSocketUrl, properties.token());
     }
 
-    static WebClient createAiClient(URI aiWebSocketUrl, String token) {
+    public static WebClient createAiClient(URI aiWebSocketUrl, String token) {
         // HTTP 클라이언트의 자체 재전송을 끄고 모든 시도를 DB에서 관리한다.
         return WebClient.builder().baseUrl(toHttpBaseUrl(aiWebSocketUrl))
                 .clientConnector(new ReactorClientHttpConnector(HttpClient.create().disableRetry(true)))
