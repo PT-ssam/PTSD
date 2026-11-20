@@ -2,6 +2,8 @@ package com.ptssam.backendapi.domain.personas;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.service.PersonaService;
+import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
+import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,6 +11,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import io.r2dbc.spi.ConnectionFactory;
+import io.r2dbc.spi.Result;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -30,7 +34,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "aws.s3.enabled=false")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "aws.s3.enabled=false",
+        "app.document-jobs.callback-token=test-persona-worker",
+        "app.document-jobs.lock-timeout-ms=250"
+})
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
 @DisplayName("최초 페르소나 구성 등록·공개 조회")
@@ -40,6 +48,7 @@ class InitialPersonaIntegrationTest {
 
     @LocalServerPort int port;
     @Autowired DatabaseClient db;
+    @Autowired ConnectionFactory connections;
     @Autowired PersonaService service;
     @Autowired JwtService jwt;
     @Autowired ObjectMapper mapper;
@@ -60,7 +69,7 @@ class InitialPersonaIntegrationTest {
         affinity = lookup("persona_affinities", "persona_affinity_id", "우호도");
         fields = db.sql("""
                 SELECT persona_field_id, code, name FROM persona_fields
-                WHERE code IN ('FINANCE','TECHNOLOGY','SECURITY','DOMAIN','OPERATIONS') ORDER BY persona_field_id
+                WHERE required_for_initial ORDER BY persona_field_id
                 """).fetch().all().collectList().block(TIMEOUT);
         assertThat(fields).hasSize(5);
         specialty = specialty(project, field(0));
@@ -68,6 +77,199 @@ class InitialPersonaIntegrationTest {
         for (int i = 0; i < fields.size(); i++) {
             drafts.add(new PersonaDraft("위원" + i, position, field(i), i == 0 ? specialty : null, gender, affinity));
         }
+    }
+
+    @Test
+    @DisplayName("활성 커스텀 분야를 추가해도 기존 필수 분야 다섯 명을 등록한다")
+    void customFieldDoesNotExpandInitialSet() {
+        lookup("persona_fields", "persona_field_id", "커스텀 분야");
+        registerInitialSet();
+        assertCounts(5, 1, 5, 1);
+    }
+
+    @Test
+    @DisplayName("커스텀 분야는 최초 구성에서 거절하고 DB에서 필수 분야로 교체하면 허용한다")
+    void databaseDefinesRequiredFields() {
+        long custom = lookup("persona_fields", "persona_field_id", "커스텀 분야");
+        long previous = field(4);
+        drafts.set(4, new PersonaDraft("위원4", position, custom, null, gender, affinity));
+        assertThatThrownBy(this::registerInitialSet).isInstanceOfSatisfying(ResponseStatusException.class,
+                e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
+        assertCounts(0, 0, 0, 0);
+        var swap = db.sql("""
+                UPDATE persona_fields SET required_for_initial = (persona_field_id = :required)
+                WHERE persona_field_id IN (:old, :custom)
+                """).bind("old", previous).bind("custom", custom);
+        try {
+            swap.bind("required", custom).then().block(TIMEOUT);
+            registerInitialSet();
+            assertCounts(5, 1, 5, 1);
+        } finally {
+            swap.bind("required", previous).then().block(TIMEOUT);
+        }
+    }
+
+    @Test
+    @DisplayName("등록 후 분야를 비활성화하고 필수 지정을 풀어도 기존 구성의 재등록과 콜백은 성공한다")
+    void pendingJobUsesRegisteredPersonas() {
+        long set = registerInitialSet();
+        long changed = field(4);
+        var update = db.sql("""
+                UPDATE persona_fields SET required_for_initial=:enabled, is_active=:enabled WHERE persona_field_id=:id
+                """).bind("id", changed);
+        try {
+            update.bind("enabled", false).then().block(TIMEOUT);
+            assertThat(registerInitialSet()).isEqualTo(set);
+            UUID job = db.sql("""
+                    UPDATE persona_generation_jobs SET dispatch_attempts=1 WHERE persona_set_id=:s
+                    RETURNING persona_generation_job_id
+                    """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+            var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s")
+                    .bind("s", set).mapValue(Long.class).all()
+                    .map(id -> new Member(id, "위원 프롬프트", List.of("질문"))).collectList().block(TIMEOUT);
+            callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null), "test-persona-worker")
+                    .expectStatus().isNoContent();
+            get(project, owner).expectStatus().isOk();
+        } finally {
+            update.bind("enabled", true).then().block(TIMEOUT);
+        }
+    }
+
+    private WebTestClient.ResponseSpec failure(UUID job, int attempt, String code) {
+        return callback(job, new PersonaGenerationResult(attempt, "FAILED", null, null, code), "test-persona-worker");
+    }
+
+    private WebTestClient.ResponseSpec callback(UUID job, PersonaGenerationResult result, String token) {
+        return client.post().uri("/api/internal/persona-generation-jobs/{id}/result", job)
+                .headers(h -> h.setBearerAuth(token)).bodyValue(result).exchange();
+    }
+
+    @Test
+    @DisplayName("인증된 현재 결과만 질문과 함께 공개하고 재전송은 질문을 중복 저장하지 않는다")
+    void publishesOnlyCompleteResult() {
+        long set = registerInitialSet();
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET dispatch_attempts=1 WHERE persona_set_id=:s
+                RETURNING persona_generation_job_id
+                """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var people = db.sql("SELECT persona_id FROM personas WHERE project_id=:p ORDER BY persona_id")
+                .bind("p", project).mapValue(Long.class).all()
+                .map(id -> new Member(id, "프롬프트 " + id, List.of("질문 " + id, "추가 질문")))
+                .collectList().block(TIMEOUT);
+        var success = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
+        callback(job, success, jwt.createAccessToken(owner, 0)).expectStatus().isUnauthorized();
+        var invalid = new ArrayList<>(people);
+        var last = people.getLast();
+        invalid.set(4, new Member(last.personaId(), last.prompt(), List.of()));
+        callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", invalid, null), "test-persona-worker")
+                .expectStatus().isBadRequest();
+        invalid.set(4, new Member(Long.MAX_VALUE, last.prompt(), last.questions()));
+        callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", invalid, null), "test-persona-worker")
+                .expectStatus().isEqualTo(409);
+        get(project, owner).expectStatus().isEqualTo(409);
+        assertUnpublished();
+        callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+        callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+        failure(job, 1, "LATE_ERROR").expectStatus().isEqualTo(409);
+        get(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.personaSetId").isEqualTo(Long.toString(set));
+        for (var member : people) {
+            assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:id ORDER BY id")
+                    .bind("id", member.personaId()).mapValue(String.class).all().collectList().block(TIMEOUT))
+                    .isEqualTo(member.questions());
+        }
+        assertThat(db.sql("SELECT base_prompt_version FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("v1");
+    }
+
+    @Test
+    @DisplayName("프로젝트 잠금 중에는 503, 해제 후 같은 결과를 두 번 보내도 위원별 질문은 한 번만 저장된다")
+    void retriesAfterProjectLockTimeout() {
+        long set = registerInitialSet();
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET status='DISPATCHED', dispatch_attempts=1 WHERE persona_set_id=:s
+                RETURNING persona_generation_job_id
+                """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(Long.class).all()
+                .map(id -> new Member(id, "프롬프트 " + id, List.of("질문 " + id))).collectList().block(TIMEOUT);
+        var success = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
+        var holder = Mono.from(connections.create()).block(TIMEOUT);
+        try {
+            Mono.from(holder.beginTransaction()).block(TIMEOUT);
+            Mono.from(holder.createStatement("SELECT id FROM projects WHERE id=$1 FOR UPDATE")
+                    .bind(0, project).execute()).flatMapMany(Result::getRowsUpdated).then().block(TIMEOUT);
+            callback(job, success, "test-persona-worker").expectStatus().isEqualTo(503);
+            assertUnpublished();
+            assertThat(db.sql("SELECT status::text FROM persona_generation_jobs WHERE persona_set_id=:s")
+                    .bind("s", set).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("DISPATCHED");
+        } finally {
+            try {
+                Mono.from(holder.rollbackTransaction()).block(TIMEOUT);
+            } finally {
+                Mono.from(holder.close()).block(TIMEOUT);
+            }
+        }
+        callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+        callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+        get(project, owner).expectStatus().isOk();
+        for (Member member : people) {
+            assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:id")
+                    .bind("id", member.personaId()).mapValue(String.class).all().collectList().block(TIMEOUT))
+                    .isEqualTo(member.questions());
+        }
+    }
+
+    @Test
+    @DisplayName("마지막 위원의 질문 저장이 실패하면 앞선 프롬프트와 질문도 롤백하고 재전송을 허용한다")
+    void rollsBackIncompletePublication() {
+        long set = registerInitialSet();
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET dispatch_attempts=1, status='DISPATCHED'
+                WHERE persona_set_id=:s RETURNING persona_generation_job_id
+                """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var people = db.sql("SELECT persona_id FROM personas WHERE project_id=:p ORDER BY persona_id")
+                .bind("p", project).mapValue(Long.class).all()
+                .map(id -> new Member(id, "위원 프롬프트", List.of("예상 질문"))).collectList().block(TIMEOUT);
+        var result = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
+        String constraint = "test_question_write_" + project;
+        db.sql("ALTER TABLE questions ADD CONSTRAINT " + constraint
+                + " CHECK (persona_id <> " + people.getLast().personaId() + ")").then().block(TIMEOUT);
+        try {
+            callback(job, result, "test-persona-worker").expectStatus().is5xxServerError();
+            assertUnpublished();
+            assertThat(db.sql("""
+                    SELECT count(*) FROM personas p LEFT JOIN questions q USING (persona_id)
+                    WHERE p.project_id=:p AND (p.prompt IS NOT NULL OR q.id IS NOT NULL)
+                    """).bind("p", project).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+            assertThat(db.sql("""
+                    SELECT status='DISPATCHED' AND completed_at IS NULL AND base_prompt_version IS NULL
+                    FROM persona_generation_jobs WHERE persona_set_id=:s
+                    """).bind("s", set).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+        } finally {
+            db.sql("ALTER TABLE questions DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
+        }
+        callback(job, result, "test-persona-worker").expectStatus().isNoContent();
+    }
+
+    @Test
+    @DisplayName("전송 전·이전 시도의 실패는 거절하고 같은 실패 재전송은 최초 결과를 보존한다")
+    void recordsOnlyCurrentAttemptFailure() {
+        long set = registerInitialSet();
+        UUID job = db.sql("SELECT persona_generation_job_id FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        failure(job, 1, "MODEL_ERROR").expectStatus().isEqualTo(409);
+        db.sql("UPDATE persona_generation_jobs SET attempt_no=2, dispatch_attempts=1 WHERE persona_set_id=:s")
+                .bind("s", set).then().block(TIMEOUT);
+        failure(job, 1, "MODEL_ERROR").expectStatus().isEqualTo(409);
+        failure(job, 2, "MODEL_ERROR").expectStatus().isNoContent();
+        var stored = db.sql("SELECT status::text, error_code, completed_at FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).fetch().one();
+        var first = stored.block(TIMEOUT);
+        assertThat(first).containsEntry("status", "FAILED").containsEntry("error_code", "MODEL_ERROR");
+        failure(job, 2, "MODEL_ERROR").expectStatus().isNoContent();
+        assertThat(stored.block(TIMEOUT)).isEqualTo(first);
+        failure(job, 2, "OTHER_ERROR").expectStatus().isEqualTo(409);
+        assertUnpublished();
     }
 
     @Test
