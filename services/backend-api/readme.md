@@ -11,7 +11,7 @@ Spring WebFlux 기반 백엔드 서버.
 
 ## 로컬 실행
 
-1. PostgreSQL을 실행하고 사용할 데이터베이스를 준비한다.
+1. pgvector가 설치된 PostgreSQL을 실행하고 사용할 데이터베이스를 준비한다. 스키마 초기화 계정에 확장 생성 권한이 필요하며, 권한이 제한된 환경에서는 DBA가 해당 DB에 `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public`를 먼저 실행한다.
 2. `src/main/resources/application-local.properties` 개인 설정이 있어야 한다. 기존 파일에 DB 접속 정보와 필요한 비밀값을 설정한다.
 
    ```properties

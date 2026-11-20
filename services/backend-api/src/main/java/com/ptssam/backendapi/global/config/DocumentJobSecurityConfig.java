@@ -42,7 +42,8 @@ public class DocumentJobSecurityConfig {
                                                      @Value("${app.document-jobs.callback-token}") String token) {
         var matcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
                 "/internal/document-jobs/{jobId}/result",
-                "/internal/file-parsing-jobs/{jobId}/result");
+                "/internal/file-parsing-jobs/{jobId}/result",
+                "/internal/persona-generation-jobs/{jobId}/result");
         var noSession = NoOpServerSecurityContextRepository.getInstance();
         byte[] expected = token.getBytes(StandardCharsets.UTF_8);
         ReactiveAuthenticationManager authenticate = request -> {
