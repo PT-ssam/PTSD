@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory, createWebHashHistory } from 'vue-router'
-import { store, getProposal, sessLabel } from './lib/store'
+import { store, ui, getProposal, sessLabel, restoreSession } from './lib/store'
+import { LIVE } from './lib/mode'
+import { onExpire } from './lib/api'
 
 const routes = [
   { path: '/splash', name: 'splash', component: () => import('./views/SplashView.vue'), meta: { public: true } },
@@ -25,14 +27,23 @@ const routes = [
 const router = createRouter({ history: import.meta.env.VITE_SINGLE ? createWebHashHistory() : createWebHistory(), routes })
 
 let booted = false
-router.beforeEach((to) => {
-  // 앱을 처음 열 때 한 번만 로고 화면을 보여 줍니다.
+router.beforeEach(async (to) => {
+  // 앱을 처음 열 때 한 번만 로고 화면을 보여 줍니다. 백엔드 연결 모드에서는 그동안 로그인 상태를 복원합니다.
   if (!booted) {
     booted = true
+    await restoreSession()
     if (to.name !== 'splash') return { name: 'splash', query: { next: to.fullPath } }
   }
   if (!to.meta.public && !store.user) return { name: 'login' }
-  if (to.meta.admin && store.user?.role !== 'admin') return { name: 'home' }
+  // 관리자 계정 관리는 아직 API가 없어 백엔드 연결 모드에서는 막음 (목업 모드에서만 보임)
+  if (to.meta.admin && (LIVE || store.user?.role !== 'admin')) return { name: 'home' }
+})
+// 로그인이 풀리면(리프레시 실패) 로그인 화면으로
+onExpire(() => {
+  if (!store.user) return
+  store.user = null
+  ui.notice = '로그인이 만료됐습니다. 다시 로그인해 주세요.'
+  router.push({ name: 'login' })
 })
 // 탭 제목: 화면마다 다르게. 제안 화면은 제안 이름을 앞에 (예: ○○공단 차세대 데이터 플랫폼 · 대시보드 - PTSD)
 export function pageTitle(to) {

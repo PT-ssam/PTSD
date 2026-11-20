@@ -24,7 +24,7 @@
     <div v-if="menu" class="umenu" @click.stop>
       <div class="umh"><span class="av"><Icon n="user" :s="16" :w="2" /></span><div><b>{{ store.user?.name }}</b><small>{{ store.user?.email }}</small></div></div>
       <div class="umi" @click="go('/account')"><Icon n="user" :s="15" />계정 정보</div>
-      <div v-if="store.user?.role === 'admin'" class="umi" @click="go('/admin/users')"><Icon n="lock" :s="15" />계정 관리</div>
+      <div v-if="!LIVE && store.user?.role === 'admin'" class="umi" @click="go('/admin/users')"><Icon n="lock" :s="15" />계정 관리</div>
       <div class="umi" @click="doLogout"><Icon n="out" :s="15" />로그아웃</div>
     </div>
     </Transition>
@@ -35,6 +35,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, logout, toggleTheme, lastAt } from '../lib/store'
+import { LIVE } from '../lib/mode'
 import Icon from './Icon.vue'
 import MascotMark from './MascotMark.vue'
 
@@ -55,7 +56,7 @@ const dashTarget = computed(() => {
 })
 function goDash() { if (dashTarget.value) router.push(`/proposals/${dashTarget.value}/dashboard`) }
 function go(p) { menu.value = false; router.push(p) }
-function doLogout() { logout(); router.push('/login') }
+async function doLogout() { menu.value = false; await logout(); router.push('/login') }
 </script>
 
 <style scoped>
