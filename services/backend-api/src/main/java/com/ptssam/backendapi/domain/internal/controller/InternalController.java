@@ -2,6 +2,8 @@ package com.ptssam.backendapi.domain.internal.controller;
 
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
+import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
+import com.ptssam.backendapi.domain.personas.service.PersonaResultService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -15,6 +17,15 @@ import java.util.UUID;
 public class InternalController {
 
     private final DocumentJobService documentJobService;
+
+    private final PersonaResultService personaResults;
+
+    // 같은 시도의 결과를 재전송해도 최초 구성을 한 번만 공개한다.
+    @PostMapping("/persona-generation-jobs/{jobId}/result")
+    public Mono<ResponseEntity<Void>> personaResult(@PathVariable("jobId") UUID jobId,
+                                                   @RequestBody PersonaGenerationResult request) {
+        return personaResults.apply(jobId, request).thenReturn(ResponseEntity.noContent().build());
+    }
 
     // 파일 한 건의 파싱 결과를 반영한다. 같은 결과의 재전송도 204로 응답한다.
     @PostMapping("/file-parsing-jobs/{jobId}/result")

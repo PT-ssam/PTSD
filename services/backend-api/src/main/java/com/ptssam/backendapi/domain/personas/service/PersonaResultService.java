@@ -1,0 +1,87 @@
+package com.ptssam.backendapi.domain.personas.service;
+
+import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
+import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
+import com.ptssam.backendapi.domain.personas.repository.PersonaResultRepository;
+import com.ptssam.backendapi.domain.personas.repository.PersonaResultRepository.Job;
+import com.ptssam.backendapi.domain.personas.repository.PersonaResultRepository.Target;
+import com.ptssam.backendapi.global.db.JobLockTimeout;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import static java.util.stream.Collectors.toSet;
+
+@Service
+@RequiredArgsConstructor
+public class PersonaResultService {
+    private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
+    private final PersonaResultRepository results;
+    private final JobLockTimeout lockTimeout;
+
+    // 전송한 현재 시도만 처리한다. 같은 성공 콜백은 최초 결과를 유지하고 204로 응답한다.
+    @Transactional
+    public Mono<Void> apply(UUID jobId, PersonaGenerationResult result) {
+        if (!valid(result)) return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "생성 결과 형식이 올바르지 않습니다."));
+        return lockTimeout.apply(results.lockJob(jobId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "생성 작업을 찾을 수 없습니다.")))
+                .flatMap(job -> {
+                    if (job.attemptNo() != result.attemptNo() || job.dispatchAttempts() == 0) return Mono.error(conflict());
+                    if ("SUCCEEDED".equals(job.status()) || "FAILED".equals(job.status())) {
+                        return job.status().equals(result.status()) && java.util.Objects.equals(job.errorCode(), result.errorCode())
+                                ? Mono.empty() : Mono.error(conflict());
+                    }
+                    if (job.initialSetId() != null) return Mono.error(conflict());
+                    if ("FAILED".equals(result.status())) return results.markFailed(jobId, result.errorCode());
+                    return saveAndPublish(jobId, job, result);
+                }), "페르소나 생성 결과를 잠시 후 다시 전송해 주세요.");
+    }
+
+    // 등록 당시 위원 ID를 대조하고 질문까지 모두 저장된 경우에만 최초 구성 포인터를 설정한다.
+    private Mono<Void> saveAndPublish(UUID jobId, Job job, PersonaGenerationResult result) {
+        return results.lockTargets(job.setId()).collectList().flatMap(targets -> {
+            var people = result.personas();
+            if (targets.size() != people.size()
+                    || targets.stream().anyMatch(t -> t.projectId() != job.projectId() || t.prompt() != null)
+                    || !targets.stream().map(Target::id).collect(toSet()).equals(people.stream().map(Member::personaId).collect(toSet()))) {
+                return Mono.error(conflict());
+            }
+            return Flux.fromIterable(people).concatMap(person ->
+                    results.savePrompt(person.personaId(), person.prompt())
+                            .thenMany(Flux.fromIterable(person.questions())
+                                    .concatMap(question -> results.addQuestion(person.personaId(), question))).then())
+                    .then(results.publish(jobId, job, result.basePromptVersion()));
+        });
+    }
+
+    private static boolean valid(PersonaGenerationResult result) {
+        if (result.attemptNo() < 1) return false;
+        if ("FAILED".equals(result.status())) {
+            return result.errorCode() != null && ERROR_CODE.matcher(result.errorCode()).matches()
+                    && result.personas() == null && result.basePromptVersion() == null;
+        }
+        List<Member> people = result.personas();
+        return "SUCCEEDED".equals(result.status()) && result.errorCode() == null
+                && text(result.basePromptVersion()) && result.basePromptVersion().length() <= 128
+                && people != null && people.size() == PersonaService.INITIAL_MEMBER_COUNT
+                && people.stream().allMatch(p -> p != null && p.personaId() > 0 && text(p.prompt())
+                        && p.questions() != null && !p.questions().isEmpty() && p.questions().stream().allMatch(PersonaResultService::text))
+                && people.stream().map(Member::personaId).distinct().count() == people.size();
+    }
+
+    private static boolean text(String value) {
+        return value != null && !value.isBlank() && value.indexOf(0) < 0;
+    }
+
+    private static ResponseStatusException conflict() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "현재 생성 작업과 결과가 일치하지 않습니다.");
+    }
+}
