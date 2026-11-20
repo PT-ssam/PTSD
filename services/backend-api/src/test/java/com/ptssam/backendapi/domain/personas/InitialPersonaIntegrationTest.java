@@ -2,6 +2,9 @@ package com.ptssam.backendapi.domain.personas;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.service.PersonaService;
+import com.ptssam.backendapi.domain.personas.service.PersonaResultService;
+import com.ptssam.backendapi.domain.personas.service.PersonaDispatcher;
+import com.ptssam.backendapi.domain.personas.repository.PersonaDispatchRepository;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
 import com.ptssam.backendapi.global.security.JwtService;
@@ -26,6 +29,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.net.URI;
+import java.util.concurrent.CopyOnWriteArrayList;
+import reactor.netty.http.server.HttpServer;
+import reactor.core.scheduler.Schedulers;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +57,8 @@ class InitialPersonaIntegrationTest {
     @Autowired DatabaseClient db;
     @Autowired ConnectionFactory connections;
     @Autowired PersonaService service;
+    @Autowired PersonaDispatchRepository dispatchJobs;
+    @Autowired PersonaResultService personaResults;
     @Autowired JwtService jwt;
     @Autowired ObjectMapper mapper;
 
@@ -77,6 +86,221 @@ class InitialPersonaIntegrationTest {
         for (int i = 0; i < fields.size(); i++) {
             drafts.add(new PersonaDraft("위원" + i, position, field(i), i == 0 ? specialty : null, gender, affinity));
         }
+    }
+
+    @ParameterizedTest(name = "{index}. {0}")
+    @ValueSource(strings = {"접수 응답 유실 후 재전송", "생성 결과가 접수 응답보다 먼저 도착"})
+    @DisplayName("모의 AI에 최초 위원과 문서를 전송하고 접수·콜백 순서에 맞게 상태를 보존한다")
+    void dispatchesToAi(String scenario) {
+        boolean lost = scenario.startsWith("접수");
+        long set = registerInitialSet();
+        UUID job = db.sql("SELECT persona_generation_job_id FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var received = new CopyOnWriteArrayList<JsonNode>();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            if (!"POST".equals(req.method().name()) || !"/internal/persona-generation-jobs".equals(req.uri())
+                    || !"Bearer persona-test".equals(req.requestHeaders().get("Authorization"))) {
+                return res.status(403).send();
+            }
+            return req.receive().aggregate().asString().publishOn(Schedulers.boundedElastic()).flatMap(body -> {
+                var request = mapper.readTree(body);
+                received.add(request);
+                if (lost && received.size() == 1) return Mono.<Void>never();
+                if (!lost) {
+                    var people = new ArrayList<Member>();
+                    for (var person : request.path("personas")) {
+                        people.add(new Member(Long.parseLong(person.path("personaId").asString()), "프롬프트", List.of("질문")));
+                    }
+                    callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null), "test-persona-worker")
+                            .expectStatus().isNoContent();
+                }
+                return res.status(202).send().then();
+            });
+        }).bindNow(TIMEOUT);
+        try {
+            var dispatcher = new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + server.port()), "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1));
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(received).isEmpty();
+            db.sql("""
+                    INSERT INTO project_document_jobs(project_id, status, files)
+                    VALUES (:p, 'SUCCEEDED', '[{"fileType":"RFP","storageKey":"original/key.pdf"}]'::jsonb)
+                    """).bind("p", project).then().block(TIMEOUT);
+            Mono.when(dispatcher.runDueJobs(), dispatcher.runDueJobs()).block(TIMEOUT);
+            assertThat(received).hasSize(1);
+            var payload = received.getFirst();
+            assertThat(payload.path("jobId").asString()).isEqualTo(job.toString());
+            assertThat(payload.path("attemptNo").asInt()).isOne();
+            assertThat(payload.path("projectId").asString()).isEqualTo(String.valueOf(project));
+            assertThat(payload.path("personaSetId").asString()).isEqualTo(String.valueOf(set));
+            assertThat(payload.path("files").get(0).path("storageKey").asString()).isEqualTo("original/key.pdf");
+            assertThat(payload.path("personas").size()).isEqualTo(5);
+            var first = payload.path("personas").get(0);
+            assertThat(first.path("name").asString()).isEqualTo("위원0");
+            assertThat(first.path("specialty").asString()).isEqualTo("세부분야");
+            assertThat(first.path("field").asString()).isEqualTo(fields.getFirst().get("code"));
+            assertThat(first.path("affinity").asString()).isEqualTo(code);
+            if (lost) {
+                assertThat(db.sql("SELECT next_dispatch_at BETWEEN now()-interval '2 seconds' AND now()+interval '2 seconds' FROM persona_generation_jobs WHERE persona_set_id=:s")
+                        .bind("s", set).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+                assertThat(db.sql("""
+                        UPDATE persona_generation_jobs SET next_dispatch_at=now()
+                        WHERE persona_set_id=:s AND status='PENDING' AND dispatch_attempts=1 AND attempt_no=1
+                        """).bind("s", set).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1);
+                dispatcher.runDueJobs().block(TIMEOUT);
+                assertThat(received).containsExactly(payload, payload);
+            } else {
+                get(project, owner).expectStatus().isOk();
+            }
+            assertThat(db.sql("SELECT status::text FROM persona_generation_jobs WHERE persona_set_id=:s")
+                    .bind("s", set).mapValue(String.class).one().block(TIMEOUT)).isEqualTo(lost ? "DISPATCHED" : "SUCCEEDED");
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    @ParameterizedTest(name = "{index}. {0}")
+    @ValueSource(strings = {"성공", "실패"})
+    @DisplayName("네 번째 접수가 불확실하면 재전송을 멈추고 상태 조회로 결과를 복구한다")
+    void recoversByLookup(String outcome) {
+        long set = registerInitialSet();
+        var job = db.sql("""
+                UPDATE persona_generation_jobs SET dispatch_attempts=3 WHERE persona_set_id=:set
+                RETURNING persona_generation_job_id
+                """).bind("set", set).mapValue(UUID.class).one().block(TIMEOUT);
+        db.sql("INSERT INTO project_document_jobs(project_id,status,files) VALUES (:p,'SUCCEEDED','[]')")
+                .bind("p", project).then().block(TIMEOUT);
+        var posts = new java.util.concurrent.atomic.AtomicInteger();
+        var gets = new java.util.concurrent.atomic.AtomicInteger();
+        var body = new java.util.concurrent.atomic.AtomicReference<String>();
+        var path = "/internal/persona-generation-jobs/" + job + "?attemptNo=1";
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            if (!"Bearer persona-test".equals(req.requestHeaders().get("Authorization"))) return res.status(403).send();
+            if ("POST".equals(req.method().name())) {
+                return req.receive().aggregate().asString().flatMap(payload -> {
+                    if (payload.contains(job.toString())) posts.incrementAndGet();
+                    return res.status(503).send().then();
+                });
+            }
+            if (!"GET".equals(req.method().name()) || !path.equals(req.uri())) return res.status(404).send();
+            gets.incrementAndGet();
+            String response = body.get();
+            if (response == null) return res.status(404).send();
+            return res.header("Content-Type", "application/json").sendString(Mono.just(response));
+        }).bindNow(TIMEOUT);
+        try {
+            var dispatcher = new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + server.port()),
+                    "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1));
+            dispatcher.runDueJobs().block(TIMEOUT);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(posts.get()).isOne();
+            assertThat(gets.get()).isZero();
+            assertThat(db.sql("""
+                    SELECT dispatch_attempts=4 AND next_dispatch_at > now()+interval '110 seconds'
+                    FROM persona_generation_jobs WHERE persona_set_id=:s
+                    """).bind("s", set).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+
+            forceLookup(set);
+            Mono.when(dispatcher.runDueJobs(), dispatcher.runDueJobs()).block(TIMEOUT);
+            assertThat(gets.get()).isOne();
+            assertThat(jobStatus(set)).isEqualTo("PENDING");
+
+            body.set("");
+            forceLookup(set);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(jobStatus(set)).isEqualTo("PENDING");
+            body.set(mapper.writeValueAsString(Map.of("jobId", job, "attemptNo", 2, "status", "RUNNING")));
+            forceLookup(set);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(jobStatus(set)).isEqualTo("PENDING");
+            body.set(mapper.writeValueAsString(Map.of("jobId", job, "attemptNo", 1, "status", "RUNNING")));
+            forceLookup(set);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(jobStatus(set)).isEqualTo("DISPATCHED");
+
+            boolean success = outcome.equals("성공");
+            String terminal = success ? "SUCCEEDED" : "FAILED";
+            var result = new java.util.HashMap<String, Object>(Map.of("jobId", job, "attemptNo", 1, "status", terminal));
+            if (success) {
+                result.put("basePromptVersion", "v1");
+                result.put("personas", db.sql("SELECT persona_id FROM personas WHERE project_id=:p")
+                        .bind("p", project).mapValue(Long.class).all()
+                        .map(id -> new Member(id, "프롬프트", List.of("질문"))).collectList().block(TIMEOUT));
+            } else {
+                result.put("errorCode", "GENERATION_FAILED");
+            }
+            body.set(mapper.writeValueAsString(result));
+            forceLookup(set);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(jobStatus(set)).isEqualTo(terminal);
+            get(project, owner).expectStatus().isEqualTo(success ? 200 : 409);
+            forceLookup(set);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(gets.get()).isEqualTo(5);
+            assertThat(posts.get()).isOne();
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    @ParameterizedTest(name = "{index}. 첫 응답 {0}")
+    @org.junit.jupiter.params.provider.CsvSource({"입력 거절,422", "요청 시간 초과,408", "요청 제한,429", "일시 장애,503", "응답 유실,0"})
+    @DisplayName("첫 전송의 확정 거절만 실패 처리하고 불확실한 접수는 늦은 콜백으로 복구한다")
+    void firstDispatchRejection(String scenario, int firstStatus) {
+        long set = registerInitialSet();
+        UUID job = db.sql("SELECT persona_generation_job_id FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        db.sql("INSERT INTO project_document_jobs(project_id,status,files) VALUES (:p,'SUCCEEDED','[]')")
+                .bind("p", project).then().block(TIMEOUT);
+        var posts = new java.util.concurrent.atomic.AtomicInteger();
+        var gets = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            if ("GET".equals(req.method().name())) {
+                if (req.uri().contains(job.toString())) gets.incrementAndGet();
+                return res.status(404).send();
+            }
+            return req.receive().aggregate().asString().flatMap(payload -> {
+                if (!payload.contains(job.toString())) return res.status(503).send().then();
+                int status = posts.incrementAndGet() == 1 ? firstStatus : 422;
+                if (status == 0) return Mono.<Void>never();
+                return res.status(status).send().then();
+            });
+        }).bindNow(TIMEOUT);
+        try {
+            var dispatcher = new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + server.port()),
+                    "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1));
+            dispatcher.runDueJobs().block(TIMEOUT);
+            forceLookup(set);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            if (firstStatus == 422) {
+                assertThat(posts.get()).isOne();
+                assertThat(jobStatus(set)).isEqualTo("FAILED");
+                assertThat(db.sql("""
+                        SELECT error_code FROM persona_generation_jobs
+                        WHERE persona_set_id=:s AND completed_at IS NOT NULL AND dispatch_attempts=1
+                        """).bind("s", set).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("AI_DISPATCH_REJECTED");
+            } else {
+                assertThat(posts.get()).isEqualTo(2);
+                assertThat(jobStatus(set)).isEqualTo("PENDING");
+                failure(job, 1, "WORKER_FAILED").expectStatus().isNoContent();
+                assertThat(db.sql("""
+                        SELECT error_code FROM persona_generation_jobs
+                        WHERE persona_set_id=:s AND status='FAILED' AND completed_at IS NOT NULL
+                        """).bind("s", set).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("WORKER_FAILED");
+            }
+            assertThat(gets.get()).isZero();
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private void forceLookup(long set) {
+        db.sql("UPDATE persona_generation_jobs SET next_dispatch_at=now() WHERE persona_set_id=:s")
+                .bind("s", set).then().block(TIMEOUT);
+    }
+
+    private String jobStatus(long set) {
+        return db.sql("SELECT status::text FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(String.class).one().block(TIMEOUT);
     }
 
     @Test
