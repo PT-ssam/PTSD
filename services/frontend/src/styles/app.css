@@ -1,0 +1,164 @@
+/* 실제 화면 크기에 맞춘 레이아웃 */
+html, body, #app { height: 100% }
+body { margin: 0; min-width: 720px; /* 720px 아래는 가로 스크롤 (창을 반으로 나눠 써도 들어가게) */ background: var(--app); font-family: Pretendard, -apple-system, sans-serif; word-break: keep-all; color: var(--ink);
+  font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased }
+button { font: inherit; cursor: pointer }
+.btn { cursor: pointer; font-family: inherit }
+.btn:disabled, .btn.off { cursor: not-allowed }
+.btn:not(.off):not(:disabled):hover { filter: brightness(.97) }
+.btn.pri:not(.off):not(:disabled):hover { filter: brightness(1.08) }
+a { color: inherit; text-decoration: none }
+.lgf b, .lk, .wd, .umi, .kmenu div, .hnav span, .uchip, .clp, .kb, .pi, .seg span, .play, .ex, .x, .more, .se, .rfh .lk, .pz2 { cursor: pointer }
+
+.shell { height: 100vh; display: flex; flex-direction: column; background: var(--app); position: relative }
+.main { overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-top: 32px; padding-bottom: 32px } /* 스크롤 자리를 늘 비워 둬서, 화면마다 스크롤이 있고 없고에 따라 가로 위치가 흔들리지 않음 */
+/* 화면 꽉 채우는 상자 높이: 헤더(64) + 위아래 여백(32 + 32). 홈 · 일정 모두 이 값을 써서 위아래 여백이 항상 같음 */
+:root { --fullH: max(480px, calc(100vh - 128px)) } /* 화면이 작아져도 페이지 스크롤 없이 안에서 줄어듦 */
+.hnav span.dis { opacity: .45; cursor: default }
+
+/* 입력 */
+.fld { position: relative }
+.fld input, .fld select { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; font: inherit; color: inherit; appearance: none }
+.fld select { cursor: pointer }
+.fld input::placeholder { color: var(--ink4) }
+.fld:focus-within { border-color: var(--pri); box-shadow: 0 0 0 3px var(--chip) }
+.fld.err { border-color: var(--bad) }
+.fld.ro input { color: var(--ink3) }
+.ferr { font-size: 12px; color: var(--bad); font-weight: 600; margin-top: 6px }
+input[type=date]::-webkit-calendar-picker-indicator { opacity: 0; position: absolute; right: 0; width: 40px; height: 100%; cursor: pointer }
+
+/* 모달 */
+.dim { position: fixed }
+.modal { position: fixed; top: 50%; transform: translate(-50%, -50%) }
+.modal.big { width: 820px; min-height: 560px; display: flex; flex-direction: column; transition: width .25s ease }
+/* 파일 칸: 두 칸이 항상 같은 폭, 긴 파일 이름은 칸 안에서 말줄임 */
+.slots { grid-template-columns: repeat(2, minmax(0, 1fr)) !important }
+.slot { min-width: 0 }
+.sf .sfn { flex: 1; min-width: 0 }
+.sf b { max-width: none !important }
+.mhd .tile { background: rgba(255, 255, 255, .18) }
+.x { cursor: pointer }
+.toast { position: fixed; z-index: 30 }
+.fade-enter-active, .fade-leave-active { transition: opacity .2s }
+.fade-enter-from, .fade-leave-to { opacity: 0 }
+
+/* 사이드바 */
+.pi:hover { border-color: var(--line2) }
+.pi.on:hover { border-color: var(--pri) }
+.pl { overflow: auto; min-height: 0 }
+.side .fld { height: 36px }
+
+/* 카드 */
+.pc .pcb .btn { min-width: 0 }
+.sf .x2 { margin-left: 8px; color: var(--ink3); display: flex; cursor: pointer }
+.se { cursor: pointer }
+.se.drag { border-color: var(--pri); color: var(--pri); background: var(--chip) }
+.slot input[type=file] { display: none }
+
+/* 시뮬레이션 */
+.simb2 { overflow: hidden; min-height: 640px }
+.desk2 { left: 50%; transform: translateX(-50%) }
+.pz2 { cursor: pointer; z-index: 4 }
+.seat { transition: opacity .3s }
+.pav, .plate { transition: border-color .3s, box-shadow .3s, background .3s }
+.wv2 i, .lv2 i { transition: height .12s }
+.wv2.live i { animation: wv2 .9s ease-in-out infinite }
+.wv2.live i:nth-child(2n) { animation-delay: -.3s } .wv2.live i:nth-child(3n) { animation-delay: -.6s }
+@keyframes wv2 { 0%, 100% { transform: scaleY(.35) } 50% { transform: scaleY(1) } }
+.mic2.on .m1 { animation: ring 1.6s ease-out infinite } .mic2.on .m2 { animation: ring 1.6s ease-out .4s infinite }
+.seat.on .r1 { animation: ring 1.8s ease-out infinite } .seat.on .r2 { animation: ring 1.8s ease-out .45s infinite }
+@keyframes ring { 0% { opacity: .9; transform: scale(.92) } 100% { opacity: 0; transform: scale(1.12) } }
+
+/* 결과 */
+.qr { cursor: pointer }
+.qr.open .ex { transform: rotate(180deg) }
+.qd { padding: 6px 0 16px 36px; border-top: 0 }
+.rfh .lk { cursor: pointer }
+.mv b span { font-size: 14px }
+.playing { background: var(--pri); color: #fff }
+.slot.bad .sf .st.okf { color: var(--ok) }
+.slot.bad .sf .fi.okf { color: var(--pri) }
+
+/* 드롭다운(select) 펼침 목록: OS 다크/라이트 설정과 상관없이 앱 테마 색을 따르게 함 */
+:root { color-scheme: light }
+[data-theme=dark] { color-scheme: dark }
+select option { background: var(--panel); color: var(--ink) }
+
+/* 홈 제안 목록: 상자 카드 대신 가로로 긴 한 줄 (2026-11-16)
+   왼쪽: 이름 · 상태 뱃지 · 발표일 / 가운데: 진행 상태 · 지표 / 오른쪽: 버튼 */
+.pcg { grid-template-columns: 1fr !important; gap: 10px !important }
+.pc { display: grid !important; grid-template-columns: minmax(360px, 1.2fr) minmax(0, 1.4fr) 230px 28px; column-gap: 28px; row-gap: 6px;
+  align-items: center; min-height: 0 !important; padding: 16px 20px !important }
+.pc > .pch { grid-column: 1; grid-row: 1 }
+.pc > .pcm { grid-column: 1; grid-row: 2; margin-top: 0 }
+.pc > :not(.pch):not(.pcm):not(.pcb):not(.kmenu):not(.kb) { grid-column: 2; margin-top: 0 !important }
+.pc > .pcb { grid-column: 3; grid-row: 1 / span 3; margin-top: 0; padding-top: 0; align-self: center }
+.pc .pch b { font-size: 16px }
+.pc .pcs { justify-content: flex-start }
+.pc .wk b { font-size: 15px !important; font-weight: 700 }
+.pc .wk small { margin-bottom: 2px }
+.pc .m4s { grid-template-columns: repeat(4, minmax(0, 120px)) }
+.pc .m4s > div { padding: 5px 10px; display: flex; align-items: baseline; gap: 6px }
+.pc .m4s small { display: inline; margin-right: 2px }
+.pc .m4s b { font-size: 16px }
+.pc .m4h { display: none }
+.pc .pcw { padding: 6px 10px; font-size: 12px }
+.pc .rsm { padding: 8px 12px }
+.pc .pb { margin-top: 0 !important }
+.pc { position: relative }
+/* 점 3개(수정 · 삭제)는 줄 맨 오른쪽 끝, 메뉴는 그 바로 아래에 열림 */
+.pc > .kb { grid-column: 4; grid-row: 1 / span 3; align-self: center; justify-self: end; cursor: pointer }
+.pc > .kb:hover, .pc > .kb.on { background: var(--seg) }
+.pc .kmenu { top: calc(50% + 20px) !important; right: 12px !important; z-index: 20 }
+.pc .pch { min-width: 0 }
+.pc .pch b { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+
+/* 사용자 메뉴: 보라 상단 바의 흰 글자색을 물려받지 않게 */
+.umenu { color: var(--ink) }
+.umenu .umi { color: var(--ink) }
+.umenu .umi.r { color: var(--bad) }
+
+/* 자료 분석 중: 시작 버튼 자체가 진행 막대 */
+.btn.ldb { position: relative; overflow: hidden; background: var(--seg); border-color: var(--line2); color: var(--ink2); cursor: default; gap: 8px; min-width: 150px }
+.btn.ldb::before { content: ''; position: absolute; inset: 0; width: var(--pg); background: #c7b6ff; transition: width .6s }
+[data-theme=dark] .btn.ldb::before { background: rgba(124, 92, 255, .45) }
+.btn.ldb > span { color: var(--ink) }
+.btn.ldb > span { position: relative }
+.btn.ldb .spin { position: relative; width: 14px; height: 14px; border-width: 2px }
+.pc.proc { border-style: solid !important; border-color: var(--line) !important }
+
+.pc > .pcb { justify-content: flex-end }
+.pc > .pcw { justify-self: stretch }
+
+/* 모드 뱃지 (연습 · 실전) - 2026-11-16 */
+.mdb { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-right: 6px; border-radius: 6px; font-size: 11px; font-weight: 700; vertical-align: 1px }
+.mdb.practice { background: var(--chip); color: var(--chipT) }
+.mdb.real { background: var(--ink); color: var(--card) }
+.optl { font-style: normal; font-size: 11px; font-weight: 600; color: var(--ink3); background: var(--seg); border-radius: 5px; padding: 1px 6px; margin-left: 6px }
+
+/* 심사위원 설정 · 구성 기록 모달: 같은 높이로 고정, 안에서만 스크롤 */
+.mbd.jfix { height: min(560px, calc(100vh - 220px)); display: flex; flex-direction: column }
+
+/* 화면 바꿀 때 부드럽게: 상단 바 · 왼쪽 목록은 그대로, 본문만 살짝 떠오르며 나타남 */
+.main > * { position: relative; animation: pgIn .32s cubic-bezier(.2, .7, .2, 1) backwards } /* backwards: 끝나면 효과가 남지 않음(서랍 같은 고정 위치 요소가 화면 기준으로 뜨게) */
+@keyframes pgIn { from { opacity: 0; top: 8px } to { opacity: 1; top: 0 } } /* 살짝 떠오르며 나타남. transform 대신 top 을 써서 서랍 같은 고정 요소 위치가 어긋나지 않음 */
+@media (prefers-reduced-motion: reduce) { .main > * { animation: none } }
+
+/* 모달 · 팝업 · 목록이 뜰 때 부드럽게 (화면 전환 · 계정 메뉴와 같은 느낌) */
+.dim { animation: dimIn .22s ease both }
+.modal { animation: popIn .26s cubic-bezier(.2, .7, .2, 1) both }
+.sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .kmenu, .js-fp { animation: dropIn .2s cubic-bezier(.2, .7, .2, 1) both; transform-origin: top center }
+.toast { animation: toastIn .28s cubic-bezier(.2, .7, .2, 1) both }
+@keyframes dimIn { from { opacity: 0 } }
+@keyframes popIn { from { opacity: 0; scale: .96 } }
+@keyframes dropIn { from { opacity: 0; translate: 0 -6px; scale: .98 } }
+@keyframes toastIn { from { opacity: 0; translate: 0 10px } }
+@media (prefers-reduced-motion: reduce) { .dim, .modal, .sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .kmenu, .js-fp, .toast { animation: none } }
+
+/* 본문 폭: 모든 화면(홈 · 대시보드 · 일정 · 회차 결과 …)이 같은 규칙
+   · 양옆 여백은 창 폭에 따라 늘었다 줄었다 함 (창 폭의 5.5%, 최소 24px ~ 최대 96px)
+   · 왼쪽 목록을 접으면(60px 줄) 그 줄도 왼쪽 여백에 포함 → 홈 · 일정과 본문 위치 · 폭이 같아짐 (AppShell .main.fold)
+   · 본문은 최대 1440px, 그보다 넓으면 남는 폭을 양옆에 똑같이 나눔 → 글줄이 끝없이 길어지지 않음 */
+:root { --page-w: 1440px; --gut: clamp(24px, 5.5vw, 96px) }
+.main { padding-left: var(--gut); padding-right: var(--gut) }
+.page { max-width: var(--page-w); margin-inline: auto }

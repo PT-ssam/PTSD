@@ -1,0 +1,91 @@
+/* 시트형 화면 스타일 (구글 시트 느낌) - 라이트 모드 전용
+   - store.skin 이 'sheet' 이고 라이트 모드일 때만 <html data-skin="sheet"> 가 붙습니다. 다크 모드는 기존 디자인 그대로.
+   - 흰 바탕 · 연회색 격자선 · Arial · 파란 선택 테두리 · 둥근 알약 버튼 */
+
+:root[data-skin=sheet] {
+  --canvas: #f9fbfd; --app: #f9fbfd; --panel: #fff; --card: #fff;
+  --line: #e2e3e3; --line2: #c4c7c5; --ink: #202124; --ink2: #3c4043; --ink3: #5f6368; --ink4: #80868b;
+  --soft: #f8f9fa; --seg: #f1f3f4; --field: #fff; --sh: none; --lab: #3c4043;
+  --head: #f8f9fa; --headSel: #d3e3fd; --sel: #1a73e8; --chrome: #f9fbfd; --chromeLn: #dadce0;
+  --pri: #1a73e8; --pri2: #1557b0; --chip: #e8f0fe; --chipT: #174ea6;
+}
+
+/* 글꼴: 시트 기본체 */
+:root[data-skin=sheet] body,
+:root[data-skin=sheet] button, :root[data-skin=sheet] input, :root[data-skin=sheet] select, :root[data-skin=sheet] textarea {
+  font-family: Arial, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif !important;
+}
+
+/* 상자 느낌 걷어내기: 그림자 없음, 모서리는 아주 작게 */
+:root[data-skin=sheet] *:not(.spin):not(svg):not(svg *):not(.btn):not(.av) { box-shadow: none !important }
+:root[data-skin=sheet] .card, :root[data-skin=sheet] .pc, :root[data-skin=sheet] .sig, :root[data-skin=sheet] .pi,
+:root[data-skin=sheet] .fld, :root[data-skin=sheet] .seg, :root[data-skin=sheet] .seg span, :root[data-skin=sheet] .bdg,
+:root[data-skin=sheet] .chip, :root[data-skin=sheet] .pcw { border-radius: 4px !important }
+
+/* 상단 바: 흰 도구 막대 + 아래 회색 선 */
+:root[data-skin=sheet] .hdr, :root[data-skin=sheet] .shd { background: var(--chrome) !important; color: var(--ink) !important; border-bottom: 1px solid var(--chromeLn) }
+:root[data-skin=sheet] .hdr .hbrand b, :root[data-skin=sheet] .shd .sbrand { color: #188038 !important }
+:root[data-skin=sheet] .hdr .hbrand small, :root[data-skin=sheet] .hdr .hbrand small.en { color: var(--ink3) !important }
+:root[data-skin=sheet] .hdr .hbrand small.en em { color: var(--ink) !important }
+:root[data-skin=sheet] .hnav span { color: var(--ink2) !important; background: transparent !important; border-radius: 4px !important }
+:root[data-skin=sheet] .hnav span:hover { background: #e8eaed !important }
+:root[data-skin=sheet] .hnav span.on { background: var(--headSel) !important; color: #041e49 !important }
+:root[data-skin=sheet] .uchip { color: var(--ink) !important; background: transparent !important; border: 1px solid var(--chromeLn) !important; border-radius: 18px !important }
+:root[data-skin=sheet] .uchip .av { background: #188038 !important; color: #fff !important }
+:root[data-skin=sheet] .shd * { color: inherit }
+:root[data-skin=sheet] .shd .sep { background: var(--chromeLn) !important }
+:root[data-skin=sheet] .lgh { background: #188038 !important }
+
+/* 본문 · 왼쪽 목록 */
+:root[data-skin=sheet] .main { background: #fff }
+:root[data-skin=sheet] .side { background: var(--chrome); border-right: 1px solid var(--chromeLn) }
+:root[data-skin=sheet] .pl { gap: 0 }
+:root[data-skin=sheet] .pi { border: 0 !important; border-bottom: 1px solid var(--line) !important; background: transparent !important; padding: 8px 6px }
+:root[data-skin=sheet] .pi:hover { background: #f1f3f4 !important }
+:root[data-skin=sheet] .pi.on { background: var(--headSel) !important }
+
+/* 카드 상자 풀기: 테두리 · 바탕 없이 제목 아래 얇은 선으로만 구분 */
+:root[data-skin=sheet] .card, :root[data-skin=sheet] .pc {
+  border: 0 !important; border-top: 1px solid var(--chromeLn) !important; background: transparent !important; padding: 12px 0 14px !important;
+}
+:root[data-skin=sheet] .pcg { gap: 24px 32px }
+:root[data-skin=sheet] .modal, :root[data-skin=sheet] .lgc { border: 1px solid var(--chromeLn) !important; border-radius: 8px !important }
+:root[data-skin=sheet] .sig { border: 0 !important; border-top: 3px solid var(--ink3) !important; background: transparent !important; padding: 10px 0 !important }
+:root[data-skin=sheet] .sig.bad { border-top-color: #d93025 !important }
+:root[data-skin=sheet] .sig.act { border-top-color: var(--sel) !important }
+:root[data-skin=sheet] .sig.ok { border-top-color: #188038 !important }
+:root[data-skin=sheet] .sigs { gap: 32px }
+:root[data-skin=sheet] .pcw, :root[data-skin=sheet] .okbar, :root[data-skin=sheet] .badbar, :root[data-skin=sheet] .infobar { background: transparent !important; border: 0 !important; padding: 4px 0 !important }
+
+/* 점수 칸: 셀처럼 맞붙임 */
+:root[data-skin=sheet] .m4, :root[data-skin=sheet] .m4s { gap: 0 !important }
+:root[data-skin=sheet] .m4 > *, :root[data-skin=sheet] .m4s > * { border: 1px solid var(--line) !important; margin-left: -1px; background: #fff !important; border-radius: 0 !important }
+:root[data-skin=sheet] .m4 > *:first-child, :root[data-skin=sheet] .m4s > *:first-child { margin-left: 0 }
+
+/* 버튼: 둥근 알약 (공유 버튼 느낌) */
+:root[data-skin=sheet] .btn { border: 1px solid #747775; background: #fff; color: #1f1f1f; font-weight: 500; height: 32px; border-radius: 18px !important; padding: 0 16px }
+:root[data-skin=sheet] .btn:hover { background: #f1f3f4 }
+:root[data-skin=sheet] .btn.pri { background: #c2e7ff; border-color: #c2e7ff; color: #001d35 }
+:root[data-skin=sheet] .btn.pri:hover { background: #b3d7ef }
+:root[data-skin=sheet] .btn.red { color: #b3261e; border-color: #e6b8b4 }
+:root[data-skin=sheet] .btn.lg { height: 40px }
+
+/* 입력칸 */
+:root[data-skin=sheet] .fld { border: 1px solid var(--line2) !important; background: #fff }
+:root[data-skin=sheet] .fld:focus-within { border-color: var(--sel) !important; outline: 1px solid var(--sel) }
+
+/* 정렬 선택 */
+:root[data-skin=sheet] .seg { padding: 2px; background: #f1f3f4 }
+:root[data-skin=sheet] .seg span.on { background: #fff; color: #041e49; font-weight: 700; box-shadow: 0 0 0 1px var(--chromeLn) !important }
+
+/* 일반 표: 시트 격자처럼 */
+:root[data-skin=sheet] table th { background: var(--head); color: var(--ink3); font-weight: 700 }
+:root[data-skin=sheet] table th, :root[data-skin=sheet] table td { border: 1px solid var(--line) !important }
+
+/* 뱃지 · 칩 */
+:root[data-skin=sheet] .bdg { background: #f1f3f4 }
+:root[data-skin=sheet] .chip { background: var(--chip); color: var(--chipT) }
+
+/* 메뉴 · 알림 · 모달 */
+:root[data-skin=sheet] .umenu, :root[data-skin=sheet] .kmenu { border: 1px solid var(--chromeLn) !important; border-radius: 4px !important; box-shadow: 0 2px 6px rgba(60, 64, 67, .15) !important }
+:root[data-skin=sheet] .mhd { border-bottom: 1px solid var(--chromeLn) }

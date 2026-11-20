@@ -1,0 +1,348 @@
+<template>
+  <!-- 메인: Astryx editor 템플릿의 'Recent Transactions'처럼 상자 하나 안에 표 한 개.
+       (예전 줄 카드 화면은 _보관/2026-11-16_모드추가전 에 있음) -->
+  <AppShell :side="false" @add="openAdd()">
+    <div class="hm-wrap">
+    <section class="hm-box">
+      <header class="hm-hd">
+        <div>
+          <h1>내 제안</h1>
+          <p>{{ q.trim() ? `${rows.length} / ${store.proposals.length}개` : `${store.proposals.length}개` }}</p>
+        </div>
+        <div class="hm-tools">
+          <label v-if="store.proposals.length" class="hm-q"><Icon n="search" :s="15" /><input v-model="q" placeholder="제안 검색" /><button v-if="q" aria-label="지우기" @click="q = ''"><Icon n="x" :s="13" /></button></label>
+          <div v-if="store.proposals.length" class="hm-sort"><SelectBox v-model="store.sort" :options="sortOpts" /></div>
+          <button class="btn pri" @click="openAdd()"><Icon n="plus" :s="14" />제안 추가</button>
+        </div>
+      </header>
+
+      <div v-if="!store.proposals.length" class="hm-empty">
+        <span class="hm-ei"><Icon n="file" :s="26" :w="1.6" /></span>
+        <b>제안을 추가해 주세요</b>
+        <p>RFP와 제안서를 올리면 AI 심사위원이 질문을 준비합니다.</p>
+      </div>
+
+      <template v-else>
+      <!-- 머리줄은 따로 두고 스크롤 자리만큼 비워서, 아래 표와 칸이 딱 맞음 -->
+      <div class="hm-head"><table class="hm-t"><colgroup><col /><col class="c-d" /><col class="c-r" /><col class="c-s" /><col class="c-a" /><col class="c-o" /></colgroup><thead><tr><th>제안</th><th>발표일</th><th>기록</th><th>최근 점수</th><th /><th /></tr></thead></table></div>
+      <div class="hm-scroll">
+      <table class="hm-t">
+        <colgroup><col /><col class="c-d" /><col class="c-r" /><col class="c-s" /><col class="c-a" /><col class="c-o" /></colgroup>
+        <tbody>
+          <tr v-for="r in rows" :key="r.p.id"  @click="openProposal(router, r.p)">
+            <td>
+              <div class="hm-name">
+                <span class="hm-ic" :class="r.kind"><Icon :n="r.icon" :s="16" /></span>
+                <div><b>{{ r.p.name }}</b><small>{{ r.files }}</small></div>
+              </div>
+            </td>
+            <td>
+              <span v-if="r.p.date" class="hm-dw"><span class="hm-d">{{ fmtDate(r.p.date) }}</span><span class="bdg" :class="{ bad: r.dd.n <= 3 && r.dd.n >= 0 }">{{ r.dd.label }}</span></span>
+              <span v-else class="mut">미정</span>
+            </td>
+            <td>
+              <template v-if="r.p.sessions.length">
+                <div class="hm-cnt"><span v-for="c in r.counts" :key="c.k" :class="c.k">{{ c.l }} <b>{{ c.n }}</b></span></div>
+              </template>
+              <span v-else class="mut">-</span>
+            </td>
+            <td>
+              <div v-if="r.trend.length" class="hm-sc">
+                <span class="mdb" :class="r.base">{{ MODES[r.base].label }}</span>
+                <b>{{ r.trend.at(-1).toFixed(1) }}</b>
+                <svg width="56" height="22" viewBox="0 0 64 22" preserveAspectRatio="none"><polyline :points="spark(r.trend)" fill="none" stroke="var(--pri)" stroke-width="1.6" stroke-linejoin="round" /></svg>
+              </div>
+              <span v-else class="mut">-</span>
+            </td>
+            <td class="hm-act" @click.stop>
+              <button v-if="r.p.run" class="btn pri sm hm-wide" @click="resuming = r.p">이어서 하기</button>
+              <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 올리기</button>
+              <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료 분석이 끝나면 시작할 수 있습니다.')"><span>분석 중 {{ r.p.progress }}%</span></button>
+              <button v-else-if="r.gen" class="btn sm hm-gen hm-wide" :title="`${sessLabel(r.gen)} 결과 분석 중`" @click="router.push(`/proposals/${r.p.id}/report`)">결과 분석 중</button>
+              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 다 만들면 시작할 수 있습니다.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
+              <button v-else class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
+            </td>
+            <td class="hm-ops" @click.stop>
+              <button class="hm-ib" aria-label="수정" @click="editing = r.p"><Icon n="edit" :s="15" /></button>
+              <button class="hm-ib r" aria-label="삭제" @click="removing = r.p"><Icon n="x" :s="16" /></button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!rows.length" class="hm-nores">'{{ q.trim() }}'에 맞는 제안이 없습니다.</p>
+      </div>
+      </template>
+    </section>
+
+    <!-- 오른쪽: 다가오는 일정 · 최근 기록. 각 최대 5줄, 두 상자는 늘 같은 크기(일정 화면 달력 높이와 맞춤) -->
+    <aside class="hm-side">
+      <div class="hm-card">
+        <div class="hm-ch"><b>다가오는 일정</b><button class="hm-more" @click="router.push('/calendar')">일정 보기<Icon n="right" :s="13" /></button></div>
+        <ul v-if="soon.length" class="hm-soon">
+          <li v-for="e in soon" :key="e.id" :class="[e.kind, { done: e.done }]" :style="{ '--k': e.color }" @click="router.push('/calendar')">
+            <span class="hm-day"><b>{{ e.d }}</b><small>{{ e.w }}</small></span>
+            <div><b>{{ e.title }}</b><small>{{ e.sub }}</small></div>
+          </li>
+        </ul>
+        <div v-else class="hm-empty2"><Icon n="cal" :s="22" /><b>2주 안에 일정이 없습니다.</b><button class="hm-more" @click="router.push('/calendar')">일정 추가하기<Icon n="right" :s="13" /></button></div>
+      </div>
+      <div class="hm-card">
+        <div class="hm-ch"><b>최근 기록</b></div>
+        <ul v-if="recent.length" class="hm-rec">
+          <li v-for="x in recent" :key="x.key" @click="router.push(x.to)">
+            <span class="mdb" :class="x.mode">{{ x.ml }}</span>
+            <div><b>{{ x.name }}</b><small>{{ x.seq }}회차 · {{ x.when }}</small></div>
+            <em>{{ x.score }}</em>
+          </li>
+        </ul>
+        <div v-else class="hm-empty2"><Icon n="chart" :s="22" /><b>아직 기록이 없습니다.</b><span>심사를 시작하면 이곳에 점수가 쌓입니다.</span></div>
+      </div>
+    </aside>
+    </div>
+
+    <template #overlay>
+      <EditProposalModal v-if="editing" :p="editing" @close="editing = null" />
+      <Confirm v-if="removing" title="제안을 삭제할까요?" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
+        <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<br>계정 정보의 삭제 내역에서 되돌릴 수 있습니다.</p>
+      </Confirm>
+      <Confirm v-if="resuming?.run" :title="`${resuming.run.label || resuming.run.no + '회차'}를 이어서 할까요?`" icon="play" ok="이어서 시작" cancel="취소" @ok="doResume" @cancel="resuming = null">
+        <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ resuming.run.q + 1 }}</b></div><div><span>남은 시간</span><b>{{ fmtDur(Math.max(0, resuming.run.left)) }}</b></div></div>
+        <p class="note2">시작하면 녹음이 다시 켜지고<br>{{ resumeJudge }}이 질문 {{ resuming.run.q + 1 }}을 다시 말합니다.</p>
+      </Confirm>
+    </template>
+  </AppShell>
+</template>
+
+<script setup>
+import { computed, ref, watchEffect } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { store, sorted, SORTS, openAdd, openProposal, deleteProposal, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
+import { MODES } from '../lib/panel'
+import { sessionResult, avgScore } from '../lib/scoring'
+import { TEMPLATES, judgeOf } from '../lib/templates'
+import AppShell from '../components/AppShell.vue'
+import SelectBox from '../components/SelectBox.vue'
+import EditProposalModal from '../components/EditProposalModal.vue'
+import Confirm from '../components/Confirm.vue'
+import Icon from '../components/Icon.vue'
+
+const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
+const route = useRoute()
+const router = useRouter()
+const editing = ref(null)
+const removing = ref(null)
+const resuming = ref(null)
+
+const KINDS = [['rfp', 'RFP'], ['proposal', '제안서'], ['qa', '예상 Q&A'], ['deck', '참고자료']]
+const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length
+// 제안 검색: 이름 · 올린 파일 이름으로 찾기
+const q = ref('')
+const hit = (p) => {
+  const k = q.value.trim().toLowerCase()
+  if (!k) return true
+  return p.name.toLowerCase().includes(k) || Object.values(p.files || {}).flat().some((f) => (f.name || '').toLowerCase().includes(k))
+}
+const rows = computed(() => sorted().filter(hit).map((p) => {
+  const done = p.sessions.filter((s) => s.report >= 100)
+  const icon = p.run ? 'pause' : p.status === 'nofiles' ? 'upload' : p.status === 'analyzing' ? 'clock' : p.sessions.length ? 'chart' : 'file'
+  return {
+    p, icon, kind: p.status === 'ready' ? (p.sessions.length ? 'has' : 'new') : 'wait',
+    dd: dday(p.date), gen: generating(p),
+    files: p.status === 'nofiles' ? '자료를 올려야 시작할 수 있습니다.' : KINDS.filter(([k]) => p.files[k]?.length).map(([k, t]) => `${t} ${p.files[k].length}`).join(' · '),
+    counts: [['practice', '연습'], ['real', '실전']].map(([k, l]) => ({ k, l, n: modeSessions(p, k).length })).filter((c) => c.n),
+    // 최근 점수 = 지표 4개 평균(10점 만점). 연습은 위원을 골라 할 수 있어 점수가 들쭉날쭉하므로 실전 기준, 실전이 없으면 연습
+    base: done.some((s) => s.mode === 'real') ? 'real' : 'practice',
+    trend: done.filter((s) => s.mode === (done.some((x) => x.mode === 'real') ? 'real' : 'practice')).slice(-6).map((s) => avgScore(sessionResult(p, s.no))),
+    // 시작 버튼: (심사위원을 바꿨으면) 질문 생성 중 → 시작
+    step: prepStep(p), startLabel: startLabel(p),
+  }
+}))
+// 다가오는 일정: 오늘부터 2주 안의 발표일과 직접 넣은 일정
+const WEEK = ['일', '월', '화', '수', '목', '금', '토']
+const soon = computed(() => {
+  const from = todayYmd()
+  const to = ymd(new Date(Date.now() + 14 * 86400000))
+  const out = []
+  for (const p of store.proposals) if (p.date && p.date >= from && p.date <= to) out.push({ id: 'p' + p.id, kind: 'pres', color: store.presCat.color, date: p.date, title: `${p.name} 발표`, sub: dday(p.date).label })
+  for (const e of store.events) if (e.end >= from && e.start <= to) {
+    const date = e.start < from ? from : e.start
+    const name = getProposal(e.pid)?.name
+    // 기간 일정은 날짜 상자에 '11.23~25'처럼 시작~끝을 함께 (아래 줄에는 넣지 않음)
+    out.push({ id: e.id, kind: 'ev', done: e.done, color: catOf(e.cat).color, date, end: e.start !== e.end ? e.end : null, title: e.title, sub: [e.allDay ? '하루 종일' : e.t1, name].filter(Boolean).join(' · ') })
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5).map((e) => {
+    const d = new Date(e.date + 'T00:00:00')
+    let label = `${d.getMonth() + 1}.${d.getDate()}`
+    if (e.end) { const x = new Date(e.end + 'T00:00:00'); label += x.getMonth() === d.getMonth() ? `~${x.getDate()}` : `~${x.getMonth() + 1}.${x.getDate()}` }
+    let w = WEEK[d.getDay()]
+    if (e.end) w += `~${WEEK[new Date(e.end + 'T00:00:00').getDay()]}` // 기간이면 요일도 '월~수'
+    return { ...e, d: label, w }
+  })
+})
+// 최근 기록: 모든 제안의 마지막 회차 5개
+const recent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s })))
+  .sort((a, b) => b.s.at - a.s.at).slice(0, 5)
+  .map(({ p, s }) => ({ key: p.id + s.no, name: p.name, mode: s.mode, ml: MODES[s.mode].label, label: sessLabel(s), seq: s.seq || s.no, when: fmtMD(s.at), score: avgScore(sessionResult(p, s.no)).toFixed(1), to: `/proposals/${p.id}/sessions/${s.no}` })))
+
+function spark(vs) {
+  if (vs.length === 1) vs = [vs[0], vs[0]]
+  const lo = Math.min(...vs) - 0.3, hi = Math.max(...vs) + 0.3
+  return vs.map((v, i) => `${(i * 62) / (vs.length - 1) + 1},${20 - ((v - lo) / (hi - lo)) * 18}`).join(' ')
+}
+
+watchEffect(() => {
+  if (route.query.resume) resuming.value = getProposal(route.query.resume) || null
+})
+const resumeJudge = computed(() => {
+  const p = resuming.value
+  if (!p?.run) return ''
+  const tpl = TEMPLATES[p.template]
+  return judgeOf(tpl, tpl.questions[p.run.q].judge).name
+})
+function doRemove() {
+  const n = removing.value.name
+  deleteProposal(removing.value.id)
+  removing.value = null
+  toast(`${n} 제안을 삭제했습니다.`)
+}
+function doResume() {
+  const id = resuming.value.id
+  resuming.value = null
+  router.push(`/proposals/${id}/sim`)
+}
+</script>
+
+<style scoped>
+/* 왼쪽 표 + 오른쪽 두 칸. 제안이 많아지면 페이지가 아래로 길어집니다. */
+/* 화면 높이(헤더 64 + 위아래 여백 48 제외)를 꽉 채움. 오른쪽 두 칸은 같은 크기, 칸 안 5줄도 같은 높이 */
+.hm-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
+/* 내 제안 상자: 제안 수만큼 늘어나다가 화면 높이(--fullH)에 닿으면 상자 안의 표만 스크롤 (머리줄은 고정) */
+.hm-box { max-height: var(--fullH); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); overflow: hidden }
+.hm-hd { flex: none }
+.hm-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable } /* 스크롤 자리를 처음부터 비워 둬서, 스크롤이 생겨도 표가 옆으로 밀리지 않음 */
+.hm-head { flex: none; overflow-y: hidden; scrollbar-gutter: stable; background: var(--soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
+.hm-head .hm-t th { border: 0 }
+.hm-scroll .hm-nores { border-top: 0 }
+.hm-side { --cardH: calc((var(--fullH) - 20px) / 2); --rowH: calc((var(--cardH) - 64px) / 5); display: flex; flex-direction: column; gap: 20px; position: sticky; top: 0 }
+.hm-card { height: var(--cardH); display: flex; flex-direction: column; min-height: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 20px 22px 10px }
+.hm-card > ul { display: flex; flex-direction: column }
+.hm-card > ul > li { height: var(--rowH); flex: none }
+.hm-card > .hm-none { padding: 4px 0 12px }
+/* 두 상자는 늘 같은 크기(일정 화면 달력과 같은 높이). 비어 있으면 가운데에 안내 */
+.hm-empty2 { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding-bottom: 12px; color: var(--ink4); text-align: center }
+.hm-empty2 b { font-size: 14px; color: var(--ink2) }
+.hm-empty2 span { font-size: 12px; color: var(--ink3) }
+.hm-ch { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px }
+.hm-ch b { font-size: 16px; color: var(--ink) }
+.hm-more { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink3); cursor: pointer; display: flex; align-items: center; gap: 2px }
+.hm-more:hover { color: var(--pri) }
+.hm-none { font-size: 13px; padding: 6px 0 4px }
+.hm-soon, .hm-rec { list-style: none; display: flex; flex-direction: column }
+.hm-soon li, .hm-rec li { display: flex; align-items: center; gap: 14px; padding: 0; border-top: 1px solid var(--line); cursor: pointer; min-width: 0 }
+.hm-soon li:first-child, .hm-rec li:first-child { border-top: 0 }
+.hm-soon li > div, .hm-rec li > div { flex: 1; min-width: 0 }
+.hm-soon li > div b, .hm-rec li > div b { display: block; font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-soon li > div small, .hm-rec li > div small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-soon li:hover b, .hm-rec li:hover b { color: var(--pri) }
+.hm-soon li.done > div b { text-decoration: line-through; color: var(--ink3) } /* 완료한 일정 */
+.hm-day { width: 74px; flex: none; text-align: center; border-radius: 8px; padding: 5px 0; background: var(--soft); border-left: 3px solid var(--k, #3b82f6) } /* 분류 색 */
+.hm-day b { display: block; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums }
+.hm-day small { display: block; font-size: 11px; color: var(--ink3) }
+.hm-rec em { font-style: normal; font-size: 16px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums }
+.hm-hd { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px 16px }
+.hm-hd h1 { font-size: 20px; font-weight: 800; letter-spacing: -.01em; color: var(--ink) }
+.hm-hd p { margin-top: 3px; font-size: 13px; color: var(--ink3) }
+.hm-tools { display: flex; align-items: center; gap: 8px }
+.hm-q { display: flex; align-items: center; gap: 8px; width: 260px; height: 36px; padding: 0 10px 0 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); color: var(--ink3) }
+.hm-q:focus-within { border-color: var(--pri) }
+.hm-q input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; color: var(--ink) }
+.hm-q button { width: 22px; height: 22px; border: 0; border-radius: 6px; background: var(--seg); color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center }
+.hm-nores { padding: 40px 20px; text-align: center; font-size: 14px; color: var(--ink3); border-top: 1px solid var(--line) }
+.hm-sort { width: 140px; flex: none }
+/* 정렬 고르기: 다른 화면의 고르기 상자와 같은 모양, 높이만 옆 검색칸 · 버튼(36)에 맞춤 */
+.hm-tools :deep(.sb-btn) { height: 36px; font-size: 13px; padding: 0 10px 0 12px }
+
+/* 칸 너비: 화면 폭에 따라 줄여서 제안 이름 칸이 항상 넉넉하게 */
+.hm-t .c-d { width: 150px } .hm-t .c-r { width: 136px } .hm-t .c-s { width: 184px } .hm-t .c-a { width: 144px } .hm-t .c-o { width: 84px }
+@media (max-width: 1439px) {
+  .hm-t .c-d { width: 136px } .hm-t .c-r { width: 122px } .hm-t .c-s { width: 128px } .hm-t .c-a { width: 132px } .hm-t .c-o { width: 76px }
+  .hm-sc svg { display: none } /* 좁으면 꺾은선은 빼고 점수만 */
+  .hm-t th, .hm-t td { padding-left: 10px; padding-right: 10px }
+}
+@media (max-width: 1360px) {
+  .hm-wrap { grid-template-columns: minmax(0, 1fr) 300px }
+  .hm-t .c-r { width: 0 } .hm-t th:nth-child(3), .hm-t td:nth-child(3) { padding: 0 !important; overflow: hidden; visibility: hidden; white-space: nowrap } /* 기록 칸은 숨김(대시보드에서 봄) */
+}
+@media (max-width: 1180px) {
+  .hm-wrap { grid-template-columns: minmax(0, 1fr) 270px }
+  .hm-t .c-d { width: 122px } .hm-t .c-s { width: 112px } .hm-t .c-a { width: 124px } .hm-t .c-o { width: 72px }
+  .hm-act .btn.hm-wide { width: 100px }
+  .hm-hd { flex-wrap: wrap } .hm-q { width: 200px }
+}
+/* 창을 반으로 나눠 쓰는 정도로 좁으면: 오른쪽 두 상자는 표 아래로, 최근 점수 칸도 숨김 */
+@media (max-width: 1100px) {
+  .hm-wrap { grid-template-columns: 1fr }
+  .hm-side { position: static; display: grid; grid-template-columns: 1fr 1fr }
+  .hm-box { max-height: none }
+}
+@media (max-width: 900px) {
+  .hm-t .c-s { width: 0 } .hm-t th:nth-child(4), .hm-t td:nth-child(4) { padding: 0 !important; overflow: hidden; visibility: hidden; white-space: nowrap }
+  .hm-q { width: 150px }
+}
+@media (max-height: 700px) {
+  .hm-day small { display: none } /* 낮은 화면: 날짜 상자는 한 줄(요일 숨김) */
+  .hm-soon li > div small, .hm-rec li > div small { display: none }
+}
+/* 화면 높이가 낮으면 오른쪽 줄 글자 · 여백을 줄여서 상자 안에 들어가게 */
+@media (max-height: 820px) {
+  .hm-card { padding: 14px 18px 6px }
+  .hm-ch { margin-bottom: 6px }
+  .hm-soon li > div b, .hm-rec li > div b { font-size: 13px }
+  .hm-soon li > div small, .hm-rec li > div small { font-size: 11px; margin-top: 1px }
+  .hm-day { width: 68px; padding: 2px 0 }
+  .hm-day b { font-size: 13px }
+  .hm-rec em { font-size: 15px }
+  .hm-t td { padding-top: 14px; padding-bottom: 14px }
+}
+.hm-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px }
+.hm-t th { text-align: left; font-size: 13px; font-weight: 600; color: var(--ink3); padding: 10px 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--soft) }
+.hm-t th:first-child, .hm-t td:first-child { padding-left: 24px; padding-right: 8px }
+.hm-t th:last-child, .hm-t td:last-child { padding-right: 16px }
+.hm-t td { padding: 22px 16px; border-bottom: 1px solid var(--line); vertical-align: middle; color: var(--ink) }
+.hm-t tbody tr { cursor: pointer; transition: background .12s }
+.hm-t tbody tr:hover { background: var(--soft) }
+.hm-t tbody tr:last-child td { border-bottom: 0 }
+.hm-name { display: flex; align-items: center; gap: 14px; min-width: 0 }
+.hm-name > div { min-width: 0 }
+.hm-name b { display: block; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-name small { display: block; margin-top: 3px; font-size: 13px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-ic { width: 34px; height: 34px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; background: var(--seg); color: var(--ink3) }
+.hm-ic.has { background: var(--chip); color: var(--chipT) }
+.hm-dw { display: inline-flex; align-items: center; justify-content: center } /* 날짜와 D-day를 같은 높이에 */
+.hm-dw .bdg { line-height: 1 }
+.hm-d { font-variant-numeric: tabular-nums; color: var(--ink2); margin-right: 10px; white-space: nowrap }
+.hm-t td:nth-child(2) { white-space: nowrap }
+/* 발표일 · 기록 · 최근 점수는 가운데 정렬 */
+.hm-t th:nth-child(2), .hm-t th:nth-child(3), .hm-t th:nth-child(4), .hm-t td:nth-child(2), .hm-t td:nth-child(3), .hm-t td:nth-child(4) { text-align: center }
+.hm-cnt { display: flex; justify-content: center; gap: 14px; white-space: nowrap; color: var(--ink3); font-size: 13px }
+.hm-cnt b { color: var(--ink); font-size: 14px; margin-left: 1px }
+.hm-cnt .real b { color: var(--pri) }
+.hm-sc { display: flex; align-items: center; justify-content: center; gap: 10px }
+.hm-sc .mdb { margin-right: 0 }
+.hm-sc b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 34px }
+.hm-act { text-align: right }
+.hm-act .btn { min-width: 0 }
+.btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
+.hm-act .btn.sm { gap: 6px }
+.hm-act .btn.hm-wide { width: 120px; min-width: 0; padding: 0; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
+.hm-gen { color: var(--chipT); background: var(--chip); border-color: transparent; gap: 7px }
+.hm-gen .spin { width: 12px; height: 12px; border-width: 2px }
+.hm-ops { text-align: right; white-space: nowrap }
+.hm-ib { width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--ink3); cursor: pointer; display: inline-flex; align-items: center; justify-content: center }
+.hm-ib:hover { background: var(--seg); color: var(--ink) }
+.hm-ib.r:hover { color: var(--bad); background: var(--badBg) }
+.hm-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 70px 20px 80px; border-top: 1px solid var(--line); text-align: center }
+.hm-empty b { font-size: 16px; color: var(--ink) }
+.hm-empty p { font-size: 13px; color: var(--ink3) }
+.hm-ei { width: 56px; height: 56px; border-radius: 50%; background: var(--chip); color: var(--chipT); display: flex; align-items: center; justify-content: center; margin-bottom: 6px }
+</style>

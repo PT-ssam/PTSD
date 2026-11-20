@@ -1,0 +1,21 @@
+{
+  "name": "ptsd-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "build:single": "vite build --config vite.single.config.js && node scripts/inline.mjs"
+  },
+  "dependencies": {
+    "pretendard": "^1.3.9",
+    "vue": "^3.5.45",
+    "vue-router": "^4.6.4"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
+    "vite": "^6.4.6"
+  }
+}

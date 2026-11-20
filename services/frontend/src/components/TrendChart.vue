@@ -1,0 +1,85 @@
+<!-- 회차별 지표 추이 (Astryx dashboard 템플릿의 'Active users' 그래프 참고)
+     - 처음 그릴 때와 데이터가 바뀔 때 선이 왼쪽에서 오른쪽으로 그려짐
+     - 마우스를 올리면 세로선 + 그 회차의 지표 · 분야 · 질문 강도 -->
+<template>
+  <div class="tc">
+    <div class="tc-y"><span v-for="v in [10, 8, 6, 4, 2]" :key="v" :style="{ top: (Y(v) / H) * 100 + '%' }">{{ v }}</span></div>
+    <div ref="wrap" class="tc-area" @mousemove="move" @mouseleave="hover = -1">
+      <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" class="tc-svg">
+        <line v-for="v in [2, 4, 6, 8, 10]" :key="v" :x1="L" :x2="W - R" :y1="Y(v)" :y2="Y(v)" class="tc-grid" />
+        <line v-if="hover >= 0" :x1="X(hover)" :x2="X(hover)" :y1="T" :y2="H - B" class="tc-cross" />
+        <g :key="drawKey">
+          <path v-for="(s, si) in series" :key="s.label" :d="path(s.values)" fill="none" :stroke="s.color" stroke-width="2.2"
+            stroke-linejoin="round" stroke-linecap="round" pathLength="1" class="tc-line" :style="{ animationDelay: si * 90 + 'ms' }" />
+        </g>
+      </svg>
+      <!-- 점과 글자는 늘어나지 않게 HTML로 얹음 -->
+      <div :key="'dots' + drawKey">
+        <template v-for="(s, si) in series" :key="'d' + s.label">
+          <i v-for="(v, i) in s.values" :key="i" class="tc-dot" :class="{ on: hover === i, last: i === n - 1 }"
+            :style="{ left: (X(i) / W) * 100 + '%', top: (Y(v) / H) * 100 + '%', background: s.color, animationDelay: 600 + si * 90 + 'ms' }" />
+        </template>
+      </div>
+      <div class="tc-x" :style="{ top: ((H - B + 8) / H) * 100 + '%' }">
+        <span v-for="(x, i) in xs" :key="i" :class="{ on: hover === i }" :style="{ left: (X(i) / W) * 100 + '%' }">{{ x.label }}<em v-if="x.tag" :class="x.tagKey">{{ x.tag }}</em></span>
+      </div>
+      <div v-if="hover >= 0" class="tc-tip" :style="tipStyle">
+        <b>{{ xs[hover].full }}</b>
+        <small v-if="xs[hover].sub">{{ xs[hover].sub }}</small>
+        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b>{{ s.values[hover] }}</b></div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+
+const props = defineProps({ series: Array, xs: Array, drawKey: { type: String, default: '' } })
+const W = 1000, H = 260, L = 34, R = 18, T = 10, B = 40
+const n = computed(() => props.xs.length)
+const X = (i) => (n.value === 1 ? (L + W - R) / 2 : L + 14 + (i * (W - L - R - 28)) / (n.value - 1))
+const Y = (v) => T + ((10 - v) / 9) * (H - T - B)
+const path = (vs) => (vs.length === 1 ? `M${X(0) - 20},${Y(vs[0])} L${X(0) + 20},${Y(vs[0])}` : vs.map((v, i) => `${i ? 'L' : 'M'}${X(i)},${Y(v)}`).join(' '))
+
+const wrap = ref(null)
+const hover = ref(-1)
+function move(e) {
+  const r = wrap.value.getBoundingClientRect()
+  const x = ((e.clientX - r.left) / r.width) * W
+  let best = 0
+  for (let i = 1; i < n.value; i++) if (Math.abs(X(i) - x) < Math.abs(X(best) - x)) best = i
+  hover.value = best
+}
+const tipStyle = computed(() => {
+  const pct = (X(hover.value) / W) * 100
+  return pct > 70 ? { right: `calc(${100 - pct}% + 14px)` } : { left: `calc(${pct}% + 14px)` }
+})
+</script>
+
+<style scoped>
+.tc { position: relative; height: 270px; user-select: none }
+.tc-area { position: absolute; left: 26px; right: 0; top: 0; height: 260px; cursor: crosshair }
+.tc-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible }
+.tc-grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke }
+.tc-cross { stroke: var(--line2); stroke-width: 1; vector-effect: non-scaling-stroke }
+.tc-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.1s cubic-bezier(.5, 0, .2, 1) forwards }
+@keyframes draw { to { stroke-dashoffset: 0 } }
+.tc-y { position: absolute; left: 0; top: 0; width: 20px; height: 260px }
+.tc-y span { position: absolute; right: 0; transform: translateY(-50%); font-size: 11px; color: var(--ink4); font-variant-numeric: tabular-nums }
+.tc-dot { position: absolute; width: 7px; height: 7px; border-radius: 50%; translate: -50% -50%; box-shadow: 0 0 0 2px var(--card); opacity: 0; animation: pop .3s ease-out forwards; pointer-events: none; transition: width .12s, height .12s }
+.tc-dot.last { width: 9px; height: 9px }
+.tc-dot.on { width: 11px; height: 11px }
+@keyframes pop { from { opacity: 0; scale: .4 } to { opacity: 1; scale: 1 } }
+.tc-x { position: absolute; left: 0; right: 0; height: 36px }
+.tc-x span { position: absolute; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--ink3); white-space: nowrap }
+.tc-x span.on { color: var(--ink); font-weight: 700 }
+.tc-x em { font-style: normal; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px; background: var(--seg); color: var(--ink3) }
+.tc-x em.low { background: var(--okBg); color: var(--ok) } .tc-x em.high { background: var(--badBg); color: var(--bad) }
+.tc-tip { position: absolute; top: 4px; min-width: 200px; background: var(--card); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; box-shadow: 0 12px 30px -12px rgba(20, 10, 60, .35); font-size: 12px; z-index: 3; pointer-events: none }
+.tc-tip > b { display: block; font-size: 13px; color: var(--ink) }
+.tc-tip > small { display: block; color: var(--ink3); margin: 1px 0 6px }
+.tc-row { display: flex; align-items: center; gap: 6px; color: var(--ink2); padding: 2px 0 }
+.tc-row i { width: 8px; height: 8px; border-radius: 2px }
+.tc-row b { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums }
+</style>

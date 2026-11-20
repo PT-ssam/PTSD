@@ -1,0 +1,57 @@
+import { createRouter, createWebHistory, createWebHashHistory } from 'vue-router'
+import { store, getProposal, sessLabel } from './lib/store'
+
+const routes = [
+  { path: '/splash', name: 'splash', component: () => import('./views/SplashView.vue'), meta: { public: true } },
+  { path: '/login', name: 'login', meta: { t: '로그인', public: true }, component: () => import('./views/LoginView.vue') },
+  // 계정 발급은 회원가입부터 (가입하면 일반 사용자, 권한 변경 · 비밀번호 초기화는 관리자)
+  { path: '/signup', name: 'signup', meta: { t: '회원가입', public: true }, component: () => import('./views/SignupView.vue') },
+  { path: '/admin/users', name: 'admin-users', meta: { t: '계정 관리', admin: true }, component: () => import('./views/AdminUsersView.vue') },
+  { path: '/', name: 'home', meta: { t: '내 제안' }, component: () => import('./views/HomeView.vue') },
+  { path: '/calendar', name: 'calendar', meta: { t: '일정' }, component: () => import('./views/CalendarView.vue') },
+  { path: '/account', name: 'account', meta: { t: '계정 정보' }, component: () => import('./views/AccountView.vue') },
+  // 시작 준비는 메인 화면의 모달(심사위원 설정 → 질문 생성 → 시작)로 옮겼습니다. (ReadyView.vue 는 남겨 둠)
+  { path: '/proposals/:id/ready', redirect: '/' },
+  { path: '/proposals/:id/sim', name: 'sim', meta: { t: '질의응답' }, component: () => import('./views/SimView.vue') },
+  { path: '/proposals/:id/report', name: 'report', meta: { t: '결과 분석 중' }, component: () => import('./views/ReportGenView.vue') },
+  { path: '/proposals/:id/sessions/:no', name: 'result', meta: { t: '결과' }, component: () => import('./views/ResultView.vue') },
+  { path: '/proposals/:id/sessions/:no/pdf', name: 'session-pdf', meta: { t: '회차 보고서' }, component: () => import('./views/SessionReportView.vue') },
+  { path: '/proposals/:id/summary', name: 'summary', meta: { t: '누적 보고서' }, component: () => import('./views/CumulativeReportView.vue') },
+  { path: '/proposals/:id/dashboard', name: 'dashboard', meta: { t: '대시보드' }, component: () => import('./views/DashboardView.vue') },
+  { path: '/:pathMatch(.*)*', redirect: '/' },
+]
+
+// 한 파일짜리 html(파일로 바로 열기)로 만들 때는 주소에 # 를 쓰는 방식으로 이동합니다.
+const router = createRouter({ history: import.meta.env.VITE_SINGLE ? createWebHashHistory() : createWebHistory(), routes })
+
+let booted = false
+router.beforeEach((to) => {
+  // 앱을 처음 열 때 한 번만 로고 화면을 보여 줍니다.
+  if (!booted) {
+    booted = true
+    if (to.name !== 'splash') return { name: 'splash', query: { next: to.fullPath } }
+  }
+  if (!to.meta.public && !store.user) return { name: 'login' }
+  if (to.meta.admin && store.user?.role !== 'admin') return { name: 'home' }
+})
+// 탭 제목: 화면마다 다르게. 제안 화면은 제안 이름을 앞에 (예: ○○공단 차세대 데이터 플랫폼 · 대시보드 - PTSD)
+export function pageTitle(to) {
+  let t = to.meta.t
+  if (!t) return 'PTSD'
+  const p = to.params.id && getProposal(to.params.id)
+  if (p) {
+    if (to.name === 'result') {
+      const s = p.sessions.find((x) => String(x.no) === String(to.params.no))
+      if (s) t = `${sessLabel(s)} 결과`
+    }
+    if (to.name === 'session-pdf') {
+      const s = p.sessions.find((x) => String(x.no) === String(to.params.no))
+      if (s) t = `${sessLabel(s)} 보고서`
+    }
+    t = `${p.name} · ${t}`
+  }
+  return `${t} - PTSD`
+}
+router.afterEach((to) => { document.title = pageTitle(to) })
+
+export default router

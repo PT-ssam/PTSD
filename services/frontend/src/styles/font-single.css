@@ -1,0 +1,8 @@
+/* 한 파일짜리 html 용 글꼴: Pretendard 가변 글꼴 하나만 넣어 용량을 줄임 (OFL) */
+@font-face {
+  font-family: 'Pretendard';
+  font-weight: 45 920;
+  font-style: normal;
+  font-display: swap;
+  src: url('pretendard/dist/web/variable/woff2/PretendardVariable.woff2') format('woff2-variations');
+}

@@ -1,0 +1,78 @@
+// 모드 · 질문 분야 · 심사위원 구성
+//   연습 모드: 질문 분야를 골라 그 분야만 연습할 수 있고(안 고르면 RFP 배점 기준), 심사위원을 바꿀 수 있습니다.
+//   실전 모드: 분야는 고를 수 없고 RFP 평가 항목 배점 비율대로 출제, 심사위원만 바꿀 수 있습니다.
+//   심사위원 자리(seat): { id, key: 분야, rank: 직책, stance: 우호도, face: 얼굴 }
+//   기본 5자리이지만 더하거나 뺄 수 있고, 얼굴은 무작위로 정해지며 바꿀 수 있습니다.
+import { FACE, FACE_IDS } from './faces.js'
+
+export { FACE_IDS }
+
+export const MODES = {
+  practice: { key: 'practice', label: '연습', long: '연습 모드' },
+  real: { key: 'real', label: '실전', long: '실전 모드' },
+}
+
+// 심사위원 직책
+export const RANKS = ['대학 교수', '발주기관 담당자', '업계 전문가', '연구기관 연구원']
+const RANK_OF = { 기술: '업계 전문가', 인프라: '업계 전문가', 보안: '연구기관 연구원', 재무: '발주기관 담당자', 사업관리: '발주기관 담당자', 운영: '발주기관 담당자', 도메인: '대학 교수' }
+
+// 세부 분야: 같은 기술 위원이라도 보는 파트가 다름
+export const SUBS = {
+  기술: ['아키텍처', '데이터', 'AI · 분석', '소프트웨어 개발', '품질 · 테스트'],
+  인프라: ['클라우드', '네트워크', '서버 · 스토리지', '운영 자동화'],
+  보안: ['정보보호 관리', '개인정보', '네트워크 보안', '인증 · 접근통제'],
+  재무: ['사업비 산정', '원가 · 예산', '투자 효과'],
+  사업관리: ['일정 관리', '위험 관리', '품질 관리', '조직 · 인력'],
+  운영: ['유지보수', '서비스 운영', '교육 · 이관', '장애 대응'],
+  도메인: ['정책 · 제도', '업무 프로세스', '현장 적용'],
+}
+export const subsOf = (key) => SUBS[key] || ['일반']
+
+// 우호도: 질문의 세기와 꼬리 질문 · 끼어들기 횟수를 바꿉니다. 채점 기준은 바꾸지 않습니다.
+export const STANCES = [
+  { k: '우호', key: 'friendly', d: '확인 위주로 묻고, 꼬리 질문이 적음' },
+  { k: '중립', key: 'neutral', d: '평가 기준대로 묻는 기본값' },
+  { k: '공격', key: 'hostile', d: '약점을 파고들고, 꼬리 질문 · 끼어들기가 많음' },
+]
+const STANCE_LV = { 우호: 0, 중립: 1, 공격: 2 }
+
+let sid = 0
+export const newSeatId = () => 's' + Date.now().toString(36) + (sid++)
+// 얼굴 무작위: 이미 쓴 얼굴은 되도록 피함
+export function randomFace(used = []) {
+  const free = FACE_IDS.filter((f) => !used.includes(f))
+  const pool = free.length ? free : FACE_IDS
+  return pool[Math.floor(Math.random() * pool.length)]
+}
+export function shuffleFaces(panel) {
+  const used = []
+  for (const j of panel) { j.face = randomFace(used); used.push(j.face) }
+  return panel
+}
+export const newSeat = (key, used = []) => ({ id: newSeatId(), key, sub: subsOf(key)[0], rank: RANK_OF[key] || RANKS[0], stance: '중립', face: randomFace(used) })
+export const defaultPanel = (tpl) => shuffleFaces(tpl.judges.map((j) => ({ id: newSeatId(), key: j.key, sub: subsOf(j.key)[0], rank: RANK_OF[j.key] || RANKS[0], stance: '중립' })))
+// 예전 기록(얼굴 · id 없음)도 그릴 수 있게
+export const faceSvg = (seat) => FACE[seat.face] || FACE[seat.key] || FACE[FACE_IDS[0]]
+// 같은 분야 위원이 여럿이면 '기술 위원 2'
+export function seatName(panel, seat) {
+  const same = panel.filter((j) => j.key === seat.key)
+  return `${seat.key} 위원${same.length > 1 ? ' ' + (same.indexOf(seat) + 1) : ''}`
+}
+// 질문하는 자리: 그 분야 위원(여럿이면 첫 번째). 없으면 첫 자리가 대신 묻습니다.
+export const askerIndex = (panel, key) => Math.max(0, panel.findIndex((j) => j.key === key))
+
+// 질문 분야 = 심사위원 담당 분야
+export const categories = (tpl) => tpl.judges.map((j) => ({ key: j.key, label: j.key, field: j.field }))
+
+// 질문 강도: 심사위원 우호도 평균. 회차끼리 점수를 비교할 때 함께 봅니다.
+export function intensity(panel) {
+  if (!panel?.length) return { v: 1, label: '보통', key: 'mid' }
+  const v = panel.reduce((s, j) => s + STANCE_LV[j.stance], 0) / panel.length
+  return v < 0.75 ? { v, label: '낮음', key: 'low' } : v > 1.25 ? { v, label: '높음', key: 'high' } : { v, label: '보통', key: 'mid' }
+}
+
+export const stanceCount = (panel) => STANCES.map((s) => ({ ...s, n: panel.filter((j) => j.stance === s.k).length })).filter((s) => s.n)
+export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
+// 기록 비교용: 얼굴 · id는 빼고 분야 · 직책 · 우호도만
+const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, j.sub || '', j.rank, j.stance])])
+export const sameSetup = (a, b) => sig(a) === sig(b)
