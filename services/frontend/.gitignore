@@ -5,3 +5,4 @@ dist-single
 .env
 .env.*
 !.env.example
+!.env.mock

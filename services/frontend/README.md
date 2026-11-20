@@ -1,19 +1,28 @@
 # PTSD 프론트엔드 (Vue 3 + Vite)
 
 제안 발표 질의응답 모의심사 서비스의 화면입니다.
-지금은 백엔드 연결 전 시안이라, 데이터는 브라우저(localStorage)에만 저장됩니다. 저장소 코드는 `src/lib/store.js`에 모여 있습니다.
 
 ## 실행
 
 ```bash
-npm install
-npm run dev        # http://localhost:5173
-npm run build      # dist/ 에 배포용 파일 생성
+npm ci
+npm run dev        # 백엔드 연결 모드 · http://localhost:5173 (/api → 백엔드)
+npm run dev:mock   # 목업 모드 · 백엔드 없이 브라우저 저장소(localStorage)로 화면만 확인
+npm run build      # dist/ 에 배포용 파일 생성 (백엔드 연결 모드)
 ```
 
-- 데모 계정은 `데모계정.md`를 보세요.
-- 데이터를 처음 상태로 되돌리려면 개발자 도구에서 `localStorage.removeItem('ptsd-state-v1')` 후 새로고침합니다.
-- `npm run build:single`은 파일 하나로 열어 볼 수 있는 공유용 html을 만듭니다(배포용 아님).
+- 백엔드 연결 모드는 `/api`를 백엔드로 넘깁니다. 기본은 로컬 백엔드 `http://localhost:8080`이고, 다른 서버를 쓰려면 `.env.example`을 `.env.local`로 복사해 `API_PROXY_TARGET`을 바꿉니다.
+- 로컬 백엔드 실행은 `services/backend-api/readme.md`, DB · Redis는 `tools/mock-server`를 봅니다. 로컬 시드 계정으로 로그인할 수 있습니다.
+- 목업 모드의 데모 계정은 `데모계정.md`를 보세요. 데이터를 처음 상태로 되돌리려면 개발자 도구에서 `localStorage.removeItem('ptsd-state-v1')` 후 새로고침합니다.
+- `npm run build:single`은 파일 하나로 열어 보는 공유용 html을 만듭니다. 항상 목업 모드입니다(배포용 아님).
+
+## 백엔드 연결 상태
+
+| 영역 | 상태 |
+| --- | --- |
+| 로그인 · 가입 · 로그인 복원 · 로그아웃 · 이름 · 비밀번호 변경 · 탈퇴 | 연결 (`src/lib/api.js`) |
+| 프로젝트 · 파일, 연습 세션, 결과 · 대시보드 | 아직 목업 데이터 |
+| 관리자 계정 관리, 소속(부서 · 직책) 수정 | API 없음: 백엔드 연결 모드에서 숨김 · 읽기 전용 |
 
 ## 화면
 
@@ -31,9 +40,3 @@ npm run build      # dist/ 에 배포용 파일 생성
 | `/proposals/:id/sessions/:no/pdf` | 회차 보고서 |
 | `/proposals/:id/dashboard` | 제안 대시보드 |
 | `/proposals/:id/summary` | 누적 보고서 |
-
-## 백엔드 연결 계획
-
-develop에 구현된 API부터 순서대로 연결합니다.
-1. 인증: 로그인 · 회원가입 · 계정 정보 수정
-2. 프로젝트 생성 + 파일 업로드

@@ -1,0 +1,121 @@
+// 백엔드 API 공통 클라이언트
+// - 주소는 항상 /api (로컬은 vite 프록시, 배포는 같은 도메인의 /api)
+// - 응답: { timestamp, status, message, data }. 204는 본문이 없음
+// - 액세스 토큰은 메모리에만 보관. 리프레시 토큰은 백엔드가 주는 HttpOnly 쿠키
+// - POST · PUT · PATCH · DELETE에는 /user/csrf 로 받은 CSRF 헤더를 붙임
+const BASE = '/api'
+
+let accessToken = null
+let csrf = null // { headerName, token }
+let refreshing = null // 동시에 여러 요청이 만료돼도 refresh는 한 번만
+const expireHandlers = new Set()
+
+export class ApiError extends Error {
+  constructor(status, message, data) {
+    super(message)
+    this.status = status
+    this.data = data
+  }
+}
+
+// 로그인이 풀렸을 때(리프레시 실패) 알림 받기
+export function onExpire(fn) { expireHandlers.add(fn) }
+function expire() {
+  accessToken = null
+  expireHandlers.forEach((fn) => fn())
+}
+
+// 액세스 토큰이 만료 · 무효일 때만 refresh 대상. 비밀번호 확인 실패 같은 401은 그대로 보여 줌
+// (백엔드 JwtAuthenticationFilter / 인증 필요 응답의 메시지 기준)
+const TOKEN_401 = /액세스 토큰|인증이 필요합니다/
+const CSRF_403 = /CSRF/
+
+async function loadCsrf() {
+  const res = await fetch(`${BASE}/user/csrf`, { credentials: 'include' })
+  const json = await res.json().catch(() => null)
+  if (!res.ok || !json?.data) throw new ApiError(res.status, json?.message || '보안 토큰을 받지 못했습니다.', null)
+  csrf = json.data
+}
+
+async function send(method, path, { body, form, auth }) {
+  const headers = {}
+  const usedToken = auth ? accessToken : null
+  if (body !== undefined) headers['Content-Type'] = 'application/json' // FormData는 브라우저가 boundary를 붙이도록 비워 둠
+  if (auth && accessToken) headers.Authorization = `Bearer ${accessToken}`
+  if (method !== 'GET') {
+    if (!csrf) await loadCsrf()
+    headers[csrf.headerName] = csrf.token
+  }
+  let res
+  try {
+    res = await fetch(BASE + path, {
+      method, headers, credentials: 'include',
+      body: form || (body !== undefined ? JSON.stringify(body) : undefined),
+    })
+  } catch {
+    throw new ApiError(0, '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.', null)
+  }
+  if (res.status === 204) return { res, data: null, message: '', usedToken }
+  const json = await res.json().catch(() => null)
+  return { res, data: json?.data ?? null, message: json?.message || '', usedToken }
+}
+
+// auth: false → 가입 · 로그인 · refresh · logout 처럼 Bearer를 붙이지 않는 요청
+export async function request(method, path, opts = {}) {
+  const o = { auth: true, ...opts }
+  const r = await send(method, path, o)
+  if (r.res.status === 403 && CSRF_403.test(r.message) && !o.csrfRetried) {
+    csrf = null // CSRF가 맞지 않으면 새로 받아 한 번만 다시
+    return request(method, path, { ...o, csrfRetried: true })
+  }
+  if (r.res.status === 401 && o.auth && r.usedToken && TOKEN_401.test(r.message) && !o.refreshed) {
+    // 동시에 만료된 다른 요청이 이미 새 토큰을 받았으면 refresh 없이 그 토큰으로 다시 (refresh는 한 번만)
+    if (accessToken && accessToken !== r.usedToken) return request(method, path, { ...o, refreshed: true })
+    if (await refreshOnce()) return request(method, path, { ...o, refreshed: true })
+    expire()
+  }
+  if (!r.res.ok) throw new ApiError(r.res.status, r.message || '요청을 처리하지 못했습니다.', r.data)
+  return r.data
+}
+
+function refreshOnce() {
+  refreshing ||= request('POST', '/user/refresh', { auth: false })
+    .then((d) => { accessToken = d.accessToken; return true })
+    .catch(() => { accessToken = null; return false })
+    .finally(() => { setTimeout(() => (refreshing = null)) })
+  return refreshing
+}
+
+// ───────── 인증 · 내 계정
+export const auth = {
+  async login(email, password) {
+    const d = await request('POST', '/user/login', { auth: false, body: { email, password } })
+    accessToken = d.accessToken
+  },
+  signup: (body) => request('POST', '/user/signup', { auth: false, body }),
+  // 새로고침 뒤: CSRF 발급 → refresh(쿠키) → 내 정보
+  async restore() {
+    csrf = null
+    await loadCsrf()
+    if (!(await refreshOnce())) return null
+    return request('GET', '/user/me')
+  },
+  me: () => request('GET', '/user/me'),
+  updateName: (name) => request('PATCH', '/user/me', { body: { name } }),
+  async changePassword(currentPassword, newPassword) {
+    await request('PATCH', '/user/me/password', { body: { currentPassword, newPassword } })
+    clearAuth()
+  },
+  async withdraw(currentPassword) {
+    await request('DELETE', '/user/me', { body: { currentPassword } })
+    clearAuth()
+  },
+  async logout() {
+    try { await request('POST', '/user/logout', { auth: false }) } finally { clearAuth() }
+  },
+}
+// 로그아웃 · 비밀번호 변경 · 탈퇴 뒤에는 토큰과 CSRF를 모두 비움 (다음 로그인 전에 새 CSRF를 받음)
+export function clearAuth() {
+  accessToken = null
+  csrf = null
+}

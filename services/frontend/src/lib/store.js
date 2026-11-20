@@ -2,6 +2,8 @@
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
 import { defaultPanel, sameSetup, MODES } from './panel.js'
+import { LIVE } from './mode.js'
+import { auth as authApi, clearAuth } from './api.js'
 
 const KEY = 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
@@ -198,23 +200,30 @@ function migrate(st) {
   st.trash ||= []
   delete st.site
   st.skin = 'basic' // 시트형 · 토스풍은 쓰지 않기로 함 (토스풍 시안은 _보관/2026-11-18_토스풍)
+  // 목업 계정 목록에 없는 사용자(예전에 저장된 실제 로그인 정보)는 로그아웃 상태로
+  if (st.user && !st.users.some((u) => u.email === st.user.email)) st.user = null
   if (st.user) st.user.role = st.users.find((u) => u.email === st.user.email)?.role || 'user'
   return st
 }
 
 function load() {
+  let st = null
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) return migrate(JSON.parse(raw))
+    if (raw) st = migrate(JSON.parse(raw))
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
-  return seed()
+  st ||= seed()
+  // 백엔드 연결 모드: 로그인 상태는 저장하지 않고, 시작할 때 서버에서 복원(restoreSession)
+  if (LIVE) st.user = null
+  return st
 }
 
 export const store = reactive(load())
-export const ui = reactive({ toast: null, add: null, start: null })
+export const ui = reactive({ toast: null, add: null, start: null, notice: null }) // notice: 로그인 화면에 한 번 보여 줄 안내
 
 watch(store, (v) => {
-  try { localStorage.setItem(KEY, JSON.stringify(v)) } catch (e) { /* noop */ }
+  // 백엔드 연결 모드의 로그인 정보는 저장하지 않음 (목업 모드가 같은 저장소를 읽어 실제 계정으로 시작하지 않게)
+  try { localStorage.setItem(KEY, JSON.stringify(LIVE ? { ...v, user: null } : v)) } catch (e) { /* noop */ }
 }, { deep: true })
 
 export function resetDemo() {
@@ -248,12 +257,41 @@ export function toast(msg) {
 }
 
 // ───────── 인증
-export function login(email, password) {
+// 백엔드 연결 모드에서는 서버 응답만 믿음 (서버 실패 시 데모 계정으로 통과시키지 않음)
+// /user/me 응답 → 화면에서 쓰는 사용자 모양. 역할은 USER · ADMIN → user · admin
+const toUser = (me) => ({
+  id: me.userId, email: me.email, name: me.name, role: me.role === 'ADMIN' ? 'admin' : 'user',
+  company: me.company || '', dept: me.department || '', title: me.position || '',
+})
+// 앱을 열 때 한 번: CSRF → refresh(쿠키) → 내 정보. 실패하면 로그아웃 상태
+export async function restoreSession() {
+  if (!LIVE) return
+  try {
+    const me = await authApi.restore()
+    store.user = me ? toUser(me) : null
+  } catch { store.user = null }
+}
+// 성공하면 null, 실패하면 화면에 보여 줄 문구
+export async function login(email, password) {
+  if (LIVE) {
+    try {
+      await authApi.login(email.trim(), password)
+    } catch (e) { return e.message }
+    try {
+      store.user = toUser(await authApi.me())
+      return null
+    } catch (e) {
+      // 로그인은 됐는데 내 정보 조회가 실패하면 토큰 · 쿠키를 남기지 않음
+      await authApi.logout().catch(() => clearAuth())
+      store.user = null
+      return e.message
+    }
+  }
   const u = store.users.find((x) => x.email === email.trim() && x.password === password)
-  if (!u) return false
+  if (!u) return '이메일 또는 비밀번호가 맞지 않습니다.'
   const { password: _, ...rest } = u
   store.user = rest
-  return true
+  return null
 }
 export const isAdmin = () => store.user?.role === 'admin'
 
@@ -275,28 +313,66 @@ export function adminDeleteUser(email) {
   store.users = store.users.filter((u) => u.email !== email)
 }
 
-export function signup(data) {
-  if (store.users.some((x) => x.email === data.email)) return '이미 가입된 이메일입니다.'
+// 가입 성공 뒤 바로 로그인. 실패하면 { field, message } (field: email · pw · name · null)
+export async function signup(data) {
+  if (LIVE) {
+    try {
+      await authApi.signup({ email: data.email, password: data.password, name: data.name })
+    } catch (e) {
+      const field = e.status === 409 || /이메일/.test(e.message) ? 'email' : /비밀번호/.test(e.message) ? 'pw' : /이름/.test(e.message) ? 'name' : null
+      return { field, message: e.message }
+    }
+    // 가입은 됐는데 이어지는 로그인이 실패하면: 가입 실패로 보이지 않게 로그인 화면에서 다시 로그인하도록
+    const msg = await login(data.email, data.password)
+    if (msg) {
+      ui.notice = '가입이 완료됐습니다. 로그인해 주세요.'
+      return { field: null, message: msg, created: true }
+    }
+    return null
+  }
+  if (store.users.some((x) => x.email === data.email)) return { field: 'email', message: '이미 가입된 이메일입니다.' }
   store.users.push({ ...data, role: 'user', createdAt: Date.now() })
   const { password: _, ...rest } = data
   store.user = rest
   return null
 }
-export function logout() { store.user = null }
-export function withdraw() {
-  store.users = store.users.filter((u) => u.email !== store.user.email)
+export async function logout() {
+  if (LIVE) await authApi.logout().catch(() => {}) // 서버 응답과 상관없이 이 브라우저에서는 로그아웃
   store.user = null
 }
-export function saveAccount(patch) {
+// 탈퇴: 백엔드 연결 모드에서는 현재 비밀번호 확인. 성공하면 null, 실패하면 문구
+export async function withdraw(currentPassword) {
+  if (LIVE) {
+    try { await authApi.withdraw(currentPassword) } catch (e) { return e.message }
+    store.user = null
+    return null
+  }
+  store.users = store.users.filter((u) => u.email !== store.user.email)
+  store.user = null
+  return null
+}
+// 계정 정보 저장. 백엔드 연결 모드에서는 이름만 바꿀 수 있음 (소속 수정 API 없음)
+export async function saveAccount(patch) {
+  if (LIVE) {
+    try { store.user = toUser(await authApi.updateName(patch.name)) } catch (e) { return e.message }
+    return null
+  }
   Object.assign(store.user, patch)
   const u = store.users.find((x) => x.email === store.user.email)
   if (u) Object.assign(u, patch)
+  return null
 }
-export function changePassword(cur, next) {
+// 비밀번호 변경. 성공하면 null. 백엔드 연결 모드에서는 성공하면 로그아웃됨(다시 로그인)
+export async function changePassword(cur, next) {
+  if (LIVE) {
+    try { await authApi.changePassword(cur, next) } catch (e) { return e.message }
+    store.user = null
+    return null
+  }
   const u = store.users.find((x) => x.email === store.user.email)
-  if (!u || u.password !== cur) return false
+  if (!u || u.password !== cur) return '현재 비밀번호가 맞지 않습니다.'
   u.password = next
-  return true
+  return null
 }
 export const PW_RULE = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/
 
