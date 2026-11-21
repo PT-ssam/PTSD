@@ -245,6 +245,119 @@ class SessionCreationTest {
         assertParticipants(session, set, members(set));
     }
 
+    @Nested
+    @DisplayName("이전 회차의 페르소나 구성 재사용")
+    class SourceSession {
+
+        @ParameterizedTest(name = "이전 {0} 회차의 구성만 재사용하고 원본을 보존한다")
+        @ValueSource(strings = {"PRACTICE", "REAL"})
+        void reusesSourceSet(String sourceMode) {
+            long set = alternateSet();
+            var roster = members(set);
+            var previous = sourceMode.equals("REAL") ? roster : List.of(roster.getFirst());
+            long source = endedSession(OWN_PROJECT, userId, set, sourceMode);
+            for (long member : previous) {
+                database.sql("INSERT INTO session_personas(session_id,persona_id) VALUES (:s,:m)")
+                        .bind("s", source).bind("m", member).then().block(TIMEOUT);
+            }
+            database.sql("INSERT INTO questions(persona_id,question_text) VALUES (:id,'이전 회차의 질문')")
+                    .bind("id", roster.getLast()).then().block(TIMEOUT);
+            var original = database.sql("SELECT to_jsonb(s)::text FROM sessions s WHERE id=:id")
+                    .bind("id", source).mapValue(String.class).one();
+            var membership = database.sql("""
+                    SELECT persona_id, display_order FROM persona_set_members
+                    WHERE persona_set_id=:s ORDER BY display_order
+                    """).bind("s", set).fetch().all().collectList();
+            var originalRow = original.block(TIMEOUT);
+            var originalMembers = membership.block(TIMEOUT);
+            var generationCounts = sourceGenerationCounts();
+
+            long full = createFrom(Map.of("projectId", OWN_PROJECT, "sourceSessionId", source));
+            var selected = List.of(roster.getLast(), roster.get(1));
+            long subset = createFrom(Map.of("projectId", OWN_PROJECT, "sourceSessionId", Long.toString(source),
+                    "participantPersonaIds", selected));
+            assertThat(List.of(source, full, subset)).doesNotHaveDuplicates();
+            assertParticipants(full, set, roster);
+            assertParticipants(subset, set, selected);
+            for (long id : List.of(full, subset)) {
+                assertThat(database.sql("""
+                        SELECT count(*) FROM sessions WHERE id=:id AND project_id=:p AND user_id=:u
+                          AND mode='PRACTICE' AND status='READY' AND started_at IS NULL AND ended_at IS NULL
+                        """).bind("id", id).bind("p", OWN_PROJECT).bind("u", userId)
+                        .mapValue(Long.class).one().block(TIMEOUT)).isOne();
+            }
+            assertThat(original.block(TIMEOUT)).isEqualTo(originalRow);
+            assertThat(membership.block(TIMEOUT)).isEqualTo(originalMembers);
+            assertParticipants(source, set, previous);
+            assertThat(sourceGenerationCounts()).isEqualTo(generationCounts);
+        }
+
+        @Test
+        @DisplayName("유효한 이전 회차와 해당 구성 ID를 함께 지정해도 400을 반환한다")
+        void rejectsBothSelectors() {
+            long set = alternateSet();
+            long source = endedSession(OWN_PROJECT, userId, set, "PRACTICE");
+            assertRejected(OWN_PROJECT, Map.of("projectId", OWN_PROJECT, "sourceSessionId", source, "personaSetId", set), 400);
+        }
+
+        @Test
+        @DisplayName("같은 소유자의 다른 프로젝트·다른 사용자 회차·없는 회차를 404로 숨긴다")
+        void hidesOutOfScopeSources() {
+            long otherProject = database.sql("INSERT INTO projects(user_id,title,status) VALUES (:u,'다른 프로젝트','READY') RETURNING id")
+                    .bind("u", userId).mapValue(Long.class).one().block(TIMEOUT);
+            long otherSet = database.sql("INSERT INTO persona_sets(project_id) VALUES (:p) RETURNING persona_set_id")
+                    .bind("p", otherProject).mapValue(Long.class).one().block(TIMEOUT);
+            long otherUser = database.sql("SELECT user_id FROM projects WHERE id=2").mapValue(Long.class).one().block(TIMEOUT);
+            for (long source : List.of(endedSession(otherProject, userId, otherSet, "PRACTICE"),
+                    endedSession(2, otherUser, initialSet(2), "PRACTICE"),
+                    endedSession(OWN_PROJECT, otherUser, alternateSet(), "PRACTICE"), Long.MAX_VALUE)) {
+                assertRejected(OWN_PROJECT, Map.of("projectId", OWN_PROJECT, "sourceSessionId", source), 404);
+            }
+        }
+
+        @Test
+        @DisplayName("구성 없는 과거 회차는 현재 최초 구성으로 대체하지 않고 409를 반환한다")
+        void rejectsLegacySourceWithoutSet() {
+            long source = endedSession(OWN_PROJECT, userId, null, "PRACTICE");
+            assertRejected(OWN_PROJECT, Map.of("projectId", OWN_PROJECT, "sourceSessionId", source), 409);
+        }
+
+        @Test
+        @DisplayName("이전 회차 ID의 소수·공백 문자열·비정수 타입·범위 초과·비양수를 400으로 거절한다")
+        void rejectsInvalidSourceIds() {
+            long source = endedSession(OWN_PROJECT, userId, alternateSet(), "PRACTICE");
+            for (Object invalid : List.of(source + 0.9, " " + source + " ", "", "x", true, 0, -1,
+                    new java.math.BigInteger("9223372036854775808"))) {
+                assertRejected(OWN_PROJECT, Map.of("projectId", OWN_PROJECT, "sourceSessionId", invalid), 400);
+            }
+        }
+    }
+
+    private long endedSession(long project, long owner, Long set, String mode) {
+        var insert = database.sql("""
+                INSERT INTO sessions(project_id,user_id,persona_set_id,mode,status,started_at,ended_at)
+                VALUES (:p,:u,:s,CAST(:mode AS session_mode),'ENDED',now()-interval '2 hours',now()-interval '1 hour')
+                RETURNING id
+                """).bind("p", project).bind("u", owner).bind("mode", mode);
+        return (set == null ? insert.bindNull("s", Long.class) : insert.bind("s", set))
+                .mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private long createFrom(Map<String, ?> request) {
+        var response = create(request, accessToken).expectStatus().isCreated().expectBody().returnResult();
+        return Long.parseLong(mapper.readTree(response.getResponseBody()).path("data").path("sessionId").asString());
+    }
+
+    private Map<String, Object> sourceGenerationCounts() {
+        return database.sql("""
+                SELECT (SELECT count(*) FROM persona_sets WHERE project_id=:p) AS sets,
+                       (SELECT count(*) FROM persona_generation_jobs JOIN persona_sets USING (persona_set_id)
+                         WHERE project_id=:p) AS jobs,
+                       (SELECT count(*) FROM questions JOIN personas USING (persona_id)
+                         WHERE project_id=:p) AS questions
+                """).bind("p", OWN_PROJECT).fetch().one().block(TIMEOUT);
+    }
+
     private long initialSet(long project) {
         return database.sql("SELECT initial_persona_set_id FROM projects WHERE id=:p")
                 .bind("p", project).mapValue(Long.class).one().block(TIMEOUT);
