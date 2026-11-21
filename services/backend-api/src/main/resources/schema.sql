@@ -294,6 +294,8 @@ CREATE TABLE project_file_parsing_jobs (
 
 CREATE INDEX project_file_parsing_jobs_pending_dispatch_idx
     ON project_file_parsing_jobs (next_dispatch_at, job_id) WHERE status = 'PENDING';
+CREATE INDEX project_file_parsing_jobs_processing_lookup_idx
+    ON project_file_parsing_jobs (next_dispatch_at, job_id) WHERE status = 'PROCESSING';
 
 CREATE TABLE project_document_jobs (
     job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
