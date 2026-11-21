@@ -19,6 +19,7 @@ import io.r2dbc.spi.Result;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
@@ -27,7 +28,9 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.net.URI;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -52,6 +55,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class InitialPersonaIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final String PATH = "/api/project/{projectId}/personas/initial";
+    private static final String PROJECT_DETAIL = "/api/project/{projectId}";
+    private static final String INTERNAL_INITIAL = "/api/internal/project/{projectId}/personas/initial";
 
     @LocalServerPort int port;
     @Autowired DatabaseClient db;
@@ -86,6 +91,156 @@ class InitialPersonaIntegrationTest {
         for (int i = 0; i < fields.size(); i++) {
             drafts.add(new PersonaDraft("위원" + i, position, field(i), i == 0 ? specialty : null, gender, affinity));
         }
+    }
+
+    @Test
+    @DisplayName("서비스 등록과 재전송은 동일한 구성 ID를 반환하고 프로젝트 상세는 소유자에게만 상태를 제공한다")
+    void registersInitialSetThroughInternalApi() {
+        assertThat(generationDetail().isNull()).isTrue();
+        var registered = postInitial("test-persona-worker", drafts).expectStatus().isOk()
+                .expectBody().returnResult().getResponseBody();
+        long set = db.sql("SELECT persona_set_id FROM persona_sets WHERE project_id=:p")
+                .bind("p", project).mapValue(Long.class).one().block(TIMEOUT);
+        assertStringId(mapper.readTree(registered).path("data").path("personaSetId"), set);
+        var replay = postInitial("test-persona-worker", drafts).expectStatus().isOk()
+                .expectBody().returnResult().getResponseBody();
+        assertStringId(mapper.readTree(replay).path("data").path("personaSetId"), set);
+
+        var changed = new ArrayList<>(drafts);
+        changed.set(1, new PersonaDraft("다른 위원", position, field(1), null, gender, affinity));
+        postInitial("test-persona-worker", changed).expectStatus().isEqualTo(409);
+        assertCounts(5, 1, 5, 1);
+        assertGeneration(set, "PENDING", null);
+        String otherToken = jwt.createAccessToken(createUser(), 0);
+        client.get().uri(PROJECT_DETAIL, project).headers(h -> h.setBearerAuth(otherToken))
+                .exchange().expectStatus().isNotFound();
+        client.get().uri(PROJECT_DETAIL, project).exchange().expectStatus().isUnauthorized();
+    }
+
+    @Test
+    @DisplayName("서비스 토큰 누락·오류 및 소유자 JWT로는 최초 구성을 등록할 수 없다")
+    void requiresServiceTokenForRegistration() {
+        postInitial(null, drafts).expectStatus().isUnauthorized();
+        postInitial("wrong-service-token", drafts).expectStatus().isUnauthorized();
+        postInitial(jwt.createAccessToken(owner, 0), drafts).expectStatus().isUnauthorized();
+        assertCounts(0, 0, 0, 0);
+    }
+
+    private WebTestClient.ResponseSpec postInitial(String token, List<PersonaDraft> personas) {
+        var request = client.post().uri(INTERNAL_INITIAL, project);
+        if (token != null) request.headers(h -> h.setBearerAuth(token));
+        return request.bodyValue(Map.of("personas", personas)).exchange();
+    }
+
+    @ParameterizedTest(name = "{0}에 유효한 ID보다 0.9 큰 수를 보내면 전체 등록을 거절한다")
+    @ValueSource(strings = {"positionId", "fieldId", "specialtyId", "genderId", "affinityId"})
+    void rejectsFractionalDraftId(String idField) {
+        JsonNode request = mapper.valueToTree(Map.of("personas", drafts));
+        var first = (ObjectNode) request.path("personas").get(0);
+        long validId = first.get(idField).asLong();
+        first.put(idField, BigDecimal.valueOf(validId).add(new BigDecimal("0.9")));
+        postInitialJson(request).expectStatus().isBadRequest();
+        assertCounts(0, 0, 0, 0);
+    }
+
+    @ParameterizedTest(name = "{index}번째 공백 입력은 400으로 거절한다")
+    @ValueSource(strings = {"", "   ", "\t\r\n"})
+    @DisplayName("세부분야 ID의 빈 문자열·공백은 등록을 거절하고 데이터를 남기지 않는다")
+    void rejectsBlankSpecialtyId(String value) {
+        JsonNode request = mapper.valueToTree(Map.of("personas", drafts));
+        ((ObjectNode) request.path("personas").get(0)).put("specialtyId", value);
+        postInitialJson(request).expectStatus().isBadRequest();
+        assertCounts(0, 0, 0, 0);
+    }
+
+    @Test
+    @DisplayName("세부분야 ID의 JSON null은 미선택으로 저장한다")
+    void acceptsNullSpecialtyId() {
+        JsonNode request = mapper.valueToTree(Map.of("personas", drafts));
+        ((ObjectNode) request.path("personas").get(0)).putNull("specialtyId");
+        postInitialJson(request).expectStatus().isOk();
+        assertCounts(5, 1, 5, 1);
+        assertThat(db.sql("SELECT project_persona_specialty_id IS NULL FROM personas WHERE project_id=:p AND name=:name")
+                .bind("p", project).bind("name", drafts.getFirst().name()).mapValue(Boolean.class).one().block(TIMEOUT))
+                .isTrue();
+    }
+
+    private WebTestClient.ResponseSpec postInitialJson(JsonNode request) {
+        return client.post().uri(INTERNAL_INITIAL, project).headers(h -> h.setBearerAuth("test-persona-worker"))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(mapper.writeValueAsBytes(request)).exchange();
+    }
+
+    @ParameterizedTest(name = "{0}인 경우 기존 프로젝트 상세와 생성 충돌을 함께 반환한다")
+    @ValueSource(strings = {"후보 복수", "단일 후보의 생성 작업 누락"})
+    void reportsCandidateConflictInProjectDetail(String scenario) {
+        db.sql("""
+                INSERT INTO project_document_jobs(project_id,status,error_code,files)
+                VALUES (:p,'FAILED','DOCUMENT_FAILED','[]')
+                """).bind("p", project).then().block(TIMEOUT);
+        var before = projectDetail();
+        assertThat(before.path("initialPersonaGeneration").isNull()).isTrue();
+        long set = registerInitialSet();
+        if (scenario.equals("후보 복수")) {
+            insertOtherCandidate();
+        } else {
+            db.sql("DELETE FROM persona_generation_jobs WHERE persona_set_id=:s")
+                    .bind("s", set).then().block(TIMEOUT);
+        }
+        var detail = projectDetail();
+        for (String field : List.of("projectId", "title", "status", "createdAt", "presentationAt", "jobStatus", "errorCode")) {
+            assertThat(before.has(field)).as("기존 상세 필드 %s", field).isTrue();
+            assertThat(detail.path(field)).as("충돌 후 상세 필드 %s", field).isEqualTo(before.path(field));
+        }
+        var generation = detail.path("initialPersonaGeneration");
+        assertThat(generation.path("personaSetId").isNull()).isTrue();
+        assertThat(generation.path("generationStatus").isNull()).isTrue();
+        assertThat(generation.path("errorCode").asString()).isEqualTo("INITIAL_PERSONA_SET_CONFLICT");
+    }
+
+    @Test
+    @DisplayName("공개 후 과거 실패 구성과 추가 후보가 함께 있어도 공개 포인터의 성공 상태를 반환한다")
+    void prefersPublishedSetOverOtherCandidates() {
+        long published = registerInitialSet();
+        publish(published);
+        long historical = insertOtherCandidate();
+        db.sql("UPDATE persona_sets SET created_at=created_at-interval '1 day' WHERE persona_set_id=:s")
+                .bind("s", historical).then().block(TIMEOUT);
+        db.sql("""
+                UPDATE persona_generation_jobs SET status='FAILED', error_code='PAST_FAILURE', completed_at=now()
+                WHERE persona_set_id=:s
+                """).bind("s", historical).then().block(TIMEOUT);
+        insertOtherCandidate();
+        assertGeneration(published, "SUCCEEDED", null);
+    }
+
+    private long insertOtherCandidate() {
+        return db.sql("""
+                WITH candidate AS (
+                    INSERT INTO persona_sets(project_id) VALUES (:p) RETURNING persona_set_id
+                )
+                INSERT INTO persona_generation_jobs(persona_set_id) SELECT persona_set_id FROM candidate
+                RETURNING persona_set_id
+                """).bind("p", project).mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private JsonNode generationDetail() {
+        return projectDetail().path("initialPersonaGeneration");
+    }
+
+    private JsonNode projectDetail() {
+        String token = jwt.createAccessToken(owner, 0);
+        var body = client.get().uri(PROJECT_DETAIL, project).headers(h -> h.setBearerAuth(token)).exchange()
+                .expectStatus().isOk().expectBody().returnResult().getResponseBody();
+        return mapper.readTree(body).path("data");
+    }
+
+    private void assertGeneration(long set, String status, String errorCode) {
+        var generation = generationDetail();
+        assertStringId(generation.path("personaSetId"), set);
+        assertThat(generation.path("generationStatus").asString()).isEqualTo(status);
+        var error = generation.path("errorCode");
+        if (errorCode == null) assertThat(error.isNull()).isTrue();
+        else assertThat(error.asString()).isEqualTo(errorCode);
     }
 
     @ParameterizedTest(name = "{index}. {0}")
@@ -216,6 +371,7 @@ class InitialPersonaIntegrationTest {
             forceLookup(set);
             dispatcher.runDueJobs().block(TIMEOUT);
             assertThat(jobStatus(set)).isEqualTo("DISPATCHED");
+            assertGeneration(set, "DISPATCHED", null);
 
             boolean success = outcome.equals("성공");
             String terminal = success ? "SUCCEEDED" : "FAILED";
@@ -232,6 +388,7 @@ class InitialPersonaIntegrationTest {
             forceLookup(set);
             dispatcher.runDueJobs().block(TIMEOUT);
             assertThat(jobStatus(set)).isEqualTo(terminal);
+            assertGeneration(set, terminal, success ? null : "GENERATION_FAILED");
             get(project, owner).expectStatus().isEqualTo(success ? 200 : 409);
             forceLookup(set);
             dispatcher.runDueJobs().block(TIMEOUT);
