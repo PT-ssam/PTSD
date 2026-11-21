@@ -1,0 +1,23 @@
+# PT쌤 로컬 벡터 DB (MariaDB 11.7+ 의 VECTOR 타입 사용)
+# 실행: docker compose -f docker-compose.mariadb.yml --env-file .env up -d
+services:
+  ptssam-mariadb:
+    image: mariadb:12.3
+    container_name: ptssam-mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${PTSSAM_MARIADB_ROOT_PASSWORD:?set in .env}
+      MARIADB_DATABASE: ${PTSSAM_MARIADB_DATABASE:-ptssam}
+      MARIADB_USER: ${PTSSAM_MARIADB_USER:-ptssam}
+      MARIADB_PASSWORD: ${PTSSAM_MARIADB_PASSWORD:?set in .env}
+    ports:
+      - "127.0.0.1:${PTSSAM_MARIADB_PORT:-53307}:3306"
+    volumes:
+      - ptssam-mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+volumes:
+  ptssam-mariadb-data:
