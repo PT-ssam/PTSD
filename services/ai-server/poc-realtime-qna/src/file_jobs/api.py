@@ -8,7 +8,7 @@ from redis.exceptions import RedisError
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..ai_eval.document_jobs import DocumentFile, InternalAuthError
-from ..ai_eval.object_storage import parsed_key
+from .keys import document_key
 from . import store
 
 ID = r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
@@ -64,7 +64,7 @@ def parse(request: ParsingRequest):
 
 @router.post('/file-embedding-jobs', status_code=202)
 def embed(request: EmbeddingRequest):
-    key = parsed_key(request.projectId, request.fileId, 'doc.json')
+    key = document_key(request.projectId, request.fileId)
     if request.docJsonKey is not None and request.docJsonKey != key:
         return error(422, 'INVALID_DOC_KEY')
     return submit('file-embedding-jobs', request.model_copy(update={'docJsonKey': key}))
