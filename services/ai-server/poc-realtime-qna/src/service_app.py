@@ -27,21 +27,21 @@ if legacy:
     router = document_jobs.router
 else:
     from .file_jobs import api, store
-    from .file_jobs.worker import Runner
-    runner = Runner()
     router = api.router
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # 재시작으로 끊긴 작업 정리 + QUEUED 재투입 + 못 보낸 콜백 재전송
-    if not legacy:
+    if legacy:
+        runner.start()
+        try:
+            yield
+        finally:
+            runner.stop()
+    else:
         validate_file_config()
-    runner.start()
-    try:
         yield
-    finally:
-        runner.stop()
 
 
 app = FastAPI(title='PT쌤 AI 워커 (내부 API)', version='1.0.0', lifespan=lifespan)
@@ -88,6 +88,7 @@ def file_config_checks():
         'callbackToken': bool((os.getenv('DOCUMENT_JOB_CALLBACK_TOKEN') or
                                os.getenv('PTSSAM_BE_CALLBACK_TOKEN', '')).strip()),
         'embeddingConfig': embedding_ok,
+        'fileJobsRedis': bool(os.getenv('FILE_JOBS_REDIS_URL', '').strip()),
     }
 
 
@@ -106,8 +107,11 @@ def ready():
         'beBaseUrl': bool(os.environ.get('PTSSAM_BE_BASE_URL', '').strip()),
     } if legacy else file_config_checks()
     try:
-        with (document_jobs._db() if legacy else store.connection()) as db:
-            db.execute('SELECT 1')
+        if legacy:
+            with document_jobs._db() as db:
+                db.execute('SELECT 1')
+        else:
+            store.client().ping()
         checks['jobStore'] = True
     except Exception:
         checks['jobStore'] = False

@@ -1,12 +1,12 @@
-"""Single-replica queue. Persist SQLite and its POSIX locks together on a local volume."""
-import fcntl
+"""File processing and callback delivery by Celery workers."""
+from uuid import uuid4
 import json
 import logging
 import mimetypes
 import os
-import tempfile
 import threading
-import time
+from celery import Celery
+import tempfile
 from pathlib import Path
 
 import httpx
@@ -65,51 +65,30 @@ def process(kind, request, root):
     return doc_key
 
 
-def process_next(kind):
-    with store.connection() as db:
-        row = db.execute("SELECT * FROM file_jobs WHERE kind=? AND status IN ('QUEUED','RUNNING') "
-                         "ORDER BY rowid LIMIT 1", (kind,)).fetchone()
-        if row is None:
-            return False
-        key = (kind, row['job_id'])
-        db.execute("UPDATE file_jobs SET status='RUNNING' WHERE kind=? AND job_id=?", key)
-    artifact = error = None
-    try:
-        with tempfile.TemporaryDirectory() as temp:
-            artifact = process(kind, json.loads(row['request']), Path(temp))
-    except SourceNotFoundError:
-        error = 'SOURCE_NOT_FOUND' if kind == PARSE else 'PARSED_DOCUMENT_NOT_FOUND'
-    except SourceTooLargeError:
-        error = 'SOURCE_TOO_LARGE'
-    except Exception:
-        log.exception('%s %s failed', *key)
-        error = 'DOCUMENT_PARSE_FAILED' if kind == PARSE else 'EMBEDDING_FAILED'
-    callback = 'PENDING'
-    if kind == EMBED and os.getenv('PTSSAM_EMBEDDING_CALLBACK_ENABLED', '').lower() not in {'true', '1'}:
-        callback = 'SKIPPED'
-    with store.connection() as db:
-        db.execute('UPDATE file_jobs SET status=?,artifact_key=?,error_code=?,callback=? WHERE kind=? AND job_id=?',
-                   ('FAILED' if error else 'SUCCEEDED', artifact, error, callback, *key))
-    return True
+app = Celery('ptssam-file-jobs', broker=store.redis_url())
+app.conf.update(
+    task_default_queue='ptssam-file-jobs',
+    task_ignore_result=True,
+    worker_prefetch_multiplier=1,
+    beat_schedule={'dispatch-due-files': {'task': 'ptssam.files.dispatch', 'schedule': 2.0}},
+)
 
 
-def callback_next():
-    with store.connection() as db:
-        row = db.execute("SELECT * FROM file_jobs WHERE callback='PENDING' AND due<=? "
-                         "ORDER BY due,rowid LIMIT 1", (time.time(),)).fetchone()
-    if row is None:
-        return False
-    base = os.getenv('PTSSAM_BE_BASE_URL', '').strip().rstrip('/')
-    token = os.getenv('DOCUMENT_JOB_CALLBACK_TOKEN') or os.getenv('PTSSAM_BE_CALLBACK_TOKEN')
-    if not base or not token:
-        return False  # durable pending until configuration is supplied
-    path = f'/internal/{row["kind"]}/{row["job_id"]}/result'
-    url = base + ('' if base.endswith('/api') else '/api') + path
-    attempts = row['attempts'] + 1
+@app.task(name='ptssam.files.dispatch')
+def dispatch_due():
+    for key in store.reserve_deliveries():
+        run_job.delay(key)
+
+
+def publish_result(row):
+    base = os.environ['PTSSAM_BE_BASE_URL'].strip().rstrip('/')
+    token = os.getenv('DOCUMENT_JOB_CALLBACK_TOKEN') or os.environ['PTSSAM_BE_CALLBACK_TOKEN']
+    url = base + ('' if base.endswith('/api') else '/api') + f'/internal/{row["kind"]}/{row["job_id"]}/result'
+    attempts = int(row['attempts']) + 1
     try:
         with httpx.Client(timeout=10, trust_env=False) as client:
             response = client.post(url, headers={'Authorization': f'Bearer {token}'},
-                                   json={'status': row['status'], 'errorCode': row['error_code']})
+                                   json={'status': row['status'], 'errorCode': row.get('error_code') or None})
         status = response.status_code
     except httpx.RequestError:
         status = 0
@@ -120,40 +99,50 @@ def callback_next():
     else:
         state = 'FAILED'
         log.warning('Callback %s %s failed: %s', row['kind'], row['job_id'], status)
-    with store.connection() as db:
-        db.execute('UPDATE file_jobs SET callback=?,attempts=?,due=? WHERE kind=? AND job_id=?',
-                   (state, attempts, time.time() + 2 ** attempts, row['kind'], row['job_id']))
-    return True
+    return {'callback': state, 'attempts': attempts}, 2 ** attempts if state == 'PENDING' else None
 
 
-def consume(stage, stop):
-    # One active consumer per stage across processes sharing this store. Kernel
-    # releases flock on process death, so the successor can resume RUNNING rows.
-    while not stop.is_set():
-        try:
-            with Path(f'{store.path()}.{stage}.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                while not stop.is_set():
-                    worked = callback_next() if stage == 'callback' else process_next(stage)
-                    if not worked:
-                        stop.wait(0.25)
-        except BlockingIOError:
-            pass
-        except Exception:
-            log.exception('Worker loop failed for %s', stage)
-        stop.wait(1)
+def process_file(row):
+    kind = row['kind']
+    artifact = error = ''
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            artifact = process(kind, json.loads(row['request']), Path(temp))
+    except SourceNotFoundError:
+        error = 'SOURCE_NOT_FOUND' if kind == PARSE else 'PARSED_DOCUMENT_NOT_FOUND'
+    except SourceTooLargeError:
+        error = 'SOURCE_TOO_LARGE'
+    except Exception:
+        log.exception('File processing failed kind=%s jobId=%s', kind, row['job_id'])
+        error = 'DOCUMENT_PARSE_FAILED' if kind == PARSE else 'EMBEDDING_FAILED'
+    callback = 'PENDING'
+    if kind == EMBED and os.getenv('PTSSAM_EMBEDDING_CALLBACK_ENABLED', '').lower() not in {'true', '1'}:
+        callback = 'SKIPPED'
+    return {'status': 'FAILED' if error else 'SUCCEEDED', 'artifact_key': artifact,
+            'error_code': error, 'callback': callback}, 0 if callback == 'PENDING' else None
 
 
-class Runner:
-    def start(self):
-        store.initialize()
-        self.stop_event = threading.Event()
-        self.threads = [threading.Thread(target=consume, args=(stage, self.stop_event), name=stage)
-                        for stage in (PARSE, EMBED, 'callback')]
-        for thread in self.threads:
-            thread.start()
+@app.task(name='ptssam.files.run')
+def run_job(key):
+    owner = str(uuid4())
+    if not store.claim(key, owner):
+        return
+    stop = threading.Event()
 
-    def stop(self):
-        self.stop_event.set()
-        for thread in self.threads:
-            thread.join()
+    def heartbeat():
+        while not stop.wait(store.LEASE / 3):
+            try:
+                if not store.renew(key, owner):
+                    return
+            except Exception:
+                log.exception('File job lease renewal failed')
+
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        row = store.client().hgetall(key)
+        fields, delay = publish_result(row) if row.get('callback') == 'PENDING' else process_file(row)
+        store.finish(key, owner, fields, delay)
+    finally:
+        stop.set()
+        thread.join()

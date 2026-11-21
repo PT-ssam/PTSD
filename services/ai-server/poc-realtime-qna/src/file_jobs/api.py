@@ -4,6 +4,7 @@ import os
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..ai_eval.document_jobs import DocumentFile, InternalAuthError
@@ -47,7 +48,10 @@ def error(status, code):
 
 
 def submit(kind, request):
-    row, duplicate, conflict = store.enqueue(kind, request.model_dump())
+    try:
+        row, duplicate, conflict = store.enqueue(kind, request.model_dump())
+    except RedisError:
+        return error(503, 'JOB_STORE_UNAVAILABLE')
     if conflict:
         return error(409, 'JOB_ID_CONFLICT')
     return {**store.view(row), 'duplicate': duplicate, 'statusUrl': f'/internal/{kind}/{request.jobId}'}
@@ -67,7 +71,10 @@ def embed(request: EmbeddingRequest):
 
 
 def status(kind, job_id):
-    row = store.read(kind, job_id)
+    try:
+        row = store.read(kind, job_id)
+    except RedisError:
+        return error(503, 'JOB_STORE_UNAVAILABLE')
     return store.view(row) if row else error(404, 'JOB_NOT_FOUND')
 
 

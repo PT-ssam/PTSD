@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+file-jobs = ["celery[redis]>=5.4,<6"]
 bge = ["sentence-transformers>=3.0"]
 voice-lab = [
     "faster-whisper>=1.2.1",
