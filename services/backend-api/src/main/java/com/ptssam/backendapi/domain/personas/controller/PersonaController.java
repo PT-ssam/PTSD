@@ -33,9 +33,22 @@ public class PersonaController {
             @PathVariable("setId") long setId, @PathVariable("personaId") long personaId,
             @RequestBody PersonaDraft draft) {
         return personaService.reviseMember(projectId, userId, setId, personaId, draft)
-                .map(revision -> ApiResponse.respond(revision.created() ? HttpStatus.CREATED : HttpStatus.OK,
-                        revision.created() ? "심사위원 구성을 새로 저장했습니다." : "기존 심사위원 구성을 사용합니다.",
-                        new PersonaSetIdResponse(Long.toString(revision.setId()))));
+                .map(this::revisionResponse);
+    }
+
+    // 기준 구성은 보존하고, 새 위원을 마지막에 추가한 구성 ID를 반환한다.
+    @PostMapping("/project/{projectId}/persona-sets/{setId}/members")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> addMember(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("setId") long setId, @RequestBody PersonaDraft draft) {
+        return personaService.addMember(projectId, userId, setId, draft)
+                .map(this::revisionResponse);
+    }
+
+    private ResponseEntity<ApiResponse<PersonaSetIdResponse>> revisionResponse(PersonaService.Revision revision) {
+        return ApiResponse.respond(revision.created() ? HttpStatus.CREATED : HttpStatus.OK,
+                revision.created() ? "심사위원 구성을 새로 저장했습니다." : "기존 심사위원 구성을 사용합니다.",
+                new PersonaSetIdResponse(Long.toString(revision.setId())));
     }
 
     // FE가 수정 저장 후 받은 구성 ID로 질문 생성 상태를 조회한다.

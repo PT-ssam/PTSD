@@ -67,8 +67,8 @@ public class PersonaRepository {
     }
 
     // 대상의 소속을 먼저 한정해 찾을 수 없는 대상과 아직 공개되지 않은 구성을 구분한다.
-    public Mono<Boolean> lockRevisionSource(long projectId, long setId, long personaId) {
-        return database.sql("""
+    public Mono<Boolean> lockRevisionSource(long projectId, long setId, Long personaId) {
+        var query = database.sql("""
                 SELECT EXISTS (
                     SELECT 1 FROM persona_generation_jobs j
                     WHERE j.persona_set_id = s.persona_set_id AND j.status = 'SUCCEEDED'
@@ -79,11 +79,15 @@ public class PersonaRepository {
                       AND j.status = 'SUCCEEDED' FOR SHARE OF i, j
                 )
                 FROM projects pr JOIN persona_sets s ON s.project_id = pr.id
-                JOIN persona_set_members m ON m.persona_set_id = s.persona_set_id
-                JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = pr.id
-                WHERE pr.id = :project AND s.persona_set_id = :set AND p.persona_id = :persona
-                FOR SHARE OF s, m, p
-                """).bind("project", projectId).bind("set", setId).bind("persona", personaId)
+                WHERE pr.id = :project AND s.persona_set_id = :set
+                  AND (CAST(:persona AS bigint) IS NULL OR EXISTS (
+                      SELECT 1 FROM persona_set_members m JOIN personas p USING (persona_id)
+                      WHERE m.persona_set_id = s.persona_set_id AND p.project_id = pr.id AND p.persona_id = :persona
+                      FOR SHARE OF m, p
+                  ))
+                FOR SHARE OF s
+                """).bind("project", projectId).bind("set", setId);
+        return (personaId == null ? query.bindNull("persona", Long.class) : query.bind("persona", personaId))
                 .mapValue(Boolean.class).one();
     }
 
@@ -169,16 +173,18 @@ public class PersonaRepository {
     }
 
     // 필드 순서와 SQL 타입을 고정해 이름·숫자·null을 서로 구별한다.
-    public Mono<byte[]> revisionKey(long sourceSetId, long sourcePersonaId, PersonaDraft draft) {
+    public Mono<byte[]> revisionKey(long sourceSetId, Long sourcePersonaId, PersonaDraft draft) {
         var query = database.sql("""
                 SELECT pg_catalog.sha256(convert_to(CAST(jsonb_build_array(
                     CAST(:sourceSet AS bigint), CAST(:sourcePersona AS bigint),
                     CAST(:name AS text), CAST(:position AS bigint), CAST(:field AS bigint),
                     CAST(:specialty AS bigint), CAST(:gender AS bigint), CAST(:affinity AS bigint)
                 ) AS text), 'UTF8'))
-                """).bind("sourceSet", sourceSetId).bind("sourcePersona", sourcePersonaId)
+                """).bind("sourceSet", sourceSetId)
                 .bind("name", draft.name()).bind("position", draft.positionId()).bind("field", draft.fieldId())
                 .bind("gender", draft.genderId()).bind("affinity", draft.affinityId());
+        query = sourcePersonaId == null ? query.bindNull("sourcePersona", Long.class)
+                : query.bind("sourcePersona", sourcePersonaId);
         return bindSpecialty(query, draft.specialtyId()).mapValue(byte[].class).one();
     }
 

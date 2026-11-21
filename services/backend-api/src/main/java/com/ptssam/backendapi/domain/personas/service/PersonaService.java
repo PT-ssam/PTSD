@@ -44,6 +44,16 @@ public class PersonaService {
     /** 원본을 보존하고 변경된 위원만 새 구성에 교체한다. 변경이 없으면 원본 ID를, 이전 편집을 재요청하면 당시 결과 ID를 반환한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<Revision> reviseMember(long projectId, long userId, long setId, long personaId, PersonaDraft draft) {
+        return revise(projectId, userId, setId, personaId, draft);
+    }
+
+    /** 원본 위원을 그대로 복사하고 마지막 표시 순서 다음에 새 위원 한 명을 추가한다. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<Revision> addMember(long projectId, long userId, long setId, PersonaDraft draft) {
+        return revise(projectId, userId, setId, null, draft);
+    }
+
+    private Mono<Revision> revise(long projectId, long userId, long setId, Long personaId, PersonaDraft draft) {
         var notFound = new ResponseStatusException(HttpStatus.NOT_FOUND, "수정할 심사위원을 찾을 수 없습니다.");
         return repository.lockOwnedProject(projectId, userId)
                 .switchIfEmpty(Mono.error(notFound))
@@ -58,7 +68,7 @@ public class PersonaService {
                         .switchIfEmpty(Mono.defer(() -> reviseSource(projectId, setId, personaId, draft, revisionKey))));
     }
 
-    private Mono<Revision> reviseSource(long projectId, long setId, long personaId, PersonaDraft draft,
+    private Mono<Revision> reviseSource(long projectId, long setId, Long personaId, PersonaDraft draft,
                                         byte[] revisionKey) {
         var notFound = new ResponseStatusException(HttpStatus.NOT_FOUND, "수정할 심사위원을 찾을 수 없습니다.");
         return repository.lockSourceSet(projectId, setId)
@@ -78,26 +88,41 @@ public class PersonaService {
                     if (members.stream().anyMatch(member -> !member.ready())) {
                         return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "기준 구성에 미완성 심사위원이 있습니다."));
                     }
-                    Member target = members.stream().filter(member -> member.personaId() == personaId)
-                            .findFirst().orElseThrow(() -> notFound);
-                    if (target.draft().equals(draft)) return Mono.just(new Revision(setId, false));
-                    return createRevision(projectId, members, personaId, draft, revisionKey);
+                    int newOrder;
+                    if (personaId == null) {
+                        if (members.size() == 8) {
+                            return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성원이 이미 8명입니다."));
+                        }
+                        // 조회 결과는 원본 display_order 순이며 중간의 빈 순서는 유지한다.
+                        int lastOrder = members.getLast().displayOrder();
+                        if (lastOrder == Integer.MAX_VALUE) {
+                            return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "마지막 표시 순서 뒤에 추가할 수 없습니다."));
+                        }
+                        newOrder = lastOrder + 1;
+                    } else {
+                        Member target = members.stream().filter(member -> member.personaId() == personaId)
+                                .findFirst().orElseThrow(() -> notFound);
+                        if (target.draft().equals(draft)) return Mono.just(new Revision(setId, false));
+                        newOrder = target.displayOrder();
+                    }
+                    return createRevision(projectId, members, newOrder, draft, revisionKey);
                 });
     }
 
-    private Mono<Revision> createRevision(long projectId, List<Member> members, long personaId, PersonaDraft draft,
+    private Mono<Revision> createRevision(long projectId, List<Member> members, int newOrder, PersonaDraft draft,
                                           byte[] revisionKey) {
         return repository.lockActiveFieldId(projectId, draft)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효하지 않은 선택지입니다.")))
                 .then(repository.insertPersona(projectId, draft))
                 .flatMap(newId -> repository.insertSet(projectId, revisionKey)
-                        .flatMap(newSet -> copyMembers(newSet, members, personaId, newId)));
+                        .flatMap(newSet -> copyMembers(newSet, members, newOrder, newId)));
     }
 
-    private Mono<Revision> copyMembers(long setId, List<Member> members, long oldId, long newId) {
+    private Mono<Revision> copyMembers(long setId, List<Member> members, int newOrder, long newId) {
         return Flux.fromIterable(members)
-                .concatMap(member -> repository.insertMember(setId,
-                        member.personaId() == oldId ? newId : member.personaId(), member.displayOrder()))
+                .filter(member -> member.displayOrder() != newOrder)
+                .concatMap(member -> repository.insertMember(setId, member.personaId(), member.displayOrder()))
+                .then(repository.insertMember(setId, newId, newOrder))
                 .then(repository.insertPendingJob(setId))
                 .thenReturn(new Revision(setId, true));
     }
