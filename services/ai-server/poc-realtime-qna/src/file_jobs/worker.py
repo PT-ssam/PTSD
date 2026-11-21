@@ -6,7 +6,7 @@ import mimetypes
 import os
 import threading
 from celery import Celery
-import tempfile
+from celery.signals import worker_ready
 from pathlib import Path
 
 import httpx
@@ -14,13 +14,15 @@ import httpx
 from ..ai_eval.documents import MAX_UPLOAD_BYTES
 from ..ai_eval.object_storage import S3Storage, SourceNotFoundError, SourceTooLargeError, parsed_key, file_prefix
 from . import store
+from .scratch import job_directory, reclaim_abandoned
+from .parser import ParserTimeoutError, parse_file, parser_timeout_seconds
 
 log = logging.getLogger(__name__)
 PARSE = 'file-parsing-jobs'
 EMBED = 'file-embedding-jobs'
 
 
-def process(kind, request, root):
+def process(kind, request, root, *, lock_fd=None):
     storage = S3Storage()
     project, file = request['projectId'], request['fileId']
     doc_key = parsed_key(project, file, 'doc.json')
@@ -36,7 +38,6 @@ def process(kind, request, root):
             storage.put_if_absent(artifact, data, 'application/json')
         return artifact
 
-    from .parser import parse_file
     previous = storage.get_bytes(doc_key)
     if previous is not None:
         # Legacy project jobs published another schema at this key. Preserve
@@ -46,7 +47,7 @@ def process(kind, request, root):
         return doc_key
     source = root / ('source' + Path(request['storageKey']).suffix.lower())
     storage.download(request['storageKey'], source, max_bytes=MAX_UPLOAD_BYTES)
-    doc = parse_file(source, root / 'parsed')
+    doc = parse_file(source, root / 'parsed', consume_source=True, lock_fd=lock_fd)
     data = doc.read_bytes()
     json.loads(data)
     for asset in (doc.parent / 'assets').rglob('*'):
@@ -65,7 +66,9 @@ def process(kind, request, root):
     return doc_key
 
 
+parser_timeout_seconds()  # 잘못된 제한 시간은 워커 기동 시 확인한다.
 app = Celery('ptssam-file-jobs', broker=store.redis_url())
+worker_ready.connect(reclaim_abandoned)
 app.conf.update(
     task_default_queue='ptssam-file-jobs',
     task_ignore_result=True,
@@ -106,8 +109,11 @@ def process_file(row):
     kind = row['kind']
     artifact = error = ''
     try:
-        with tempfile.TemporaryDirectory() as temp:
-            artifact = process(kind, json.loads(row['request']), Path(temp))
+        with job_directory() as (temp, lock_fd):
+            artifact = process(kind, json.loads(row['request']), temp, lock_fd=lock_fd)
+    except ParserTimeoutError:
+        error = 'DOCUMENT_PARSE_TIMEOUT'
+        log.warning('Parsing timed out jobId=%s', row['job_id'])
     except SourceNotFoundError:
         error = 'SOURCE_NOT_FOUND' if kind == PARSE else 'PARSED_DOCUMENT_NOT_FOUND'
     except SourceTooLargeError:
