@@ -110,31 +110,36 @@ public class FileEmbeddingJobRepository {
                 "j.status = 'PENDING'").bind("delayMs", delay.toMillis()).fetch().rowsUpdated();
     }
 
-    public Mono<Long> recordLost(DocumentJobClaim claim) {
-        return fenced(claim, "status = 'FAILED', error_code = 'AI_JOB_LOST'",
-                "j.status = 'PROCESSING'").fetch().rowsUpdated();
+    public record FinishedEmbedding(UUID jobId, long fileId, long projectId) {}
+
+    // UPDATE가 실제로 첫 종료 전이를 수행한 경우에만 DB에서 확인한 식별자를 반환한다.
+    public Mono<FinishedEmbedding> finishResult(UUID jobId, DocumentJobResult result, EmbeddingDispatch lookup) {
+        String condition = STARTED;
+        if (lookup != null) {
+            condition += " " + FENCE + " AND j.file_id = :file AND f.project_id = :project";
+        }
+        var write = update(jobId, RESULT, condition + " RETURNING j.job_id, j.file_id, f.project_id");
+        if (lookup != null) {
+            write = write.bind("attempt", lookup.claim().attempt()).bind("deadline", lookup.claim().nextDispatchAt())
+                    .bind("file", lookup.fileId()).bind("project", lookup.projectId());
+        }
+        var finished = bindResult(write, result).map((row, metadata) -> new FinishedEmbedding(
+                row.get("job_id", UUID.class), row.get("file_id", Long.class), row.get("project_id", Long.class))).one();
+        if (lookup != null) return finished;
+        return finished.switchIfEmpty(Mono.defer(() -> verifyCallback(jobId, result).then(Mono.empty())));
     }
 
-    public Mono<Long> finishLookup(DocumentJobClaim claim, DocumentJobResult result) {
-        if (!result.validTerminalResult()) return Mono.error(invalidResult());
-        return bindResult(fenced(claim, RESULT, STARTED), result).fetch().rowsUpdated();
-    }
-
-    // 취소와 잠금 순서를 뒤집지 않도록 작업 행만 잠근다. 삭제된 작업을 다시 생성하지 않는다.
-    public Mono<Void> applyResult(UUID jobId, DocumentJobResult result) {
+    private Mono<Void> verifyCallback(UUID jobId, DocumentJobResult result) {
         var current = database.sql("""
-                SELECT j.status = :status AND
-                       j.error_code IS NOT DISTINCT FROM CAST(:code AS varchar) AS matches
+                SELECT j.status = :status AND j.error_code IS NOT DISTINCT FROM CAST(:code AS varchar) AS matches
                 FROM project_file_embedding_jobs j, %s
                 WHERE %s AND j.job_id = :job FOR UPDATE OF j
                 """.formatted(FILES, ACTIVE_FILE)).bind("job", jobId);
         return bindResult(current, result).mapValue(Boolean.class).one()
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "파일 임베딩 작업을 찾을 수 없습니다.")))
-                .flatMap(matches -> matches ? Mono.<Void>empty() :
-                        bindResult(update(jobId, RESULT, STARTED), result).fetch().rowsUpdated()
-                                .filter(count -> count == 1)
-                                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT,
-                                        "파일 임베딩 결과를 반영할 수 없는 상태입니다."))).then());
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "파일 임베딩 결과가 일치하지 않습니다.")))
+                .then();
     }
 
     private static DatabaseClient.GenericExecuteSpec bindResult(DatabaseClient.GenericExecuteSpec query, DocumentJobResult result) {
@@ -142,7 +147,4 @@ public class FileEmbeddingJobRepository {
         return result.errorCode() == null ? query.bindNull("code", String.class) : query.bind("code", result.errorCode());
     }
 
-    private static ResponseStatusException invalidResult() {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "임베딩 상태와 오류 코드를 확인해 주세요.");
-    }
 }

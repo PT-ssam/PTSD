@@ -7,6 +7,7 @@ import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
+import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository.EmbeddingDispatch;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.global.db.JobLockTimeout;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ public class DocumentJobService {
 
     private final FileParsingJobRepository fileJobs;
     private final FileEmbeddingJobRepository embeddingJobs;
+    private final FileEmbeddingCompletionHook embeddingCompletion;
 
     private final DocumentJobRepository repository;
     private final JobLockTimeout lockTimeout;
@@ -109,10 +111,20 @@ public class DocumentJobService {
     // AI 콜백과 상태 조회가 겹쳐도 같은 결과는 한 번만 확정한다.
     @Transactional
     public Mono<Void> applyFileEmbeddingResult(UUID jobId, DocumentJobResult result) {
-        if (!result.validTerminalResult()) {
-            return Mono.error(invalidResult());
-        }
-        return withLockTimeout(embeddingJobs.applyResult(jobId, result));
+        return finishEmbedding(jobId, result, null);
+    }
+
+    @Transactional
+    public Mono<Void> applyFileEmbeddingResult(EmbeddingDispatch lookup, DocumentJobResult result) {
+        return finishEmbedding(lookup.claim().jobId(), result, lookup);
+    }
+
+    private Mono<Void> finishEmbedding(UUID jobId, DocumentJobResult result, EmbeddingDispatch lookup) {
+        if (!result.validTerminalResult()) return Mono.error(invalidResult());
+        return withLockTimeout(embeddingJobs.finishResult(jobId, result, lookup)
+                .filter(finished -> result.status() == DocumentJobStatus.SUCCEEDED)
+                .flatMap(finished -> embeddingCompletion.onFirstSuccess(
+                        finished.jobId(), finished.fileId(), finished.projectId())));
     }
 
     private static ResponseStatusException invalidResult() {

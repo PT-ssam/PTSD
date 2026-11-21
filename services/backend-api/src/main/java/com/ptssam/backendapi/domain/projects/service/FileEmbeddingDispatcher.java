@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
+import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository.EmbeddingDispatch;
 import lombok.extern.slf4j.Slf4j;
@@ -36,12 +37,15 @@ public class FileEmbeddingDispatcher {
     private static final int MAX_ATTEMPTS = RETRY_DELAYS.size() + 1;
 
     private final FileEmbeddingJobRepository jobs;
+    private final DocumentJobService results;
     private final WebClient ai;
 
-    public FileEmbeddingDispatcher(FileEmbeddingJobRepository jobs, @Value("${app.ws.ai-url}") URI aiUrl,
+    public FileEmbeddingDispatcher(FileEmbeddingJobRepository jobs, DocumentJobService results,
+                                   @Value("${app.ws.ai-url}") URI aiUrl,
                                    @Value("${app.document-jobs.dispatch.token}") String token) {
         Assert.hasText(token, "파일 임베딩 전송 토큰이 필요합니다.");
         this.jobs = jobs;
+        this.results = results;
         this.ai = DocumentJobDispatcher.createAiClient(aiUrl, token);
     }
 
@@ -104,14 +108,16 @@ public class FileEmbeddingDispatcher {
                     return response.createError();
                 })
                 .timeout(HTTP_TIMEOUT)
-                .flatMap(result -> applyLookup(job, result))
                 .onErrorResume(WebClientResponseException.NotFound.class, missing -> {
                     var body = missing.getResponseBodyAs(MissingResponse.class);
                     if (body != null && body.error() != null && "JOB_NOT_FOUND".equals(body.error().code())) {
-                        return job.processing() ? jobs.recordLost(job.claim()).then() : dispatch(job);
+                        Mono<Void> recovery = job.processing() ? results.applyFileEmbeddingResult(job,
+                                new DocumentJobResult(DocumentJobStatus.FAILED, "AI_JOB_LOST")) : dispatch(job);
+                        return recovery.then(Mono.empty());
                     }
-                    return logFailure(job, missing);
-                });
+                    return logFailure(job, missing).then(Mono.empty());
+                })
+                .flatMap(result -> applyLookup(job, result));
     }
 
     private Mono<Void> applyLookup(EmbeddingDispatch job, Lookup result) {
@@ -123,10 +129,7 @@ public class FileEmbeddingDispatcher {
             return job.processing() ? Mono.empty() : jobs.recordAcceptance(job.claim(), true).then();
         }
         DocumentJobResult terminal = DocumentJobResult.fromJson(result.status(), result.errorCode());
-        if (!terminal.validTerminalResult()) {
-            return Mono.error(new IllegalArgumentException("AI 임베딩 종료 상태 또는 오류 코드가 유효하지 않습니다."));
-        }
-        return jobs.finishLookup(job.claim(), terminal).then();
+        return results.applyFileEmbeddingResult(job, terminal);
     }
 
     private Mono<Void> logFailure(EmbeddingDispatch job, Throwable error) {
