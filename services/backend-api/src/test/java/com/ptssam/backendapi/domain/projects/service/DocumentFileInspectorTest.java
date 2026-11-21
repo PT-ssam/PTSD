@@ -38,13 +38,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DocumentFileInspectorTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final String INVALID_CONTENT = "파일 내용과 확장자를 확인해 주세요. TXT·MD는 UTF-8만 지원합니다.";
-    private static final String INVALID_EXTENSION = "PDF, HWP, HWPX, DOC, DOCX, PPT, PPTX, MD, TXT 파일만 업로드할 수 있습니다.";
+    private static final String INVALID_EXTENSION = "PDF, HWP, HWPX, DOC, DOCX, PPT, PPTX, XLSX, MD, TXT 파일만 업로드할 수 있습니다.";
 
     @TempDir Path directory;
 
     @ParameterizedTest(name = "{index}. {0}")
     @MethodSource("supportedFiles")
-    @DisplayName("아홉 형식의 최소 식별 구조 → 형식·전체 해시·정확한 크기 한도 확인")
+    @DisplayName("열 가지 형식의 최소 식별 구조 → 형식·전체 해시·정확한 크기 한도 확인")
     void recognizesBasicStructure(String label, String filename, byte[] content, DocumentFormat format) throws Exception {
         // 본문 파싱의 유효성 대신 업로드 단계의 기본 형식 식별만 검증한다.
         Path path = Files.write(directory.resolve("upload.bin"), content);
@@ -69,6 +69,9 @@ class DocumentFileInspectorTest {
                 Arguments.of("DOCX · ZIP 필수 항목", "자료.docx", zip(docxEntries()), DocumentFormat.DOCX),
                 Arguments.of("PPT · OLE 발표 문서", "자료.PPT", ppt(true), DocumentFormat.PPT),
                 Arguments.of("PPTX · 발표 문서", "자료.PPTX", zip(pptxEntries()), DocumentFormat.PPTX),
+                Arguments.of("XLSX · 두 시트 통합문서", "자료.XLSX",
+                        new org.springframework.core.io.ClassPathResource("fixtures/project-document.xlsx").getContentAsByteArray(),
+                        DocumentFormat.XLSX),
                 Arguments.of("MD · UTF-8 한글·탭·개행", "자료.Md", utf8("# 제목\r\n\t본문\n"), DocumentFormat.MD),
                 Arguments.of("TXT · UTF-8 한글·버퍼 초과", "자료.txt", utf8("한글\t본문\r\n".repeat(3000)), DocumentFormat.TXT));
     }
@@ -191,6 +194,9 @@ class DocumentFileInspectorTest {
         var wrongHwpx = new LinkedHashMap<>(hwpxEntries());
         wrongHwpx.put("mimetype", "application/zip");
         return Stream.of(
+                invalid("XLSX 확장자의 DOCX", "a.xlsx", zip(docxEntries())),
+                invalid("XLSX로 바꾼 매크로 통합문서", "a.xlsx", workbook("application/vnd.ms-excel.sheet.macroEnabled.main+xml")),
+                invalid("XLSX로 바꾼 템플릿", "a.xlsx", workbook("application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml")),
                 invalid("PPTX 확장자의 DOCX", "a.pptx", zip(docxEntries())),
                 invalid("PPT 확장자의 DOC", "a.ppt", ole(false, true, true)),
                 invalid("PPT 사용자 레코드 식별자 오류", "wrong.ppt", ppt(false)),
@@ -273,6 +279,104 @@ class DocumentFileInspectorTest {
             ole.getRoot().createDocument("PowerPoint Document", new ByteArrayInputStream(new byte[8]));
             ole.writeFilesystem(output);
             return output.toByteArray();
+        }
+    }
+
+    private static byte[] workbook(String mainType) throws Exception {
+        return zip(workbookEntries(mainType, "xl/workbook.xml"));
+    }
+
+    private static Map<String, String> workbookEntries(String mainType, String path) {
+        var entries = new LinkedHashMap<String, String>();
+        entries.put("_rels/.rels", """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="%s"/>
+                </Relationships>
+                """.formatted(path));
+        entries.put("[Content_Types].xml", """
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Override PartName="/%s" ContentType="%s"/>
+                </Types>
+                """.formatted(path, mainType));
+        entries.put(path, "<workbook xmlns=\"http://purl.oclc.org/ooxml/spreadsheetml/main\"/>");
+        return entries;
+    }
+
+    @Test
+    @DisplayName("기본 경로 밖에 있는 Strict 통합문서 → 주 문서 관계를 따라 식별")
+    void acceptsWorkbookAtAlternatePath() throws Exception {
+        var entries = workbookEntries("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", "custom/book.xml");
+        recognizesBasicStructure("다른 경로", "자료.xlsx", zip(entries), DocumentFormat.XLSX);
+    }
+
+    @Test
+    @DisplayName("엑셀 파트가 있지만 주 문서가 워드인 파일 → 415")
+    void rejectsWordWithWorkbookPart() throws Exception {
+        var entries = workbookEntries("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", "xl/workbook.xml");
+        entries.put("word/document.xml", docxEntries().get("word/document.xml"));
+        entries.compute("_rels/.rels", (key, xml) -> xml.replace("xl/workbook.xml", "word/document.xml"));
+        rejectsInvalidXmlRoots("워드 주 문서", "자료.xlsx", zip(entries));
+    }
+
+    private static final String XLSX_MAIN = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+    private static final String MACRO_MAIN = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("workbookMimeCases")
+    @DisplayName("통합문서의 MIME 선언 → 개별 파트 우선, 없으면 확장자 기본값 적용")
+    void resolvesWorkbookMime(String label, String defaultMime, String overrideMime, String partName, boolean allowed) throws Exception {
+        var entries = workbookEntries(XLSX_MAIN, "custom/book.xml");
+        String declarations = "<Default Extension=\"XML\" ContentType=\"" + defaultMime + "\"/>";
+        if (overrideMime != null) {
+            declarations = "<Override PartName=\"" + partName + "\" ContentType=\"" + overrideMime + "\"/>" + declarations;
+        }
+        entries.put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                + declarations + "</Types>");
+        byte[] bytes = zip(entries);
+        if (allowed) recognizesBasicStructure(label, "자료.xlsx", bytes, DocumentFormat.XLSX);
+        else rejectsInvalidXmlRoots(label, "자료.xlsx", bytes);
+    }
+
+    static Stream<Arguments> workbookMimeCases() {
+        return Stream.of(
+                Arguments.of("기본 선언만 있는 통합문서 허용", XLSX_MAIN, null, null, true),
+                Arguments.of("기본 선언만 있는 매크로 문서 거절", MACRO_MAIN, null, null, false),
+                Arguments.of("개별 선언이 통합문서면 허용", MACRO_MAIN, XLSX_MAIN, "/custom/book.xml", true),
+                Arguments.of("개별 선언이 매크로 문서면 거절", XLSX_MAIN, MACRO_MAIN, "/custom/book.xml", false),
+                Arguments.of("대소문자가 다른 매크로 개별 선언 우선 → 거절", XLSX_MAIN, MACRO_MAIN, "/custom/Book.xml", false),
+                Arguments.of("대소문자가 다른 통합문서 개별 선언 우선 → 허용", MACRO_MAIN, XLSX_MAIN, "/custom/Book.xml", true));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"_rels/.rels", "[Content_Types].xml"})
+    @DisplayName("ZIP에 기록된 크기가 작아도 실제 XML 읽기 상한 적용 → 경계값 허용·1바이트 초과 거절")
+    void enforcesInflatedXmlLimit(String entryName) throws Exception {
+        var entries = workbookEntries(XLSX_MAIN, "xl/workbook.xml");
+        int limit = 4096;
+        for (int size : new int[]{limit, limit + 1}) {
+            String xml = entries.get(entryName).stripTrailing();
+            entries.put(entryName, xml + " ".repeat(size - utf8(xml).length));
+            byte[] bytes = zip(entries);
+            // 중앙 디렉터리에 작은 크기를 기록해 헤더 검사와 실제 스트림 검사를 구분한다.
+            var header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            int offset = header.getInt(bytes.length - 6);
+            while (header.getInt(offset) == 0x02014b50) {
+                int length = Short.toUnsignedInt(header.getShort(offset + 28));
+                if (entryName.equals(new String(bytes, offset + 46, length, StandardCharsets.UTF_8))) {
+                    header.putInt(offset + 24, 128);
+                    break;
+                }
+                offset += 46 + length + Short.toUnsignedInt(header.getShort(offset + 30))
+                        + Short.toUnsignedInt(header.getShort(offset + 32));
+            }
+            var inspector = new DocumentFileInspector(DataSize.ofBytes(limit));
+            Path path = Files.write(directory.resolve("자료.xlsx"), bytes);
+            if (size == limit) {
+                StepVerifier.create(inspector.inspect(path, "자료.xlsx"))
+                        .expectNextMatches(file -> file.format() == DocumentFormat.XLSX).verifyComplete();
+            } else {
+                rejectsInvalidFiles(entryName, "자료.xlsx", bytes, limit, HttpStatus.UNSUPPORTED_MEDIA_TYPE, INVALID_CONTENT);
+            }
         }
     }
 
