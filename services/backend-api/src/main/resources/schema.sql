@@ -2,6 +2,7 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 
 -- 로컬·테스트 DB를 초기화한다. 외래 키가 걸린 하위 테이블부터 삭제한다.
 DROP TABLE IF EXISTS project_document_jobs;
+DROP TABLE IF EXISTS project_file_embedding_jobs;
 DROP TABLE IF EXISTS project_file_parsing_jobs;
 DROP TABLE IF EXISTS project_files;
 DROP TABLE IF EXISTS session_personas;
@@ -296,6 +297,24 @@ CREATE INDEX project_file_parsing_jobs_pending_dispatch_idx
     ON project_file_parsing_jobs (next_dispatch_at, job_id) WHERE status = 'PENDING';
 CREATE INDEX project_file_parsing_jobs_processing_lookup_idx
     ON project_file_parsing_jobs (next_dispatch_at, job_id) WHERE status = 'PROCESSING';
+
+CREATE TABLE project_file_embedding_jobs (
+    job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    file_id BIGINT NOT NULL UNIQUE REFERENCES project_file_parsing_jobs (file_id) ON DELETE CASCADE,
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED')),
+    error_code VARCHAR(64),
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
+    next_dispatch_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT file_embedding_result_ck CHECK (
+        (status <> 'FAILED' AND error_code IS NULL)
+        OR (status = 'FAILED' AND error_code IS NOT NULL AND error_code ~ '^[A-Z][A-Z0-9_]{0,63}$')
+    )
+);
+
+CREATE INDEX file_embedding_dispatch_idx
+    ON project_file_embedding_jobs (next_dispatch_at, job_id)
+    WHERE status IN ('PENDING', 'PROCESSING');
 
 CREATE TABLE project_document_jobs (
     job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
