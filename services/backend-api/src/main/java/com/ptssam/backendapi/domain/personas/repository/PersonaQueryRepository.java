@@ -14,15 +14,27 @@ import reactor.core.publisher.Flux;
 public class PersonaQueryRepository {
     private final DatabaseClient database;
 
-    // LEFT JOIN은 소유한 프로젝트에 공개 구성이 없어도 한 행을 남긴다(404와 409 구분).
-    public Flux<SetRow> findInitialMembers(long projectId, long userId) {
-        return database.sql("""
-                SELECT ps.persona_set_id, m.display_order, p.persona_id, p.name,
+    private static final String MEMBER_COLUMNS = """
+                m.display_order, p.persona_id, p.name,
                        pos.persona_position_id, pos.code AS position_code, pos.name AS position_name,
                        f.persona_field_id, f.code AS field_code, f.name AS field_name,
                        sp.project_persona_specialty_id, sp.name AS specialty_name,
                        g.persona_gender_id, g.code AS gender_code, g.name AS gender_name,
                        a.persona_affinity_id, a.code AS affinity_code, a.name AS affinity_name
+                """;
+
+    private static final String CHOICE_JOINS = """
+                LEFT JOIN persona_positions pos ON pos.persona_position_id = p.persona_position_id
+                LEFT JOIN persona_fields f ON f.persona_field_id = p.persona_field_id
+                LEFT JOIN project_persona_specialties sp ON sp.project_persona_specialty_id = p.project_persona_specialty_id
+                LEFT JOIN persona_genders g ON g.persona_gender_id = p.persona_gender_id
+                LEFT JOIN persona_affinities a ON a.persona_affinity_id = p.persona_affinity_id
+                """;
+
+    // LEFT JOIN은 소유한 프로젝트에 공개 구성이 없어도 한 행을 남긴다(404와 409 구분).
+    public Flux<SetRow> findInitialMembers(long projectId, long userId) {
+        return database.sql("""
+                SELECT ps.persona_set_id, """ + MEMBER_COLUMNS + """
                 FROM projects pr
                 JOIN users u ON u.id = pr.user_id AND u.deleted_at IS NULL
                 LEFT JOIN persona_sets ps ON ps.persona_set_id = pr.initial_persona_set_id AND ps.project_id = pr.id
@@ -30,11 +42,7 @@ public class PersonaQueryRepository {
                 LEFT JOIN persona_set_members m ON m.persona_set_id = j.persona_set_id
                 LEFT JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = pr.id
                                      AND p.prompt ~ '[^[:space:]]'
-                LEFT JOIN persona_positions pos ON pos.persona_position_id = p.persona_position_id
-                LEFT JOIN persona_fields f ON f.persona_field_id = p.persona_field_id
-                LEFT JOIN project_persona_specialties sp ON sp.project_persona_specialty_id = p.project_persona_specialty_id
-                LEFT JOIN persona_genders g ON g.persona_gender_id = p.persona_gender_id
-                LEFT JOIN persona_affinities a ON a.persona_affinity_id = p.persona_affinity_id
+                """ + CHOICE_JOINS + """
                 WHERE pr.id = :projectId AND pr.user_id = :userId AND pr.deleted_at IS NULL
                 ORDER BY m.display_order
                 """)
@@ -43,6 +51,43 @@ public class PersonaQueryRepository {
                 .map((row, metadata) -> new SetRow(row.get("persona_set_id", Long.class), member(row)))
                 .all();
     }
+
+    // 회차를 한 건 먼저 선택한 뒤 그 회차의 구성원 전체에 참여 여부를 붙인다.
+    public Flux<SessionMemberRow> findSessionMembers(long projectId, long userId, Long sessionId) {
+        String selection = sessionId == null
+                ? "AND s.started_at IS NOT NULL ORDER BY s.started_at DESC, s.id DESC LIMIT 1"
+                : "AND s.id = :sessionId";
+        var query = database.sql("""
+                WITH selected AS (
+                    SELECT s.id, s.project_id, s.persona_set_id, s.mode
+                    FROM sessions s
+                    JOIN projects pr ON pr.id = s.project_id AND pr.user_id = s.user_id AND pr.deleted_at IS NULL
+                    JOIN users u ON u.id = pr.user_id AND u.deleted_at IS NULL
+                    WHERE s.project_id = :projectId AND s.user_id = :userId
+                """ + selection + """
+                )
+                SELECT s.id AS session_id, ps.persona_set_id, s.mode = 'REAL' AS real_mode,
+                       roster.participant_count, actual.persona_id IS NOT NULL AS participated,
+                """ + MEMBER_COLUMNS + """
+                FROM selected s
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS participant_count FROM session_personas WHERE session_id = s.id
+                ) roster
+                LEFT JOIN persona_sets ps ON ps.persona_set_id = s.persona_set_id AND ps.project_id = s.project_id
+                LEFT JOIN persona_set_members m ON m.persona_set_id = ps.persona_set_id
+                LEFT JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = s.project_id
+                LEFT JOIN session_personas actual ON actual.session_id = s.id AND actual.persona_id = p.persona_id
+                """ + CHOICE_JOINS + """
+                ORDER BY m.display_order
+                """).bind("projectId", projectId).bind("userId", userId);
+        if (sessionId != null) query = query.bind("sessionId", sessionId);
+        return query.map((row, metadata) -> new SessionMemberRow(row.get("session_id", Long.class),
+                row.get("persona_set_id", Long.class), member(row), row.get("participated", Boolean.class),
+                row.get("participant_count", Long.class), row.get("real_mode", Boolean.class))).all();
+    }
+
+    public record SessionMemberRow(long sessionId, Long setId, Member member, boolean participated,
+                                   long participantCount, boolean realMode) {}
 
     private static Member member(Row row) {
         Long id = row.get("persona_id", Long.class);
