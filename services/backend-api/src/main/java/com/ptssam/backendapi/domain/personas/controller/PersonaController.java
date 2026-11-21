@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.controller;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
@@ -35,6 +36,15 @@ public class PersonaController {
                 .map(revision -> ApiResponse.respond(revision.created() ? HttpStatus.CREATED : HttpStatus.OK,
                         revision.created() ? "심사위원 구성을 새로 저장했습니다." : "기존 심사위원 구성을 사용합니다.",
                         new PersonaSetIdResponse(Long.toString(revision.setId()))));
+    }
+
+    // FE가 수정 저장 후 받은 구성 ID로 질문 생성 상태를 조회한다.
+    @GetMapping("/project/{projectId}/persona-sets/{personaSetId}/status")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetStatusResponse>>> getSetStatus(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("personaSetId") long personaSetId) {
+        return personaQueryService.getSetStatus(projectId, userId, personaSetId)
+                .map(status -> ApiResponse.respond(HttpStatus.OK, "심사위원 구성의 준비 상태를 조회했습니다.", status));
     }
 
     // 심사위원 설정 화면에 내 프로젝트의 최초 구성 5명을 표시 순서대로 반환한다.

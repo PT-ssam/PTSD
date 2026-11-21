@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.service;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.repository.PersonaQueryRepository;
@@ -15,6 +16,14 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class PersonaQueryService {
     private final PersonaQueryRepository repository;
+
+    // 소유한 구성에 작업 기록이 없으면 준비 상태를 추정하지 않고 409로 응답한다.
+    public Mono<PersonaSetStatusResponse> getSetStatus(long projectId, long userId, long personaSetId) {
+        return repository.findOwnedSetStatus(projectId, userId, personaSetId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "심사위원 구성을 찾을 수 없습니다.")))
+                .filter(status -> status.generationStatus() != null)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성의 생성 작업 기록이 없습니다.")));
+    }
 
     // 프로젝트의 최초 구성만 반환한다. 다섯 위원이 모두 준비되기 전에는 공개하지 않는다.
     public Mono<PersonaSetResponse> getInitial(long projectId, long userId) {

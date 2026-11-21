@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.repository;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Choice;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Member;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Specialty;
@@ -8,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 @Repository
 @RequiredArgsConstructor
@@ -30,6 +32,21 @@ public class PersonaQueryRepository {
                 LEFT JOIN persona_genders g ON g.persona_gender_id = p.persona_gender_id
                 LEFT JOIN persona_affinities a ON a.persona_affinity_id = p.persona_affinity_id
                 """;
+
+    public Mono<PersonaSetStatusResponse> findOwnedSetStatus(long projectId, long userId, long personaSetId) {
+        return database.sql("""
+                SELECT s.persona_set_id, j.status::text AS generation_status,
+                       CASE WHEN j.status = 'FAILED' THEN j.error_code END AS error_code
+                FROM persona_sets s
+                JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN persona_generation_jobs j ON j.persona_set_id = s.persona_set_id
+                WHERE s.persona_set_id = :set AND s.project_id = :project AND p.user_id = :owner
+                """).bind("set", personaSetId).bind("project", projectId).bind("owner", userId)
+                .map((row, metadata) -> new PersonaSetStatusResponse(row.get("persona_set_id", Long.class).toString(),
+                        row.get("generation_status", String.class), row.get("error_code", String.class)))
+                .one();
+    }
 
     // LEFT JOIN은 소유한 프로젝트에 공개 구성이 없어도 한 행을 남긴다(404와 409 구분).
     public Flux<SetRow> findInitialMembers(long projectId, long userId) {
