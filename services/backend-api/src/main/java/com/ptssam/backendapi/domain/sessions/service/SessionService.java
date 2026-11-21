@@ -19,6 +19,8 @@ import reactor.core.scheduler.Schedulers;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashSet;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -30,27 +32,69 @@ public class SessionService {
     private final UserRepository userRepository;
     private final ReactiveStringRedisTemplate redis;
 
-    /**
-     * 로그인한 사용자가 소유한 READY 프로젝트에 새 세션을 생성한다.
-     *
-     * <p>프로젝트가 없거나, 삭제됐거나, 다른 사용자 소유면 404 오류를 전달한다.
-     * 소유한 프로젝트가 READY 상태가 아니면 409 오류를 전달한다.
-     * 조회 시 프로젝트와 활성 회원 행에 공유 잠금을 걸고, 세션 저장까지 한 트랜잭션으로 처리한다.
-     *
-     * @param projectId 세션을 생성할 프로젝트 ID
-     * @param userId 액세스 토큰으로 인증된 사용자 ID
-     * @param mode 생성할 세션의 연습·실전 모드
-     * @return PostgreSQL에 READY 상태로 저장된 세션 ID를 전달하는 Mono
-     */
+    /** 최초 구성의 전원이 참여하는 세션을 생성한다. */
     @Transactional
     public Mono<Long> create(long projectId, long userId, SessionMode mode) {
-        return sessionRepository.findOwnedProjectStatus(projectId, userId)
+        return create(projectId, userId, mode, null, null);
+    }
+
+    /**
+     * 로그인한 사용자가 소유한 READY 프로젝트에 세션을 생성한다.
+     * 프로젝트와 활성 회원의 공유 잠금을 유지하면서 세션과 실제 참여자를 한 트랜잭션에 저장한다.
+     * 프로젝트가 없거나 삭제됐거나 다른 사용자 소유이면 404, 준비되지 않았으면 409를 반환한다.
+     * 명시한 구성이 해당 프로젝트에 없으면 404, 기본으로 사용할 최초 구성이 없으면 409를 반환한다.
+     *
+     * @param projectId 세션을 생성할 프로젝트 ID
+     * @param userId 인증된 사용자 ID
+     * @param mode 연습 또는 실전 모드
+     * @param personaSetId 사용할 구성 ID. 생략하면 최초 구성을 사용한다.
+     * @param participantPersonaIds 실제 참여자 ID 목록. 생략하면 구성원 전원이 참여한다.
+     * @return READY 상태로 저장된 세션 ID
+     */
+    @Transactional
+    public Mono<Long> create(long projectId, long userId, SessionMode mode, Long personaSetId,
+                             List<Long> participantPersonaIds) {
+        return sessionRepository.findOwnedProject(projectId, userId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
-                .filter(ProjectStatus.READY::equals)
-                .switchIfEmpty(Mono.error(new ResponseStatusException(
-                        HttpStatus.CONFLICT, "프로젝트가 연습 가능한 상태가 아닙니다.")))
-                .flatMap(status -> sessionRepository.insert(projectId, userId, mode));
+                .flatMap(project -> {
+                    if (project.status() != ProjectStatus.READY) {
+                        return Mono.error(new ResponseStatusException(
+                                HttpStatus.CONFLICT, "프로젝트가 연습 가능한 상태가 아닙니다."));
+                    }
+                    Long setId = personaSetId == null ? project.initialSetId() : personaSetId;
+                    if (setId == null) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최초 구성이 없습니다."));
+                    }
+                    return sessionRepository.findSetReady(projectId, setId)
+                            .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                    personaSetId == null ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
+                                    "페르소나 구성을 찾을 수 없습니다.")))
+                            .filter(Boolean.TRUE::equals)
+                            .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                    HttpStatus.CONFLICT, "페르소나 구성이 준비되지 않았습니다.")))
+                            .flatMap(ready -> sessionRepository.findMembers(projectId, setId))
+                            .map(members -> selectParticipants(members, participantPersonaIds, mode))
+                            .flatMap(ids -> sessionRepository.insert(projectId, userId, mode, setId)
+                                    .flatMap(id -> sessionRepository.insertParticipants(id, ids).thenReturn(id)));
+                });
+    }
+
+    private List<Long> selectParticipants(List<SessionRepository.SetMember> members, List<Long> requested,
+                                          SessionMode mode) {
+        if (members.isEmpty() || members.stream().anyMatch(member -> !member.belongsToProject())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "구성원이 준비되지 않았습니다.");
+        }
+        List<Long> all = members.stream().map(SessionRepository.SetMember::id).toList();
+        if (requested == null) return all;
+        if (requested.isEmpty() || requested.stream().anyMatch(id -> id == null || id <= 0)
+                || new HashSet<>(requested).size() != requested.size() || !all.containsAll(requested)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "참여자는 구성원 중에서 중복 없이 선택해야 합니다.");
+        }
+        if (mode == SessionMode.REAL && requested.size() != all.size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실전 모드에는 구성원 전원이 참여해야 합니다.");
+        }
+        return requested;
     }
 
     /**

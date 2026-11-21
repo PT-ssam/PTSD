@@ -8,16 +8,20 @@ import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
+
 @Repository
 @RequiredArgsConstructor
 public class SessionRepository {
 
     private final DatabaseClient databaseClient;
 
-    public Mono<ProjectStatus> findOwnedProjectStatus(long projectId, long userId) {
+    public record ProjectForSession(ProjectStatus status, Long initialSetId) {}
+
+    public Mono<ProjectForSession> findOwnedProject(long projectId, long userId) {
         // 세션 저장이 끝날 때까지 프로젝트 상태 변경과 회원탈퇴를 막는다.
         return databaseClient.sql("""
-                SELECT p.status::text
+                SELECT p.status::text AS status, p.initial_persona_set_id
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
@@ -25,21 +29,61 @@ public class SessionRepository {
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
-                .mapValue(String.class)
-                .one()
-                .map(ProjectStatus::valueOf);
+                .map((row, metadata) -> new ProjectForSession(ProjectStatus.valueOf(row.get("status", String.class)),
+                        row.get("initial_persona_set_id", Long.class)))
+                .one();
     }
 
-    public Mono<Long> insert(long projectId, long userId, SessionMode mode) {
+    // 생성이 끝난 구성은 불변이므로 동시에 여러 세션이 공유 잠금을 잡을 수 있다.
+    public Mono<Boolean> findSetReady(long projectId, long setId) {
         return databaseClient.sql("""
-                INSERT INTO sessions (project_id, user_id, status, mode)
-                VALUES (:projectId, :userId, CAST(:status AS session_status), CAST(:mode AS session_mode))
+                SELECT EXISTS (SELECT 1 FROM persona_generation_jobs j
+                               WHERE j.persona_set_id = s.persona_set_id AND j.status = 'SUCCEEDED'
+                               FOR SHARE OF j)
+                FROM persona_sets s
+                WHERE s.project_id = :projectId AND s.persona_set_id = :setId
+                FOR SHARE OF s
+                """)
+                .bind("projectId", projectId).bind("setId", setId)
+                .mapValue(Boolean.class).one();
+    }
+
+    public record SetMember(long id, boolean belongsToProject) {}
+
+    public Mono<List<SetMember>> findMembers(long projectId, long setId) {
+        // 다른 프로젝트의 구성원도 조회해 잘못 연결된 구성 전체를 거절한다.
+        return databaseClient.sql("""
+                SELECT p.persona_id, (p.project_id = :projectId) AS belongs_to_project
+                FROM persona_set_members m JOIN personas p ON p.persona_id = m.persona_id
+                WHERE m.persona_set_id = :setId
+                ORDER BY m.display_order FOR SHARE OF m, p
+                """)
+                .bind("projectId", projectId).bind("setId", setId)
+                .map((row, metadata) -> new SetMember(row.get("persona_id", Long.class),
+                        row.get("belongs_to_project", Boolean.class)))
+                .all().collectList();
+    }
+
+    public Mono<Void> insertParticipants(long sessionId, List<Long> participants) {
+        return databaseClient.sql("""
+                INSERT INTO session_personas (session_id, persona_id)
+                SELECT :sessionId, unnest(CAST(:participants AS bigint[]))
+                """)
+                .bind("sessionId", sessionId).bind("participants", participants.toArray(Long[]::new))
+                .fetch().rowsUpdated().then();
+    }
+
+    public Mono<Long> insert(long projectId, long userId, SessionMode mode, long setId) {
+        return databaseClient.sql("""
+                INSERT INTO sessions (project_id, user_id, status, mode, persona_set_id)
+                VALUES (:projectId, :userId, CAST(:status AS session_status), CAST(:mode AS session_mode), :setId)
                 RETURNING id
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .bind("status", SessionStatus.READY.name())
                 .bind("mode", mode.name())
+                .bind("setId", setId)
                 .mapValue(Long.class)
                 .one();
     }
