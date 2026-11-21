@@ -154,6 +154,15 @@ class InitialPersonaIntegrationTest {
     }
 
     @Test
+    @DisplayName("페르소나 선택지 ID는 숫자 문자열 양끝에 공백이 있어도 등록한다")
+    void acceptsPaddedPositionId() {
+        JsonNode request = mapper.valueToTree(Map.of("personas", drafts));
+        ((ObjectNode) request.path("personas").get(0)).put("positionId", " " + position + " ");
+        postInitialJson(request).expectStatus().isOk();
+        assertCounts(5, 1, 5, 1);
+    }
+
+    @Test
     @DisplayName("세부분야 ID의 JSON null은 미선택으로 저장한다")
     void acceptsNullSpecialtyId() {
         JsonNode request = mapper.valueToTree(Map.of("personas", drafts));

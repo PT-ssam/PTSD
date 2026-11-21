@@ -1,7 +1,6 @@
 package com.ptssam.backendapi.domain.user;
 
 import com.ptssam.backendapi.support.TestHttp;
-import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.user.dto.ChangePasswordRequest;
 import com.ptssam.backendapi.domain.user.entity.User;
@@ -248,7 +247,9 @@ class PasswordChangeIntegrationTest {
     private void createReadySession() {
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", user.getId()).mapValue(Long.class).one().block(TIMEOUT);
-        sessionId = sessions.create(projectId, user.getId(), SessionMode.PRACTICE).block(TIMEOUT);
+        // 기존 READY 세션을 준비해 인증 변경·탈퇴와 세션 시작의 경합을 검증한다.
+        sessionId = database.sql("INSERT INTO sessions (project_id, user_id) VALUES (:project, :owner) RETURNING id")
+                .bind("project", projectId).bind("owner", user.getId()).mapValue(Long.class).one().block(TIMEOUT);
     }
 
     private String ticket(String access) {

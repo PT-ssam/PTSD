@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties =
-        "spring.sql.init.data-locations=classpath:db/local/session-seed.sql")
+        "spring.sql.init.data-locations=classpath:db/local/session-seed.sql,classpath:fixtures/session-personas.sql")
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
 @DisplayName("[API] 세션 웹소켓 · 접속 인증·AI 중계")
