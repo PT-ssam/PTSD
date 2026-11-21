@@ -2,6 +2,8 @@ package com.ptssam.backendapi.domain.projects;
 
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
+import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
+import com.ptssam.backendapi.domain.projects.service.FileEmbeddingCompletionHook;
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingDispatcher;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
@@ -18,6 +20,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.transaction.ReactiveTransactionManager;
@@ -42,6 +45,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "app.file-embedding.dispatch.enabled=false", "app.document-jobs.lock-timeout-ms=20000",
@@ -64,6 +72,8 @@ class FileEmbeddingLifecycleIntegrationTest {
     @Autowired ProjectFileRepository files;
     @Autowired ReactiveTransactionManager transactions;
     @Autowired FileEmbeddingJobRepository jobs;
+    @Autowired DocumentJobService results;
+    @MockitoSpyBean FileEmbeddingCompletionHook completion;
     @LocalServerPort int port;
 
     private record Request(String method, String path, String token, JsonNode body) {}
@@ -81,13 +91,19 @@ class FileEmbeddingLifecycleIntegrationTest {
                 .bind("email", UUID.randomUUID() + "@example.invalid").mapValue(Long.class).one().block(WAIT);
         project = db.sql("INSERT INTO projects(user_id,title,status) VALUES (:id,'Embedding','UPLOADING') RETURNING id")
                 .bind("id", owner).mapValue(Long.class).one().block(WAIT);
-        String key = ProjectFileFixtures.insertPdf(db, project, "RFP", "input.pdf", "UPLOADED");
-        file = db.sql("SELECT id FROM project_files WHERE storage_key=:key")
-                .bind("key", key).mapValue(Long.class).one().block(WAIT);
+        file = insertUploadedFile("input.pdf");
+        // ID가 서로 달라야 인계 시 projectId와 fileId의 순서를 검증할 수 있다.
+        if (file == project) file = insertUploadedFile("second.pdf");
         parseId = db.sql("""
                 INSERT INTO project_file_parsing_jobs(file_id,status,dispatch_attempts)
                 VALUES (:id,'PROCESSING',1) RETURNING job_id
                 """).bind("id", file).mapValue(UUID.class).one().block(WAIT);
+    }
+
+    private long insertUploadedFile(String name) {
+        String key = ProjectFileFixtures.insertPdf(db, project, "RFP", name, "UPLOADED");
+        return db.sql("SELECT id FROM project_files WHERE storage_key=:key")
+                .bind("key", key).mapValue(Long.class).one().block(WAIT);
     }
 
     private void registerEmbedding() {
@@ -101,7 +117,7 @@ class FileEmbeddingLifecycleIntegrationTest {
     void cleanup() {
         if (ai != null) ai.disposeNow(WAIT);
         db.sql("DELETE FROM project_file_parsing_jobs WHERE file_id=:id").bind("id", file).then()
-                .then(db.sql("DELETE FROM project_files WHERE id=:id").bind("id", file).then())
+                .then(db.sql("DELETE FROM project_files WHERE project_id=:id").bind("id", project).then())
                 .then(db.sql("DELETE FROM projects WHERE id=:id").bind("id", project).then())
                 .then(db.sql("DELETE FROM users WHERE id=:id").bind("id", owner).then()).block(WAIT);
     }
@@ -141,18 +157,7 @@ class FileEmbeddingLifecycleIntegrationTest {
                         CompletableFuture.supplyAsync(() -> parseCallback().expectBody()
                                 .returnResult().getStatus().value(), pool)).toList();
                 // PostgreSQL에서 두 요청 모두 대기 중인지 확인한 뒤 파싱 행을 풀어 준다.
-                var waiters = db.sql("""
-                        WITH RECURSIVE blocked(pid) AS (
-                            SELECT CAST(:holder AS integer)
-                            UNION
-                            SELECT a.pid FROM pg_stat_activity a JOIN blocked b
-                                ON b.pid = ANY(pg_blocking_pids(a.pid))
-                            WHERE a.datname = current_database()
-                        )
-                        SELECT count(*) - 1 FROM blocked
-                        """).bind("holder", holder).mapValue(Long.class).one();
-                assertThat(waiters.filter(n -> n == 2)
-                        .repeatWhenEmpty(retry -> retry.delayElements(Duration.ofMillis(20))).block(WAIT)).isEqualTo(2);
+                awaitBlockedTransactions(holder, 2);
             } finally {
                 release.tryEmitEmpty();
                 hold.orTimeout(WAIT.toSeconds(), TimeUnit.SECONDS).join();
@@ -184,6 +189,149 @@ class FileEmbeddingLifecycleIntegrationTest {
         makeDue();
         worker.runDueJobs().block(WAIT);
         assertThat(requests).containsExactly(expectedPost(), expectedGet());
+        assertSingleHandoff();
+    }
+
+    @Test
+    @DisplayName("인증된 임베딩 성공 콜백은 DB의 작업·파일·프로젝트를 한 번만 성공 처리에 전달한다")
+    void callbackHandsOffOnce() {
+        registerEmbedding();
+        var worker = mockAi((request, response) -> response.status(202).send().then());
+        worker.dispatchDueJobs().block(WAIT);
+        callback(TOKEN, SUCCESS).expectStatus().isNoContent();
+        callback(TOKEN, SUCCESS).expectStatus().isNoContent();
+        assertState("SUCCEEDED", 1);
+        assertThat(requests).containsExactly(expectedPost());
+        assertSingleHandoff();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"인증 콜백, true", "AI 결과 조회, false"})
+    @DisplayName("성공 처리 실패는 종료 갱신까지 롤백하고 같은 결과를 재시도하면 인계를 완료한다")
+    void handoffFailureRollsBackTerminalTransition(String description, boolean fromCallback) {
+        registerEmbedding();
+        var worker = mockAi((request, response) -> request.method().equals("POST")
+                ? response.status(202).send().then() : replySuccess(response));
+        worker.dispatchDueJobs().block(WAIT);
+        doReturn(Mono.error(new IllegalStateException("인계 실패 주입"))).doCallRealMethod()
+                .when(completion).onFirstSuccess(embedId, file, project);
+        if (fromCallback) {
+            callback(TOKEN, SUCCESS).expectStatus().is5xxServerError();
+        } else {
+            makeDue();
+            worker.reconcileDueJobs().block(WAIT);
+        }
+        assertState("PROCESSING", 1);
+        if (fromCallback) {
+            callback(TOKEN, SUCCESS).expectStatus().isNoContent();
+        } else {
+            makeDue();
+            worker.reconcileDueJobs().block(WAIT);
+        }
+        assertState("SUCCEEDED", 1);
+        verify(completion, times(2)).onFirstSuccess(embedId, file, project);
+        verifyNoMoreInteractions(completion);
+    }
+
+    @Test
+    @DisplayName("조회 응답 한 건과 성공 콜백 두 건이 같은 행을 기다려도 성공 인계는 한 번만 수행한다")
+    void lookupRacesDuplicateCallback() {
+        registerEmbedding();
+        var received = Sinks.<Void>empty();
+        var reply = Sinks.<Void>empty();
+        var worker = mockAi((request, response) -> {
+            if (request.method().equals("POST")) return response.status(202).send().then();
+            received.tryEmitEmpty();
+            return reply.asMono().then(Mono.defer(() -> replySuccess(response)));
+        });
+        worker.dispatchDueJobs().block(WAIT);
+        makeDue();
+        var recovery = worker.reconcileDueJobs().toFuture();
+        received.asMono().block(WAIT);
+        var locked = Sinks.<Integer>one();
+        var release = Sinks.<Void>empty();
+        var hold = TransactionalOperator.create(transactions).transactional(
+                db.sql("SELECT pg_backend_pid() FROM project_file_embedding_jobs WHERE job_id=:id FOR UPDATE")
+                        .bind("id", embedId).mapValue(Integer.class).one().doOnNext(locked::tryEmitValue)
+                        .then(release.asMono())).toFuture();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            List<CompletableFuture<Integer>> callbacks;
+            try {
+                int holder = locked.asMono().block(WAIT);
+                reply.tryEmitEmpty();
+                callbacks = java.util.stream.IntStream.range(0, 2).mapToObj(i ->
+                        CompletableFuture.supplyAsync(() -> callback(TOKEN, SUCCESS)
+                                .expectBody().returnResult().getStatus().value(), pool)).toList();
+                awaitBlockedTransactions(holder, 3);
+            } finally {
+                release.tryEmitEmpty();
+                hold.orTimeout(WAIT.toSeconds(), TimeUnit.SECONDS).join();
+            }
+            recovery.orTimeout(WAIT.toSeconds(), TimeUnit.SECONDS).join();
+            for (var response : callbacks) {
+                assertThat(response.orTimeout(WAIT.toSeconds(), TimeUnit.SECONDS).join()).isEqualTo(204);
+            }
+        }
+        assertState("SUCCEEDED", 1);
+        assertThat(requests).containsExactly(expectedPost(), expectedGet());
+        assertSingleHandoff();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"시도 번호만 변경, true", "예약 시각만 변경, false"})
+    @DisplayName("선점이 바뀐 뒤 도착한 성공 응답은 무시하고 최신 조회만 성공을 인계한다")
+    void staleLookupCannotHandOff(String description, boolean changeAttempt) {
+        registerEmbedding();
+        var worker = mockAi((request, response) -> {
+            if (request.method().equals("POST")) return response.status(202).send().then();
+            if (requests.size() != 2) return replySuccess(response);
+            // 첫 GET이 리스를 획득한 후 응답하기 전에 한 필드만 바꿔 두 조건을 독립 검증한다.
+            String assignment = changeAttempt ? "dispatch_attempts=dispatch_attempts+1"
+                    : "next_dispatch_at=next_dispatch_at+interval '1 minute'";
+            return db.sql("UPDATE project_file_embedding_jobs SET " + assignment + " WHERE job_id=:id")
+                    .bind("id", embedId).then().then(Mono.defer(() -> replySuccess(response)));
+        });
+        worker.dispatchDueJobs().block(WAIT);
+        makeDue();
+        worker.reconcileDueJobs().block(WAIT);
+        int attempts = changeAttempt ? 2 : 1;
+        assertState("PROCESSING", attempts);
+        assertNoHandoff();
+        makeDue();
+        worker.reconcileDueJobs().block(WAIT);
+        assertState("SUCCEEDED", attempts);
+        assertThat(requests).containsExactly(expectedPost(), expectedGet(), expectedGet());
+        assertSingleHandoff();
+    }
+
+    private void assertSingleHandoff() {
+        verify(completion).onFirstSuccess(embedId, file, project);
+        verifyNoMoreInteractions(completion);
+        assertThat(db.sql("""
+                SELECT p.status::text = 'UPLOADING' AND NOT EXISTS (
+                    SELECT 1 FROM persona_sets s JOIN persona_generation_jobs j USING (persona_set_id)
+                    WHERE s.project_id=p.id
+                ) FROM projects p WHERE p.id=:id
+                """).bind("id", project).mapValue(Boolean.class).one().block(WAIT)).isTrue();
+    }
+
+    private void assertNoHandoff() {
+        verifyNoInteractions(completion);
+    }
+
+    private void awaitBlockedTransactions(int holder, int expectedCount) {
+        var waiters = db.sql("""
+                WITH RECURSIVE blocked(pid) AS (
+                    SELECT CAST(:holder AS integer)
+                    UNION
+                    SELECT a.pid FROM pg_stat_activity a JOIN blocked b
+                        ON b.pid = ANY(pg_blocking_pids(a.pid))
+                    WHERE a.datname = current_database()
+                )
+                SELECT count(*) - 1 FROM blocked
+                """).bind("holder", holder).mapValue(Long.class).one();
+        assertThat(waiters.filter(n -> n == expectedCount)
+                .repeatWhenEmpty(retry -> retry.delayElements(Duration.ofMillis(20))).block(WAIT)).isEqualTo(expectedCount);
     }
 
     @Test
@@ -240,6 +388,7 @@ class FileEmbeddingLifecycleIntegrationTest {
         callback(TOKEN, SUCCESS).expectStatus().isEqualTo(409);
         assertState("FAILED", 1);
         assertThat(state()).containsEntry("error_code", "EMBEDDING_FAILED");
+        assertNoHandoff();
     }
 
     @Test
@@ -313,6 +462,7 @@ class FileEmbeddingLifecycleIntegrationTest {
         assertThat(requests).containsExactly(expectedPost(), expectedGet());
         assertState("PROCESSING", 1);
         assertThat(state()).containsEntry("error_code", null);
+        assertNoHandoff();
     }
 
     private Mono<Void> missingJob(HttpServerResponse response) {
@@ -453,6 +603,6 @@ class FileEmbeddingLifecycleIntegrationTest {
                     requests.add(request);
                     return handle.apply(request, res);
                 })).bindNow(WAIT);
-        return new FileEmbeddingDispatcher(jobs, URI.create("ws://127.0.0.1:" + ai.port()), "dispatch-test");
+        return new FileEmbeddingDispatcher(jobs, results, URI.create("ws://127.0.0.1:" + ai.port()), "dispatch-test");
     }
 }
