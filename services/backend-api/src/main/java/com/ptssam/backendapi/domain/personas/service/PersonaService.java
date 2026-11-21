@@ -41,12 +41,29 @@ public class PersonaService {
 
     public record Revision(long setId, boolean created) {}
 
-    /** 원본을 보존하고 변경된 위원만 새 구성에 교체한다. 동일한 요청 본문은 원본 ID를 반환한다. */
+    /** 원본을 보존하고 변경된 위원만 새 구성에 교체한다. 변경이 없으면 원본 ID를, 이전 편집을 재요청하면 당시 결과 ID를 반환한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<Revision> reviseMember(long projectId, long userId, long setId, long personaId, PersonaDraft draft) {
         var notFound = new ResponseStatusException(HttpStatus.NOT_FOUND, "수정할 심사위원을 찾을 수 없습니다.");
         return repository.lockOwnedProject(projectId, userId)
-                .flatMap(project -> repository.lockRevisionSource(projectId, setId, personaId))
+                .switchIfEmpty(Mono.error(notFound))
+                .flatMap(project -> {
+                    if (invalidName(draft)) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 심사위원 이름이 필요합니다."));
+                    }
+                    return repository.revisionKey(setId, personaId, draft);
+                })
+                .flatMap(revisionKey -> repository.findRevision(projectId, revisionKey)
+                        .map(resultId -> new Revision(resultId, false))
+                        .switchIfEmpty(Mono.defer(() -> reviseSource(projectId, setId, personaId, draft, revisionKey))));
+    }
+
+    private Mono<Revision> reviseSource(long projectId, long setId, long personaId, PersonaDraft draft,
+                                        byte[] revisionKey) {
+        var notFound = new ResponseStatusException(HttpStatus.NOT_FOUND, "수정할 심사위원을 찾을 수 없습니다.");
+        return repository.lockSourceSet(projectId, setId)
+                .flatMap(lockedSet -> repository.lockMembershipRows(lockedSet)
+                        .then(repository.lockRevisionSource(projectId, lockedSet, personaId)))
                 .switchIfEmpty(Mono.error(notFound))
                 .filter(Boolean.TRUE::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성이 공개되지 않았습니다.")))
@@ -58,18 +75,23 @@ public class PersonaService {
                     if (members.stream().anyMatch(member -> member.projectId() != projectId)) {
                         return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성원의 프로젝트가 일치하지 않습니다."));
                     }
+                    if (members.stream().anyMatch(member -> !member.ready())) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "기준 구성에 미완성 심사위원이 있습니다."));
+                    }
                     Member target = members.stream().filter(member -> member.personaId() == personaId)
                             .findFirst().orElseThrow(() -> notFound);
                     if (target.draft().equals(draft)) return Mono.just(new Revision(setId, false));
-                    if (invalidName(draft)) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "심사위원 이름이 필요합니다."));
-                    }
-                    return repository.lockActiveFieldId(projectId, draft)
-                            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효하지 않은 선택지입니다.")))
-                            .then(repository.insertPersona(projectId, draft))
-                            .flatMap(newId -> repository.insertSet(projectId)
-                                    .flatMap(newSet -> copyMembers(newSet, members, personaId, newId)));
+                    return createRevision(projectId, members, personaId, draft, revisionKey);
                 });
+    }
+
+    private Mono<Revision> createRevision(long projectId, List<Member> members, long personaId, PersonaDraft draft,
+                                          byte[] revisionKey) {
+        return repository.lockActiveFieldId(projectId, draft)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효하지 않은 선택지입니다.")))
+                .then(repository.insertPersona(projectId, draft))
+                .flatMap(newId -> repository.insertSet(projectId, revisionKey)
+                        .flatMap(newSet -> copyMembers(newSet, members, personaId, newId)));
     }
 
     private Mono<Revision> copyMembers(long setId, List<Member> members, long oldId, long newId) {
@@ -107,7 +129,7 @@ public class PersonaService {
                 .thenMany(Flux.fromIterable(input)
                         .concatMap(draft -> repository.lockActiveFieldId(projectId, draft)
                                 .switchIfEmpty(Mono.error(invalidDrafts()))))
-                .then(repository.insertSet(projectId))
+                .then(repository.insertSet(projectId, null))
                 .flatMap(setId -> Flux.fromIterable(input)
                         .concatMap(draft -> repository.insertPersona(projectId, draft))
                         .sort().index()
