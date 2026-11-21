@@ -1,8 +1,11 @@
 package com.ptssam.backendapi.domain.personas.controller;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.service.PersonaQueryService;
+import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -10,6 +13,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
@@ -18,6 +23,19 @@ import reactor.core.publisher.Mono;
 public class PersonaController {
 
     private final PersonaQueryService personaQueryService;
+    private final PersonaService personaService;
+
+    // 이전 회차의 위원을 직접 수정하지 않고, 선택한 한 명만 교체한 구성 ID를 반환한다.
+    @PostMapping("/project/{projectId}/persona-sets/{setId}/members/{personaId}/revisions")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> reviseMember(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("setId") long setId, @PathVariable("personaId") long personaId,
+            @RequestBody PersonaDraft draft) {
+        return personaService.reviseMember(projectId, userId, setId, personaId, draft)
+                .map(revision -> ApiResponse.respond(revision.created() ? HttpStatus.CREATED : HttpStatus.OK,
+                        revision.created() ? "심사위원 구성을 새로 저장했습니다." : "기존 심사위원 구성을 사용합니다.",
+                        new PersonaSetIdResponse(Long.toString(revision.setId()))));
+    }
 
     // 심사위원 설정 화면에 내 프로젝트의 최초 구성 5명을 표시 순서대로 반환한다.
     @GetMapping("/project/{projectId}/personas/initial")

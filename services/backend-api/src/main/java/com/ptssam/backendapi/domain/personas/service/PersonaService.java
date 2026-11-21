@@ -39,6 +39,47 @@ public class PersonaService {
                         }));
     }
 
+    public record Revision(long setId, boolean created) {}
+
+    /** 원본을 보존하고 변경된 위원만 새 구성에 교체한다. 동일한 요청 본문은 원본 ID를 반환한다. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<Revision> reviseMember(long projectId, long userId, long setId, long personaId, PersonaDraft draft) {
+        var notFound = new ResponseStatusException(HttpStatus.NOT_FOUND, "수정할 심사위원을 찾을 수 없습니다.");
+        return repository.lockOwnedProject(projectId, userId)
+                .flatMap(project -> repository.lockRevisionSource(projectId, setId, personaId))
+                .switchIfEmpty(Mono.error(notFound))
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성이 공개되지 않았습니다.")))
+                .thenMany(repository.members(setId)).collectList()
+                .flatMap(members -> {
+                    if (members.size() < INITIAL_MEMBER_COUNT || members.size() > 8) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "기준 구성에는 심사위원이 5~8명 필요합니다."));
+                    }
+                    if (members.stream().anyMatch(member -> member.projectId() != projectId)) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성원의 프로젝트가 일치하지 않습니다."));
+                    }
+                    Member target = members.stream().filter(member -> member.personaId() == personaId)
+                            .findFirst().orElseThrow(() -> notFound);
+                    if (target.draft().equals(draft)) return Mono.just(new Revision(setId, false));
+                    if (invalidName(draft)) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "심사위원 이름이 필요합니다."));
+                    }
+                    return repository.lockActiveFieldId(projectId, draft)
+                            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효하지 않은 선택지입니다.")))
+                            .then(repository.insertPersona(projectId, draft))
+                            .flatMap(newId -> repository.insertSet(projectId)
+                                    .flatMap(newSet -> copyMembers(newSet, members, personaId, newId)));
+                });
+    }
+
+    private Mono<Revision> copyMembers(long setId, List<Member> members, long oldId, long newId) {
+        return Flux.fromIterable(members)
+                .concatMap(member -> repository.insertMember(setId,
+                        member.personaId() == oldId ? newId : member.personaId(), member.displayOrder()))
+                .then(repository.insertPendingJob(setId))
+                .thenReturn(new Revision(setId, true));
+    }
+
     private Mono<Long> replay(long projectId, ExistingSet set, boolean published, List<PersonaDraft> input) {
         // 작업이 진행되거나 선택지가 비활성화되어도 최초 입력이 같으면 기존 작업을 그대로 둔다.
         if (set.jobStatus() == null || published != "SUCCEEDED".equals(set.jobStatus())) {
@@ -56,8 +97,7 @@ public class PersonaService {
     }
 
     private Mono<Long> create(long projectId, List<PersonaDraft> input) {
-        if (input.size() != INITIAL_MEMBER_COUNT || input.stream().anyMatch(draft ->
-                draft == null || draft.name() == null || draft.name().isBlank() || draft.name().indexOf(0) >= 0)) {
+        if (input.size() != INITIAL_MEMBER_COUNT || input.stream().anyMatch(PersonaService::invalidName)) {
             return Mono.error(invalidDrafts());
         }
         var requestedFields = input.stream().map(PersonaDraft::fieldId).collect(Collectors.toSet());
@@ -74,6 +114,10 @@ public class PersonaService {
                         .concatMap(entry -> repository.insertMember(setId, entry.getT2(), entry.getT1().intValue()))
                         .then(repository.insertPendingJob(setId))
                         .thenReturn(setId));
+    }
+
+    private static boolean invalidName(PersonaDraft draft) {
+        return draft == null || draft.name() == null || draft.name().isBlank() || draft.name().indexOf(0) >= 0;
     }
 
     private static ResponseStatusException invalidDrafts() {

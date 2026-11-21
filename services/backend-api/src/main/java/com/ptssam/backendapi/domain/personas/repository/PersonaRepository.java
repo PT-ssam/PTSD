@@ -14,15 +14,26 @@ public class PersonaRepository {
 
     public record LockedProject(Long initialSetId) {}
     public record ExistingSet(long id, String jobStatus) {}
-    public record Member(long projectId, PersonaDraft draft) {}
+    public record Member(long projectId, long personaId, int displayOrder, PersonaDraft draft) {}
 
     public Mono<LockedProject> lockProject(long projectId) {
-        return database.sql("""
+        return lockProject(projectId, null);
+    }
+
+    public Mono<LockedProject> lockOwnedProject(long projectId, long userId) {
+        return lockProject(projectId, Long.valueOf(userId));
+    }
+
+    private Mono<LockedProject> lockProject(long projectId, Long ownerId) {
+        var query = database.sql("""
                 SELECT p.initial_persona_set_id FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 WHERE p.id = :project AND p.deleted_at IS NULL
+                  AND (CAST(:owner AS bigint) IS NULL OR p.user_id = :owner)
                 FOR UPDATE OF p FOR SHARE OF u
-                """).bind("project", projectId)
+                """).bind("project", projectId);
+        query = ownerId == null ? query.bindNull("owner", Long.class) : query.bind("owner", ownerId);
+        return query
                 .map((row, meta) -> new LockedProject(row.get("initial_persona_set_id", Long.class))).one();
     }
 
@@ -39,17 +50,46 @@ public class PersonaRepository {
                 row.get("job_status", String.class))).all();
     }
 
+    // 대상의 소속을 먼저 한정해 찾을 수 없는 대상과 아직 공개되지 않은 구성을 구분한다.
+    public Mono<Boolean> lockRevisionSource(long projectId, long setId, long personaId) {
+        return database.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM persona_generation_jobs j
+                    WHERE j.persona_set_id = s.persona_set_id AND j.status = 'SUCCEEDED'
+                    FOR SHARE OF j
+                ) AND EXISTS (
+                    SELECT 1 FROM persona_sets i JOIN persona_generation_jobs j USING (persona_set_id)
+                    WHERE i.persona_set_id = pr.initial_persona_set_id AND i.project_id = pr.id
+                      AND j.status = 'SUCCEEDED' FOR SHARE OF i, j
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM persona_set_members sm JOIN personas member USING (persona_id)
+                    WHERE sm.persona_set_id = s.persona_set_id
+                      AND (COALESCE(member.prompt, '') !~ '[^[:space:]]' OR NOT EXISTS (
+                          SELECT 1 FROM questions q WHERE q.persona_id = member.persona_id
+                          FOR SHARE OF q
+                      ))
+                )
+                FROM projects pr JOIN persona_sets s ON s.project_id = pr.id
+                JOIN persona_set_members m ON m.persona_set_id = s.persona_set_id
+                JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = pr.id
+                WHERE pr.id = :project AND s.persona_set_id = :set AND p.persona_id = :persona
+                FOR SHARE OF s, m, p
+                """).bind("project", projectId).bind("set", setId).bind("persona", personaId)
+                .mapValue(Boolean.class).one();
+    }
+
     public Flux<Member> members(long setId) {
         // 프로젝트가 다른 구성원도 읽어야 손상된 구성을 재전송 성공으로 오인하지 않는다.
         return database.sql("""
-                SELECT p.project_id, p.name, p.persona_position_id, p.persona_field_id, p.project_persona_specialty_id,
+                SELECT p.project_id, p.persona_id, m.display_order, p.name, p.persona_position_id, p.persona_field_id, p.project_persona_specialty_id,
                        p.persona_gender_id, p.persona_affinity_id
                 FROM persona_set_members m
                 JOIN personas p ON p.persona_id = m.persona_id
                 WHERE m.persona_set_id = :set
+                ORDER BY m.display_order FOR SHARE OF m, p
                 """).bind("set", setId).map((row, meta) -> new Member(
-                        row.get("project_id", Long.class),
-                        new PersonaDraft(row.get("name", String.class), row.get("persona_position_id", Long.class),
+                        row.get("project_id", Long.class), row.get("persona_id", Long.class),
+                        row.get("display_order", Integer.class), new PersonaDraft(row.get("name", String.class), row.get("persona_position_id", Long.class),
                                 row.get("persona_field_id", Long.class), row.get("project_persona_specialty_id", Long.class),
                                 row.get("persona_gender_id", Long.class), row.get("persona_affinity_id", Long.class)))).all();
     }
