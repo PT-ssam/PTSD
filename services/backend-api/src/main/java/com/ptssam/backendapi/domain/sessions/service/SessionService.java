@@ -35,7 +35,7 @@ public class SessionService {
     /** 최초 구성의 전원이 참여하는 세션을 생성한다. */
     @Transactional
     public Mono<Long> create(long projectId, long userId, SessionMode mode) {
-        return create(projectId, userId, mode, null, null);
+        return create(projectId, userId, mode, null, null, null);
     }
 
     /**
@@ -47,13 +47,17 @@ public class SessionService {
      * @param projectId 세션을 생성할 프로젝트 ID
      * @param userId 인증된 사용자 ID
      * @param mode 연습 또는 실전 모드
-     * @param personaSetId 사용할 구성 ID. 생략하면 최초 구성을 사용한다.
+     * @param personaSetId 직접 선택한 구성 ID. 이전 회차 ID와 함께 지정할 수 없다.
+     * @param sourceSessionId 구성을 가져올 같은 프로젝트의 회차 ID. 둘 다 생략하면 최초 구성을 사용한다.
      * @param participantPersonaIds 실제 참여자 ID 목록. 생략하면 구성원 전원이 참여한다.
      * @return READY 상태로 저장된 세션 ID
      */
     @Transactional
-    public Mono<Long> create(long projectId, long userId, SessionMode mode, Long personaSetId,
+    public Mono<Long> create(long projectId, long userId, SessionMode mode, Long personaSetId, Long sourceSessionId,
                              List<Long> participantPersonaIds) {
+        if (personaSetId != null && sourceSessionId != null) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "구성 ID와 이전 회차 ID 중 하나만 지정하세요."));
+        }
         return sessionRepository.findOwnedProject(projectId, userId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
@@ -62,22 +66,32 @@ public class SessionService {
                         return Mono.error(new ResponseStatusException(
                                 HttpStatus.CONFLICT, "프로젝트가 연습 가능한 상태가 아닙니다."));
                     }
-                    Long setId = personaSetId == null ? project.initialSetId() : personaSetId;
-                    if (setId == null) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최초 구성이 없습니다."));
-                    }
-                    return sessionRepository.findSetReady(projectId, setId)
-                            .switchIfEmpty(Mono.error(new ResponseStatusException(
-                                    personaSetId == null ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
-                                    "페르소나 구성을 찾을 수 없습니다.")))
-                            .filter(Boolean.TRUE::equals)
-                            .switchIfEmpty(Mono.error(new ResponseStatusException(
-                                    HttpStatus.CONFLICT, "페르소나 구성이 준비되지 않았습니다.")))
-                            .flatMap(ready -> sessionRepository.findMembers(projectId, setId))
-                            .map(members -> selectParticipants(members, participantPersonaIds, mode))
-                            .flatMap(ids -> sessionRepository.insert(projectId, userId, mode, setId)
-                                    .flatMap(id -> sessionRepository.insertParticipants(id, ids).thenReturn(id)));
-                });
+                    return resolveSetId(projectId, userId, project.initialSetId(), personaSetId, sourceSessionId);
+                })
+                .flatMap(setId -> sessionRepository.findSetReady(projectId, setId)
+                        .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                personaSetId == null ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
+                                "페르소나 구성을 찾을 수 없습니다.")))
+                        .filter(Boolean.TRUE::equals)
+                        .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                HttpStatus.CONFLICT, "페르소나 구성이 준비되지 않았습니다.")))
+                        .flatMap(ready -> sessionRepository.findMembers(projectId, setId))
+                        .map(members -> selectParticipants(members, participantPersonaIds, mode))
+                        .flatMap(ids -> sessionRepository.insert(projectId, userId, mode, setId)
+                                .flatMap(id -> sessionRepository.insertParticipants(id, ids).thenReturn(id))));
+    }
+
+    // 이전 회차에서는 구성 ID만 읽는다. 참여자와 진행 상태는 새 회차 요청으로 결정한다.
+    private Mono<Long> resolveSetId(long projectId, long userId, Long initialSetId, Long personaSetId,
+                                    Long sourceSessionId) {
+        if (sourceSessionId == null) {
+            return Mono.justOrEmpty(personaSetId == null ? initialSetId : personaSetId)
+                    .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최초 구성이 없습니다.")));
+        }
+        return sessionRepository.findSourceSet(projectId, userId, sourceSessionId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "이전 회차를 찾을 수 없습니다.")))
+                .flatMap(Mono::justOrEmpty)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "이전 회차의 구성이 없습니다.")));
     }
 
     private List<Long> selectParticipants(List<SessionRepository.SetMember> members, List<Long> requested,

@@ -9,6 +9,7 @@ import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 @RequiredArgsConstructor
@@ -32,6 +33,17 @@ public class SessionRepository {
                 .map((row, metadata) -> new ProjectForSession(ProjectStatus.valueOf(row.get("status", String.class)),
                         row.get("initial_persona_set_id", Long.class)))
                 .one();
+    }
+
+    // 회차 없음과 과거 회차의 구성 미기록(NULL)을 구분한다.
+    public Mono<Optional<Long>> findSourceSet(long projectId, long userId, long sourceSessionId) {
+        return databaseClient.sql("""
+                SELECT persona_set_id FROM sessions
+                WHERE id = :sessionId AND project_id = :projectId AND user_id = :userId
+                FOR SHARE
+                """)
+                .bind("sessionId", sourceSessionId).bind("projectId", projectId).bind("userId", userId)
+                .map((row, metadata) -> Optional.ofNullable(row.get("persona_set_id", Long.class))).one();
     }
 
     // 생성이 끝난 구성은 불변이므로 동시에 여러 세션이 공유 잠금을 잡을 수 있다.

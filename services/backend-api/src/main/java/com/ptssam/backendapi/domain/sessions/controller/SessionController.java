@@ -31,7 +31,7 @@ public class SessionController {
     ) {
         // 세션 소유자는 인증된 사용자 ID로 정한다.
         return sessionService.create(request.projectId(), userId, request.mode(),
-                        request.personaSetId(), request.participantPersonaIds())
+                        request.personaSetId(), request.sourceSessionId(), request.participantPersonaIds())
                 .map(id -> ApiResponse.respond(
                         HttpStatus.CREATED, "세션을 생성했습니다.", new SessionResponse(id.toString())));
     }
