@@ -106,6 +106,15 @@ public class DocumentJobService {
                         ? embeddingJobs.enqueueForParsingJob(jobId) : Mono.empty()));
     }
 
+    // AI 콜백과 상태 조회가 겹쳐도 같은 결과는 한 번만 확정한다.
+    @Transactional
+    public Mono<Void> applyFileEmbeddingResult(UUID jobId, DocumentJobResult result) {
+        if (!result.validTerminalResult()) {
+            return Mono.error(invalidResult());
+        }
+        return withLockTimeout(embeddingJobs.applyResult(jobId, result));
+    }
+
     private static ResponseStatusException invalidResult() {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, "문서 처리 결과와 오류 코드를 확인해 주세요.");
     }

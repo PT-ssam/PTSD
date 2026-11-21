@@ -50,6 +50,14 @@ public class InternalController {
         return documentJobService.applyFileResult(jobId, request).thenReturn(ResponseEntity.noContent().build());
     }
 
+    // 파일 임베딩 결과를 반영한다. 이미 처리한 동일 결과도 204로 응답한다.
+    @PostMapping("/file-embedding-jobs/{jobId}/result")
+    public Mono<ResponseEntity<Void>> fileEmbeddingResult(@PathVariable("jobId") UUID jobId,
+                                                         @RequestBody DocumentJobResult request) {
+        return documentJobService.applyFileEmbeddingResult(jobId, request)
+                .thenReturn(ResponseEntity.noContent().build());
+    }
+
     // 워커가 확정한 분석 결과를 작업 ID로 받아 반영한다.
     @PostMapping("/document-jobs/{jobId}/result")
     public Mono<ResponseEntity<Void>> result(@PathVariable("jobId") UUID jobId,
