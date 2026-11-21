@@ -7,6 +7,7 @@ import io.r2dbc.spi.ConnectionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -51,7 +52,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 })
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@DisplayName("[API] 프로젝트 위원 구성의 단일 위원 수정")
+@DisplayName("[API] 프로젝트 위원 구성 수정 및 상태 조회")
 class PersonaRevisionIntegrationTest {
     private static final String SCHEMA = "persona_revision_" + UUID.randomUUID().toString().replace("-", "");
     private static final Duration WAIT = Duration.ofSeconds(10);
@@ -122,6 +123,79 @@ class PersonaRevisionIntegrationTest {
                 + field + ",'세부 전문 분야') RETURNING project_persona_specialty_id");
         changed = new PersonaDraft("새 위원", option("positions", "position"), field, specialty,
                 option("genders", "gender"), option("affinities", "affinity"));
+    }
+
+    @Nested
+    @DisplayName("위원 구성별 생성 상태 조회")
+    class GenerationStatus {
+        @ParameterizedTest(name = "커스텀 구성의 {0} 상태와 최초 구성의 상태를 구분한다")
+        @ValueSource(strings = {"PENDING", "DISPATCHED", "SUCCEEDED", "FAILED"})
+        void readsRequestedSetWithoutWriting(String status) {
+            exec("UPDATE persona_sets SET revision_key=decode(repeat('ab',32),'hex') WHERE persona_set_id=" + source);
+            String failure = "GENERATION_FAILED";
+            db.sql("""
+                    UPDATE persona_generation_jobs SET status=CAST(:state AS persona_generation_job_status),
+                        completed_at=CASE WHEN :state IN ('SUCCEEDED','FAILED') THEN now() END,
+                        error_code=CASE WHEN :state='FAILED' THEN :failure ELSE 'STALE_ERROR' END
+                    WHERE persona_set_id=:s
+                    """).bind("state", status).bind("failure", failure).bind("s", source).then().block(WAIT);
+            var before = snapshot();
+            assertStatus(initial, "SUCCEEDED", null);
+            assertStatus(source, status, status.equals("FAILED") ? failure : null);
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("미인증은 401, 타인·다른 프로젝트 구성·없는 프로젝트나 구성은 404를 반환한다")
+        void hidesInaccessibleSets() {
+            long foreignSet = id("SELECT initial_persona_set_id FROM projects WHERE id=2");
+            String otherToken = jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0);
+            long sameOwnerProject = id("""
+                    INSERT INTO projects(user_id,title,status)
+                    SELECT user_id,'같은 소유자의 별도 프로젝트','READY' FROM projects WHERE id=1 RETURNING id
+                    """);
+            var before = snapshot();
+            getStatus(PROJECT, source, null).expectStatus().isUnauthorized();
+            getStatus(PROJECT, source, otherToken).expectStatus().isNotFound();
+            getStatus(PROJECT, foreignSet, ownerToken).expectStatus().isNotFound();
+            getStatus(sameOwnerProject, source, ownerToken).expectStatus().isNotFound();
+            getStatus(Long.MAX_VALUE, source, ownerToken).expectStatus().isNotFound();
+            getStatus(PROJECT, Long.MAX_VALUE, ownerToken).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("작업 없는 소유 구성은 409이고 타인 또는 삭제 프로젝트에는 404를 반환한다")
+        void distinguishesMissingJobFromInaccessibleProject() {
+            exec("DELETE FROM persona_generation_jobs WHERE persona_set_id=" + source);
+            String otherToken = jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0);
+            var before = snapshot();
+            getStatus(PROJECT, source, ownerToken).expectStatus().isEqualTo(409);
+            getStatus(PROJECT, source, otherToken).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(before);
+            exec("UPDATE projects SET deleted_at=now() WHERE id=1");
+            var deleted = snapshot();
+            getStatus(PROJECT, initial, ownerToken).expectStatus().isNotFound();
+            getStatus(PROJECT, source, ownerToken).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(deleted);
+        }
+
+        private void assertStatus(long set, String expected, String errorCode) {
+            var body = getStatus(PROJECT, set, ownerToken).expectStatus().isOk().expectBody().returnResult().getResponseBody();
+            var data = mapper.readTree(body).path("data");
+            assertThat(data.propertyNames()).containsExactlyInAnyOrder("personaSetId", "generationStatus", "errorCode");
+            assertThat(data.path("personaSetId").isString()).isTrue();
+            assertThat(data.path("personaSetId").asString()).isEqualTo(Long.toString(set));
+            assertThat(data.path("generationStatus").asString()).isEqualTo(expected);
+            if (errorCode == null) assertThat(data.path("errorCode").isNull()).isTrue();
+            else assertThat(data.path("errorCode").asString()).isEqualTo(errorCode);
+        }
+
+        private WebTestClient.ResponseSpec getStatus(long project, long set, String token) {
+            var request = http.get().uri("/api/project/{projectId}/persona-sets/{personaSetId}/status", project, set);
+            if (token != null) request.headers(h -> h.setBearerAuth(token));
+            return request.exchange();
+        }
     }
 
     @ParameterizedTest(name = "{0}의 위원 한 명만 새로 만들고 원본과 과거 회차를 보존한다")
