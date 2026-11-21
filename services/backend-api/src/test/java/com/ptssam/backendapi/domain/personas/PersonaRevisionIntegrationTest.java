@@ -20,7 +20,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.connection.init.ResourceDatabasePopulator;
 import org.springframework.r2dbc.core.DatabaseClient;
-import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -39,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -50,7 +50,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "app.document-jobs.dispatch.enabled=false", "app.persona-jobs.dispatch.enabled=false",
         "app.file-parsing.dispatch.enabled=false"
 })
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("[API] 프로젝트 위원 구성 수정 및 상태 조회")
 class PersonaRevisionIntegrationTest {
@@ -224,6 +223,118 @@ class PersonaRevisionIntegrationTest {
         assertCreationDelta(before, old.size());
     }
 
+    @Nested
+    @DisplayName("위원 구성에 새 위원 추가")
+    class AddMember {
+        @Test
+        @DisplayName("일곱 명 구성의 빈 순서를 유지하고 마지막 순서 다음에 여덟 번째 위원을 추가한다")
+        void appendsAfterHighestOrder() {
+            extendSource(2);
+            var old = members(source);
+            assertThat(old).hasSize(7);
+            assertThat(old.getLast().order()).isGreaterThan(old.size());
+            var before = snapshot();
+            long result = responseSet(add(source, ownerToken), 201);
+            assertAppended(result, old);
+            assertCreationDelta(before, 8);
+        }
+
+        @Test
+        @DisplayName("생성이 완료된 여덟 명 구성에 더 추가하면 409이고 저장된 행은 그대로다")
+        void rejectsNinthMember() {
+            extendSource(3);
+            assertThat(members(source)).hasSize(8);
+            rejectAdd(source, ownerToken, 409);
+        }
+
+        @Test
+        @DisplayName("동시 추가는 같은 ID로 수렴하고 같은 입력의 위원 수정은 별도 키를 사용한다")
+        void concurrentAddsAreIndependentOfEdit() {
+            var old = members(source);
+            var before = snapshot();
+            var replies = contend(db.sql("SELECT id FROM projects WHERE id=:p FOR UPDATE")
+                    .bind("p", PROJECT).mapValue(Long.class).one().then(), 2, Mono.empty(), () -> add(source, ownerToken));
+            assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(201, 200);
+            long added = replies.getFirst().setId();
+            assertThat(replies.getLast().setId()).isEqualTo(added);
+            assertAppended(added, old);
+            assertCreationDelta(before, old.size() + 1);
+
+            long edited = responseSet(post(PROJECT, source, target, ownerToken, true, changed), 201);
+            assertThat(edited).isNotEqualTo(added);
+            assertThat(revisionKey(edited)).isNotEqualTo(revisionKey(added));
+            assertThat(members(edited)).hasSize(old.size());
+            var saved = snapshot();
+            assertThat(responseSet(add(source, ownerToken), 200)).isEqualTo(added);
+            assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, changed), 200)).isEqualTo(edited);
+            assertThat(snapshot()).isEqualTo(saved);
+        }
+
+        @Test
+        @DisplayName("미인증·타인·다른 프로젝트의 구성·삭제된 프로젝트에는 위원을 추가할 수 없다")
+        void requiresOwnership() {
+            rejectAdd(source, null, 401);
+            rejectAdd(source, jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0), 404);
+            rejectAdd(id("SELECT initial_persona_set_id FROM projects WHERE id=2"), ownerToken, 404);
+            exec("UPDATE projects SET deleted_at=now() WHERE id=1");
+            rejectAdd(source, ownerToken, 404);
+        }
+
+        @ParameterizedTest(name = "비활성 {0} 선택 시 400이고 저장된 행은 그대로다")
+        @ValueSource(strings = {"직책", "분야", "세부분야", "성별", "우호도"})
+        void rejectsInactiveOption(String choice) {
+            disableChoice(choice);
+            rejectAdd(source, ownerToken, 400);
+        }
+
+        @ParameterizedTest(name = "{0} 상태에서는 409이고 추가 구성이나 작업을 만들지 않는다")
+        @ValueSource(strings = {"최초 구성 미공개", "원본 작업 대기", "원본 위원 질문 누락"})
+        void rejectsUnreadySource(String condition) {
+            switch (condition) {
+                case "최초 구성 미공개" -> exec("UPDATE projects SET initial_persona_set_id=NULL WHERE id=1");
+                case "원본 작업 대기" -> exec("UPDATE persona_generation_jobs SET status='PENDING', completed_at=NULL WHERE persona_set_id=" + source);
+                case "원본 위원 질문 누락" -> exec("DELETE FROM questions WHERE persona_id=" + target);
+                default -> throw new AssertionError(condition);
+            }
+            rejectAdd(source, ownerToken, 409);
+        }
+
+        private void extendSource(int extra) {
+            var ready = members(initial);
+            for (int i = 0; i < extra; i++) {
+                db.sql("INSERT INTO persona_set_members(persona_set_id,persona_id,display_order) VALUES (:s,:id,:ord)")
+                        .bind("s", source).bind("id", ready.get(i).id()).bind("ord", 9 + i * 2).then().block(WAIT);
+            }
+        }
+
+        private void assertAppended(long result, List<Member> old) {
+            assertThat(result).isNotEqualTo(source);
+            assertThat(id("SELECT project_id FROM persona_sets WHERE persona_set_id=" + result)).isEqualTo(PROJECT);
+            var roster = members(result);
+            assertThat(roster).hasSize(old.size() + 1);
+            assertThat(roster.subList(0, old.size())).isEqualTo(old);
+            var last = roster.getLast();
+            assertThat(last.order()).isEqualTo(old.getLast().order() + 1);
+            assertThat(old).extracting(Member::id).doesNotContain(last.id());
+            assertThat(draft(last.id())).isEqualTo(changed);
+            assertThat(id("SELECT count(*) FROM personas WHERE project_id=1 AND prompt IS NULL AND persona_id=" + last.id())).isOne();
+            assertThat(id("SELECT count(*) FROM questions WHERE persona_id=" + last.id())).isZero();
+            assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE status='PENDING' AND dispatch_attempts=0 "
+                    + "AND completed_at IS NULL AND persona_set_id=" + result)).isOne();
+        }
+
+        private WebTestClient.ResponseSpec add(long set, String token) {
+            return send(http.post().uri("/api/project/{project}/persona-sets/{set}/members", PROJECT, set),
+                    token, true, changed);
+        }
+
+        private void rejectAdd(long set, String token, int status) {
+            var before = snapshot();
+            add(set, token).expectStatus().isEqualTo(status);
+            assertThat(snapshot()).isEqualTo(before);
+        }
+    }
+
     private void assertCreationDelta(Map<String, List<String>> before, int rosterSize) {
         var after = snapshot();
         var additions = Map.of("persona_sets", 1, "personas", 1, "persona_set_members", rosterSize,
@@ -245,6 +356,11 @@ class PersonaRevisionIntegrationTest {
     @ParameterizedTest(name = "{0} 선택지가 비활성이면 변경 전체를 거절한다")
     @ValueSource(strings = {"직책", "분야", "세부분야", "성별", "우호도"})
     void rejectsInactiveChoice(String choice) {
+        disableChoice(choice);
+        reject(PROJECT, source, target, ownerToken, true, changed, 400);
+    }
+
+    private void disableChoice(String choice) {
         String condition = switch (choice) {
             case "직책" -> "persona_positions SET is_active=false WHERE persona_position_id=" + changed.positionId();
             case "분야" -> "persona_fields SET is_active=false WHERE persona_field_id=" + changed.fieldId();
@@ -254,7 +370,6 @@ class PersonaRevisionIntegrationTest {
             default -> throw new AssertionError(choice);
         };
         exec("UPDATE " + condition);
-        reject(PROJECT, source, target, ownerToken, true, changed, 400);
     }
 
     @Test
@@ -413,6 +528,34 @@ class PersonaRevisionIntegrationTest {
         assertThat(snapshot()).isEqualTo(before);
     }
 
+    @ParameterizedTest(name = "세부분야 {0}인 기존 수정 키로 재전송하면 저장된 구성 ID를 반환한다")
+    @ValueSource(strings = {"선택", "미선택"})
+    @DisplayName("위원 추가 도입 전 저장한 수정 요청을 재전송할 수 있다")
+    void replaysPreAddMemberRevisionKey(String specialtyChoice) {
+        Long specialty = specialtyChoice.equals("선택") ? changed.specialtyId() : null;
+        var draft = new PersonaDraft("기존 수정 위원", changed.positionId(), changed.fieldId(),
+                specialty, changed.genderId(), changed.affinityId());
+        long result = responseSet(post(PROJECT, source, target, ownerToken, true, draft), 201);
+
+        // 1156e06의 해시 입력 순서·타입을 고정해 구버전에서 커밋된 결과 행을 재현한다.
+        // 현재 revisionKey()를 사용하면 계산 방식이 바뀌어도 회귀를 발견할 수 없다.
+        var legacy = db.sql("""
+                UPDATE persona_sets SET revision_key = pg_catalog.sha256(convert_to(
+                    CAST(jsonb_build_array(CAST(:src AS bigint), CAST(:target AS bigint), CAST(:name AS text),
+                         CAST(:position AS bigint), CAST(:field AS bigint), CAST(:specialty AS bigint),
+                         CAST(:gender AS bigint), CAST(:affinity AS bigint)) AS text), 'UTF8'))
+                WHERE persona_set_id = :result
+                """).bind("src", source).bind("target", target).bind("name", draft.name())
+                .bind("position", draft.positionId()).bind("field", draft.fieldId())
+                .bind("gender", draft.genderId()).bind("affinity", draft.affinityId()).bind("result", result);
+        legacy = specialty == null ? legacy.bindNull("specialty", Long.class) : legacy.bind("specialty", specialty);
+        assertThat(legacy.fetch().rowsUpdated().block(WAIT)).isOne();
+
+        var saved = snapshot();
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, draft), 200)).isEqualTo(result);
+        assertThat(snapshot()).isEqualTo(saved);
+    }
+
     private String revisionKey(long set) {
         String key = db.sql("SELECT encode(revision_key,'hex') FROM persona_sets WHERE persona_set_id=:s AND revision_key IS NOT NULL")
                 .bind("s", set).mapValue(String.class).one().block(WAIT);
@@ -523,6 +666,11 @@ class PersonaRevisionIntegrationTest {
     }
 
     private List<Reply> contend(Mono<Void> lock, int requestCount, Mono<Void> afterBlocked) {
+        return contend(lock, requestCount, afterBlocked, () -> post(PROJECT, source, target, ownerToken, true, changed));
+    }
+
+    private List<Reply> contend(Mono<Void> lock, int requestCount, Mono<Void> afterBlocked,
+                                Supplier<WebTestClient.ResponseSpec> request) {
         var holder = Sinks.<Integer>one();
         var release = Sinks.<Void>one();
         var holding = TransactionalOperator.create(transactions).transactional(lock.then(
@@ -532,7 +680,7 @@ class PersonaRevisionIntegrationTest {
         }));
         var responses = holder.asMono().flatMapMany(pid -> Flux.range(0, requestCount)
                 .flatMap(i -> Mono.fromCallable(() -> {
-                    var result = post(PROJECT, source, target, ownerToken, true, changed).expectBody().returnResult();
+                    var result = request.get().expectBody().returnResult();
                     int status = result.getStatus().value();
                     if (status != 200 && status != 201) return new Reply(status, 0);
                     var value = mapper.readTree(result.getResponseBody()).path("data").path("personaSetId");
@@ -583,7 +731,11 @@ class PersonaRevisionIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec post(long project, long set, long persona, String token, boolean csrf, Object body) {
-        var request = http.post().uri(PATH, project, set, persona).contentType(MediaType.APPLICATION_JSON);
+        return send(http.post().uri(PATH, project, set, persona), token, csrf, body);
+    }
+
+    private WebTestClient.ResponseSpec send(WebTestClient.RequestBodySpec request, String token, boolean csrf, Object body) {
+        request.contentType(MediaType.APPLICATION_JSON);
         if (token != null) request.headers(h -> h.setBearerAuth(token));
         if (csrf) {
             var response = http.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
