@@ -41,6 +41,7 @@ public class DocumentJobSecurityConfig {
     SecurityWebFilterChain documentJobResultSecurity(ServerHttpSecurity http, SecurityErrorResponse errorResponse,
                                                      @Value("${app.document-jobs.callback-token}") String token) {
         var matcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
+                "/internal/project/{projectId}/personas/initial",
                 "/internal/document-jobs/{jobId}/result",
                 "/internal/file-parsing-jobs/{jobId}/result",
                 "/internal/persona-generation-jobs/{jobId}/result");

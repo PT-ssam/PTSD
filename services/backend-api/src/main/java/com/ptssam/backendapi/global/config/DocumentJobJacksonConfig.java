@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.global.config;
 
+import com.ptssam.backendapi.domain.personas.dto.RegisterInitialPersonaSetRequest;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -16,6 +17,7 @@ class DocumentJobJacksonConfig {
         return () -> {
             mapper.readerFor(DocumentJobResult.class);
             mapper.readerFor(PersonaGenerationResult.class);
+            mapper.readerFor(RegisterInitialPersonaSetRequest.class);
         };
     }
 }
