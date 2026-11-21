@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-file-jobs = ["celery[redis]>=5.4,<6"]
+file-jobs = ["celery[redis]>=5.4,<6", "openpyxl>=3.1,<4", "defusedxml>=0.7,<1"]
 bge = ["sentence-transformers>=3.0"]
 voice-lab = [
     "faster-whisper>=1.2.1",

@@ -34,7 +34,7 @@ def parse_file(source: Path, out: Path, *, consume_source: bool = False, lock_fd
     if not source.is_file():
         raise FileNotFoundError(source)
     if source.suffix.lower() not in {
-        ".txt", ".md", ".pdf", ".hwpx", ".hwp", ".docx", ".pptx", ".doc", ".ppt",
+        ".txt", ".md", ".pdf", ".hwpx", ".hwp", ".docx", ".pptx", ".doc", ".ppt", ".xlsx",
     }:
         raise ValueError(f"Unsupported document type: {source.suffix}")
 
@@ -116,7 +116,7 @@ def _worker(source: Path, result: Path) -> None:
     from parse import parse_one
 
     kind = source.suffix.lower()[1:]
-    if kind not in {"txt", "md"}:
+    if kind not in {"txt", "md", "xlsx"}:
         options = SimpleNamespace(out=result, engine="routed", dpi=150, ocr=False,
                                   workers=0, chunk=25, small_pages=80, progress=False)
         parse_one(source, options)
@@ -124,20 +124,24 @@ def _worker(source: Path, result: Path) -> None:
 
     elements = ElementList()
     with Meter() as meter:
-        with source.open(encoding="utf-8-sig") as stream:
-            for line_number, line in enumerate(stream, 1):
-                line = line.rstrip("\r\n")
-                if not line.strip():
-                    continue
-                loc = {"line": line_number}
-                heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)$", line) if kind == "md" else None
-                if heading:
-                    elements.add_heading(len(heading[1]), heading[2], loc)
-                else:
-                    elements.add("paragraph", line, loc)
+        if kind == "xlsx":
+            from xlsx_parser import add_workbook_rows
+            add_workbook_rows(source, elements)
+        else:
+            with source.open(encoding="utf-8-sig") as stream:
+                for line_number, line in enumerate(stream, 1):
+                    line = line.rstrip("\r\n")
+                    if not line.strip():
+                        continue
+                    loc = {"line": line_number}
+                    heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)$", line) if kind == "md" else None
+                    if heading:
+                        elements.add_heading(len(heading[1]), heading[2], loc)
+                    else:
+                        elements.add("paragraph", line, loc)
     write_output(result / source.name, dict(
         source=dict(file=source.name, format=kind, bytes=source.stat().st_size,
-                    sha256=file_sha256(source), parser="text", engine="direct"),
+                    sha256=file_sha256(source), parser="openpyxl" if kind == "xlsx" else "text", engine="direct"),
         elements=elements.items, sections=elements.sections.sections, assets=[],
         skipped={}, pending={}, stats=stats_of(elements.items),
         perf=dict(total=meter.result()), machine=machine_info(),

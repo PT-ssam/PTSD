@@ -1,7 +1,7 @@
 # 원격 임베딩 워커. 기본 대상에는 Office 파서도 포함한다.
 FROM python:3.12-slim AS remote-core
 WORKDIR /app/poc-realtime-qna
-RUN pip install --no-cache-dir 'fastapi>=0.115,<1' 'pydantic>=2,<3' 'celery[redis]>=5.4,<6' uvicorn httpx boto3 jsonschema openai pymupdf pillow olefile hwp-hwpx-parser==1.0.0 \
+RUN pip install --no-cache-dir 'fastapi>=0.115,<1' 'pydantic>=2,<3' 'celery[redis]>=5.4,<6' 'openpyxl>=3.1,<4' 'defusedxml>=0.7,<1' uvicorn httpx boto3 jsonschema openai pymupdf pillow olefile hwp-hwpx-parser==1.0.0 \
     && useradd --create-home --uid 10001 app && mkdir /data && chown app:app /data
 COPY poc-realtime-qna/src ./src
 COPY docs/ai-contracts-v1.json docs/judge-personas-v1.json /app/docs/
