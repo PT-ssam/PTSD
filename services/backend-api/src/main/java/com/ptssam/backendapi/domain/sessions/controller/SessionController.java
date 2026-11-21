@@ -1,11 +1,10 @@
 package com.ptssam.backendapi.domain.sessions.controller;
 
-import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
+import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import com.ptssam.backendapi.global.security.JwtService;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
@@ -31,7 +30,8 @@ public class SessionController {
             @Valid @RequestBody CreateSessionRequest request
     ) {
         // 세션 소유자는 인증된 사용자 ID로 정한다.
-        return sessionService.create(request.projectId(), userId, request.mode())
+        return sessionService.create(request.projectId(), userId, request.mode(),
+                        request.personaSetId(), request.sourceSessionId(), request.participantPersonaIds())
                 .map(id -> ApiResponse.respond(
                         HttpStatus.CREATED, "세션을 생성했습니다.", new SessionResponse(id.toString())));
     }
@@ -46,18 +46,6 @@ public class SessionController {
                 .map(ticket -> ResponseEntity.ok()
                         .cacheControl(CacheControl.noStore())
                         .body(ApiResponse.of(HttpStatus.OK, "접속 티켓을 발급했습니다.", ticket)));
-    }
-
-    public record CreateSessionRequest(
-            @NotNull(message = "프로젝트 ID는 필수입니다.")
-            @Positive(message = "프로젝트 ID는 양수여야 합니다.")
-            Long projectId,
-            SessionMode mode
-    ) {
-        public CreateSessionRequest {
-            // 기존 FE와 mock은 projectId만 보낸다.
-            if (mode == null) mode = SessionMode.PRACTICE;
-        }
     }
 
     public record SessionResponse(String sessionId) {}

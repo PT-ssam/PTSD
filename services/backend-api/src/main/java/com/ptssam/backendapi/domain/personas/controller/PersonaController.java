@@ -1,7 +1,12 @@
 package com.ptssam.backendapi.domain.personas.controller;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
+import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
+import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.service.PersonaQueryService;
+import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -9,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
@@ -17,6 +24,41 @@ import reactor.core.publisher.Mono;
 public class PersonaController {
 
     private final PersonaQueryService personaQueryService;
+    private final PersonaService personaService;
+
+    // 이전 회차의 위원을 직접 수정하지 않고, 선택한 한 명만 교체한 구성 ID를 반환한다.
+    @PostMapping("/project/{projectId}/persona-sets/{setId}/members/{personaId}/revisions")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> reviseMember(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("setId") long setId, @PathVariable("personaId") long personaId,
+            @RequestBody PersonaDraft draft) {
+        return personaService.reviseMember(projectId, userId, setId, personaId, draft)
+                .map(this::revisionResponse);
+    }
+
+    // 기준 구성은 보존하고, 새 위원을 마지막에 추가한 구성 ID를 반환한다.
+    @PostMapping("/project/{projectId}/persona-sets/{setId}/members")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> addMember(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("setId") long setId, @RequestBody PersonaDraft draft) {
+        return personaService.addMember(projectId, userId, setId, draft)
+                .map(this::revisionResponse);
+    }
+
+    private ResponseEntity<ApiResponse<PersonaSetIdResponse>> revisionResponse(PersonaService.Revision revision) {
+        return ApiResponse.respond(revision.created() ? HttpStatus.CREATED : HttpStatus.OK,
+                revision.created() ? "심사위원 구성을 새로 저장했습니다." : "기존 심사위원 구성을 사용합니다.",
+                new PersonaSetIdResponse(Long.toString(revision.setId())));
+    }
+
+    // FE가 수정 저장 후 받은 구성 ID로 질문 생성 상태를 조회한다.
+    @GetMapping("/project/{projectId}/persona-sets/{personaSetId}/status")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetStatusResponse>>> getSetStatus(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("personaSetId") long personaSetId) {
+        return personaQueryService.getSetStatus(projectId, userId, personaSetId)
+                .map(status -> ApiResponse.respond(HttpStatus.OK, "심사위원 구성의 준비 상태를 조회했습니다.", status));
+    }
 
     // 심사위원 설정 화면에 내 프로젝트의 최초 구성 5명을 표시 순서대로 반환한다.
     @GetMapping("/project/{projectId}/personas/initial")
@@ -24,5 +66,25 @@ public class PersonaController {
             @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
         return personaQueryService.getInitial(projectId, userId)
                 .map(set -> ApiResponse.respond(HttpStatus.OK, "최초 심사위원 구성을 조회했습니다.", set));
+    }
+
+    // 가장 최근에 실제로 시작한 회차에서 사용한 구성과 참여자를 불러온다.
+    @GetMapping("/project/{projectId}/sessions/latest/personas")
+    public Mono<ResponseEntity<ApiResponse<SessionPersonaSetResponse>>> getLatest(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
+        return getSessionSet(projectId, userId, null);
+    }
+
+    // 선택한 회차에 저장된 구성을 그대로 반환한다. 시작 전 회차도 조회할 수 있다.
+    @GetMapping("/project/{projectId}/sessions/{sessionId}/personas")
+    public Mono<ResponseEntity<ApiResponse<SessionPersonaSetResponse>>> getSession(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId, @PathVariable("sessionId") long sessionId) {
+        return getSessionSet(projectId, userId, sessionId);
+    }
+
+    private Mono<ResponseEntity<ApiResponse<SessionPersonaSetResponse>>> getSessionSet(
+            long projectId, long userId, Long sessionId) {
+        return personaQueryService.getSessionSet(projectId, userId, sessionId)
+                .map(set -> ApiResponse.respond(HttpStatus.OK, "회차 심사위원 구성을 조회했습니다.", set));
     }
 }

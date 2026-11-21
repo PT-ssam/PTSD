@@ -1,0 +1,768 @@
+package com.ptssam.backendapi.domain.personas;
+
+import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.global.security.JwtService;
+import com.ptssam.backendapi.support.TestHttp;
+import io.r2dbc.spi.ConnectionFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.MediaType;
+import org.springframework.r2dbc.connection.init.ResourceDatabasePopulator;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles({"local", "test"})
+@TestPropertySource(locations = "classpath:application-test.properties", properties = {
+        "spring.sql.init.mode=never", "spring.r2dbc.pool.enabled=false", "aws.s3.enabled=false", "app.dev-seed.enabled=false",
+        "app.document-jobs.dispatch.enabled=false", "app.persona-jobs.dispatch.enabled=false",
+        "app.file-parsing.dispatch.enabled=false"
+})
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@DisplayName("[API] 프로젝트 위원 구성 수정 및 상태 조회")
+class PersonaRevisionIntegrationTest {
+    private static final String SCHEMA = "persona_revision_" + UUID.randomUUID().toString().replace("-", "");
+    private static final Duration WAIT = Duration.ofSeconds(10);
+    private static final String PATH = "/api/project/{project}/persona-sets/{set}/members/{persona}/revisions";
+    private static final long PROJECT = 1;
+
+    @Autowired DatabaseClient db;
+    @Autowired ConnectionFactory factory;
+    @Autowired ReactiveTransactionManager transactions;
+    @Autowired JwtService jwt;
+    @Autowired ObjectMapper mapper;
+    @LocalServerPort int port;
+    private WebTestClient http;
+    private boolean schemaCreated;
+    private long initial, source, target;
+    private String ownerToken;
+    private PersonaDraft changed;
+
+    @DynamicPropertySource
+    static void isolate(DynamicPropertyRegistry registry) {
+        registry.add("spring.r2dbc.properties.schema", () -> SCHEMA);
+    }
+
+    private void createSchema() {
+        assertThat(db.sql("SELECT current_database()").mapValue(String.class).one().block(WAIT)).isEqualTo("ptssam_test");
+        exec("CREATE SCHEMA " + SCHEMA);
+        schemaCreated = true;
+        assertThat(db.sql("SELECT array_to_string(current_schemas(false), ',')").mapValue(String.class).one().block(WAIT))
+                .isEqualTo(SCHEMA);
+    }
+
+    @AfterEach
+    void removeSchema() {
+        if (schemaCreated) {
+            exec("DROP SCHEMA " + SCHEMA + " CASCADE");
+            schemaCreated = false;
+        }
+    }
+
+    @BeforeEach
+    void seed() {
+        createSchema();
+        new ResourceDatabasePopulator(new ClassPathResource("schema.sql"),
+                new ClassPathResource("db/local/session-seed.sql"), new ClassPathResource("fixtures/session-personas.sql"))
+                .populate(factory).block(WAIT);
+        http = TestHttp.client(port, WAIT);
+        long owner = id("SELECT user_id FROM projects WHERE id=1");
+        ownerToken = jwt.createAccessToken(owner, 0);
+        initial = id("SELECT initial_persona_set_id FROM projects WHERE id=1");
+        source = id("SELECT persona_set_id FROM persona_sets WHERE project_id=1 AND persona_set_id<>" + initial);
+        // PK와 역순인 표시 순서 및 위원별로 구분되는 기존 생성 결과를 준비한다.
+        exec("UPDATE persona_set_members SET display_order=display_order+10 WHERE persona_set_id=" + source);
+        exec("UPDATE persona_set_members SET display_order=14-display_order WHERE persona_set_id=" + source);
+        target = id("SELECT persona_id FROM persona_set_members WHERE display_order=2 AND persona_set_id=" + source);
+        exec("UPDATE personas SET prompt='원본 프롬프트 ' || persona_id");
+        exec("""
+                INSERT INTO questions(persona_id,question_text)
+                SELECT persona_id, '기존 질문 ' || persona_id || '-' || n FROM personas CROSS JOIN generate_series(1,2) n
+                """);
+        long session = id("""
+                INSERT INTO sessions(project_id,user_id,persona_set_id,mode,status,started_at,ended_at)
+                VALUES (1,%d,%d,'PRACTICE','ENDED',now()-interval '2 hours',now()-interval '1 hour') RETURNING id
+                """.formatted(owner, source));
+        exec("INSERT INTO session_personas(session_id,persona_id) SELECT " + session
+                + ",persona_id FROM persona_set_members WHERE display_order IN (2,4) AND persona_set_id=" + source);
+        long field = option("fields", "field");
+        long specialty = id("INSERT INTO project_persona_specialties(project_id,persona_field_id,name) VALUES (1,"
+                + field + ",'세부 전문 분야') RETURNING project_persona_specialty_id");
+        changed = new PersonaDraft("새 위원", option("positions", "position"), field, specialty,
+                option("genders", "gender"), option("affinities", "affinity"));
+    }
+
+    @Nested
+    @DisplayName("위원 구성별 생성 상태 조회")
+    class GenerationStatus {
+        @ParameterizedTest(name = "커스텀 구성의 {0} 상태와 최초 구성의 상태를 구분한다")
+        @ValueSource(strings = {"PENDING", "DISPATCHED", "SUCCEEDED", "FAILED"})
+        void readsRequestedSetWithoutWriting(String status) {
+            exec("UPDATE persona_sets SET revision_key=decode(repeat('ab',32),'hex') WHERE persona_set_id=" + source);
+            String failure = "GENERATION_FAILED";
+            db.sql("""
+                    UPDATE persona_generation_jobs SET status=CAST(:state AS persona_generation_job_status),
+                        completed_at=CASE WHEN :state IN ('SUCCEEDED','FAILED') THEN now() END,
+                        error_code=CASE WHEN :state='FAILED' THEN :failure ELSE 'STALE_ERROR' END
+                    WHERE persona_set_id=:s
+                    """).bind("state", status).bind("failure", failure).bind("s", source).then().block(WAIT);
+            var before = snapshot();
+            assertStatus(initial, "SUCCEEDED", null);
+            assertStatus(source, status, status.equals("FAILED") ? failure : null);
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("미인증은 401, 타인·다른 프로젝트 구성·없는 프로젝트나 구성은 404를 반환한다")
+        void hidesInaccessibleSets() {
+            long foreignSet = id("SELECT initial_persona_set_id FROM projects WHERE id=2");
+            String otherToken = jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0);
+            long sameOwnerProject = id("""
+                    INSERT INTO projects(user_id,title,status)
+                    SELECT user_id,'같은 소유자의 별도 프로젝트','READY' FROM projects WHERE id=1 RETURNING id
+                    """);
+            var before = snapshot();
+            getStatus(PROJECT, source, null).expectStatus().isUnauthorized();
+            getStatus(PROJECT, source, otherToken).expectStatus().isNotFound();
+            getStatus(PROJECT, foreignSet, ownerToken).expectStatus().isNotFound();
+            getStatus(sameOwnerProject, source, ownerToken).expectStatus().isNotFound();
+            getStatus(Long.MAX_VALUE, source, ownerToken).expectStatus().isNotFound();
+            getStatus(PROJECT, Long.MAX_VALUE, ownerToken).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("작업 없는 소유 구성은 409이고 타인 또는 삭제 프로젝트에는 404를 반환한다")
+        void distinguishesMissingJobFromInaccessibleProject() {
+            exec("DELETE FROM persona_generation_jobs WHERE persona_set_id=" + source);
+            String otherToken = jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0);
+            var before = snapshot();
+            getStatus(PROJECT, source, ownerToken).expectStatus().isEqualTo(409);
+            getStatus(PROJECT, source, otherToken).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(before);
+            exec("UPDATE projects SET deleted_at=now() WHERE id=1");
+            var deleted = snapshot();
+            getStatus(PROJECT, initial, ownerToken).expectStatus().isNotFound();
+            getStatus(PROJECT, source, ownerToken).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(deleted);
+        }
+
+        private void assertStatus(long set, String expected, String errorCode) {
+            var body = getStatus(PROJECT, set, ownerToken).expectStatus().isOk().expectBody().returnResult().getResponseBody();
+            var data = mapper.readTree(body).path("data");
+            assertThat(data.propertyNames()).containsExactlyInAnyOrder("personaSetId", "generationStatus", "errorCode");
+            assertThat(data.path("personaSetId").isString()).isTrue();
+            assertThat(data.path("personaSetId").asString()).isEqualTo(Long.toString(set));
+            assertThat(data.path("generationStatus").asString()).isEqualTo(expected);
+            if (errorCode == null) assertThat(data.path("errorCode").isNull()).isTrue();
+            else assertThat(data.path("errorCode").asString()).isEqualTo(errorCode);
+        }
+
+        private WebTestClient.ResponseSpec getStatus(long project, long set, String token) {
+            var request = http.get().uri("/api/project/{projectId}/persona-sets/{personaSetId}/status", project, set);
+            if (token != null) request.headers(h -> h.setBearerAuth(token));
+            return request.exchange();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}의 위원 한 명만 새로 만들고 원본과 과거 회차를 보존한다")
+    @ValueSource(strings = {"공개 최초 구성", "별도 완료 구성"})
+    void changesOnlyOnePersona(String scenario) {
+        long set = scenario.equals("공개 최초 구성") ? initial : source;
+        var old = members(set);
+        long previous = old.get(2).id();
+        var before = snapshot();
+        long revised = responseSet(post(PROJECT, set, previous, ownerToken, true, changed), 201);
+        assertThat(revised).isNotEqualTo(set);
+        assertThat(id("SELECT project_id FROM persona_sets WHERE persona_set_id=" + revised)).isEqualTo(PROJECT);
+        var result = members(revised);
+        assertThat(result).hasSize(old.size());
+        long replacement = result.get(2).id();
+        assertThat(old).extracting(Member::id).doesNotContain(replacement);
+        for (int i = 0; i < old.size(); i++) {
+            assertThat(result.get(i)).isEqualTo(new Member(i == 2 ? replacement : old.get(i).id(), old.get(i).order()));
+        }
+        assertThat(draft(replacement)).isEqualTo(changed);
+        assertThat(id("SELECT count(*) FROM personas WHERE prompt IS NULL AND project_id=1 AND persona_id=" + replacement)).isOne();
+        assertThat(id("SELECT count(*) FROM questions WHERE persona_id=" + replacement)).isZero();
+        assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE status='PENDING' AND dispatch_attempts=0 "
+                + "AND completed_at IS NULL AND persona_set_id=" + revised)).isOne();
+
+        assertCreationDelta(before, old.size());
+    }
+
+    @Nested
+    @DisplayName("위원 구성에 새 위원 추가")
+    class AddMember {
+        @Test
+        @DisplayName("일곱 명 구성의 빈 순서를 유지하고 마지막 순서 다음에 여덟 번째 위원을 추가한다")
+        void appendsAfterHighestOrder() {
+            extendSource(2);
+            var old = members(source);
+            assertThat(old).hasSize(7);
+            assertThat(old.getLast().order()).isGreaterThan(old.size());
+            var before = snapshot();
+            long result = responseSet(add(source, ownerToken), 201);
+            assertAppended(result, old);
+            assertCreationDelta(before, 8);
+        }
+
+        @Test
+        @DisplayName("생성이 완료된 여덟 명 구성에 더 추가하면 409이고 저장된 행은 그대로다")
+        void rejectsNinthMember() {
+            extendSource(3);
+            assertThat(members(source)).hasSize(8);
+            rejectAdd(source, ownerToken, 409);
+        }
+
+        @Test
+        @DisplayName("동시 추가는 같은 ID로 수렴하고 같은 입력의 위원 수정은 별도 키를 사용한다")
+        void concurrentAddsAreIndependentOfEdit() {
+            var old = members(source);
+            var before = snapshot();
+            var replies = contend(db.sql("SELECT id FROM projects WHERE id=:p FOR UPDATE")
+                    .bind("p", PROJECT).mapValue(Long.class).one().then(), 2, Mono.empty(), () -> add(source, ownerToken));
+            assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(201, 200);
+            long added = replies.getFirst().setId();
+            assertThat(replies.getLast().setId()).isEqualTo(added);
+            assertAppended(added, old);
+            assertCreationDelta(before, old.size() + 1);
+
+            long edited = responseSet(post(PROJECT, source, target, ownerToken, true, changed), 201);
+            assertThat(edited).isNotEqualTo(added);
+            assertThat(revisionKey(edited)).isNotEqualTo(revisionKey(added));
+            assertThat(members(edited)).hasSize(old.size());
+            var saved = snapshot();
+            assertThat(responseSet(add(source, ownerToken), 200)).isEqualTo(added);
+            assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, changed), 200)).isEqualTo(edited);
+            assertThat(snapshot()).isEqualTo(saved);
+        }
+
+        @Test
+        @DisplayName("미인증·타인·다른 프로젝트의 구성·삭제된 프로젝트에는 위원을 추가할 수 없다")
+        void requiresOwnership() {
+            rejectAdd(source, null, 401);
+            rejectAdd(source, jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0), 404);
+            rejectAdd(id("SELECT initial_persona_set_id FROM projects WHERE id=2"), ownerToken, 404);
+            exec("UPDATE projects SET deleted_at=now() WHERE id=1");
+            rejectAdd(source, ownerToken, 404);
+        }
+
+        @ParameterizedTest(name = "비활성 {0} 선택 시 400이고 저장된 행은 그대로다")
+        @ValueSource(strings = {"직책", "분야", "세부분야", "성별", "우호도"})
+        void rejectsInactiveOption(String choice) {
+            disableChoice(choice);
+            rejectAdd(source, ownerToken, 400);
+        }
+
+        @ParameterizedTest(name = "{0} 상태에서는 409이고 추가 구성이나 작업을 만들지 않는다")
+        @ValueSource(strings = {"최초 구성 미공개", "원본 작업 대기", "원본 위원 질문 누락"})
+        void rejectsUnreadySource(String condition) {
+            switch (condition) {
+                case "최초 구성 미공개" -> exec("UPDATE projects SET initial_persona_set_id=NULL WHERE id=1");
+                case "원본 작업 대기" -> exec("UPDATE persona_generation_jobs SET status='PENDING', completed_at=NULL WHERE persona_set_id=" + source);
+                case "원본 위원 질문 누락" -> exec("DELETE FROM questions WHERE persona_id=" + target);
+                default -> throw new AssertionError(condition);
+            }
+            rejectAdd(source, ownerToken, 409);
+        }
+
+        private void extendSource(int extra) {
+            var ready = members(initial);
+            for (int i = 0; i < extra; i++) {
+                db.sql("INSERT INTO persona_set_members(persona_set_id,persona_id,display_order) VALUES (:s,:id,:ord)")
+                        .bind("s", source).bind("id", ready.get(i).id()).bind("ord", 9 + i * 2).then().block(WAIT);
+            }
+        }
+
+        private void assertAppended(long result, List<Member> old) {
+            assertThat(result).isNotEqualTo(source);
+            assertThat(id("SELECT project_id FROM persona_sets WHERE persona_set_id=" + result)).isEqualTo(PROJECT);
+            var roster = members(result);
+            assertThat(roster).hasSize(old.size() + 1);
+            assertThat(roster.subList(0, old.size())).isEqualTo(old);
+            var last = roster.getLast();
+            assertThat(last.order()).isEqualTo(old.getLast().order() + 1);
+            assertThat(old).extracting(Member::id).doesNotContain(last.id());
+            assertThat(draft(last.id())).isEqualTo(changed);
+            assertThat(id("SELECT count(*) FROM personas WHERE project_id=1 AND prompt IS NULL AND persona_id=" + last.id())).isOne();
+            assertThat(id("SELECT count(*) FROM questions WHERE persona_id=" + last.id())).isZero();
+            assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE status='PENDING' AND dispatch_attempts=0 "
+                    + "AND completed_at IS NULL AND persona_set_id=" + result)).isOne();
+        }
+
+        private WebTestClient.ResponseSpec add(long set, String token) {
+            return send(http.post().uri("/api/project/{project}/persona-sets/{set}/members", PROJECT, set),
+                    token, true, changed);
+        }
+
+        private void rejectAdd(long set, String token, int status) {
+            var before = snapshot();
+            add(set, token).expectStatus().isEqualTo(status);
+            assertThat(snapshot()).isEqualTo(before);
+        }
+    }
+
+    private void assertCreationDelta(Map<String, List<String>> before, int rosterSize) {
+        var after = snapshot();
+        var additions = Map.of("persona_sets", 1, "personas", 1, "persona_set_members", rosterSize,
+                "persona_generation_jobs", 1);
+        for (String table : before.keySet()) {
+            assertThat(after.get(table)).as("기존 행 보존 및 정확한 증가량: %s", table)
+                    .containsAll(before.get(table)).hasSize(before.get(table).size() + additions.getOrDefault(table, 0));
+        }
+    }
+
+    @Test
+    @DisplayName("동일한 입력이면 원본 구성 ID를 200으로 반환하고 아무 행도 바꾸지 않는다")
+    void identicalDraftDoesNotWrite() {
+        var before = snapshot();
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, draft(target)), 200)).isEqualTo(source);
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    @ParameterizedTest(name = "{0} 선택지가 비활성이면 변경 전체를 거절한다")
+    @ValueSource(strings = {"직책", "분야", "세부분야", "성별", "우호도"})
+    void rejectsInactiveChoice(String choice) {
+        disableChoice(choice);
+        reject(PROJECT, source, target, ownerToken, true, changed, 400);
+    }
+
+    private void disableChoice(String choice) {
+        String condition = switch (choice) {
+            case "직책" -> "persona_positions SET is_active=false WHERE persona_position_id=" + changed.positionId();
+            case "분야" -> "persona_fields SET is_active=false WHERE persona_field_id=" + changed.fieldId();
+            case "세부분야" -> "project_persona_specialties SET is_active=false WHERE project_persona_specialty_id=" + changed.specialtyId();
+            case "성별" -> "persona_genders SET is_active=false WHERE persona_gender_id=" + changed.genderId();
+            case "우호도" -> "persona_affinities SET is_active=false WHERE persona_affinity_id=" + changed.affinityId();
+            default -> throw new AssertionError(choice);
+        };
+        exec("UPDATE " + condition);
+    }
+
+    @Test
+    @DisplayName("활성 세부분야라도 다른 프로젝트나 다른 분야 소속이면 저장하지 않는다")
+    void rejectsMismatchedSpecialty() {
+        long otherField = draft(target).fieldId();
+        for (long specialty : List.of(
+                id("INSERT INTO project_persona_specialties(project_id,persona_field_id,name) VALUES (2,"
+                        + changed.fieldId() + ",'타 프로젝트') RETURNING project_persona_specialty_id"),
+                id("INSERT INTO project_persona_specialties(project_id,persona_field_id,name) VALUES (1,"
+                        + otherField + ",'타 분야') RETURNING project_persona_specialty_id"))) {
+            reject(PROJECT, source, target, ownerToken, true, new PersonaDraft(changed.name(), changed.positionId(),
+                    changed.fieldId(), specialty, changed.genderId(), changed.affinityId()), 400);
+        }
+    }
+
+    @Test
+    @DisplayName("공백 이름과 존재하지 않는 선택지는 400이며 구성과 생성 작업을 남기지 않는다")
+    void rejectsInvalidDraft() {
+        reject(PROJECT, source, target, ownerToken, true, new PersonaDraft("   ", changed.positionId(),
+                changed.fieldId(), changed.specialtyId(), changed.genderId(), changed.affinityId()), 400);
+        reject(PROJECT, source, target, ownerToken, true, new PersonaDraft(changed.name(), Long.MAX_VALUE,
+                changed.fieldId(), changed.specialtyId(), changed.genderId(), changed.affinityId()), 400);
+    }
+
+    @Test
+    @DisplayName("미인증·CSRF 누락·타인·삭제 프로젝트는 쓰기 없이 거절한다")
+    void requiresAuthenticatedOwnerAndCsrf() {
+        reject(PROJECT, source, target, null, true, changed, 401);
+        reject(PROJECT, source, target, ownerToken, false, changed, 403);
+        reject(PROJECT, source, target, jwt.createAccessToken(id("SELECT user_id FROM projects WHERE id=2"), 0),
+                true, changed, 404);
+        exec("UPDATE projects SET deleted_at=now() WHERE id=1");
+        reject(PROJECT, source, target, ownerToken, true, changed, 404);
+    }
+
+    @Test
+    @DisplayName("탈퇴한 소유자의 기존 JWT로는 저장할 수 없다")
+    void rejectsDeletedOwner() {
+        exec("UPDATE users SET deleted_at=now() WHERE id=(SELECT user_id FROM projects WHERE id=1)");
+        reject(PROJECT, source, target, ownerToken, true, changed, 401);
+    }
+
+    @Test
+    @DisplayName("없는 프로젝트·구성·위원 및 원본 구성에 속하지 않은 위원은 404를 반환한다")
+    void hidesMissingAndOutOfScopeTargets() {
+        long foreign = id("SELECT initial_persona_set_id FROM projects WHERE id=2");
+        long outsider = members(foreign).getFirst().id();
+        reject(Long.MAX_VALUE, source, target, ownerToken, true, changed, 404);
+        reject(PROJECT, Long.MAX_VALUE, target, ownerToken, true, changed, 404);
+        reject(PROJECT, foreign, outsider, ownerToken, true, changed, 404);
+        reject(PROJECT, source, Long.MAX_VALUE, ownerToken, true, changed, 404);
+        reject(PROJECT, source, members(initial).getFirst().id(), ownerToken, true, changed, 404);
+        reject(PROJECT, source, outsider, ownerToken, true, changed, 404);
+        exec("UPDATE personas SET project_id=2 WHERE persona_id=" + target);
+        reject(PROJECT, source, target, ownerToken, true, changed, 404);
+    }
+
+    @ParameterizedTest(name = "{0}인 원본은 변경할 수 없다")
+    @ValueSource(strings = {"최초 구성 미공개", "최초 작업 미완료", "작업 없음", "PENDING", "DISPATCHED", "FAILED",
+            "프롬프트 누락", "질문 누락", "타 프로젝트 위원이 섞인 구성"})
+    void rejectsUnavailableSource(String scenario) {
+        switch (scenario) {
+            case "최초 구성 미공개" -> exec("UPDATE projects SET initial_persona_set_id=NULL WHERE id=1");
+            case "최초 작업 미완료" -> exec("UPDATE persona_generation_jobs SET status='DISPATCHED', completed_at=NULL WHERE persona_set_id=" + initial);
+            case "작업 없음" -> exec("DELETE FROM persona_generation_jobs WHERE persona_set_id=" + source);
+            case "프롬프트 누락" -> exec("UPDATE personas SET prompt=NULL WHERE persona_id=" + members(source).getFirst().id());
+            case "질문 누락" -> exec("DELETE FROM questions WHERE persona_id=" + members(source).getFirst().id());
+            case "타 프로젝트 위원이 섞인 구성" -> exec("UPDATE personas SET project_id=2 WHERE persona_id=" + members(source).getFirst().id());
+            default -> db.sql("""
+                    UPDATE persona_generation_jobs SET status=CAST(:status AS persona_generation_job_status),
+                      completed_at=CASE WHEN :status='FAILED' THEN now() END WHERE persona_set_id=:s
+                    """).bind("status", scenario).bind("s", source).then().block(WAIT);
+        }
+        reject(PROJECT, source, target, ownerToken, true, changed, 409);
+    }
+
+    @Test
+    @DisplayName("동일 요청 두 건은 프로젝트 잠금에서 경합해 201·200과 같은 구성 ID를 받고 이후에도 재사용한다")
+    void concurrentRevisionAndReplay() {
+        var before = snapshot();
+        var roster = members(source);
+        var requests = contend(db.sql("SELECT id FROM projects WHERE id=:p FOR UPDATE")
+                .bind("p", PROJECT).mapValue(Long.class).one().then(), 2);
+        assertThat(requests).extracting(Reply::status).containsExactlyInAnyOrder(201, 200);
+        long first = requests.getFirst().setId();
+        assertThat(requests.getLast().setId()).isEqualTo(first);
+        assertThat(first).isNotEqualTo(source);
+        long firstReplacement = members(first).get(2).id();
+        assertThat(draft(firstReplacement)).isEqualTo(changed);
+        assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE status='PENDING' AND persona_set_id=" + first)).isOne();
+        assertCreationDelta(before, roster.size());
+
+        var otherDraft = new PersonaDraft("별도 변경", changed.positionId(), changed.fieldId(),
+                changed.specialtyId(), changed.genderId(), changed.affinityId());
+        var afterFirst = snapshot();
+        long second = responseSet(post(PROJECT, source, target, ownerToken, true, otherDraft), 201);
+        assertThat(second).isNotIn(first, source);
+        long secondReplacement = members(second).get(2).id();
+        assertThat(secondReplacement).isNotEqualTo(firstReplacement);
+        assertThat(draft(secondReplacement)).isEqualTo(otherDraft);
+        assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE status='PENDING' AND persona_set_id=" + second)).isOne();
+        assertCreationDelta(afterFirst, roster.size());
+        assertThat(revisionKey(first)).isNotEqualTo(revisionKey(second));
+
+        exec("UPDATE persona_positions SET is_active=false WHERE persona_position_id=" + changed.positionId());
+        var disabled = snapshot();
+        // 숫자 문자열로 보내도 역직렬화된 변경 내용은 최초 요청과 같다.
+        var equivalent = Map.of("name", changed.name(), "positionId", Long.toString(changed.positionId()),
+                "fieldId", Long.toString(changed.fieldId()), "specialtyId", changed.specialtyId().toString(),
+                "genderId", Long.toString(changed.genderId()), "affinityId", Long.toString(changed.affinityId()));
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, equivalent), 200)).isEqualTo(first);
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, otherDraft), 200)).isEqualTo(second);
+        assertThat(snapshot()).isEqualTo(disabled);
+    }
+
+    @Test
+    @DisplayName("같은 입력에서도 원본 구성이나 대상 위원 하나만 달라지면 독립된 수정 키를 저장한다")
+    void revisionKeyIncludesSourceAndTarget() {
+        long otherSource = id("INSERT INTO persona_sets(project_id) VALUES (1) RETURNING persona_set_id");
+        exec("""
+                INSERT INTO persona_set_members(persona_set_id,persona_id,display_order)
+                SELECT %d,persona_id,display_order FROM persona_set_members WHERE persona_set_id=%d
+                """.formatted(otherSource, source));
+        exec("INSERT INTO persona_generation_jobs(persona_set_id,status,completed_at) VALUES ("
+                + otherSource + ",'SUCCEEDED',now())");
+        long otherTarget = members(source).getFirst().id();
+        assertThat(otherTarget).isNotEqualTo(target);
+        long original = responseSet(post(PROJECT, source, target, ownerToken, true, changed), 201);
+        long bySource = responseSet(post(PROJECT, otherSource, target, ownerToken, true, changed), 201);
+        long byTarget = responseSet(post(PROJECT, source, otherTarget, ownerToken, true, changed), 201);
+        assertThat(List.of(original, bySource, byTarget)).doesNotHaveDuplicates();
+        assertThat(List.of(revisionKey(original), revisionKey(bySource), revisionKey(byTarget))).doesNotHaveDuplicates();
+
+        var beforeReplay = snapshot();
+        assertThat(responseSet(post(PROJECT, otherSource, target, ownerToken, true, changed), 200)).isEqualTo(bySource);
+        assertThat(responseSet(post(PROJECT, source, otherTarget, ownerToken, true, changed), 200)).isEqualTo(byTarget);
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, changed), 200)).isEqualTo(original);
+        assertThat(snapshot()).isEqualTo(beforeReplay);
+    }
+
+    @Test
+    @DisplayName("최초 구성들의 NULL 키는 공존하고 다른 프로젝트에서도 같은 수정 키의 직접 삽입은 실패한다")
+    void databaseEnforcesUniqueNonNullRevisionKey() {
+        assertThat(id("""
+                SELECT count(*) FROM projects p JOIN persona_sets s ON s.persona_set_id=p.initial_persona_set_id
+                WHERE p.id IN (1,2) AND s.revision_key IS NULL
+                """)).isEqualTo(2);
+        long revised = responseSet(post(PROJECT, source, target, ownerToken, true, changed), 201);
+        revisionKey(revised);
+        var before = snapshot();
+        assertThatThrownBy(() -> db.sql("""
+                INSERT INTO persona_sets(project_id,revision_key)
+                SELECT 2,revision_key FROM persona_sets WHERE persona_set_id=:s
+                """).bind("s", revised).then().block(WAIT)).isInstanceOf(DuplicateKeyException.class);
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    @ParameterizedTest(name = "세부분야 {0}인 기존 수정 키로 재전송하면 저장된 구성 ID를 반환한다")
+    @ValueSource(strings = {"선택", "미선택"})
+    @DisplayName("위원 추가 도입 전 저장한 수정 요청을 재전송할 수 있다")
+    void replaysPreAddMemberRevisionKey(String specialtyChoice) {
+        Long specialty = specialtyChoice.equals("선택") ? changed.specialtyId() : null;
+        var draft = new PersonaDraft("기존 수정 위원", changed.positionId(), changed.fieldId(),
+                specialty, changed.genderId(), changed.affinityId());
+        long result = responseSet(post(PROJECT, source, target, ownerToken, true, draft), 201);
+
+        // 1156e06의 해시 입력 순서·타입을 고정해 구버전에서 커밋된 결과 행을 재현한다.
+        // 현재 revisionKey()를 사용하면 계산 방식이 바뀌어도 회귀를 발견할 수 없다.
+        var legacy = db.sql("""
+                UPDATE persona_sets SET revision_key = pg_catalog.sha256(convert_to(
+                    CAST(jsonb_build_array(CAST(:src AS bigint), CAST(:target AS bigint), CAST(:name AS text),
+                         CAST(:position AS bigint), CAST(:field AS bigint), CAST(:specialty AS bigint),
+                         CAST(:gender AS bigint), CAST(:affinity AS bigint)) AS text), 'UTF8'))
+                WHERE persona_set_id = :result
+                """).bind("src", source).bind("target", target).bind("name", draft.name())
+                .bind("position", draft.positionId()).bind("field", draft.fieldId())
+                .bind("gender", draft.genderId()).bind("affinity", draft.affinityId()).bind("result", result);
+        legacy = specialty == null ? legacy.bindNull("specialty", Long.class) : legacy.bind("specialty", specialty);
+        assertThat(legacy.fetch().rowsUpdated().block(WAIT)).isOne();
+
+        var saved = snapshot();
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, draft), 200)).isEqualTo(result);
+        assertThat(snapshot()).isEqualTo(saved);
+    }
+
+    private String revisionKey(long set) {
+        String key = db.sql("SELECT encode(revision_key,'hex') FROM persona_sets WHERE persona_set_id=:s AND revision_key IS NOT NULL")
+                .bind("s", set).mapValue(String.class).one().block(WAIT);
+        assertThat(key).as("수정 구성 %d의 키", set).isNotEmpty();
+        return key;
+    }
+
+    @Test
+    @DisplayName("변경 이후 원본에 미완성 위원이 추가되어도 같은 요청은 기존 결과를 쓰기 없이 반환한다")
+    void replaysAfterSourceGainsIncompleteMember() {
+        long result = responseSet(post(PROJECT, source, target, ownerToken, true, changed), 201);
+        var savedMembers = members(result);
+        long incomplete = insertIncompletePersona();
+        exec("INSERT INTO persona_set_members(persona_set_id,persona_id,display_order) VALUES ("
+                + source + "," + incomplete + ",5)");
+        assertThat(members(source)).hasSize(6).contains(new Member(incomplete, 5));
+        var beforeReplay = snapshot();
+        assertThat(responseSet(post(PROJECT, source, target, ownerToken, true, changed), 200)).isEqualTo(result);
+        assertThat(members(result)).hasSize(5).isEqualTo(savedMembers);
+        assertThat(snapshot()).isEqualTo(beforeReplay);
+    }
+
+    @ParameterizedTest(name = "여섯 번째 위원을 {0} 위원으로 교체하면 커밋된 구성 전체를 기준으로 판정한다")
+    @ValueSource(strings = {"준비된", "미완성"})
+    void observesInPlaceMemberReplacement(String readiness) {
+        boolean ready = readiness.equals("준비된");
+        var firstFive = members(source);
+        var otherMembers = members(initial);
+        long sixth = otherMembers.getFirst().id();
+        long replacement = ready ? otherMembers.get(1).id() : insertIncompletePersona();
+        exec("INSERT INTO persona_set_members(persona_set_id,persona_id,display_order) VALUES ("
+                + source + "," + sixth + ",5)");
+        assertThat(members(source)).hasSize(6).endsWith(new Member(sixth, 5));
+        var before = snapshot();
+
+        // 부모 구성은 잠그지 않는다. HTTP 조회가 자식 행에서 대기할 때 같은 행의 위원 ID만 교체한다.
+        var lock = db.sql("""
+                SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s AND display_order=5 FOR UPDATE
+                """).bind("s", source).mapValue(Long.class).one().doOnNext(id -> assertThat(id).isEqualTo(sixth)).then();
+        var replace = db.sql("""
+                UPDATE persona_set_members SET persona_id=:newId WHERE persona_set_id=:s AND persona_id=:oldId
+                """).bind("newId", replacement).bind("s", source).bind("oldId", sixth).fetch().rowsUpdated()
+                .doOnNext(n -> assertThat(n).isOne()).then();
+        var reply = contend(lock, 1, replace).getFirst();
+        var committed = members(source);
+        assertThat(committed).hasSize(6).endsWith(new Member(replacement, 5));
+        assertThat(committed.subList(0, 5)).isEqualTo(firstFive);
+        if (!ready) {
+            assertThat(reply.status()).isEqualTo(409);
+            // 요청으로 생긴 행은 없어야 한다. 변경된 원본 구성원 행은 위에서 별도로 검증했다.
+            var after = snapshot();
+            assertThat(after.get("persona_set_members")).hasSameSizeAs(before.get("persona_set_members"));
+            after.remove("persona_set_members");
+            before.remove("persona_set_members");
+            assertThat(after).isEqualTo(before);
+            return;
+        }
+        assertThat(reply.status()).isEqualTo(201);
+        assertThat(reply.setId()).isNotEqualTo(source);
+        var copied = members(reply.setId());
+        assertThat(copied).hasSize(committed.size());
+        for (int i = 0; i < committed.size(); i++) {
+            var original = committed.get(i);
+            if (original.id() == target) {
+                assertThat(copied.get(i).order()).isEqualTo(original.order());
+                assertThat(copied.get(i).id()).isNotEqualTo(target);
+                assertThat(draft(copied.get(i).id())).isEqualTo(changed);
+            } else {
+                assertThat(copied.get(i)).isEqualTo(original);
+            }
+        }
+    }
+
+    private long insertIncompletePersona() {
+        return id("""
+                INSERT INTO personas(project_id,name,persona_position_id,persona_field_id,persona_gender_id,persona_affinity_id)
+                SELECT project_id,'미완성 위원',persona_position_id,persona_field_id,persona_gender_id,persona_affinity_id
+                FROM personas WHERE persona_id=%d RETURNING persona_id
+                """.formatted(target));
+    }
+
+    @Test
+    @DisplayName("미커밋 구성원 삽입이 원본 구성 잠금을 막고 커밋 뒤에는 미완성 위원을 보고 409를 반환한다")
+    void seesIncompleteMemberAfterForeignKeyLockReleases() {
+        // 위원 자체는 먼저 커밋해 프로젝트 FK가 요청을 막지 않게 한다.
+        long incomplete = insertIncompletePersona();
+        var before = snapshot();
+        var replies = contend(db.sql("""
+                INSERT INTO persona_set_members(persona_set_id,persona_id,display_order) VALUES (:s,:id,5)
+                """).bind("s", source).bind("id", incomplete).fetch().rowsUpdated()
+                .doOnNext(n -> assertThat(n).isOne()).then(), 1);
+        assertThat(replies).extracting(Reply::status).containsExactly(409);
+        assertThat(members(source)).hasSize(6).contains(new Member(incomplete, 5));
+        // 테스트 트랜잭션이 커밋한 한 행을 제외하고 모든 테이블의 기존 행을 대조한다.
+        var after = snapshot();
+        String inserted = db.sql("""
+                SELECT to_jsonb(m)::text FROM persona_set_members m WHERE persona_set_id=:s AND persona_id=:id
+                """).bind("s", source).bind("id", incomplete).mapValue(String.class).one().block(WAIT);
+        assertThat(after.get("persona_set_members")).contains(inserted);
+        after.put("persona_set_members", after.get("persona_set_members").stream().filter(row -> !row.equals(inserted)).toList());
+        assertThat(after).isEqualTo(before);
+    }
+
+    private record Reply(int status, long setId) {}
+
+    private List<Reply> contend(Mono<Void> lock, int requestCount) {
+        return contend(lock, requestCount, Mono.empty());
+    }
+
+    private List<Reply> contend(Mono<Void> lock, int requestCount, Mono<Void> afterBlocked) {
+        return contend(lock, requestCount, afterBlocked, () -> post(PROJECT, source, target, ownerToken, true, changed));
+    }
+
+    private List<Reply> contend(Mono<Void> lock, int requestCount, Mono<Void> afterBlocked,
+                                Supplier<WebTestClient.ResponseSpec> request) {
+        var holder = Sinks.<Integer>one();
+        var release = Sinks.<Void>one();
+        var holding = TransactionalOperator.create(transactions).transactional(lock.then(
+                db.sql("SELECT pg_backend_pid()").mapValue(Integer.class).one()).flatMap(pid -> {
+            holder.emitValue(pid, Sinks.EmitFailureHandler.FAIL_FAST);
+            return release.asMono().then(afterBlocked).thenReturn(pid);
+        }));
+        var responses = holder.asMono().flatMapMany(pid -> Flux.range(0, requestCount)
+                .flatMap(i -> Mono.fromCallable(() -> {
+                    var result = request.get().expectBody().returnResult();
+                    int status = result.getStatus().value();
+                    if (status != 200 && status != 201) return new Reply(status, 0);
+                    var value = mapper.readTree(result.getResponseBody()).path("data").path("personaSetId");
+                    assertThat(value.isString()).isTrue();
+                    return new Reply(status, Long.parseLong(value.asString()));
+                }).subscribeOn(Schedulers.boundedElastic()), requestCount)).collectList();
+        // 같은 행에 대기하는 두 번째 요청은 첫 대기자를 통해 간접 차단될 수도 있다.
+        var observed = holder.asMono().flatMap(pid -> db.sql("""
+                WITH RECURSIVE blocked(pid) AS (
+                    SELECT CAST(:holder AS integer)
+                    UNION
+                    SELECT a.pid FROM blocked b JOIN pg_stat_activity a ON b.pid=ANY(pg_blocking_pids(a.pid))
+                    WHERE a.datname=current_database() AND a.wait_event_type='Lock'
+                )
+                SELECT count(*)-1 FROM blocked
+                """).bind("holder", pid).mapValue(Long.class).one()
+                .filter(n -> n == requestCount).repeatWhenEmpty(attempts -> attempts).timeout(WAIT)
+                .doOnNext(n -> release.emitEmpty(Sinks.EmitFailureHandler.FAIL_FAST)));
+        return Mono.zip(holding, responses, observed)
+                .doFinally(signal -> release.tryEmitEmpty()).block(WAIT.multipliedBy(2)).getT2();
+    }
+
+    private record Member(long id, int order) {}
+
+    private List<Member> members(long set) {
+        return db.sql("SELECT persona_id, display_order FROM persona_set_members WHERE persona_set_id=:s ORDER BY display_order")
+                .bind("s", set).map((r, m) -> new Member(r.get("persona_id", Long.class), r.get("display_order", Integer.class)))
+                .all().collectList().block(WAIT);
+    }
+
+    private PersonaDraft draft(long persona) {
+        return db.sql("SELECT * FROM personas WHERE persona_id=:p").bind("p", persona)
+                .map((r, m) -> new PersonaDraft(r.get("name", String.class), r.get("persona_position_id", Long.class),
+                        r.get("persona_field_id", Long.class), r.get("project_persona_specialty_id", Long.class),
+                        r.get("persona_gender_id", Long.class), r.get("persona_affinity_id", Long.class))).one().block(WAIT);
+    }
+
+    // 전체 행을 비교해 개수만으로는 드러나지 않는 프롬프트·질문·세션·참여자 변경도 검출한다.
+    private Map<String, List<String>> snapshot() {
+        var state = new LinkedHashMap<String, List<String>>();
+        var tables = db.sql("SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename")
+                .mapValue(String.class).all().collectList().block(WAIT);
+        for (String table : tables) {
+            state.put(table, db.sql("SELECT to_jsonb(t)::text FROM " + table + " t ORDER BY 1")
+                    .mapValue(String.class).all().collectList().block(WAIT));
+        }
+        return state;
+    }
+
+    private WebTestClient.ResponseSpec post(long project, long set, long persona, String token, boolean csrf, Object body) {
+        return send(http.post().uri(PATH, project, set, persona), token, csrf, body);
+    }
+
+    private WebTestClient.ResponseSpec send(WebTestClient.RequestBodySpec request, String token, boolean csrf, Object body) {
+        request.contentType(MediaType.APPLICATION_JSON);
+        if (token != null) request.headers(h -> h.setBearerAuth(token));
+        if (csrf) {
+            var response = http.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
+            var data = mapper.readTree(response.getResponseBody()).path("data");
+            request.cookie("XSRF-TOKEN", response.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                    .header(data.path("headerName").asString(), data.path("token").asString());
+        }
+        return request.bodyValue(body).exchange();
+    }
+
+    private long responseSet(WebTestClient.ResponseSpec response, int status) {
+        var body = response.expectStatus().isEqualTo(status).expectBody().returnResult().getResponseBody();
+        var value = mapper.readTree(body).path("data").path("personaSetId");
+        assertThat(value.isString()).isTrue();
+        return Long.parseLong(value.asString());
+    }
+
+    private void reject(long project, long set, long persona, String token, boolean csrf, PersonaDraft body, int status) {
+        var before = snapshot();
+        post(project, set, persona, token, csrf, body).expectStatus().isEqualTo(status);
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    private long option(String table, String key) {
+        return id("INSERT INTO persona_" + table + "(code,name) VALUES ('REVISION','새 선택') RETURNING persona_" + key + "_id");
+    }
+
+    private long id(String sql) { return db.sql(sql).mapValue(Long.class).one().block(WAIT); }
+    private void exec(String sql) { db.sql(sql).then().block(WAIT); }
+}

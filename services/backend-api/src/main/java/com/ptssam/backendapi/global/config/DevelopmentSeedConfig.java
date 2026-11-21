@@ -70,8 +70,65 @@ public class DevelopmentSeedConfig {
                 // 기존 계정은 반환된 ID가 없으므로 프로젝트도 추가하지 않는다.
                 .flatMap(id -> title == null ? Mono.<Void>empty() : database.sql("""
                         INSERT INTO projects (user_id, title, status) VALUES (:id, :title, 'READY')
-                        """).bind("id", id).bind("title", title).then())
+                        RETURNING id
+                        """).bind("id", id).bind("title", title).mapValue(Long.class).one()
+                        .flatMap(this::seedInitialSet))
                 .then();
+    }
+
+    private Mono<Void> seedInitialSet(long projectId) {
+        // 신규 프로젝트 경로에서만 개발용 선택지를 확보한다. 기존 선택지는 덮어쓰지 않는다.
+        return database.sql("""
+                        INSERT INTO persona_positions (code, name) VALUES ('DEV_SEED', '심사위원')
+                        ON CONFLICT (code) DO NOTHING
+                        """).then()
+                .then(database.sql("""
+                        INSERT INTO persona_genders (code, name) VALUES ('DEV_SEED', '미지정')
+                        ON CONFLICT (code) DO NOTHING
+                        """).then())
+                .then(database.sql("""
+                        INSERT INTO persona_affinities (code, name) VALUES ('DEV_SEED', '중립')
+                        ON CONFLICT (code) DO NOTHING
+                        """).then())
+                .then(database.sql("""
+                        INSERT INTO persona_sets (project_id) VALUES (:project) RETURNING persona_set_id
+                        """).bind("project", projectId).mapValue(Long.class).one())
+                .flatMap(setId -> populateInitialSet(projectId, setId));
+    }
+
+    private Mono<Void> populateInitialSet(long projectId, long setId) {
+        // 생성한 위원 ID로만 질문과 구성원을 연결한다. 작업은 처음부터 성공 상태로 기록한다.
+        return database.sql("""
+                WITH seeded AS (
+                    INSERT INTO personas (project_id, name, persona_position_id, persona_field_id,
+                                          persona_gender_id, persona_affinity_id, prompt)
+                    SELECT :project, f.name || ' 심사위원', p.persona_position_id, f.persona_field_id,
+                           g.persona_gender_id, a.persona_affinity_id,
+                           f.name || ' 분야 심사위원으로서 발표자가 제시한 근거와 실행 가능성을 평가하세요.'
+                    FROM persona_fields f
+                    JOIN persona_positions p ON p.code = 'DEV_SEED' AND p.is_active
+                    JOIN persona_genders g ON g.code = 'DEV_SEED' AND g.is_active
+                    JOIN persona_affinities a ON a.code = 'DEV_SEED' AND a.is_active
+                    WHERE f.required_for_initial AND f.is_active
+                    RETURNING persona_id, persona_field_id, name
+                ), members AS (
+                    INSERT INTO persona_set_members (persona_set_id, persona_id, display_order)
+                    SELECT :set, persona_id, row_number() OVER (ORDER BY persona_field_id) - 1 FROM seeded
+                    RETURNING persona_id
+                ), questions_added AS (
+                    INSERT INTO questions (persona_id, question_text)
+                    SELECT persona_id, name || '에게 제안의 핵심 위험과 대응 계획을 설명해 주시겠습니까?'
+                    FROM seeded
+                ), completed_job AS (
+                    INSERT INTO persona_generation_jobs (persona_set_id, status, completed_at, base_prompt_version)
+                    VALUES (:set, 'SUCCEEDED', CURRENT_TIMESTAMP, 'dev-seed-v1')
+                )
+                UPDATE projects SET initial_persona_set_id = :set
+                WHERE id = :project AND (SELECT count(*) FROM members) = 5
+                  AND (SELECT count(*) FROM persona_fields WHERE required_for_initial) = 5
+                """).bind("project", projectId).bind("set", setId).fetch().rowsUpdated()
+                .flatMap(count -> count == 1 ? Mono.empty()
+                        : Mono.error(new IllegalStateException("개발 시드에 활성 선택지와 최초 필수 분야 5개가 필요합니다.")));
     }
 
     private static void validatePassword(String value, String property) {

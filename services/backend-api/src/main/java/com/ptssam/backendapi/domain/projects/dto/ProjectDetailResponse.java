@@ -11,5 +11,8 @@ public record ProjectDetailResponse(
         String createdAt,
         String presentationAt,
         DocumentJobStatus jobStatus,
-        String errorCode
-) {}
+        String errorCode,
+        InitialPersonaGeneration initialPersonaGeneration
+) {
+    public record InitialPersonaGeneration(String personaSetId, String generationStatus, String errorCode) {}
+}

@@ -210,13 +210,26 @@ public class ProjectRepository {
                 .all();
     }
 
+    // 최초 공개 전에는 등록 서비스와 동일하게 프로젝트의 유일한 구성만 후보로 인정한다.
     public Mono<ProjectDetailResponse> findOwnedDetail(long projectId, long userId) {
         return databaseClient.sql("""
                 SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
-                       j.status AS job_status, j.error_code
+                       j.status AS job_status, j.error_code, pg.persona_set_id, candidates.candidate_count, p.initial_persona_set_id,
+                       pg.status::text AS generation_status, pg.error_code AS generation_error
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 LEFT JOIN project_document_jobs j ON j.project_id = p.id
+                LEFT JOIN LATERAL (
+                    SELECT count(*) AS candidate_count, min(c.persona_set_id) AS set_id
+                    FROM (
+                        SELECT ps.persona_set_id FROM persona_sets ps
+                        WHERE ps.project_id = p.id AND
+                              (p.initial_persona_set_id IS NULL OR ps.persona_set_id = p.initial_persona_set_id)
+                        LIMIT 2
+                    ) c
+                ) candidates ON true
+                LEFT JOIN persona_generation_jobs pg ON candidates.candidate_count = 1
+                        AND pg.persona_set_id = candidates.set_id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 """)
                 .bind("projectId", projectId)
@@ -228,9 +241,22 @@ public class ProjectRepository {
                             ProjectStatus.valueOf(row.get("status", String.class)),
                             createdAt(row), utc(row, "presentation_at"),
                             jobStatus == null ? null : DocumentJobStatus.valueOf(jobStatus),
-                            row.get("error_code", String.class));
+                            row.get("error_code", String.class),
+                            initialGeneration(row));
                 })
                 .one();
+    }
+
+    private static ProjectDetailResponse.InitialPersonaGeneration initialGeneration(Row row) {
+        long count = row.get("candidate_count", Long.class);
+        if (count == 0 && row.get("initial_persona_set_id", Long.class) == null) return null;
+        Long setId = row.get("persona_set_id", Long.class);
+        if (setId == null) {
+            // 후보 중복·작업 누락·잘못된 공개 포인터는 등록 대기와 구분한다.
+            return new ProjectDetailResponse.InitialPersonaGeneration(null, null, "INITIAL_PERSONA_SET_CONFLICT");
+        }
+        return new ProjectDetailResponse.InitialPersonaGeneration(setId.toString(),
+                row.get("generation_status", String.class), row.get("generation_error", String.class));
     }
 
     private static ProjectSearchResponse mapSummary(Row row) {
