@@ -31,25 +31,24 @@
                 <button class="btn sm" @click="resetPanel">기본값</button>
               </div>
             </div>
-            <div class="rd-js">
+            <p v-if="failed" role="status">심사위원 선택지를 불러오지 못했습니다. <button type="button" @click="reload">다시 시도</button></p>
+    <div class="rd-js">
               <div v-for="j in panel" :key="j.id" class="rd-j">
                 <div class="rd-fw">
                   <button class="rd-face" aria-label="얼굴 바꾸기" @click.stop="facePick = facePick === j.id ? null : j.id"><span v-html="faceSvg(j)" /><i><Icon n="edit" :s="10" /></i></button>
-                  <div v-if="facePick === j.id" class="rd-fp" @click.stop>
-                    <button v-for="f in FACE_IDS" :key="f" :class="{ on: j.face === f }" @click="j.face = f; facePick = null"><span v-html="FACE[f]" /></button>
-                  </div>
+                  <AvatarPicker v-if="facePick === j.id" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
                 </div>
                 <label class="rd-sel"><span>분야</span>
-                  <select v-model="j.key"><option v-for="c in fieldOpts" :key="c.key" :value="c.key">{{ c.key }}</option></select></label>
+                  <select v-model="j.key"><option v-for="c in fields" :key="c" :value="c">{{ c }}</option></select></label>
                 <label class="rd-sel"><span>직책</span>
-                  <select v-model="j.rank"><option v-for="r in RANKS" :key="r">{{ r }}</option></select></label>
+                  <select v-model="j.rank"><option v-for="r in ranks" :key="r">{{ r }}</option></select></label>
                 <div class="rd-st" role="radiogroup" aria-label="우호도">
-                  <button v-for="s in STANCES" :key="s.k" :class="[s.key, { on: j.stance === s.k }]" @click="j.stance = s.k">{{ s.k }}</button>
+                  <button v-for="s in stances" :key="s.k" :class="[s.key, { on: j.stance === s.k }]" @click="j.stance = s.k">{{ s.k }}</button>
                 </div>
                 <button class="rd-x" aria-label="빼기" :disabled="panel.length <= 1" @click="removeSeat(j)"><Icon n="x" :s="15" /></button>
               </div>
             </div>
-            <button class="rd-add" @click="addSeat"><Icon n="plus" :s="14" />심사위원 추가</button>
+            <button class="rd-add" :disabled="!fields.length" @click="addSeat"><Icon n="plus" :s="14" />심사위원 추가</button>
           </section>
 
           <!-- ③ 연습할 위원 (연습만) -->
@@ -96,8 +95,9 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watchEffect } from
 import { useRoute, useRouter } from 'vue-router'
 import { getProposal, dday, fmtDate, openAdd, nextSeq, setPending, toast } from '../lib/store'
 import { TEMPLATES, judgePoints } from '../lib/templates'
-import { MODES, RANKS, STANCES, FACE_IDS, defaultPanel, categories, panelText, faceSvg, randomFace, newSeat, newSeatId, seatName } from '../lib/panel'
-import { FACE } from '../lib/faces'
+import { MODES, defaultPanel, categories, panelText, faceSvg, randomFace, newSeatId, seatName } from '../lib/panel'
+import { usePersonaOptions } from '../lib/personaOptions'
+import AvatarPicker from '../components/AvatarPicker.vue'
 import AppShell from '../components/AppShell.vue'
 import MicCheckModal from '../components/MicCheckModal.vue'
 import PanelHistory from '../components/PanelHistory.vue'
@@ -123,8 +123,7 @@ const modeCards = [
   { key: 'real', icon: 'flag', desc: 'RFP 평가 항목 배점에 맞춰 출제' },
 ]
 const mode = ref(route.query.mode === 'real' ? 'real' : 'practice')
-const cats = computed(() => categories(tpl.value))
-const fieldOpts = cats
+const { addPanelSeat, fields, ranks, stances, failed, reload } = usePersonaOptions(() => tpl.value ? categories(tpl.value).map(c => c.key) : [])
 const catOn = ref(false)
 const picked = ref([]) // 고른 자리 id
 const toggleSeat = (id) => (picked.value = picked.value.includes(id) ? picked.value.filter((x) => x !== id) : [...picked.value, id])
@@ -132,7 +131,7 @@ const toggleSeat = (id) => (picked.value = picked.value.includes(id) ? picked.va
 // 처음엔 지난번 구성(얼굴 포함) 그대로, 기록이 없으면 기본 구성 + 무작위 얼굴
 const copyPanel = (list) => {
   const used = []
-  return list.map((j) => { const face = j.face || randomFace(used); used.push(face); return { ...j, id: newSeatId(), face } })
+  return list.map((j) => { const avatarId = j.avatarId || randomFace(used); used.push(avatarId); return { ...j, id: newSeatId(), avatarId } })
 }
 const panel = reactive(!tpl.value ? [] : p.value.panels[0] ? copyPanel(p.value.panels[0].panel) : defaultPanel(tpl.value))
 const useCats = computed(() => mode.value === 'practice' && catOn.value && picked.value.length)
@@ -144,7 +143,7 @@ const expectQ = computed(() => (useCats.value ? tpl.value.questions.filter((q) =
 const canStart = computed(() => !(mode.value === 'practice' && catOn.value && !picked.value.length) && shown.value.length > 0)
 
 function resetPanel() { panel.splice(0, panel.length, ...defaultPanel(tpl.value)); picked.value = [] }
-function addSeat() { panel.push(newSeat(cats.value[0].key, panel.map((j) => j.face))) }
+function addSeat() { panel.push(addPanelSeat(panel.map((j) => j.avatarId))) }
 function removeSeat(j) { panel.splice(panel.indexOf(j), 1); picked.value = picked.value.filter((x) => x !== j.id) }
 // 구성 기록 불러오기: 그 구성의 자리를 그대로 (얼굴 포함)
 function load(k) {
@@ -211,11 +210,6 @@ function go() {
 .rd-face > span :deep(svg) { width: 100%; height: 100% }
 .rd-face:hover { border-color: var(--pri) }
 .rd-face i { position: absolute; right: -3px; bottom: -3px; width: 18px; height: 18px; border-radius: 50%; background: var(--card); border: 1px solid var(--line2); color: var(--ink2); display: flex; align-items: center; justify-content: center }
-.rd-fp { position: absolute; z-index: 10; top: 52px; left: 0; display: grid; grid-template-columns: repeat(4, 44px); gap: 6px; padding: 10px; background: var(--card); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4) }
-.rd-fp button { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 50%; overflow: hidden; background: var(--seg); cursor: pointer }
-.rd-fp button span { display: block; width: 100%; height: 100% }
-.rd-fp button span :deep(svg) { width: 100%; height: 100% }
-.rd-fp button.on, .rd-fp button:hover { border-color: var(--pri) }
 .rd-sel { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field) }
 .rd-sel span { font-size: 11px; font-weight: 700; color: var(--ink3); flex: none }
 .rd-sel select { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer }

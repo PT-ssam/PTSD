@@ -1,9 +1,9 @@
 // 모드 · 질문 분야 · 심사위원 구성
 //   연습 모드: 질문 분야를 골라 그 분야만 연습할 수 있고(안 고르면 RFP 배점 기준), 심사위원을 바꿀 수 있습니다.
 //   실전 모드: 분야는 고를 수 없고 RFP 평가 항목 배점 비율대로 출제, 심사위원만 바꿀 수 있습니다.
-//   심사위원 자리(seat): { id, key: 분야, rank: 직책, stance: 우호도, face: 얼굴 }
+//   심사위원 자리(seat): { id, key: 분야, rank: 직책, stance: 우호도, avatarId: 얼굴 }
 //   기본 5자리이지만 더하거나 뺄 수 있고, 얼굴은 무작위로 정해지며 바꿀 수 있습니다.
-import { FACE, FACE_IDS } from './faces.js'
+import { FACE, FACE_IDS, neutralFace } from './faces.js'
 
 export { FACE_IDS }
 
@@ -46,13 +46,16 @@ export function randomFace(used = []) {
 }
 export function shuffleFaces(panel) {
   const used = []
-  for (const j of panel) { j.face = randomFace(used); used.push(j.face) }
+  for (const j of panel) { j.avatarId = randomFace(used); used.push(j.avatarId) }
   return panel
 }
-export const newSeat = (key, used = []) => ({ id: newSeatId(), key, sub: subsOf(key)[0], rank: RANK_OF[key] || RANKS[0], stance: '중립', face: randomFace(used) })
+export const newSeat = (key, used = []) => ({ id: newSeatId(), key, sub: subsOf(key)[0], rank: RANK_OF[key] || RANKS[0], stance: '중립', avatarId: randomFace(used) })
 export const defaultPanel = (tpl) => shuffleFaces(tpl.judges.map((j) => ({ id: newSeatId(), key: j.key, sub: subsOf(j.key)[0], rank: RANK_OF[j.key] || RANKS[0], stance: '중립' })))
 // 예전 기록(얼굴 · id 없음)도 그릴 수 있게
-export const faceSvg = (seat) => FACE[seat.face] || FACE[seat.key] || FACE[FACE_IDS[0]]
+export const faceSvg = (seat) => {
+  const id = seat.avatarId ?? seat.face ?? seat.key
+  return Object.hasOwn(FACE, id) ? FACE[id] : neutralFace
+}
 // 같은 분야 위원이 여럿이면 '기술 위원 2'
 export function seatName(panel, seat) {
   const same = panel.filter((j) => j.key === seat.key)

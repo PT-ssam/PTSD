@@ -2,6 +2,7 @@
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
 import { defaultPanel, sameSetup, MODES } from './panel.js'
+import { legacyAvatarId } from './faces.js'
 import { LIVE } from './mode.js'
 import { auth as authApi, clearAuth } from './api.js'
 
@@ -210,7 +211,14 @@ function load() {
   let st = null
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) st = migrate(JSON.parse(raw))
+    if (raw) st = migrate(JSON.parse(raw, (_key, value) => {
+      // 준비 구성, 회차 기록, 휴지통에 저장된 구버전 심사위원도 복원한다.
+      if (value && typeof value.face === 'string' && 'key' in value) {
+        value.avatarId ??= legacyAvatarId(value.face)
+        delete value.face
+      }
+      return value
+    }))
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
   st ||= seed()
   // 백엔드 연결 모드: 로그인 상태는 저장하지 않고, 시작할 때 서버에서 복원(restoreSession)
