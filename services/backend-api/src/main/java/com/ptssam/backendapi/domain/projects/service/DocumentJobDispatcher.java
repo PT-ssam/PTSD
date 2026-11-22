@@ -28,6 +28,8 @@ import reactor.netty.http.client.HttpClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftResult;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -122,6 +124,8 @@ public class DocumentJobDispatcher {
             return Mono.empty();
         }
         return Mono.defer(() -> Mono.whenDelayError(
+                jobs.claimDraftLookups(BATCH_SIZE, MAX_ATTEMPTS, reconcileInterval)
+                        .flatMapMany(Flux::fromIterable).flatMap(this::lookupDraft, BATCH_SIZE).then(),
                 jobs.claimReconciliations(BATCH_SIZE, reconcileInterval)
                         .flatMapMany(Flux::fromIterable)
                         .flatMap(jobId -> reconcile(jobId, Mono::empty), BATCH_SIZE).then(),
@@ -129,6 +133,15 @@ public class DocumentJobDispatcher {
                         .flatMapMany(Flux::fromIterable)
                         .flatMap(claim -> reconcile(claim.jobId(),
                                 () -> jobs.markDispatched(claim, reconcileInterval)), BATCH_SIZE).then()));
+    }
+
+    private Mono<Void> lookupDraft(InitialDraftLookup lookup) {
+        return ai.get().uri(INITIAL_DRAFT_JOBS + "/{jobId}", lookup.jobId())
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve().bodyToMono(InitialDraftResult.class)
+                .timeout(REQUEST_TIMEOUT)
+                .flatMap(result -> jobs.applyDraftLookup(lookup, result))
+                .onErrorResume(error -> logFailure(lookup.jobId(), error));
     }
 
     private Mono<Void> reconcile(UUID jobId, Supplier<Mono<Void>> confirmAcceptance) {

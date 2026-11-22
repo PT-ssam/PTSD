@@ -5,7 +5,6 @@ import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.RegisterInitialPersonaSetRequest;
-import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import org.springframework.http.HttpStatus;
 import com.ptssam.backendapi.domain.personas.service.PersonaResultService;
@@ -25,13 +24,11 @@ public class InternalController {
 
     private final PersonaResultService personaResults;
 
-    private final PersonaService personas;
-
     // AI가 정한 최초 5명을 등록한다. 같은 초안을 다시 보내면 기존 구성 ID를 반환한다.
     @PostMapping("/project/{projectId}/personas/initial")
     public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> registerInitial(
             @PathVariable("projectId") long projectId, @RequestBody RegisterInitialPersonaSetRequest request) {
-        return personas.registerInitialSet(projectId, request.personas())
+        return documentJobService.registerDrafts(projectId, request.personas())
                 .map(id -> ApiResponse.respond(HttpStatus.OK, "최초 심사위원 구성을 등록했습니다.",
                         new PersonaSetIdResponse(id.toString())));
     }

@@ -13,6 +13,7 @@ import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -158,6 +159,43 @@ public class DocumentJobRepository {
                 .mapValue(UUID.class).all();
     }
 
+    // 접수된 초안과 마지막 POST 응답이 유실된 초안 모두 같은 AI 작업 ID로 조회한다.
+    public Flux<InitialDraftLookup> claimDraftLookups(int limit, int maxAttempts, Duration interval) {
+        return database.sql("""
+                WITH due AS (
+                    SELECT j.job_id FROM project_document_jobs j
+                    JOIN projects p ON p.id=j.project_id AND p.status='PROCESSING' AND p.deleted_at IS NULL
+                    JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
+                    WHERE j.initial_draft_request IS NOT NULL AND (
+                        (j.status='DISPATCHED' AND COALESCE(j.next_reconcile_at, now()) <= now())
+                        OR (j.status='PENDING' AND j.dispatch_attempts >= :attempts AND j.next_dispatch_at <= now())
+                    )
+                    ORDER BY CASE WHEN j.status='PENDING' THEN j.next_dispatch_at ELSE j.next_reconcile_at END NULLS FIRST,
+                             j.job_id LIMIT :limit FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE project_document_jobs j SET next_reconcile_at = now() + :ms * interval '1 millisecond',
+                    next_dispatch_at = CASE WHEN j.status='PENDING' THEN now() + :ms * interval '1 millisecond'
+                                            ELSE j.next_dispatch_at END
+                FROM due WHERE j.job_id=due.job_id RETURNING j.job_id, j.project_id
+                """).bind("limit", limit).bind("attempts", maxAttempts).bind("ms", interval.toMillis())
+                .map((row, meta) -> new InitialDraftLookup(row.get("job_id", UUID.class),
+                        row.get("project_id", Long.class))).all();
+    }
+
+    // 호출자가 프로젝트를 잠근 뒤 조회한다. 구버전 작업은 기존 등록 경로를 유지한다.
+    public Mono<UUID> findDraftJob(long projectId) {
+        return database.sql("""
+                SELECT job_id FROM project_document_jobs WHERE project_id=:project AND files->0->>'fileId' IS NOT NULL
+                """).bind("project", projectId).mapValue(UUID.class).one();
+    }
+
+    public Mono<Void> confirmDraftAccepted(UUID jobId) {
+        return database.sql("""
+                UPDATE project_document_jobs SET status='DISPATCHED' WHERE job_id=:job
+                AND initial_draft_request IS NOT NULL AND status='PENDING' AND dispatch_attempts > 0
+                """).bind("job", jobId).then();
+    }
+
     public Mono<Void> scheduleDispatchRetry(DocumentJobClaim claim, Duration delay) {
         return database.sql("""
                 UPDATE project_document_jobs
@@ -206,16 +244,24 @@ public class DocumentJobRepository {
     }
 
     public Mono<Long> lockProjectForJob(UUID jobId) {
-        // /complete와 같은 순서로 프로젝트를 먼저 잠가 교차 잠금을 피한다.
+        return lockProjectForJob(jobId, false);
+    }
+
+    public Mono<Long> lockProjectForLegacyResult(UUID jobId) {
+        return lockProjectForJob(jobId, true);
+    }
+
+    private Mono<Long> lockProjectForJob(UUID jobId, boolean legacyOnly) {
+        // 구버전 결과 콜백이 초안 작업을 READY로 바꾸지 못하게 한다.
         return database.sql("""
                 SELECT p.id
                 FROM project_document_jobs j
                 JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                WHERE j.job_id = :jobId
+                WHERE j.job_id = :jobId AND (NOT :legacy OR j.files->0->>'fileId' IS NULL)
                 FOR NO KEY UPDATE OF p FOR SHARE OF u
                 """)
-                .bind("jobId", jobId).mapValue(Long.class).one();
+                .bind("jobId", jobId).bind("legacy", legacyOnly).mapValue(Long.class).one();
     }
 
     public Mono<Boolean> finishJob(UUID jobId, DocumentJobResult result) {
