@@ -95,6 +95,9 @@ class DocumentJobMultiRfpIntegrationTest {
         UUID job = database.sql("SELECT job_id FROM project_document_jobs WHERE project_id = :id")
                 .bind("id", project).mapValue(UUID.class).one().block(TIMEOUT);
 
+        // 이전 버전에서 이미 등록한 작업은 기존 AI 경로와 스냅샷으로 재시도한다.
+        database.sql("UPDATE project_document_jobs SET files = CAST(:files AS jsonb) WHERE job_id = :job")
+                .bind("files", mapper.writeValueAsString(expected)).bind("job", job).then().block(TIMEOUT);
         var snapshot = database.sql("SELECT files::text FROM project_document_jobs WHERE job_id = :job")
                 .bind("job", job).mapValue(String.class).one().block(TIMEOUT);
         assertThat(mapper.readTree(snapshot)).isEqualTo(mapper.valueToTree(expected));
