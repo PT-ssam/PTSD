@@ -7,6 +7,8 @@ import com.ptssam.backendapi.domain.personas.service.PersonaDispatcher;
 import com.ptssam.backendapi.domain.personas.repository.PersonaDispatchRepository;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
+import com.ptssam.backendapi.domain.projects.service.DocumentJobDispatcher;
+import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,7 +49,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "aws.s3.enabled=false",
         "app.document-jobs.callback-token=test-persona-worker",
-        "app.document-jobs.lock-timeout-ms=250"
+        "app.document-jobs.lock-timeout-ms=2000"
 })
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
@@ -60,6 +62,7 @@ class InitialPersonaIntegrationTest {
 
     @LocalServerPort int port;
     @Autowired DatabaseClient db;
+    @Autowired DocumentJobService jobs;
     @Autowired ConnectionFactory connections;
     @Autowired PersonaService service;
     @Autowired PersonaDispatchRepository dispatchJobs;
@@ -124,6 +127,106 @@ class InitialPersonaIntegrationTest {
         postInitial("wrong-service-token", drafts).expectStatus().isUnauthorized();
         postInitial(jwt.createAccessToken(owner, 0), drafts).expectStatus().isUnauthorized();
         assertCounts(0, 0, 0, 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DISPATCHED", "PENDING"})
+    @DisplayName("접수 완료 또는 네 번째 POST 응답 유실 후 GET만으로 최초 초안을 등록한다")
+    void reconcilesInitialDraftWithoutCallback(String status) {
+        UUID job = seedInitialDraftJob(status);
+        withDraftLookup(job, dispatcher -> dispatcher.reconcileDueJobs().block(TIMEOUT));
+        assertInitialDraftCompleted(job);
+    }
+
+    @Test
+    @DisplayName("GET 결과와 최초 등록 콜백이 같은 프로젝트 잠금을 기다린 뒤 한 구성으로 수렴한다")
+    void reconcilesInitialDraftRacingWithCallback() {
+        UUID job = seedInitialDraftJob("DISPATCHED");
+        withDraftLookup(job, dispatcher -> {
+            var holder = Mono.from(connections.create()).block(TIMEOUT);
+            try {
+                Mono.from(holder.beginTransaction()).block(TIMEOUT);
+                int pid = Mono.from(holder.createStatement(
+                                "SELECT pg_backend_pid() AS pid FROM projects WHERE id=$1 FOR UPDATE")
+                        .bind(0, project).execute())
+                        .flatMap(result -> Mono.from(result.map((row, meta) -> row.get("pid", Integer.class))))
+                        .block(TIMEOUT);
+                var callback = Mono.fromRunnable(() -> postInitial("test-persona-worker", drafts)
+                                .expectStatus().isOk()).subscribeOn(Schedulers.boundedElastic());
+                var both = Mono.when(dispatcher.reconcileDueJobs(), callback).toFuture();
+                try {
+                    // 두 번째 트랜잭션은 첫 대기자의 행 잠금 뒤에 줄을 설 수도 있다.
+                    db.sql("""
+                            WITH RECURSIVE waiting(pid) AS (
+                                SELECT CAST(:holder AS integer)
+                                UNION
+                                SELECT a.pid FROM pg_stat_activity a JOIN waiting w
+                                  ON w.pid = ANY(pg_blocking_pids(a.pid))
+                            )
+                            SELECT count(*) >= 3 FROM waiting
+                            """).bind("holder", pid).mapValue(Boolean.class).one()
+                            .filter(Boolean::booleanValue)
+                            .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(10)))
+                            .block(TIMEOUT);
+                } finally {
+                    Mono.from(holder.rollbackTransaction()).block(TIMEOUT);
+                }
+                Mono.fromFuture(both).block(TIMEOUT);
+            } finally {
+                Mono.from(holder.close()).block(TIMEOUT);
+            }
+        });
+        assertInitialDraftCompleted(job);
+    }
+
+    private UUID seedInitialDraftJob(String status) {
+        UUID job = UUID.randomUUID();
+        var files = List.of(Map.of("fileId", "1", "fileType", "RFP", "embeddingJobId", UUID.randomUUID()));
+        String body = mapper.writeValueAsString(Map.of("jobId", job, "projectId", Long.toString(project),
+                "files", files, "options", Map.of()));
+        return db.sql("""
+                INSERT INTO project_document_jobs(job_id, project_id, status, dispatch_attempts,
+                    next_dispatch_at, next_reconcile_at, files, initial_draft_request)
+                VALUES (:job, :project, :status, :attempts, now() - interval '1 minute',
+                    now() - interval '1 minute', CAST(:files AS jsonb), CAST(:body AS jsonb))
+                RETURNING job_id
+                """).bind("job", job).bind("project", project).bind("status", status)
+                .bind("attempts", status.equals("PENDING") ? 4 : 1)
+                .bind("files", mapper.writeValueAsString(files)).bind("body", body)
+                .mapValue(UUID.class).one().block(TIMEOUT);
+    }
+
+    private void withDraftLookup(UUID job, java.util.function.Consumer<DocumentJobDispatcher> run) {
+        var requests = new CopyOnWriteArrayList<String>();
+        String path = "/internal/initial-persona-draft-jobs/" + job;
+        String body = mapper.writeValueAsString(Map.of("status", "SUCCEEDED", "projectId", Long.toString(project),
+                "jobId", job, "personas", drafts));
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            if (req.uri().contains(job.toString())) requests.add(req.method().name() + " " + req.uri());
+            if (!"GET".equals(req.method().name()) || !path.equals(req.uri())) return res.status(404).send();
+            return res.header("Content-Type", "application/json").sendString(Mono.just(body));
+        }).bindNow(TIMEOUT);
+        try {
+            var uri = URI.create("ws://127.0.0.1:" + server.port());
+            var properties = new DocumentJobDispatcher.DispatchProperties("persona-test", Duration.ofMinutes(2),
+                    true, Duration.ofMinutes(1));
+            run.accept(new DocumentJobDispatcher(jobs, mapper, uri, properties));
+            assertThat(requests).containsExactly("GET " + path);
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private void assertInitialDraftCompleted(UUID job) {
+        var projectState = db.sql("SELECT status::text AS status, initial_persona_set_id FROM projects WHERE id=:p")
+                .bind("p", project).fetch().one().block(TIMEOUT);
+        assertThat(projectState).containsEntry("status", "PROCESSING").containsEntry("initial_persona_set_id", null);
+        assertThat(db.sql("SELECT status FROM project_document_jobs WHERE job_id=:job")
+                .bind("job", job).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("SUCCEEDED");
+        assertCounts(5, 1, 5, 1);
+        assertThat(db.sql("SELECT name FROM personas WHERE project_id=:p").bind("p", project)
+                .mapValue(String.class).all().collectList().block(TIMEOUT))
+                .containsExactlyInAnyOrderElementsOf(drafts.stream().map(PersonaDraft::name).toList());
     }
 
     private WebTestClient.ResponseSpec postInitial(String token, List<PersonaDraft> personas) {
