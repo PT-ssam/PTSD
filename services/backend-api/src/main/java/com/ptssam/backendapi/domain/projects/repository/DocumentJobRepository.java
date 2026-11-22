@@ -23,6 +23,24 @@ public class DocumentJobRepository {
 
     // 한 번에 선점하고 시도 번호와 다음 처리 가능 시각을 기록한다.
     public Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return claimDispatches(limit, maxAttempts, lease, grace, "j.files->0->>'fileId' IS NULL");
+    }
+
+    // 제출 파일 중 하나라도 임베딩 작업이 없거나 성공 전이면 선점하지 않는다.
+    public Flux<DocumentJobDispatch> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return claimDispatches(limit, maxAttempts, lease, grace, """
+                j.files->0->>'fileId' IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(j.files) submitted
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM project_file_embedding_jobs e
+                        WHERE e.file_id = (submitted->>'fileId')::bigint AND e.status = 'SUCCEEDED'
+                    )
+                )
+                """);
+    }
+
+    private Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease,
+                                                       Duration grace, String eligibility) {
         return database.sql("""
                 WITH due AS (
                     SELECT j.job_id
@@ -30,7 +48,7 @@ public class DocumentJobRepository {
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                     WHERE j.status = 'PENDING' AND j.dispatch_attempts < :maxAttempts
-                      AND j.next_dispatch_at <= CURRENT_TIMESTAMP
+                      AND (%s) AND j.next_dispatch_at <= CURRENT_TIMESTAMP
                     ORDER BY j.next_dispatch_at, j.job_id
                     LIMIT :limit
                     FOR UPDATE OF j SKIP LOCKED
@@ -42,7 +60,7 @@ public class DocumentJobRepository {
                 FROM due
                 WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at, j.files::text AS files_json
-                """)
+                """.formatted(eligibility))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
                 .map((row, metadata) -> new DocumentJobDispatch(
@@ -71,7 +89,7 @@ public class DocumentJobRepository {
                     FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                    WHERE j.status = 'DISPATCHED'
+                    WHERE j.status = 'DISPATCHED' AND j.files->0->>'fileId' IS NULL
                       AND (j.next_reconcile_at IS NULL OR j.next_reconcile_at <= CURRENT_TIMESTAMP)
                     ORDER BY j.next_reconcile_at NULLS FIRST, j.job_id
                     LIMIT :limit
@@ -107,7 +125,7 @@ public class DocumentJobRepository {
                     FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                    WHERE j.status = 'PENDING' AND j.dispatch_attempts >= :maxAttempts
+                    WHERE j.status = 'PENDING' AND j.files->0->>'fileId' IS NULL AND j.dispatch_attempts >= :maxAttempts
                       AND j.next_dispatch_at <= CURRENT_TIMESTAMP
                     ORDER BY j.next_dispatch_at, j.job_id
                     LIMIT :limit
