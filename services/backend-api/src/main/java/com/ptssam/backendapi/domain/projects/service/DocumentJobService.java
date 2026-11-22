@@ -3,6 +3,10 @@ package com.ptssam.backendapi.domain.projects.service;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftDispatch;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftOption;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftOptionRow;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftRequest;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
@@ -10,6 +14,7 @@ import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobReposito
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository.EmbeddingDispatch;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.global.db.JobLockTimeout;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -17,8 +22,15 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.service.PersonaService;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftResult;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -29,13 +41,102 @@ public class DocumentJobService {
     private final FileEmbeddingJobRepository embeddingJobs;
     private final FileEmbeddingCompletionHook embeddingCompletion;
 
+    private final PersonaService personas;
     private final DocumentJobRepository repository;
     private final JobLockTimeout lockTimeout;
+    private final ObjectMapper mapper;
 
     // 선점 정보를 커밋한 뒤에 스케줄러가 AI에 요청할 수 있도록 작업 목록을 모아서 반환한다.
     @Transactional
     public Mono<List<DocumentJobDispatch>> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
         return withLockTimeout(repository.claimDispatches(limit, maxAttempts, lease, grace).collectList());
+    }
+
+    @Transactional
+    public Mono<List<InitialDraftDispatch>> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return withLockTimeout(repository.claimInitialDrafts(limit, maxAttempts, lease, grace)
+                .concatMap(job -> draftRequestBody(job)
+                        .map(body -> new InitialDraftDispatch(job.claim(), body)))
+                .collectList());
+    }
+
+    // 재시도에서는 파일이나 선택지를 다시 읽지 않고 저장된 요청을 그대로 전달한다.
+    private Mono<String> draftRequestBody(DocumentJobDispatch job) {
+        UUID jobId = job.claim().jobId();
+        return repository.findDraftRequest(jobId).switchIfEmpty(Mono.defer(() ->
+                repository.findDraftFiles(jobId).collectList().flatMap(files ->
+                        repository.findDraftOptions(job.projectId()).collectList().flatMap(rows -> {
+                            var request = new InitialDraftRequest(jobId, Long.toString(job.projectId()), files, options(rows));
+                            return repository.saveDraftRequest(jobId, mapper.writeValueAsString(request));
+                        }))));
+    }
+
+    private static Map<String, List<InitialDraftOption>> options(List<InitialDraftOptionRow> rows) {
+        Map<String, List<InitialDraftOption>> groups = new LinkedHashMap<>();
+        for (String group : List.of("requiredFields", "positions", "genders", "affinities", "specialties")) {
+            groups.put(group, new ArrayList<>());
+        }
+        for (InitialDraftOptionRow row : rows) {
+            groups.get(row.group()).add(new InitialDraftOption(row.id(), row.name(), row.fieldId()));
+        }
+        return groups;
+    }
+
+    @Transactional
+    public Mono<List<InitialDraftLookup>> claimDraftLookups(int limit, int attempts, Duration interval) {
+        return withLockTimeout(repository.claimDraftLookups(limit, attempts, interval).collectList());
+    }
+
+    // 콜백과 GET 모두 기존 최초 구성 등록의 프로젝트 잠금을 사용한다.
+    // 초안 완료 저장이 실패하면 위원·구성·후속 작업도 같은 트랜잭션에서 롤백한다.
+    @Transactional
+    public Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts) {
+        return registerDrafts(projectId, drafts, null);
+    }
+
+    private Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts, UUID expectedJob) {
+        return withLockTimeout(personas.registerInitialSet(projectId, drafts)
+                .flatMap(set -> {
+                    var job = repository.findDraftJob(projectId);
+                    if (expectedJob != null) job = job.filter(expectedJob::equals)
+                            .switchIfEmpty(Mono.error(invalidResult()));
+                    return job.flatMap(id -> finishOrReplay(id, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)))
+                            .thenReturn(set);
+                }));
+    }
+
+    @Transactional
+    public Mono<Void> applyDraftLookup(InitialDraftLookup lookup, InitialDraftResult result) {
+        if (!lookup.jobId().equals(result.jobId()) || !Long.toString(lookup.projectId()).equals(result.projectId())) {
+            return Mono.error(invalidResult());
+        }
+        return switch (result.status()) {
+            case "QUEUED", "RUNNING" -> result.errorCode() == null && result.personas() == null
+                    ? repository.confirmDraftAccepted(lookup.jobId()) : Mono.error(invalidResult());
+            case "SUCCEEDED" -> result.errorCode() == null && result.personas() != null
+                    ? registerDrafts(lookup.projectId(), result.personas(), lookup.jobId()).then() : Mono.error(invalidResult());
+            case "FAILED" -> {
+                var failure = new DocumentJobResult(DocumentJobStatus.FAILED, result.errorCode());
+                if (!failure.validTerminalResult() || result.personas() != null) yield Mono.error(invalidResult());
+                yield withLockTimeout(repository.lockProjectForJob(lookup.jobId())
+                        .filter(project -> project == lookup.projectId())
+                        .flatMap(project -> repository.finishJob(lookup.jobId(), failure)
+                                .flatMap(updated -> updated ? transitionProject(project, ProjectStatus.FAILED)
+                                        : requireSameResult(lookup.jobId(), failure))));
+            }
+            case null, default -> Mono.error(invalidResult());
+        };
+    }
+
+    private Mono<Void> finishOrReplay(UUID jobId, DocumentJobResult result) {
+        return repository.finishJob(jobId, result)
+                .flatMap(updated -> updated ? Mono.empty() : requireSameResult(jobId, result));
+    }
+
+    private Mono<Void> requireSameResult(UUID jobId, DocumentJobResult result) {
+        return repository.findResult(jobId).filter(result::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT,
+                        "현재 작업에 반영할 수 없는 결과입니다."))).then();
     }
 
     // 조회 시각을 저장하는 트랜잭션이 끝난 후 AI에 GET을 보낸다.
@@ -77,7 +178,7 @@ public class DocumentJobService {
         ProjectStatus projectStatus = result.status() == DocumentJobStatus.SUCCEEDED
                 ? ProjectStatus.READY : ProjectStatus.FAILED;
 
-        return withLockTimeout(repository.lockProjectForJob(jobId)
+        return withLockTimeout(repository.lockProjectForLegacyResult(jobId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "문서 처리 작업을 찾을 수 없습니다.")))
                 .flatMap(projectId -> repository.finishJob(jobId, result)
                         .flatMap(updated -> {

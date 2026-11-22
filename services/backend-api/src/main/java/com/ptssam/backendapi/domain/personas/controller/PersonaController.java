@@ -1,7 +1,9 @@
 package com.ptssam.backendapi.domain.personas.controller;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.ChangePersonaAvatarRequest;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
@@ -26,6 +28,13 @@ public class PersonaController {
     private final PersonaQueryService personaQueryService;
     private final PersonaService personaService;
 
+    // 심사위원 설정 화면에서 재사용할 공통 선택지를 조회한다.
+    @GetMapping("/persona-options")
+    public Mono<ResponseEntity<ApiResponse<PersonaOptionsResponse>>> listOptions() {
+        return personaQueryService.listOptions()
+                .map(options -> ApiResponse.respond(HttpStatus.OK, "페르소나 선택지를 조회했습니다.", options));
+    }
+
     // 이전 회차의 위원을 직접 수정하지 않고, 선택한 한 명만 교체한 구성 ID를 반환한다.
     @PostMapping("/project/{projectId}/persona-sets/{setId}/members/{personaId}/revisions")
     public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> reviseMember(
@@ -42,6 +51,16 @@ public class PersonaController {
             @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
             @PathVariable("setId") long setId, @RequestBody PersonaDraft draft) {
         return personaService.addMember(projectId, userId, setId, draft)
+                .map(this::revisionResponse);
+    }
+
+    // 아바타 변경으로 생성한 구성은 201, 같은 아바타 선택이나 재전송은 200으로 구성 ID를 반환한다.
+    @PostMapping("/project/{projectId}/persona-sets/{setId}/members/{personaId}/avatar")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> changeAvatar(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("setId") long setId, @PathVariable("personaId") long personaId,
+            @RequestBody ChangePersonaAvatarRequest request) {
+        return personaService.changeAvatar(projectId, userId, setId, personaId, request.avatarId())
                 .map(this::revisionResponse);
     }
 

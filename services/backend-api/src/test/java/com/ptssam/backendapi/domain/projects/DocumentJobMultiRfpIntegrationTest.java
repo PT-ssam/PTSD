@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.Arguments;
@@ -68,6 +69,9 @@ class DocumentJobMultiRfpIntegrationTest {
     void cleanUp() {
         if (ai != null) ai.disposeNow(TIMEOUT);
         database.sql("DELETE FROM project_document_jobs WHERE project_id = :id").bind("id", project).then()
+                .then(database.sql("DELETE FROM project_file_parsing_jobs WHERE file_id IN (SELECT id FROM project_files WHERE project_id = :id)")
+                        .bind("id", project).then())
+                .then(database.sql("DELETE FROM project_persona_specialties WHERE project_id = :id").bind("id", project).then())
                 .then(database.sql("DELETE FROM project_files WHERE project_id = :id").bind("id", project).then())
                 .then(database.sql("DELETE FROM projects WHERE id = :id").bind("id", project).then())
                 .then(database.sql("DELETE FROM users WHERE id = :id").bind("id", owner).then()).block(TIMEOUT);
@@ -95,6 +99,9 @@ class DocumentJobMultiRfpIntegrationTest {
         UUID job = database.sql("SELECT job_id FROM project_document_jobs WHERE project_id = :id")
                 .bind("id", project).mapValue(UUID.class).one().block(TIMEOUT);
 
+        // 이전 버전에서 이미 등록한 작업은 기존 AI 경로와 스냅샷으로 재시도한다.
+        database.sql("UPDATE project_document_jobs SET files = CAST(:files AS jsonb) WHERE job_id = :job")
+                .bind("files", mapper.writeValueAsString(expected)).bind("job", job).then().block(TIMEOUT);
         var snapshot = database.sql("SELECT files::text FROM project_document_jobs WHERE job_id = :job")
                 .bind("job", job).mapValue(String.class).one().block(TIMEOUT);
         assertThat(mapper.readTree(snapshot)).isEqualTo(mapper.valueToTree(expected));
@@ -146,6 +153,86 @@ class DocumentJobMultiRfpIntegrationTest {
         assertState("SUCCEEDED", "READY");
         assertThat(database.sql("SELECT files::text FROM project_document_jobs WHERE job_id = :job")
                 .bind("job", job).mapValue(String.class).one().block(TIMEOUT)).isEqualTo(snapshot);
+    }
+
+    @Test
+    @DisplayName("최초 위원 초안 접수 응답 유실 뒤 임베딩 상태와 선택지가 바뀌어도 같은 작업 ID와 본문을 재전송한다")
+    void retriesFrozenDraftAfterLostResponse() {
+        storeFile("RFP", "rfp.pdf");
+        storeFile("PROPOSAL", "proposal.pdf");
+        var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
+        client.post().uri("/api/project/{id}/complete", project)
+                .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                .header("X-XSRF-TOKEN", mapper.readTree(csrf.getResponseBody()).path("data").path("token").asString())
+                .exchange().expectStatus().isOk();
+        database.sql("""
+                WITH parsed AS (
+                    INSERT INTO project_file_parsing_jobs(file_id, status)
+                    SELECT id, 'SUCCEEDED' FROM project_files WHERE project_id = :id RETURNING file_id
+                )
+                INSERT INTO project_file_embedding_jobs(file_id, status)
+                SELECT file_id, 'SUCCEEDED' FROM parsed
+                """).bind("id", project).then().block(TIMEOUT);
+        var expectedFiles = database.sql("""
+                SELECT f.id::text, f.file_type::text, e.job_id::text
+                FROM project_files f JOIN project_file_embedding_jobs e ON e.file_id = f.id
+                WHERE f.project_id = :id ORDER BY f.file_type, f.id
+                """).bind("id", project).map((row, meta) -> Map.of(
+                        "fileId", row.get("id", String.class), "fileType", row.get("file_type", String.class),
+                        "embeddingJobId", row.get("job_id", String.class))).all().collectList().block(TIMEOUT);
+        var specialty = database.sql("""
+                INSERT INTO project_persona_specialties(project_id, persona_field_id, name)
+                SELECT :id, persona_field_id, '보안 심사' FROM persona_fields WHERE code = 'SECURITY'
+                RETURNING project_persona_specialty_id::text AS id, name, persona_field_id::text AS field
+                """).bind("id", project).map((row, meta) -> Map.of("id", row.get("id", String.class),
+                        "name", row.get("name", String.class), "fieldId", row.get("field", String.class)))
+                .one().block(TIMEOUT);
+        UUID job = database.sql("SELECT job_id FROM project_document_jobs WHERE project_id = :id")
+                .bind("id", project).mapValue(UUID.class).one().block(TIMEOUT);
+        ai = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
+            if (!request.uri().equals("/internal/initial-persona-draft-jobs") ||
+                    !request.method().name().equals("POST") ||
+                    !("Bearer " + DISPATCH_TOKEN).equals(request.requestHeaders().get("Authorization"))) {
+                return response.status(400).send();
+            }
+            return request.receive().aggregate().asString().flatMap(body -> {
+                requests.add(body);
+                // 첫 요청은 기록하되 응답을 전달하지 않는다.
+                return requests.size() == 1 ? Mono.<Void>never() : response.status(202).send().then();
+            });
+        }).bindNow(TIMEOUT);
+        var uri = URI.create("ws://127.0.0.1:" + ai.port());
+        var properties = new DocumentJobDispatcher.DispatchProperties(DISPATCH_TOKEN, Duration.ofMinutes(2),
+                false, Duration.ofMinutes(1));
+        new DocumentJobDispatcher(jobs, mapper, uri, properties).dispatchDueJobs().block(TIMEOUT);
+        assertState("PENDING", "PROCESSING");
+        assertThat(requests).hasSize(1);
+        String storedBody = database.sql("SELECT initial_draft_request::text FROM project_document_jobs WHERE job_id = :id")
+                .bind("id", job).mapValue(String.class).one().block(TIMEOUT);
+        assertThat(requests).containsExactly(storedBody);
+        var body = mapper.readTree(storedBody);
+        assertThat(body.path("jobId").asString()).isEqualTo(job.toString());
+        assertThat(body.path("projectId").asString()).isEqualTo(Long.toString(project));
+        assertThat(expectedFiles).hasSize(2);
+        assertThat(body.path("files")).isEqualTo(mapper.valueToTree(expectedFiles));
+        assertThat(body.path("options").path("requiredFields").size()).isEqualTo(5);
+        assertThat(body.path("options").path("specialties")).isEqualTo(mapper.valueToTree(List.of(specialty)));
+
+        // 최초 전송 뒤 준비 조건이 깨져도 같은 작업은 저장된 본문으로 재선점한다.
+        assertThat(database.sql("""
+                UPDATE project_file_embedding_jobs SET status = 'FAILED', error_code = 'TEST_FAILURE'
+                WHERE file_id IN (SELECT id FROM project_files WHERE project_id = :id AND file_type = 'RFP')
+                """).bind("id", project).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1L);
+        assertThat(database.sql("""
+                UPDATE project_persona_specialties SET is_active = false WHERE project_id = :id
+                """).bind("id", project).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1L);
+        database.sql("UPDATE project_document_jobs SET next_dispatch_at = CURRENT_TIMESTAMP WHERE job_id = :id")
+                .bind("id", job).then().block(TIMEOUT);
+        new DocumentJobDispatcher(jobs, mapper, uri, properties).dispatchDueJobs().block(TIMEOUT);
+        assertThat(requests).containsExactly(storedBody, storedBody);
+        assertState("DISPATCHED", "PROCESSING");
+        assertThat(retryState(job).attempts()).isEqualTo(2);
     }
 
     private Map<String, String> storeFile(String type, String name) {

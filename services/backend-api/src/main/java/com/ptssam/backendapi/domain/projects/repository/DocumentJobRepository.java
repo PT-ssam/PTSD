@@ -3,6 +3,8 @@ package com.ptssam.backendapi.domain.projects.repository;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftFile;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftOptionRow;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import lombok.RequiredArgsConstructor;
@@ -11,6 +13,7 @@ import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -23,6 +26,27 @@ public class DocumentJobRepository {
 
     // 한 번에 선점하고 시도 번호와 다음 처리 가능 시각을 기록한다.
     public Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return claimDispatches(limit, maxAttempts, lease, grace, "j.files->0->>'fileId' IS NULL");
+    }
+
+    // 최초 전송은 제출 파일 전부의 임베딩 성공을 기다린다.
+    // 접수 응답이 유실된 작업은 현재 임베딩 상태와 무관하게 저장된 본문으로 재시도한다.
+    public Flux<DocumentJobDispatch> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return claimDispatches(limit, maxAttempts, lease, grace, """
+                j.files->0->>'fileId' IS NOT NULL AND (
+                    j.initial_draft_request IS NOT NULL OR NOT EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(j.files) submitted
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM project_file_embedding_jobs e
+                            WHERE e.file_id = (submitted->>'fileId')::bigint AND e.status = 'SUCCEEDED'
+                        )
+                    )
+                )
+                """);
+    }
+
+    private Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease,
+                                                       Duration grace, String eligibility) {
         return database.sql("""
                 WITH due AS (
                     SELECT j.job_id
@@ -30,7 +54,7 @@ public class DocumentJobRepository {
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                     WHERE j.status = 'PENDING' AND j.dispatch_attempts < :maxAttempts
-                      AND j.next_dispatch_at <= CURRENT_TIMESTAMP
+                      AND (%s) AND j.next_dispatch_at <= CURRENT_TIMESTAMP
                     ORDER BY j.next_dispatch_at, j.job_id
                     LIMIT :limit
                     FOR UPDATE OF j SKIP LOCKED
@@ -42,12 +66,60 @@ public class DocumentJobRepository {
                 FROM due
                 WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at, j.files::text AS files_json
-                """)
+                """.formatted(eligibility))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
                 .map((row, metadata) -> new DocumentJobDispatch(
                         mapClaim(row), row.get("project_id", Long.class), row.get("files_json", String.class)))
                 .all();
+    }
+
+    public Mono<String> findDraftRequest(UUID jobId) {
+        return database.sql("""
+                SELECT initial_draft_request::text FROM project_document_jobs
+                WHERE job_id = :job AND initial_draft_request IS NOT NULL
+                """).bind("job", jobId).mapValue(String.class).one();
+    }
+
+    // 최초 요청에 넣을 파일과 임베딩 작업 ID를 제출 순서대로 읽는다.
+    public Flux<InitialDraftFile> findDraftFiles(UUID jobId) {
+        return database.sql("""
+                SELECT f->>'fileId' AS file_id, f->>'fileType' AS file_type, e.job_id
+                FROM project_document_jobs j
+                CROSS JOIN LATERAL jsonb_array_elements(j.files) WITH ORDINALITY submitted(f, ord)
+                JOIN project_file_embedding_jobs e ON e.file_id = (f->>'fileId')::bigint
+                WHERE j.job_id = :job ORDER BY ord
+                """).bind("job", jobId)
+                .map((row, metadata) -> new InitialDraftFile(row.get("file_id", String.class),
+                        row.get("file_type", String.class), row.get("job_id", UUID.class))).all();
+    }
+
+    // 공통 활성 선택지와 이 프로젝트의 활성 세부분야를 함께 읽는다.
+    public Flux<InitialDraftOptionRow> findDraftOptions(long projectId) {
+        return database.sql("""
+                SELECT 'requiredFields' AS kind, persona_field_id AS id, name, NULL::bigint AS field_id
+                FROM persona_fields WHERE is_active AND required_for_initial
+                UNION ALL SELECT 'positions', persona_position_id, name, NULL FROM persona_positions WHERE is_active
+                UNION ALL SELECT 'genders', persona_gender_id, name, NULL FROM persona_genders WHERE is_active
+                UNION ALL SELECT 'affinities', persona_affinity_id, name, NULL FROM persona_affinities WHERE is_active
+                UNION ALL SELECT 'specialties', project_persona_specialty_id, name, persona_field_id
+                FROM project_persona_specialties WHERE is_active AND project_id = :project
+                ORDER BY kind, id
+                """).bind("project", projectId)
+                .map((row, metadata) -> {
+                    Long field = row.get("field_id", Long.class);
+                    return new InitialDraftOptionRow(row.get("kind", String.class), row.get("id", Long.class).toString(),
+                            row.get("name", String.class), field == null ? null : field.toString());
+                }).all();
+    }
+
+    public Mono<String> saveDraftRequest(UUID jobId, String body) {
+        // 첫 요청도 재전송과 동일한 PostgreSQL JSONB 문자열을 사용한다.
+        return database.sql("""
+                UPDATE project_document_jobs SET initial_draft_request = CAST(:body AS jsonb)
+                WHERE job_id = :job AND initial_draft_request IS NULL
+                RETURNING initial_draft_request::text
+                """).bind("job", jobId).bind("body", body).mapValue(String.class).one();
     }
 
     public Mono<Void> markDispatched(DocumentJobClaim claim, Duration reconcileInterval) {
@@ -71,7 +143,7 @@ public class DocumentJobRepository {
                     FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                    WHERE j.status = 'DISPATCHED'
+                    WHERE j.status = 'DISPATCHED' AND j.files->0->>'fileId' IS NULL
                       AND (j.next_reconcile_at IS NULL OR j.next_reconcile_at <= CURRENT_TIMESTAMP)
                     ORDER BY j.next_reconcile_at NULLS FIRST, j.job_id
                     LIMIT :limit
@@ -85,6 +157,43 @@ public class DocumentJobRepository {
                 """)
                 .bind("limit", limit).bind("delayMs", interval.toMillis())
                 .mapValue(UUID.class).all();
+    }
+
+    // 접수된 초안과 마지막 POST 응답이 유실된 초안 모두 같은 AI 작업 ID로 조회한다.
+    public Flux<InitialDraftLookup> claimDraftLookups(int limit, int maxAttempts, Duration interval) {
+        return database.sql("""
+                WITH due AS (
+                    SELECT j.job_id FROM project_document_jobs j
+                    JOIN projects p ON p.id=j.project_id AND p.status='PROCESSING' AND p.deleted_at IS NULL
+                    JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
+                    WHERE j.initial_draft_request IS NOT NULL AND (
+                        (j.status='DISPATCHED' AND COALESCE(j.next_reconcile_at, now()) <= now())
+                        OR (j.status='PENDING' AND j.dispatch_attempts >= :attempts AND j.next_dispatch_at <= now())
+                    )
+                    ORDER BY CASE WHEN j.status='PENDING' THEN j.next_dispatch_at ELSE j.next_reconcile_at END NULLS FIRST,
+                             j.job_id LIMIT :limit FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE project_document_jobs j SET next_reconcile_at = now() + :ms * interval '1 millisecond',
+                    next_dispatch_at = CASE WHEN j.status='PENDING' THEN now() + :ms * interval '1 millisecond'
+                                            ELSE j.next_dispatch_at END
+                FROM due WHERE j.job_id=due.job_id RETURNING j.job_id, j.project_id
+                """).bind("limit", limit).bind("attempts", maxAttempts).bind("ms", interval.toMillis())
+                .map((row, meta) -> new InitialDraftLookup(row.get("job_id", UUID.class),
+                        row.get("project_id", Long.class))).all();
+    }
+
+    // 호출자가 프로젝트를 잠근 뒤 조회한다. 구버전 작업은 기존 등록 경로를 유지한다.
+    public Mono<UUID> findDraftJob(long projectId) {
+        return database.sql("""
+                SELECT job_id FROM project_document_jobs WHERE project_id=:project AND files->0->>'fileId' IS NOT NULL
+                """).bind("project", projectId).mapValue(UUID.class).one();
+    }
+
+    public Mono<Void> confirmDraftAccepted(UUID jobId) {
+        return database.sql("""
+                UPDATE project_document_jobs SET status='DISPATCHED' WHERE job_id=:job
+                AND initial_draft_request IS NOT NULL AND status='PENDING' AND dispatch_attempts > 0
+                """).bind("job", jobId).then();
     }
 
     public Mono<Void> scheduleDispatchRetry(DocumentJobClaim claim, Duration delay) {
@@ -107,7 +216,7 @@ public class DocumentJobRepository {
                     FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                    WHERE j.status = 'PENDING' AND j.dispatch_attempts >= :maxAttempts
+                    WHERE j.status = 'PENDING' AND j.files->0->>'fileId' IS NULL AND j.dispatch_attempts >= :maxAttempts
                       AND j.next_dispatch_at <= CURRENT_TIMESTAMP
                     ORDER BY j.next_dispatch_at, j.job_id
                     LIMIT :limit
@@ -135,16 +244,24 @@ public class DocumentJobRepository {
     }
 
     public Mono<Long> lockProjectForJob(UUID jobId) {
-        // /complete와 같은 순서로 프로젝트를 먼저 잠가 교차 잠금을 피한다.
+        return lockProjectForJob(jobId, false);
+    }
+
+    public Mono<Long> lockProjectForLegacyResult(UUID jobId) {
+        return lockProjectForJob(jobId, true);
+    }
+
+    private Mono<Long> lockProjectForJob(UUID jobId, boolean legacyOnly) {
+        // 구버전 결과 콜백이 초안 작업을 READY로 바꾸지 못하게 한다.
         return database.sql("""
                 SELECT p.id
                 FROM project_document_jobs j
                 JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                WHERE j.job_id = :jobId
+                WHERE j.job_id = :jobId AND (NOT :legacy OR j.files->0->>'fileId' IS NULL)
                 FOR NO KEY UPDATE OF p FOR SHARE OF u
                 """)
-                .bind("jobId", jobId).mapValue(Long.class).one();
+                .bind("jobId", jobId).bind("legacy", legacyOnly).mapValue(Long.class).one();
     }
 
     public Mono<Boolean> finishJob(UUID jobId, DocumentJobResult result) {

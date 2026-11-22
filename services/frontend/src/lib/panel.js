@@ -1,11 +1,12 @@
 // 모드 · 질문 분야 · 심사위원 구성
 //   연습 모드: 질문 분야를 골라 그 분야만 연습할 수 있고(안 고르면 RFP 배점 기준), 심사위원을 바꿀 수 있습니다.
 //   실전 모드: 분야는 고를 수 없고 RFP 평가 항목 배점 비율대로 출제, 심사위원만 바꿀 수 있습니다.
-//   심사위원 자리(seat): { id, key: 분야, rank: 직책, stance: 우호도, face: 얼굴 }
+//   심사위원 자리(seat): { id, key: 분야, rank: 직책, stance: 우호도, avatarId: 얼굴 }
 //   기본 5자리이지만 더하거나 뺄 수 있고, 얼굴은 무작위로 정해지며 바꿀 수 있습니다.
-import { FACE, FACE_IDS } from './faces.js'
+import { FACE, FACE_IDS, neutralFace } from './faces.js'
 
 export { FACE_IDS }
+export const MAX_JUDGES = 10
 
 export const MODES = {
   practice: { key: 'practice', label: '연습', long: '연습 모드' },
@@ -30,11 +31,26 @@ export const subsOf = (key) => SUBS[key] || ['일반']
 
 // 우호도: 질문의 세기와 꼬리 질문 · 끼어들기 횟수를 바꿉니다. 채점 기준은 바꾸지 않습니다.
 export const STANCES = [
-  { k: '우호', key: 'friendly', d: '확인 위주로 묻고, 꼬리 질문이 적음' },
-  { k: '중립', key: 'neutral', d: '평가 기준대로 묻는 기본값' },
-  { k: '공격', key: 'hostile', d: '약점을 파고들고, 꼬리 질문 · 끼어들기가 많음' },
+  { code: 'FRIENDLY', level: 0, k: '우호', key: 'friendly', d: '확인 위주로 묻고, 꼬리 질문이 적음' },
+  { code: 'NEUTRAL', level: 1, k: '중립', key: 'neutral', d: '평가 기준대로 묻는 기본값' },
+  { code: 'CHALLENGING', level: 2, k: '공격', key: 'hostile', d: '약점을 파고들고, 꼬리 질문 · 끼어들기가 많음' },
 ]
-const STANCE_LV = { 우호: 0, 중립: 1, 공격: 2 }
+// 개발 시드 DEV_SEED는 중립. 원본 코드는 서버 선택지 대조와 기록 비교를 위해 보존한다.
+export function affinityCodeOf(seat) {
+  return seat?.affinityCode || STANCES.find(option => option.k === seat?.stance)?.code
+}
+
+export function affinityOf(seat) {
+  const code = affinityCodeOf(seat)
+  const known = STANCES.find(option => option.code === code)
+  const style = known ?? (code === 'HOSTILE' ? STANCES[2] : STANCES[1])
+  return { code, key: style.key, level: style.level, k: seat?.stance || style.k }
+}
+
+export function selectAffinity(seat, option) {
+  seat.affinityCode = option.code
+  seat.stance = option.k
+}
 
 let sid = 0
 export const newSeatId = () => 's' + Date.now().toString(36) + (sid++)
@@ -46,13 +62,16 @@ export function randomFace(used = []) {
 }
 export function shuffleFaces(panel) {
   const used = []
-  for (const j of panel) { j.face = randomFace(used); used.push(j.face) }
+  for (const j of panel) { j.avatarId = randomFace(used); used.push(j.avatarId) }
   return panel
 }
-export const newSeat = (key, used = []) => ({ id: newSeatId(), key, sub: subsOf(key)[0], rank: RANK_OF[key] || RANKS[0], stance: '중립', face: randomFace(used) })
-export const defaultPanel = (tpl) => shuffleFaces(tpl.judges.map((j) => ({ id: newSeatId(), key: j.key, sub: subsOf(j.key)[0], rank: RANK_OF[j.key] || RANKS[0], stance: '중립' })))
+export const newSeat = (key, used = []) => ({ id: newSeatId(), key, sub: subsOf(key)[0], rank: RANK_OF[key] || RANKS[0], stance: '중립', affinityCode: 'NEUTRAL', avatarId: randomFace(used) })
+export const defaultPanel = (tpl) => shuffleFaces(tpl.judges.map((j) => ({ id: newSeatId(), key: j.key, sub: subsOf(j.key)[0], rank: RANK_OF[j.key] || RANKS[0], stance: '중립', affinityCode: 'NEUTRAL' })))
 // 예전 기록(얼굴 · id 없음)도 그릴 수 있게
-export const faceSvg = (seat) => FACE[seat.face] || FACE[seat.key] || FACE[FACE_IDS[0]]
+export const faceSvg = (seat) => {
+  const id = seat.avatarId ?? seat.face ?? seat.key
+  return Object.hasOwn(FACE, id) ? FACE[id] : neutralFace
+}
 // 같은 분야 위원이 여럿이면 '기술 위원 2'
 export function seatName(panel, seat) {
   const same = panel.filter((j) => j.key === seat.key)
@@ -67,12 +86,20 @@ export const categories = (tpl) => tpl.judges.map((j) => ({ key: j.key, label: j
 // 질문 강도: 심사위원 우호도 평균. 회차끼리 점수를 비교할 때 함께 봅니다.
 export function intensity(panel) {
   if (!panel?.length) return { v: 1, label: '보통', key: 'mid' }
-  const v = panel.reduce((s, j) => s + STANCE_LV[j.stance], 0) / panel.length
+  const v = panel.reduce((s, j) => s + affinityOf(j).level, 0) / panel.length
   return v < 0.75 ? { v, label: '낮음', key: 'low' } : v > 1.25 ? { v, label: '높음', key: 'high' } : { v, label: '보통', key: 'mid' }
 }
 
-export const stanceCount = (panel) => STANCES.map((s) => ({ ...s, n: panel.filter((j) => j.stance === s.k).length })).filter((s) => s.n)
+export function stanceCount(panel) {
+  const counts = new Map()
+  for (const seat of panel) {
+    const option = affinityOf(seat)
+    if (!counts.has(option.code)) counts.set(option.code, { ...option, n: 0 })
+    counts.get(option.code).n++
+  }
+  return [...counts.values()].sort((a, b) => a.level - b.level)
+}
 export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
 // 기록 비교용: 얼굴 · id는 빼고 분야 · 직책 · 우호도만
-const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, j.sub || '', j.rank, j.stance])])
+const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, j.sub || '', j.rank, affinityCodeOf(j) ?? j.stance])])
 export const sameSetup = (a, b) => sig(a) === sig(b)

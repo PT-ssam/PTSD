@@ -156,7 +156,7 @@ public class ProjectRepository {
                 WITH inserted AS (
                     INSERT INTO project_document_jobs (project_id, files)
                     SELECT :projectId,
-                           jsonb_agg(jsonb_build_object('fileType', file_type, 'storageKey', storage_key)
+                           jsonb_agg(jsonb_build_object('fileId', id::text, 'fileType', file_type, 'storageKey', storage_key)
                                      ORDER BY file_type, id)
                     FROM project_files
                     WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'

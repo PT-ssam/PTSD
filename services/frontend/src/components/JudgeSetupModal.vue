@@ -1,8 +1,8 @@
 <!-- 심사위원 설정: 시작 모달에서 엽니다. 처음엔 지금 구성(자료 분석 때 자동으로 만든 구성 또는 바꾼 구성)이 나옵니다.
-     얼굴(= 음성팩) · 분야 · 세부 분야 · 직책 · 우호도 중 하나라도 바꾸고 확인하면 질문을 다시 만듭니다(메인에 '질문 생성 중 N%'). 최대 10명.
+     분야 · 세부 분야 · 직책 · 우호도 중 하나라도 바꾸고 확인하면 질문을 다시 만듭니다(메인에 '질문 생성 중 N%'). 최대 10명.
      위원이 많아져도 모달 크기는 그대로, 목록만 스크롤됩니다. -->
 <template>
-  <Modal v-if="!hist" title="심사위원 설정" :sub="p.name" icon="users" :width="980" body-class="jfix" @close="emit('close')">
+  <Modal v-if="!hist" title="심사위원 설정" :sub="p.name" icon="users" :width="980" body-class="jfix" :inert="saving" @close="!saving && emit('close')">
     <div class="js-bar">
       <b>심사위원 <em>{{ panel.length }}/{{ MAX_JUDGES }}명</em></b>
       <div class="js-tools">
@@ -11,6 +11,7 @@
       </div>
     </div>
 
+    <p v-if="failed" role="status">심사위원 선택지를 불러오지 못했습니다. <button type="button" @click="reload">다시 시도</button></p>
     <div class="js-line js-headl"><div class="js-head"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span></div><span /></div>
     <div class="js-list">
       <div v-for="j in panel" :key="j.id" class="js-line">
@@ -18,25 +19,19 @@
           <div class="js-fw">
             <button class="js-face" :class="{ on: facePick === j.id }" aria-label="얼굴 바꾸기" @click.stop="facePick = facePick === j.id ? null : j.id"><span v-html="faceSvg(j)" /></button>
             <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
-            <div v-if="facePick === j.id" class="js-fp" @click.stop>
-              <template v-for="g in ['남', '여']" :key="g">
-                <div class="js-fpr">
-                  <button v-for="f in FACE_IDS.filter((x) => FACE_META[x].g === g)" :key="f" :class="{ on: j.face === f }" @click="j.face = f; facePick = null"><span v-html="FACE[f]" /></button>
-                </div>
-              </template>
-            </div>
+            <AvatarPicker v-if="facePick === j.id" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
           </div>
           <SelectBox v-model="j.key" :options="fieldOpts" @change="j.sub = subsOf(j.key)[0]" />
           <SelectBox v-model="j.sub" :options="subsOf(j.key)" />
-          <SelectBox v-model="j.rank" :options="RANKS" />
+          <SelectBox v-model="j.rank" :options="ranks" />
           <div class="js-st" role="radiogroup" aria-label="우호도">
-            <button v-for="s in STANCES" :key="s.k" :class="[s.key, { on: j.stance === s.k }]" @click="j.stance = s.k"><i />{{ s.k }}</button>
+            <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
           </div>
         </div>
         <button class="js-x" aria-label="이 위원 빼기" :disabled="panel.length <= 1" @click="panel.splice(panel.indexOf(j), 1)"><Icon n="x" :s="16" /></button>
       </div>
     </div>
-    <button class="js-add" :disabled="panel.length >= MAX_JUDGES" @click="add"><Icon n="plus" :s="14" />{{ panel.length >= MAX_JUDGES ? `최대 ${MAX_JUDGES}명까지` : '심사위원 추가' }}</button>
+    <button class="js-add" :disabled="panel.length >= MAX_JUDGES || !fields.length" @click="add"><Icon n="plus" :s="14" />{{ panel.length >= MAX_JUDGES ? `최대 ${MAX_JUDGES}명까지` : '심사위원 추가' }}</button>
 
     <template #foot>
       <button class="btn" style="margin-left:auto" @click="emit('back')">이전</button>
@@ -47,12 +42,15 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { prepare, toast, MAX_JUDGES } from '../lib/store'
+import { LIVE } from '../lib/mode'
+import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
-import { RANKS, STANCES, FACE_IDS, defaultPanel, categories, faceSvg, randomFace, newSeat, newSeatId, subsOf } from '../lib/panel'
-import { FACE, FACE_META } from '../lib/faces'
+import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf } from '../lib/panel'
+import { usePersonaOptions } from '../lib/personaOptions'
+import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelHistory from './PanelHistory.vue'
 import Icon from './Icon.vue'
@@ -60,8 +58,8 @@ import Icon from './Icon.vue'
 const props = defineProps({ p: Object })
 const emit = defineEmits(['close', 'back', 'done'])
 const tpl = TEMPLATES[props.p.template]
-const fields = categories(tpl)
-const fieldOpts = fields.map((c) => ({ v: c.key, t: `${c.key} 위원` }))
+const { addPanelSeat, fields, ranks, stances, failed, reload } = usePersonaOptions(() => categories(tpl).map(c => c.key))
+const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name} 위원` })))
 const hist = ref(false)
 const facePick = ref(null)
 const closePick = () => (facePick.value = null)
@@ -71,16 +69,16 @@ onBeforeUnmount(() => document.removeEventListener('click', closePick))
 const copyPanel = (list) => {
   const used = []
   return list.slice(0, MAX_JUDGES).map((j) => {
-    const face = FACE_META[j.face] ? j.face : randomFace(used)
-    used.push(face)
-    return { ...j, id: newSeatId(), face, sub: subsOf(j.key).includes(j.sub) ? j.sub : subsOf(j.key)[0] }
+    const avatarId = j.avatarId ?? randomFace(used)
+    used.push(avatarId)
+    return { ...j, id: newSeatId(), avatarId, sub: subsOf(j.key).includes(j.sub) ? j.sub : subsOf(j.key)[0] }
   })
 }
 // 처음 여는 구성: 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
 const start = props.p.prep?.panel
 const panel = reactive(start ? copyPanel(start) : defaultPanel(tpl))
 
-function add() { if (panel.length < MAX_JUDGES) panel.push(newSeat(fields[0].key, panel.map((j) => j.face))) }
+function add() { if (panel.length < MAX_JUDGES) panel.push(addPanelSeat(panel.map((j) => j.avatarId))) }
 // 기본값 = 자료 분석 때 자동으로 만든 구성
 function reset() { panel.splice(0, panel.length, ...(props.p.base ? copyPanel(props.p.base) : defaultPanel(tpl))) }
 function load(k) {
@@ -88,10 +86,21 @@ function load(k) {
   hist.value = false
   toast(`${k.name ? `'${k.name}'(${k.from})` : k.from} 구성을 적용했습니다.`)
 }
-function ok() {
-  // 얼굴도 음성팩이 바뀌므로 바뀐 것으로 봅니다. 하나도 안 바꿨으면 시작 모달로 돌아감
-  const sig = (xs) => JSON.stringify(xs.map((j) => [j.face, j.key, j.sub, j.rank, j.stance]))
-  if (sig(props.p.prep?.panel || []) === sig(panel)) return emit('back')
+const saving = ref(false)
+async function ok() {
+  if (saving.value) return
+  if (start && sameQuestionPanel(start, panel)) {
+    saving.value = true
+    try {
+      await savePanelAvatars(props.p, panel, LIVE)
+      emit('back')
+    } catch (error) {
+      toast(error.message || '아바타를 저장하지 못했습니다.')
+    } finally {
+      saving.value = false
+    }
+    return
+  }
   prepare(props.p, panel)
   emit('done')
   toast('바뀐 심사위원에 맞춰 질문을 다시 만듭니다. 다 되면 시작할 수 있습니다.')
@@ -122,13 +131,8 @@ function ok() {
 .js-face:hover, .js-face.on { border-color: var(--pri) }
 /* 얼굴을 바꿀 수 있다는 표시: 오른쪽 아래 연필 */
 .js-fe { position: absolute; right: -3px; bottom: -3px; width: 18px; height: 18px; border-radius: 50%; background: var(--pri); color: #fff; border: 2px solid var(--card); display: flex; align-items: center; justify-content: center; pointer-events: none }
-.js-face span, .js-fp span { display: block; width: 100%; height: 100% }
-.js-face :deep(svg), .js-fp :deep(svg) { width: 100%; height: 100% }
-.js-fp { position: absolute; z-index: 10; top: 50px; left: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px; background: var(--card); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4) }
-.js-fpr + .js-fpr { padding-top: 8px; border-top: 1px solid var(--line) }
-.js-fpr { display: grid; grid-template-columns: repeat(8, 44px); gap: 6px }
-.js-fp button { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 50%; overflow: hidden; background: var(--seg); cursor: pointer }
-.js-fp button.on, .js-fp button:hover { border-color: var(--pri) }
+.js-face span { display: block; width: 100%; height: 100% }
+.js-face :deep(svg) { width: 100%; height: 100% }
 /* 우호도: 회색 트랙 + 고른 칸만 흰 바탕. 색은 작은 점으로만 */
 .js-st { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; gap: 2px; border-radius: 9px; background: var(--seg) }
 .js-st button { height: 28px; border: 0; border-radius: 7px; background: transparent; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px }

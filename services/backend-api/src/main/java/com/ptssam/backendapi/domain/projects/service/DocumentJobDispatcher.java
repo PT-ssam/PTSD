@@ -28,6 +28,8 @@ import reactor.netty.http.client.HttpClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftResult;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -42,6 +44,7 @@ import java.util.function.Supplier;
 @ConditionalOnProperty(prefix = "app.document-jobs.dispatch", name = "enabled", havingValue = "true")
 public class DocumentJobDispatcher {
     private static final String DOCUMENT_JOBS = "/internal/document-jobs";
+    private static final String INITIAL_DRAFT_JOBS = "/internal/initial-persona-draft-jobs";
     private static final int BATCH_SIZE = 4;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration LEASE = Duration.ofSeconds(15);
@@ -102,9 +105,17 @@ public class DocumentJobDispatcher {
     }
 
     public Mono<Void> dispatchDueJobs() {
-        return Mono.defer(() -> jobs.claimDispatches(BATCH_SIZE, MAX_ATTEMPTS, LEASE, uncertainGrace)
+        return Mono.whenDelayError(dispatchInitialDrafts(), Mono.defer(() -> jobs.claimDispatches(BATCH_SIZE, MAX_ATTEMPTS, LEASE, uncertainGrace)
                 .flatMapMany(Flux::fromIterable)
                 .flatMap(job -> dispatch(job).onErrorResume(error -> logFailure(job.claim().jobId(), error)), BATCH_SIZE)
+                .then()));
+    }
+
+    private Mono<Void> dispatchInitialDrafts() {
+        return Mono.defer(() -> jobs.claimInitialDrafts(BATCH_SIZE, MAX_ATTEMPTS, LEASE, uncertainGrace)
+                .flatMapMany(Flux::fromIterable)
+                .flatMap(job -> post(INITIAL_DRAFT_JOBS, job.claim(), job.requestBody())
+                        .onErrorResume(error -> logFailure(job.claim().jobId(), error)), BATCH_SIZE)
                 .then());
     }
 
@@ -113,6 +124,8 @@ public class DocumentJobDispatcher {
             return Mono.empty();
         }
         return Mono.defer(() -> Mono.whenDelayError(
+                jobs.claimDraftLookups(BATCH_SIZE, MAX_ATTEMPTS, reconcileInterval)
+                        .flatMapMany(Flux::fromIterable).flatMap(this::lookupDraft, BATCH_SIZE).then(),
                 jobs.claimReconciliations(BATCH_SIZE, reconcileInterval)
                         .flatMapMany(Flux::fromIterable)
                         .flatMap(jobId -> reconcile(jobId, Mono::empty), BATCH_SIZE).then(),
@@ -120,6 +133,15 @@ public class DocumentJobDispatcher {
                         .flatMapMany(Flux::fromIterable)
                         .flatMap(claim -> reconcile(claim.jobId(),
                                 () -> jobs.markDispatched(claim, reconcileInterval)), BATCH_SIZE).then()));
+    }
+
+    private Mono<Void> lookupDraft(InitialDraftLookup lookup) {
+        return ai.get().uri(INITIAL_DRAFT_JOBS + "/{jobId}", lookup.jobId())
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve().bodyToMono(InitialDraftResult.class)
+                .timeout(REQUEST_TIMEOUT)
+                .flatMap(result -> jobs.applyDraftLookup(lookup, result))
+                .onErrorResume(error -> logFailure(lookup.jobId(), error));
     }
 
     private Mono<Void> reconcile(UUID jobId, Supplier<Mono<Void>> confirmAcceptance) {
@@ -164,15 +186,19 @@ public class DocumentJobDispatcher {
         return Mono.defer(() -> {
             var request = new DispatchRequest(job.claim().jobId(), Long.toString(job.projectId()),
                     mapper.readTree(job.filesJson()));
-            return ai.post().uri(DOCUMENT_JOBS)
+            return post(DOCUMENT_JOBS, job.claim(), request);
+        });
+    }
+
+    private Mono<Void> post(String path, DocumentJobClaim claim, Object request) {
+        return ai.post().uri(path)
                     .contentType(MediaType.APPLICATION_JSON)
                     .bodyValue(request)
                     .exchangeToMono(response -> Mono.just(response.statusCode().value()))
                     .timeout(REQUEST_TIMEOUT)
                     .onErrorReturn(WebClientRequestException.class, 0)
                     .onErrorReturn(TimeoutException.class, 0)
-                    .flatMap(status -> recordOutcome(job.claim(), status));
-        });
+                    .flatMap(status -> recordOutcome(claim, status));
     }
 
     private Mono<Void> recordOutcome(DocumentJobClaim claim, int status) {

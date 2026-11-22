@@ -70,7 +70,7 @@
                   <td><b>{{ r.k }}</b></td>
                   <td class="n">{{ r.q }}</td>
                   <td>
-                    <div class="db-stk" :title="r.st.map((s) => `${s.k} ${s.n}`).join(' · ')"><i v-for="s in r.st" :key="s.k" :class="s.key" :style="{ flex: s.n }" /></div>
+                    <div class="db-stk" :title="r.st.map((s) => `${s.k} ${s.n}`).join(' · ')"><i v-for="s in r.st" :key="s.code" :class="s.key" :style="{ flex: s.n }" /></div>
                     <small class="db-stt">{{ r.st.map((s) => `${s.k} ${s.n}`).join(' · ') }}</small>
                   </td>
                   <td class="db-rk">{{ r.ranks }}</td>
@@ -99,8 +99,8 @@
               <tr v-for="r in [...allRes].reverse()" :key="r.no" @click="router.push(`/proposals/${p.id}/sessions/${r.no}`)">
                 <td><b>{{ r.seq }}회차</b></td><td>{{ fmtMDHM(r.at) }}</td><td>{{ fmtDur(r.dur) }}</td>
                 <td>{{ r.setup.cats.length ? r.setup.cats.join(' · ') : 'RFP 배점 기준' }}</td>
-                <td><span class="db-seats" :title="r.setup.panel.map((j) => `${seatName(r.setup.panel, j)} · ${j.rank} · ${j.stance}`).join('\n')">
-                  <i v-for="j in r.setup.panel" :key="j.id || j.key" :class="stKey(j.stance)" />{{ r.setup.panel.length }}명</span></td>
+                <td><span class="db-seats" :title="r.setup.panel.map((j) => `${seatName(r.setup.panel, j)} · ${j.rank} · ${affinityOf(j).k}`).join('\n')">
+                  <i v-for="j in r.setup.panel" :key="j.id || j.key" :class="affinityOf(j).key" />{{ r.setup.panel.length }}명</span></td>
                 <td v-for="(v, i) in r.metrics" :key="i" class="n" :class="{ lo: v < LOW }">{{ v }}</td>
                 <td @click.stop><PlayChip text="녹음" /></td>
                 <td class="dl" aria-label="삭제" @click.stop="removing = r"><Icon n="x" :s="16" /></td>
@@ -125,7 +125,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, openStart } from '../lib/store'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, LOW } from '../lib/scoring'
-import { MODES, STANCES, seatName } from '../lib/panel'
+import { MODES, stanceCount, affinityOf, seatName } from '../lib/panel'
 import AppShell from '../components/AppShell.vue'
 import TrendChart from '../components/TrendChart.vue'
 import PlayChip from '../components/PlayChip.vue'
@@ -177,7 +177,6 @@ function spark(vs) {
 }
 
 // 분야별 심사위원: 그 분야 자리의 우호도 · 직책과 그 분야 질문의 평균 점수를 한 줄에
-const stKey = (k) => STANCES.find((s) => s.k === k).key
 const avg1 = (xs) => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : null)
 const fields = computed(() => {
   const keys = [...new Set([...tpl.value.judges.map((j) => j.key), ...allRes.value.flatMap((r) => r.setup.panel.map((j) => j.key))])]
@@ -188,7 +187,7 @@ const fields = computed(() => {
     for (const j of seats) rc[j.rank] = (rc[j.rank] || 0) + 1
     return {
       k, q: qs.length,
-      st: STANCES.map((s) => ({ ...s, n: seats.filter((j) => j.stance === s.k).length })).filter((s) => s.n),
+      st: stanceCount(seats),
       ranks: Object.entries(rc).sort((a, b) => b[1] - a[1]).map(([r, n]) => (Object.keys(rc).length > 1 ? `${r} ${n}` : r)).join(' · ') || '-',
       avg: avg1(qs.map((q) => q.scores.reduce((a, b) => a + b, 0) / q.scores.length)),
     }

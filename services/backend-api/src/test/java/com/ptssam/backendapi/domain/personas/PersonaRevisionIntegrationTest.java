@@ -224,27 +224,102 @@ class PersonaRevisionIntegrationTest {
     }
 
     @Nested
+    @DisplayName("위원 아바타만 변경")
+    class AvatarRevision {
+        @Test
+        @DisplayName("과거 회차의 아바타를 보존하고 같은 위원·질문으로 새 회차를 생성한다")
+        void reusesGeneratedContentAndPreservesHistory() {
+            exec("UPDATE persona_set_members SET avatar_id='m1' WHERE persona_set_id=" + source);
+            long previousSession = id("SELECT id FROM sessions WHERE persona_set_id=" + source);
+            var before = snapshot();
+            long revised = responseSet(changeAvatar("m2"), 201);
+            assertThat(revised).isNotEqualTo(source);
+            assertThat(members(revised)).isEqualTo(members(source));
+            var after = snapshot();
+            for (String table : List.of("personas", "questions", "persona_generation_jobs")) {
+                assertThat(after.get(table)).as(table).isEqualTo(before.get(table));
+            }
+            assertThat(id("SELECT count(*) FROM persona_set_members WHERE persona_set_id=" + revised
+                    + " AND avatar_id=CASE WHEN persona_id=" + target + " THEN 'm2' ELSE 'm1' END"))
+                    .isEqualTo(members(source).size());
+            assertThat(responseSet(changeAvatar("m2"), 200)).isEqualTo(revised);
+            assertThat(snapshot()).isEqualTo(after);
+
+            var created = send(http.post().uri("/api/sessions"), ownerToken, true,
+                    Map.of("projectId", PROJECT, "personaSetId", revised, "participantPersonaIds", List.of(target)))
+                    .expectStatus().isCreated().expectBody().returnResult().getResponseBody();
+            long newSession = Long.parseLong(mapper.readTree(created).path("data").path("sessionId").asString());
+            assertSessionAvatar(previousSession, source, "m1");
+            assertSessionAvatar(newSession, revised, "m2");
+        }
+
+        @Test
+        @DisplayName("등록되지 않은 아바타 키는 400이고 저장된 데이터는 그대로다")
+        void rejectsUnknownAvatar() {
+            var before = snapshot();
+            changeAvatar("unknown-avatar").expectStatus().isBadRequest();
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        private WebTestClient.ResponseSpec changeAvatar(String avatar) {
+            return send(http.post().uri("/api/project/{project}/persona-sets/{set}/members/{persona}/avatar",
+                    PROJECT, source, target), ownerToken, true, Map.of("avatarId", avatar));
+        }
+
+        private void assertSessionAvatar(long session, long set, String avatar) {
+            var body = http.get().uri("/api/project/{project}/sessions/{session}/personas", PROJECT, session)
+                    .headers(h -> h.setBearerAuth(ownerToken)).exchange().expectStatus().isOk()
+                    .expectBody().returnResult().getResponseBody();
+            var data = mapper.readTree(body).path("data");
+            assertThat(data.path("personaSetId").asString()).isEqualTo(Long.toString(set));
+            var matching = data.path("personas").valueStream()
+                    .filter(member -> member.path("personaId").asString().equals(Long.toString(target))).toList();
+            assertThat(matching).singleElement().satisfies(member ->
+                    assertThat(member.path("avatarId").asString()).isEqualTo(avatar));
+        }
+    }
+
+    @Nested
     @DisplayName("위원 구성에 새 위원 추가")
     class AddMember {
         @Test
-        @DisplayName("일곱 명 구성의 빈 순서를 유지하고 마지막 순서 다음에 여덟 번째 위원을 추가한다")
+        @DisplayName("아홉 명 구성의 빈 순서를 유지하고 마지막 순서 다음에 열 번째 위원을 추가한다")
         void appendsAfterHighestOrder() {
-            extendSource(2);
+            extendSource(4);
             var old = members(source);
-            assertThat(old).hasSize(7);
+            assertThat(old).hasSize(9);
             assertThat(old.getLast().order()).isGreaterThan(old.size());
             var before = snapshot();
             long result = responseSet(add(source, ownerToken), 201);
             assertAppended(result, old);
-            assertCreationDelta(before, 8);
+            assertCreationDelta(before, 10);
         }
 
         @Test
-        @DisplayName("생성이 완료된 여덟 명 구성에 더 추가하면 409이고 저장된 행은 그대로다")
-        void rejectsNinthMember() {
-            extendSource(3);
-            assertThat(members(source)).hasSize(8);
+        @DisplayName("생성이 완료된 열 명 구성에 열한 번째 위원을 추가하면 409이고 저장된 행은 그대로다")
+        void rejectsEleventhMember() {
+            extendSource(5);
+            assertThat(members(source)).hasSize(10);
             rejectAdd(source, ownerToken, 409);
+        }
+
+        @Test
+        @DisplayName("열 명 구성에서 한 명을 교체하면 원본과 나머지 아홉 명의 ID·표시 순서를 보존한다")
+        void revisesTenMemberSet() {
+            extendSource(5);
+            var original = members(source);
+            assertThat(original).hasSize(10);
+            long result = responseSet(post(PROJECT, source, target, ownerToken, true, changed), 201);
+            assertThat(members(source)).isEqualTo(original);
+            var revised = members(result);
+            var previous = original.stream().filter(member -> member.id() == target).findFirst().orElseThrow();
+            assertThat(revised).hasSize(10);
+            var replacement = revised.stream().filter(member -> member.order() == previous.order())
+                    .findFirst().orElseThrow();
+            assertThat(original).extracting(Member::id).doesNotContain(replacement.id());
+            assertThat(draft(replacement.id())).isEqualTo(changed);
+            assertThat(revised).filteredOn(member -> member.order() != previous.order())
+                    .containsExactlyElementsOf(original.stream().filter(member -> member.id() != target).toList());
         }
 
         @Test

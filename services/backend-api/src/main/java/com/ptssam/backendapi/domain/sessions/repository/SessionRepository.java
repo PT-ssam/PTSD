@@ -49,8 +49,9 @@ public class SessionRepository {
     // 생성이 끝난 구성은 불변이므로 동시에 여러 세션이 공유 잠금을 잡을 수 있다.
     public Mono<Boolean> findSetReady(long projectId, long setId) {
         return databaseClient.sql("""
-                SELECT EXISTS (SELECT 1 FROM persona_generation_jobs j
-                               WHERE j.persona_set_id = s.persona_set_id AND j.status = 'SUCCEEDED'
+                SELECT EXISTS (SELECT 1 FROM persona_sets src JOIN persona_generation_jobs j USING (persona_set_id)
+                               WHERE src.persona_set_id = COALESCE(s.generation_source_set_id, s.persona_set_id)
+                                 AND src.project_id = s.project_id AND j.status = 'SUCCEEDED'
                                FOR SHARE OF j)
                 FROM persona_sets s
                 WHERE s.project_id = :projectId AND s.persona_set_id = :setId

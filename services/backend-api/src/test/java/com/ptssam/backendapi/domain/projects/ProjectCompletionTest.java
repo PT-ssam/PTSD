@@ -3,6 +3,7 @@ package com.ptssam.backendapi.domain.projects;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
+import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
@@ -37,6 +38,7 @@ class ProjectCompletionTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
+    @Autowired DocumentJobRepository jobs;
     @Autowired ProjectService service;
     @Autowired DatabaseClient database;
     @Autowired ObjectMapper mapper;
@@ -44,7 +46,9 @@ class ProjectCompletionTest {
     private long userId;
 
     @BeforeEach
-    void createUser() {
+    void prepareTestData() {
+        // 선점 쿼리는 프로젝트 구분 없이 큐 전체를 읽으므로 테스트마다 빈 작업 큐에서 시작한다.
+        database.sql("DELETE FROM project_document_jobs").then().block(TIMEOUT);
         userId = database.sql("""
                 INSERT INTO users (email, password, name)
                 VALUES (:email, 'unused', 'Project owner')
@@ -57,6 +61,79 @@ class ProjectCompletionTest {
     @Nested
     @DisplayName("등록 완료 · 작업 저장·멱등성·롤백")
     class CompletionPersistence {
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("com.ptssam.backendapi.domain.projects.ProjectCompletionTest#completionOrders")
+        @DisplayName("제출 확정과 마지막 임베딩 순서에 관계없이 두 선점자 중 하나만 작업을 받는다")
+        void claimsOnceWhenBothReady(boolean completeFirst) {
+            long project = createProject(ProjectStatus.UPLOADING);
+            uploadRequiredFiles(project);
+            database.sql("""
+                    INSERT INTO project_file_parsing_jobs(file_id, status)
+                    SELECT id, 'SUCCEEDED' FROM project_files WHERE project_id = :id
+                    """).bind("id", project).then().block(TIMEOUT);
+            if (completeFirst) service.completeUploads(userId, project).block(TIMEOUT);
+            for (String type : List.of("RFP", "PROPOSAL")) {
+                assertThat(claimDrafts(project).block(TIMEOUT)).isEmpty();
+                database.sql("""
+                        INSERT INTO project_file_embedding_jobs(file_id, status)
+                        SELECT id, 'SUCCEEDED' FROM project_files
+                        WHERE project_id = :id AND file_type::text = :type
+                        """).bind("id", project).bind("type", type).then().block(TIMEOUT);
+            }
+            if (!completeFirst) assertThat(claimDrafts(project).block(TIMEOUT)).isEmpty();
+            service.completeUploads(userId, project).block(TIMEOUT);
+            var claims = Mono.zip(claimDrafts(project), claimDrafts(project)).block(TIMEOUT);
+            assertThat(Stream.concat(claims.getT1().stream(), claims.getT2().stream()).toList())
+                    .containsExactly(findJob(project).id());
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("com.ptssam.backendapi.domain.projects.ProjectCompletionTest#claimOrders")
+        @DisplayName("구·신 작업이 함께 대기하면 각 선점자는 자기 형식의 작업만 가져간다")
+        void claimsOnlyMatchingSnapshot(boolean legacyFirst) {
+            long legacyProject = createProject(ProjectStatus.PROCESSING);
+            UUID legacy = database.sql("""
+                    INSERT INTO project_document_jobs(project_id, files)
+                    VALUES (:id, '[{"fileType":"RFP","storageKey":"old/rfp.pdf"},
+                                   {"fileType":"PROPOSAL","storageKey":"old/proposal.pdf"}]'::jsonb)
+                    RETURNING job_id
+                    """).bind("id", legacyProject).mapValue(UUID.class).one().block(TIMEOUT);
+
+            long project = createProject(ProjectStatus.UPLOADING);
+            uploadRequiredFiles(project);
+            service.completeUploads(userId, project).block(TIMEOUT);
+            UUID draft = findJob(project).id();
+            database.sql("""
+                    WITH parsed AS (
+                        INSERT INTO project_file_parsing_jobs(file_id, status)
+                        SELECT id, 'SUCCEEDED' FROM project_files WHERE project_id = :id
+                        RETURNING file_id
+                    )
+                    INSERT INTO project_file_embedding_jobs(file_id, status)
+                    SELECT file_id, 'SUCCEEDED' FROM parsed
+                    """).bind("id", project).then().block(TIMEOUT);
+
+            var lease = Duration.ofMinutes(1);
+            var grace = Duration.ofMinutes(2);
+            var legacyClaims = jobs.claimDispatches(50, 4, lease, grace);
+            var draftClaims = jobs.claimInitialDrafts(50, 4, lease, grace);
+            var first = legacyFirst ? legacyClaims : draftClaims;
+            var second = legacyFirst ? draftClaims : legacyClaims;
+            UUID firstId = legacyFirst ? legacy : draft;
+            UUID secondId = legacyFirst ? draft : legacy;
+
+            // 두 작업 모두 선택 가능할 때 먼저 실행한 선점자가 상대 작업까지 가져가는지 검사한다.
+            for (var step : List.of(Map.entry(first, firstId), Map.entry(second, secondId))) {
+                assertThat(step.getKey().map(job -> job.claim().jobId())
+                        .collectList().block(TIMEOUT))
+                        .containsExactly(step.getValue());
+            }
+            assertThat(database.sql("""
+                    SELECT dispatch_attempts FROM project_document_jobs WHERE job_id IN (:legacy, :draft)
+                    """).bind("legacy", legacy).bind("draft", draft)
+                    .mapValue(Integer.class).all().collectList().block(TIMEOUT)).containsExactly(1, 1);
+        }
 
         @Test
         @DisplayName("동시 등록 완료 요청은 필수 파일을 담은 작업 하나를 저장한다")
@@ -129,7 +206,7 @@ class ProjectCompletionTest {
             expected.add(file(projectId, ProjectFileType.PROPOSAL));
             for (int index = 0; index < additionalCount; index++) {
                 String key = upload(projectId, ProjectFileType.ADDITIONAL, "extra-" + index + ".pdf", "UPLOADED");
-                expected.add(Map.of("fileType", "ADDITIONAL", "storageKey", key));
+                expected.add(snapshot("ADDITIONAL", key));
             }
             assertThat(service.completeUploads(userId, projectId).block(TIMEOUT))
                     .isEqualTo(ProjectStatus.PROCESSING);
@@ -154,7 +231,7 @@ class ProjectCompletionTest {
             var job = findJob(projectId);
             assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
                     file(projectId, ProjectFileType.RFP),
-                    Map.of("fileType", "RFP", "storageKey", extraKey),
+                    snapshot("RFP", extraKey),
                     file(projectId, ProjectFileType.PROPOSAL),
                     file(projectId, ProjectFileType.EXPECTED_QA),
                     file(projectId, ProjectFileType.ADDITIONAL))));
@@ -221,9 +298,22 @@ class ProjectCompletionTest {
             if (type == ProjectFileType.ADDITIONAL) {
                 assertThat(mapper.readTree(job.files())).isEqualTo(mapper.valueToTree(List.of(
                         file(projectId, ProjectFileType.RFP), file(projectId, ProjectFileType.PROPOSAL),
-                        Map.of("fileType", "ADDITIONAL", "storageKey", pendingKey))));
+                        snapshot("ADDITIONAL", pendingKey))));
             }
         }
+    }
+
+    static Stream<Named<Boolean>> claimOrders() {
+        return Stream.of(Named.of("기존 문서 분석 선점 먼저", true), Named.of("최초 위원 초안 선점 먼저", false));
+    }
+
+    static Stream<Named<Boolean>> completionOrders() {
+        return Stream.of(Named.of("제출 확정 먼저", true), Named.of("전체 임베딩 먼저", false));
+    }
+
+    private Mono<List<UUID>> claimDrafts(long project) {
+        return jobs.claimInitialDrafts(50, 4, Duration.ofMinutes(1), Duration.ofMinutes(2))
+                .filter(job -> job.projectId() == project).map(job -> job.claim().jobId()).collectList();
     }
 
     private void assertCompletionRejected(long projectId) {
@@ -264,7 +354,13 @@ class ProjectCompletionTest {
                 ORDER BY id LIMIT 1
                 """).bind("id", projectId).bind("type", type.name())
                 .mapValue(String.class).one().block(TIMEOUT);
-        return Map.of("fileType", type.name(), "storageKey", key);
+        return snapshot(type.name(), key);
+    }
+
+    private Map<String, String> snapshot(String type, String key) {
+        String id = database.sql("SELECT id::text FROM project_files WHERE storage_key = :key")
+                .bind("key", key).mapValue(String.class).one().block(TIMEOUT);
+        return Map.of("fileId", id, "fileType", type, "storageKey", key);
     }
 
     private String projectStatus(long projectId) {

@@ -76,8 +76,14 @@ const LIST = [
 
 export const FACE = {}
 export const FACE_META = {}
-for (const [id, g, age, o] of LIST) { FACE[id] = face({ g, ...o }); FACE_META[id] = { g, age } }
+for (const [id, genderLabel, age, options] of LIST) {
+  FACE[id] = face({ g: genderLabel, ...options })
+  FACE_META[id] = { genderLabel, age }
+}
 export const FACE_IDS = LIST.map((x) => x[0])
 // 예전 기록에 남은 얼굴 이름(분야 이름)도 그릴 수 있게
 const OLD = { 재무: 'm2', 기술: 'm1', 보안: 'f1', 도메인: 'f2', 운영: 'm4', 인프라: 'm6', 사업관리: 'm8' }
 for (const [o, n] of Object.entries(OLD)) FACE[o] = FACE[n]
+
+export const neutralFace = '<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#e5e7eb"/><circle cx="24" cy="18" r="8" fill="#8792a2"/><ellipse cx="24" cy="45" rx="17" ry="15" fill="#8792a2"/></svg>'
+export const legacyAvatarId = id => Object.hasOwn(OLD, id) ? OLD[id] : id
