@@ -6,6 +6,8 @@ import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
+import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
+import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository.EmbeddingDispatch;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.global.db.JobLockTimeout;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +26,8 @@ import java.util.UUID;
 public class DocumentJobService {
 
     private final FileParsingJobRepository fileJobs;
+    private final FileEmbeddingJobRepository embeddingJobs;
+    private final FileEmbeddingCompletionHook embeddingCompletion;
 
     private final DocumentJobRepository repository;
     private final JobLockTimeout lockTimeout;
@@ -88,7 +92,7 @@ public class DocumentJobService {
                         })));
     }
 
-    // 202보다 먼저 온 결과도 선점 이력이 있으면 반영한다. 프로젝트 상태는 파일 콜백과 독립적임
+    // 콜백과 유실 복구 모두 파싱 성공과 임베딩 작업 등록을 같은 트랜잭션에서 처리한다.
     @Transactional
     public Mono<Void> applyFileResult(UUID jobId, DocumentJobResult result) {
         if (!result.validTerminalResult()) {
@@ -99,7 +103,28 @@ public class DocumentJobService {
                 .flatMap(matches -> matches ? Mono.empty() : fileJobs.finishParsing(jobId, result)
                         .filter(updated -> updated == 1)
                         .switchIfEmpty(Mono.error(new ResponseStatusException(
-                                HttpStatus.CONFLICT, "파일 파싱 결과를 반영할 수 없는 상태입니다."))).then()));
+                                HttpStatus.CONFLICT, "파일 파싱 결과를 반영할 수 없는 상태입니다."))).then())
+                .then(result.status() == DocumentJobStatus.SUCCEEDED
+                        ? embeddingJobs.enqueueForParsingJob(jobId) : Mono.empty()));
+    }
+
+    // AI 콜백과 상태 조회가 겹쳐도 같은 결과는 한 번만 확정한다.
+    @Transactional
+    public Mono<Void> applyFileEmbeddingResult(UUID jobId, DocumentJobResult result) {
+        return finishEmbedding(jobId, result, null);
+    }
+
+    @Transactional
+    public Mono<Void> applyFileEmbeddingResult(EmbeddingDispatch lookup, DocumentJobResult result) {
+        return finishEmbedding(lookup.claim().jobId(), result, lookup);
+    }
+
+    private Mono<Void> finishEmbedding(UUID jobId, DocumentJobResult result, EmbeddingDispatch lookup) {
+        if (!result.validTerminalResult()) return Mono.error(invalidResult());
+        return withLockTimeout(embeddingJobs.finishResult(jobId, result, lookup)
+                .filter(finished -> result.status() == DocumentJobStatus.SUCCEEDED)
+                .flatMap(finished -> embeddingCompletion.onFirstSuccess(
+                        finished.jobId(), finished.fileId(), finished.projectId())));
     }
 
     private static ResponseStatusException invalidResult() {

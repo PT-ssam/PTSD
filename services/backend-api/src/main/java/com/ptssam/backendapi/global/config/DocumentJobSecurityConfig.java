@@ -44,6 +44,7 @@ public class DocumentJobSecurityConfig {
                 "/internal/project/{projectId}/personas/initial",
                 "/internal/document-jobs/{jobId}/result",
                 "/internal/file-parsing-jobs/{jobId}/result",
+                "/internal/file-embedding-jobs/{jobId}/result",
                 "/internal/persona-generation-jobs/{jobId}/result");
         var noSession = NoOpServerSecurityContextRepository.getInstance();
         byte[] expected = token.getBytes(StandardCharsets.UTF_8);

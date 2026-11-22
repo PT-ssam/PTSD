@@ -47,6 +47,32 @@ public class FileParsingJobRepository {
                         row.get("file_type", String.class), row.get("storage_key", String.class))).all();
     }
 
+    public record ParsingLookup(UUID jobId, long projectId, long fileId) {}
+
+    // PROCESSING에서는 같은 예약 시각을 결과 조회에 쓴다. 잠금은 AI HTTP 요청 전에 해제한다.
+    public Flux<ParsingLookup> claimResultLookups(int limit) {
+        return database.sql("""
+                WITH due AS (
+                    SELECT j.job_id, f.project_id
+                    FROM project_file_parsing_jobs j
+                    JOIN project_files f ON f.id = j.file_id AND f.status = 'UPLOADED' AND f.deleted_at IS NULL
+                    JOIN projects p ON p.id = f.project_id AND p.deleted_at IS NULL
+                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    WHERE j.status = 'PROCESSING' AND j.next_dispatch_at <= CURRENT_TIMESTAMP
+                      AND j.updated_at <= CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                    ORDER BY j.next_dispatch_at, j.job_id
+                    LIMIT :limit FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE project_file_parsing_jobs j
+                SET next_dispatch_at = CURRENT_TIMESTAMP + LEAST(INTERVAL '10 minutes',
+                        GREATEST(INTERVAL '1 minute', (CURRENT_TIMESTAMP - j.updated_at) / 2))
+                FROM due WHERE j.job_id = due.job_id
+                RETURNING j.job_id, due.project_id, j.file_id
+                """).bind("limit", limit)
+                .map((row, metadata) -> new ParsingLookup(row.get("job_id", UUID.class),
+                        row.get("project_id", Long.class), row.get("file_id", Long.class))).all();
+    }
+
     // 선점 이후 도착한 이전 응답이나 종료된 작업은 갱신하지 않는다.
     public Mono<Long> recordAcceptance(DocumentJobClaim claim, boolean accepted) {
         return database.sql("""

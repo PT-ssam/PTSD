@@ -14,3 +14,4 @@
 # 현재 코드 검사
 services/backend-api/src/test/resources/application-test.properties:generic-api-key:10
 services/backend-api/src/test/resources/application-test.properties:generic-api-key:11
+services/ai-server/poc-realtime-qna/src/web_static/app/voice.js:generic-api-key:11
