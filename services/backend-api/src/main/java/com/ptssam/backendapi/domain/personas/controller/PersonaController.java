@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.controller;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.dto.ChangePersonaAvatarRequest;
@@ -26,6 +27,13 @@ public class PersonaController {
 
     private final PersonaQueryService personaQueryService;
     private final PersonaService personaService;
+
+    // 심사위원 설정 화면에서 재사용할 공통 선택지를 조회한다.
+    @GetMapping("/persona-options")
+    public Mono<ResponseEntity<ApiResponse<PersonaOptionsResponse>>> listOptions() {
+        return personaQueryService.listOptions()
+                .map(options -> ApiResponse.respond(HttpStatus.OK, "페르소나 선택지를 조회했습니다.", options));
+    }
 
     // 이전 회차의 위원을 직접 수정하지 않고, 선택한 한 명만 교체한 구성 ID를 반환한다.
     @PostMapping("/project/{projectId}/persona-sets/{setId}/members/{personaId}/revisions")

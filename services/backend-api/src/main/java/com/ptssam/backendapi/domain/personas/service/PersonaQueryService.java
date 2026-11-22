@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.service;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
@@ -16,6 +17,15 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class PersonaQueryService {
     private final PersonaQueryRepository repository;
+
+    // 프로젝트별 세부분야는 제외하고 모든 프로젝트에서 공유하는 선택지만 반환한다.
+    public Mono<PersonaOptionsResponse> listOptions() {
+        return Mono.zip(repository.findFields().collectList(), repository.findPositions().collectList(),
+                        repository.findGenders().collectList(), repository.findAffinities().collectList(),
+                        repository.findAvatars().collectList())
+                .map(options -> new PersonaOptionsResponse(options.getT1(), options.getT2(),
+                        options.getT3(), options.getT4(), options.getT5()));
+    }
 
     // 소유한 구성에 작업 기록이 없으면 준비 상태를 추정하지 않고 409로 응답한다.
     public Mono<PersonaSetStatusResponse> getSetStatus(long projectId, long userId, long personaSetId) {

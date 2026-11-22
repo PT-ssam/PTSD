@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.repository;
 
+import com.ptssam.backendapi.domain.personas.dto.PersonaAvatarResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Choice;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Member;
@@ -15,6 +16,37 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class PersonaQueryRepository {
     private final DatabaseClient database;
+
+    public Flux<Choice> findFields() {
+        return activeChoices("SELECT persona_field_id AS id, code, name FROM persona_fields WHERE is_active ORDER BY id");
+    }
+
+    public Flux<Choice> findPositions() {
+        return activeChoices("SELECT persona_position_id AS id, code, name FROM persona_positions WHERE is_active ORDER BY id");
+    }
+
+    public Flux<Choice> findGenders() {
+        return activeChoices("SELECT persona_gender_id AS id, code, name FROM persona_genders WHERE is_active ORDER BY id");
+    }
+
+    public Flux<Choice> findAffinities() {
+        return activeChoices("SELECT persona_affinity_id AS id, code, name FROM persona_affinities WHERE is_active ORDER BY id");
+    }
+
+    private Flux<Choice> activeChoices(String sql) {
+        return database.sql(sql).map((row, meta) -> new Choice(row.get("id", Long.class).toString(),
+                row.get("code", String.class), row.get("name", String.class))).all();
+    }
+
+    public Flux<PersonaAvatarResponse> findAvatars() {
+        return database.sql("""
+                SELECT avatar_id, gender_code, age_group, voice_pack_id
+                FROM persona_avatars
+                ORDER BY avatar_id
+                """).map((row, meta) -> new PersonaAvatarResponse(row.get("avatar_id", String.class),
+                row.get("gender_code", String.class),
+                row.get("age_group", String.class), row.get("voice_pack_id", String.class))).all();
+    }
 
     private static final String MEMBER_COLUMNS = """
                 m.display_order, m.avatar_id, p.persona_id, p.name,
