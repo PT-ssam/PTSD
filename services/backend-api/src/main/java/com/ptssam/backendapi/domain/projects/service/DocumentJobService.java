@@ -3,6 +3,10 @@ package com.ptssam.backendapi.domain.projects.service;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftDispatch;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftOption;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftOptionRow;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftRequest;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
@@ -10,6 +14,7 @@ import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobReposito
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository.EmbeddingDispatch;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.global.db.JobLockTimeout;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -18,7 +23,10 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -31,11 +39,42 @@ public class DocumentJobService {
 
     private final DocumentJobRepository repository;
     private final JobLockTimeout lockTimeout;
+    private final ObjectMapper mapper;
 
     // 선점 정보를 커밋한 뒤에 스케줄러가 AI에 요청할 수 있도록 작업 목록을 모아서 반환한다.
     @Transactional
     public Mono<List<DocumentJobDispatch>> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
         return withLockTimeout(repository.claimDispatches(limit, maxAttempts, lease, grace).collectList());
+    }
+
+    @Transactional
+    public Mono<List<InitialDraftDispatch>> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
+        return withLockTimeout(repository.claimInitialDrafts(limit, maxAttempts, lease, grace)
+                .concatMap(job -> draftRequestBody(job)
+                        .map(body -> new InitialDraftDispatch(job.claim(), body)))
+                .collectList());
+    }
+
+    // 재시도에서는 파일이나 선택지를 다시 읽지 않고 저장된 요청을 그대로 전달한다.
+    private Mono<String> draftRequestBody(DocumentJobDispatch job) {
+        UUID jobId = job.claim().jobId();
+        return repository.findDraftRequest(jobId).switchIfEmpty(Mono.defer(() ->
+                repository.findDraftFiles(jobId).collectList().flatMap(files ->
+                        repository.findDraftOptions(job.projectId()).collectList().flatMap(rows -> {
+                            var request = new InitialDraftRequest(jobId, Long.toString(job.projectId()), files, options(rows));
+                            return repository.saveDraftRequest(jobId, mapper.writeValueAsString(request));
+                        }))));
+    }
+
+    private static Map<String, List<InitialDraftOption>> options(List<InitialDraftOptionRow> rows) {
+        Map<String, List<InitialDraftOption>> groups = new LinkedHashMap<>();
+        for (String group : List.of("requiredFields", "positions", "genders", "affinities", "specialties")) {
+            groups.put(group, new ArrayList<>());
+        }
+        for (InitialDraftOptionRow row : rows) {
+            groups.get(row.group()).add(new InitialDraftOption(row.id(), row.name(), row.fieldId()));
+        }
+        return groups;
     }
 
     // 조회 시각을 저장하는 트랜잭션이 끝난 후 AI에 GET을 보낸다.
