@@ -57,6 +57,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class InitialPersonaIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final String PATH = "/api/project/{projectId}/personas/initial";
+    private static final String OPTIONS = "/api/persona-options";
     private static final String PROJECT_DETAIL = "/api/project/{projectId}";
     private static final String INTERNAL_INITIAL = "/api/internal/project/{projectId}/personas/initial";
 
@@ -94,6 +95,51 @@ class InitialPersonaIntegrationTest {
         for (int i = 0; i < fields.size(); i++) {
             drafts.add(new PersonaDraft("위원" + i, position, field(i), i == 0 ? specialty : null, gender, affinity));
         }
+    }
+
+    @Test
+    @DisplayName("로그인한 사용자는 프로젝트별 세부분야를 제외한 활성 공통 선택지와 아바타를 조회한다")
+    void listsPersonaOptions() {
+        lookup("persona_fields", "persona_field_id", "선택 분야"); // required_for_initial 기본값은 false
+        var tables = Map.of("fields", "field", "positions", "position", "genders", "gender", "affinities", "affinity");
+        for (String group : tables.keySet()) {
+            db.sql("INSERT INTO persona_" + group + "(code,name,is_active) VALUES (:code,'비활성',false)")
+                    .bind("code", "inactive-" + code).then().block(TIMEOUT);
+        }
+        var body = client.get().uri(OPTIONS).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                .exchange().expectStatus().isOk().expectBody().returnResult().getResponseBody();
+        var data = mapper.readTree(body).path("data");
+        assertThat(data.propertyNames()).containsExactlyInAnyOrder("fields", "positions", "genders", "affinities", "avatars");
+        tables.forEach((group, singular) -> {
+            var expected = db.sql("SELECT persona_" + singular + "_id::text AS id, code, name FROM persona_" + group
+                            + " WHERE is_active").fetch().all().map(row -> (JsonNode) mapper.valueToTree(row))
+                    .collectList().block(TIMEOUT);
+            assertThat(data.path(group).isArray()).as(group).isTrue();
+            assertThat(data.path(group).values()).as(group).containsExactlyInAnyOrderElementsOf(expected);
+        });
+
+        var avatars = data.path("avatars");
+        assertThat(avatars.isArray()).isTrue();
+        var expectedAvatars = db.sql("""
+                SELECT avatar_id AS "avatarId", gender_code AS "genderCode",
+                       age_group AS "ageGroup", voice_pack_id AS "voicePackId" FROM persona_avatars
+                """).fetch().all().map(row -> (JsonNode) mapper.valueToTree(row)).collectList().block(TIMEOUT);
+        assertThat(expectedAvatars).hasSize(16);
+        var first = avatars.valueStream().filter(a -> "m1".equals(a.path("avatarId").asString()))
+                .findFirst().orElseThrow();
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId");
+        assertThat(first.path("genderCode").asString()).isEqualTo("MALE");
+        assertThat(first.path("ageGroup").asString()).isEqualTo("중년");
+        assertThat(first.path("voicePackId").isNull()).isTrue();
+        assertThat(avatars.values()).containsExactlyInAnyOrderElementsOf(expectedAvatars);
+    }
+
+    @Test
+    @DisplayName("공통 선택지 미인증 조회는 401이고 로그인해도 이전 아바타 경로는 404다")
+    void requiresLoginAndRemovesAvatarCatalogRoute() {
+        client.get().uri(OPTIONS).exchange().expectStatus().isUnauthorized();
+        client.get().uri("/api/persona-avatars").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                .exchange().expectStatus().isNotFound();
     }
 
     @Test
