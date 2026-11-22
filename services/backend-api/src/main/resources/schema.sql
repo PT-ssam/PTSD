@@ -326,6 +326,7 @@ CREATE TABLE project_document_jobs (
     next_reconcile_at TIMESTAMPTZ,
     error_code VARCHAR(64),
     files JSONB NOT NULL,
+    initial_draft_request JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
