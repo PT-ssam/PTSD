@@ -108,6 +108,15 @@ public class DocumentJobService {
                         ? embeddingJobs.enqueueForParsingJob(jobId) : Mono.empty()));
     }
 
+    // 조회 결과는 현재 선점을 확인한 뒤 콜백과 동일한 트랜잭션에서 임베딩 작업까지 등록한다.
+    @Transactional
+    public Mono<Void> applyFileResult(DocumentJobClaim claim, DocumentJobResult result) {
+        if (!result.validTerminalResult()) return Mono.error(invalidResult());
+        return withLockTimeout(fileJobs.finishLookup(claim, result)
+                .filter(updated -> updated == 1 && result.status() == DocumentJobStatus.SUCCEEDED)
+                .flatMap(updated -> embeddingJobs.enqueueForParsingJob(claim.jobId())).then());
+    }
+
     // AI 콜백과 상태 조회가 겹쳐도 같은 결과는 한 번만 확정한다.
     @Transactional
     public Mono<Void> applyFileEmbeddingResult(UUID jobId, DocumentJobResult result) {
