@@ -17,7 +17,7 @@ public class PersonaQueryRepository {
     private final DatabaseClient database;
 
     private static final String MEMBER_COLUMNS = """
-                m.display_order, p.persona_id, p.name,
+                m.display_order, m.avatar_id, p.persona_id, p.name,
                        pos.persona_position_id, pos.code AS position_code, pos.name AS position_name,
                        f.persona_field_id, f.code AS field_code, f.name AS field_name,
                        sp.project_persona_specialty_id, sp.name AS specialty_name,
@@ -40,7 +40,9 @@ public class PersonaQueryRepository {
                 FROM persona_sets s
                 JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                LEFT JOIN persona_generation_jobs j ON j.persona_set_id = s.persona_set_id
+                LEFT JOIN persona_sets src ON src.project_id = s.project_id
+                     AND src.persona_set_id = COALESCE(s.generation_source_set_id, s.persona_set_id)
+                LEFT JOIN persona_generation_jobs j ON j.persona_set_id = src.persona_set_id
                 WHERE s.persona_set_id = :set AND s.project_id = :project AND p.user_id = :owner
                 """).bind("set", personaSetId).bind("project", projectId).bind("owner", userId)
                 .map((row, metadata) -> new PersonaSetStatusResponse(row.get("persona_set_id", Long.class).toString(),
@@ -113,7 +115,8 @@ public class PersonaQueryRepository {
         Specialty specialty = specialtyId == null ? null
                 : new Specialty(specialtyId.toString(), row.get("specialty_name", String.class));
         return new Member(id.toString(), row.get("name", String.class), row.get("display_order", Integer.class),
-                choice(row, "position"), choice(row, "field"), specialty, choice(row, "gender"), choice(row, "affinity"));
+                choice(row, "position"), choice(row, "field"), specialty, choice(row, "gender"), choice(row, "affinity"),
+                row.get("avatar_id", String.class));
     }
 
     private static Choice choice(Row row, String kind) {

@@ -14,7 +14,7 @@ public class PersonaRepository {
 
     public record LockedProject(Long initialSetId) {}
     public record ExistingSet(long id, String jobStatus) {}
-    public record Member(long projectId, long personaId, int displayOrder, boolean ready, PersonaDraft draft) {}
+    public record Member(long projectId, long personaId, int displayOrder, boolean ready, String avatarId, PersonaDraft draft) {}
 
     public Mono<LockedProject> lockProject(long projectId) {
         return lockProject(projectId, null);
@@ -70,8 +70,9 @@ public class PersonaRepository {
     public Mono<Boolean> lockRevisionSource(long projectId, long setId, Long personaId) {
         var query = database.sql("""
                 SELECT EXISTS (
-                    SELECT 1 FROM persona_generation_jobs j
-                    WHERE j.persona_set_id = s.persona_set_id AND j.status = 'SUCCEEDED'
+                    SELECT 1 FROM persona_sets src JOIN persona_generation_jobs j USING (persona_set_id)
+                    WHERE src.persona_set_id = COALESCE(s.generation_source_set_id, s.persona_set_id)
+                      AND src.project_id = s.project_id AND j.status = 'SUCCEEDED'
                     FOR SHARE OF j
                 ) AND EXISTS (
                     SELECT 1 FROM persona_sets i JOIN persona_generation_jobs j USING (persona_set_id)
@@ -94,7 +95,7 @@ public class PersonaRepository {
     public Flux<Member> members(long setId) {
         // 프로젝트가 다른 구성원도 읽어야 손상된 구성을 재전송 성공으로 오인하지 않는다.
         return database.sql("""
-                SELECT p.project_id, p.persona_id, m.display_order, p.name, p.persona_position_id, p.persona_field_id, p.project_persona_specialty_id,
+                SELECT p.project_id, p.persona_id, m.display_order, m.avatar_id, p.name, p.persona_position_id, p.persona_field_id, p.project_persona_specialty_id,
                        p.persona_gender_id, p.persona_affinity_id,
                        COALESCE(p.prompt, '') ~ '[^[:space:]]' AND EXISTS (
                            SELECT 1 FROM questions q WHERE q.persona_id = p.persona_id FOR SHARE OF q
@@ -105,7 +106,7 @@ public class PersonaRepository {
                 ORDER BY m.display_order FOR SHARE OF m, p
                 """).bind("set", setId).map((row, meta) -> new Member(
                         row.get("project_id", Long.class), row.get("persona_id", Long.class),
-                        row.get("display_order", Integer.class), row.get("ready", Boolean.class),
+                        row.get("display_order", Integer.class), row.get("ready", Boolean.class), row.get("avatar_id", String.class),
                         new PersonaDraft(row.get("name", String.class), row.get("persona_position_id", Long.class),
                                 row.get("persona_field_id", Long.class), row.get("project_persona_specialty_id", Long.class),
                                 row.get("persona_gender_id", Long.class), row.get("persona_affinity_id", Long.class)))).all();
@@ -161,12 +162,17 @@ public class PersonaRepository {
     }
 
     public Mono<Void> insertMember(long setId, long personaId, int order) {
-        return database.sql("""
-                INSERT INTO persona_set_members (persona_set_id, persona_id, display_order)
-                SELECT s.persona_set_id, p.persona_id, :ord
+        return insertMember(setId, personaId, order, null);
+    }
+
+    public Mono<Void> insertMember(long setId, long personaId, int order, String avatarId) {
+        var query = database.sql("""
+                INSERT INTO persona_set_members (persona_set_id, persona_id, display_order, avatar_id)
+                SELECT s.persona_set_id, p.persona_id, :ord, :avatar
                 FROM persona_sets s JOIN personas p ON p.project_id = s.project_id
                 WHERE s.persona_set_id = :set AND p.persona_id = :persona
-                """).bind("set", setId).bind("persona", personaId).bind("ord", order)
+                """).bind("set", setId).bind("persona", personaId).bind("ord", order);
+        return (avatarId == null ? query.bindNull("avatar", String.class) : query.bind("avatar", avatarId))
                 .fetch().rowsUpdated()
                 .flatMap(count -> count == 1 ? Mono.empty()
                         : Mono.error(new IllegalStateException("구성과 페르소나의 프로젝트가 일치해야 합니다.")));
@@ -186,6 +192,29 @@ public class PersonaRepository {
         query = sourcePersonaId == null ? query.bindNull("sourcePersona", Long.class)
                 : query.bind("sourcePersona", sourcePersonaId);
         return bindSpecialty(query, draft.specialtyId()).mapValue(byte[].class).one();
+    }
+
+    public Mono<byte[]> avatarRevisionKey(long setId, long personaId, String avatarId) {
+        return database.sql("""
+                SELECT pg_catalog.sha256(convert_to(jsonb_build_array('avatar'::text,
+                    CAST(:set AS bigint), CAST(:persona AS bigint), CAST(:avatar AS text))::text, 'UTF8'))
+                """).bind("set", setId).bind("persona", personaId).bind("avatar", avatarId)
+                .mapValue(byte[].class).one();
+    }
+
+    public Mono<String> lockAvatar(String avatarId) {
+        return database.sql("SELECT avatar_id FROM persona_avatars WHERE avatar_id = :avatar FOR SHARE")
+                .bind("avatar", avatarId).mapValue(String.class).one();
+    }
+
+    public Mono<Long> insertAvatarSet(long projectId, long sourceSetId, byte[] key) {
+        return database.sql("""
+                INSERT INTO persona_sets (project_id, revision_key, generation_source_set_id)
+                SELECT project_id, :key, COALESCE(generation_source_set_id, persona_set_id)
+                FROM persona_sets WHERE project_id = :project AND persona_set_id = :source
+                RETURNING persona_set_id
+                """).bind("project", projectId).bind("source", sourceSetId).bind("key", key)
+                .mapValue(Long.class).one();
     }
 
     public Mono<Long> findRevision(long projectId, byte[] revisionKey) {
