@@ -1,3 +1,4 @@
+import { MAX_JUDGES, affinityCodeOf } from './panel.js'
 import { shallowRef, ref } from 'vue'
 
 export function createPersonaOptionsCache(fetchOptions) {
@@ -47,4 +48,16 @@ export function groupAvatars(avatars, genders) {
     groups.get(code).push({ ...avatar, genderName: names.get(code) || '미지정' })
   }
   return groups
+}
+
+// 연습 참여자를 일부만 선택해도 저장할 전체 구성은 현재 선택지와 일치해야 한다.
+export function validPanel(panel, options) {
+  if (!options || !panel?.length || panel.length > MAX_JUDGES) return false
+  return panel.every(seat => {
+    const avatar = options.avatars.find(row => row.avatarId === seat.avatarId)
+    return options.fields.some(row => row.name === seat.key)
+      && options.positions.some(row => row.name === seat.rank)
+      && options.affinities.some(row => row.code === affinityCodeOf(seat))
+      && avatar != null && options.genders.some(row => row.code === avatar.genderCode)
+  })
 }

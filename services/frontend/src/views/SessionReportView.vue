@@ -79,7 +79,7 @@
           <tbody>
             <tr v-for="j in judges" :key="j.id">
               <td class="b">{{ j.name }}</td>
-              <td><span class="rp-st" :class="j.stKey">{{ j.stance }}</span></td>
+              <td><span class="rp-st" :class="j.stKey">{{ affinityOf(j).k }}</span></td>
               <td>{{ [j.sub, j.rank].filter(Boolean).join(' · ') }}</td>
               <td class="n">{{ j.qs.length }}개</td>
               <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '-' }}</td>
@@ -137,7 +137,7 @@
 import { computed, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMD, fmtMDHM, fmtDur } from '../lib/store'
-import { MODES, STANCES, seatName } from '../lib/panel'
+import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, weakest, avgScore, LOW } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
@@ -173,7 +173,7 @@ const judges = computed(() => {
     const qs = res.value.questions.filter((q) => q.judge === j.key)
     const all = qs.flatMap((q) => q.scores)
     return {
-      ...j, name: seatName(panel, j), stKey: STANCES.find((x) => x.k === j.stance)?.key, qs,
+      ...j, name: seatName(panel, j), stKey: affinityOf(j).key, qs,
       avg: all.length ? avgOf(all) : null,
       hard: [...qs].sort((a, b) => a.scores.reduce((x, y) => x + y) - b.scores.reduce((x, y) => x + y))[0],
     }

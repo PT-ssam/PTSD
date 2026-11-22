@@ -1,7 +1,7 @@
 // 화면 상태 저장소. 실제 서비스에서는 API 호출로 바꿉니다.
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
-import { defaultPanel, sameSetup, MODES } from './panel.js'
+import { defaultPanel, affinityCodeOf, sameSetup, MODES } from './panel.js'
 import { legacyAvatarId } from './faces.js'
 import { LIVE } from './mode.js'
 import { auth as authApi, clearAuth } from './api.js'
@@ -44,7 +44,7 @@ function mk(tplKey, list) {
   const seq = { practice: 0, real: 0 }
   const base = defaultPanel(tpl) // 자료 분석 때 RFP 평가 항목으로 만든 기본 구성 (모든 회차가 같은 얼굴)
   const out = list.map(([mode, at, dur, cats = [], stances = {}], i) => {
-    const full = base.map((j) => ({ ...j, stance: stances[j.key] || '중립' })) // 그 회차의 전체 구성
+    const full = base.map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) // 그 회차의 전체 구성
     return {
       no: i + 1, mode, seq: ++seq[mode], at, dur, report: 100, counts: { q: 6, tail: 2, intr: 1 },
       setup: { cats, panel: full.filter((j) => !cats.length || cats.includes(j.key)), full },
@@ -547,7 +547,7 @@ export function savePanel(p, setup, from, mode = 'practice') {
 // ───────── 회차 준비
 //   자료 분석이 끝나면 RFP 평가 항목에 맞춘 심사위원 · 질문이 자동으로 만들어집니다(p.base = 자동 구성).
 //   p.prep = { panel, progress }: 지금 쓰는 구성. 시작 모달에서 '심사위원 설정'으로 바꾸면 질문을 다시 만듭니다(progress 0 → 100).
-export const MAX_JUDGES = 10
+export { MAX_JUDGES } from './panel.js'
 export function autoPrep(p) {
   const panel = defaultPanel(TEMPLATES[p.template])
   p.base = JSON.parse(JSON.stringify(panel))

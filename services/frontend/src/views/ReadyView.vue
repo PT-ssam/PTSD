@@ -32,6 +32,8 @@
               </div>
             </div>
             <p v-if="failed" role="status">심사위원 선택지를 불러오지 못했습니다. <button type="button" @click="reload">다시 시도</button></p>
+      <p v-else-if="loading" role="status">심사위원 선택지를 불러오는 중입니다.</p>
+      <p v-else-if="!isPanelValid(panel)" role="status">심사위원 설정에서 현재 사용할 수 있는 선택지를 골라 주세요.</p>
     <div class="rd-js">
               <div v-for="j in panel" :key="j.id" class="rd-j">
                 <div class="rd-fw">
@@ -43,12 +45,12 @@
                 <label class="rd-sel"><span>직책</span>
                   <select v-model="j.rank"><option v-for="r in ranks" :key="r">{{ r }}</option></select></label>
                 <div class="rd-st" role="radiogroup" aria-label="우호도">
-                  <button v-for="s in stances" :key="s.k" :class="[s.key, { on: j.stance === s.k }]" @click="j.stance = s.k">{{ s.k }}</button>
+                  <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)">{{ s.k }}</button>
                 </div>
                 <button class="rd-x" aria-label="빼기" :disabled="panel.length <= 1" @click="removeSeat(j)"><Icon n="x" :s="15" /></button>
               </div>
             </div>
-            <button class="rd-add" :disabled="!fields.length" @click="addSeat"><Icon n="plus" :s="14" />심사위원 추가</button>
+            <button class="rd-add" :disabled="!fields.length || panel.length >= MAX_JUDGES" @click="addSeat"><Icon n="plus" :s="14" />심사위원 추가</button>
           </section>
 
           <!-- ③ 연습할 위원 (연습만) -->
@@ -58,7 +60,7 @@
             <div v-if="catOn" class="rd-cats">
               <button v-for="j in panel" :key="j.id" class="rd-cat" :class="{ on: picked.includes(j.id) }" @click="toggleSeat(j.id)">
                 <span class="rd-mf" v-html="faceSvg(j)" />
-                <div><b>{{ seatName(panel, j) }}</b><small>{{ j.rank }} · {{ j.stance }} · 배점 {{ judgePoints(tpl, j.key) }}점</small></div>
+                <div><b>{{ seatName(panel, j) }}</b><small>{{ j.rank }} · {{ affinityOf(j).k }} · 배점 {{ judgePoints(tpl, j.key) }}점</small></div>
                 <Icon v-if="picked.includes(j.id)" n="ccheck" :s="18" />
               </button>
             </div>
@@ -95,7 +97,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watchEffect } from
 import { useRoute, useRouter } from 'vue-router'
 import { getProposal, dday, fmtDate, openAdd, nextSeq, setPending, toast } from '../lib/store'
 import { TEMPLATES, judgePoints } from '../lib/templates'
-import { MODES, defaultPanel, categories, panelText, faceSvg, randomFace, newSeatId, seatName } from '../lib/panel'
+import { MAX_JUDGES, MODES, affinityOf, affinityCodeOf, selectAffinity, defaultPanel, categories, panelText, faceSvg, randomFace, newSeatId, seatName } from '../lib/panel'
 import { usePersonaOptions } from '../lib/personaOptions'
 import AvatarPicker from '../components/AvatarPicker.vue'
 import AppShell from '../components/AppShell.vue'
@@ -123,7 +125,7 @@ const modeCards = [
   { key: 'real', icon: 'flag', desc: 'RFP 평가 항목 배점에 맞춰 출제' },
 ]
 const mode = ref(route.query.mode === 'real' ? 'real' : 'practice')
-const { addPanelSeat, fields, ranks, stances, failed, reload } = usePersonaOptions(() => tpl.value ? categories(tpl.value).map(c => c.key) : [])
+const { isPanelValid, addPanelSeat, fields, ranks, stances, loading, failed, reload } = usePersonaOptions(() => tpl.value ? categories(tpl.value).map(c => c.key) : [])
 const catOn = ref(false)
 const picked = ref([]) // 고른 자리 id
 const toggleSeat = (id) => (picked.value = picked.value.includes(id) ? picked.value.filter((x) => x !== id) : [...picked.value, id])
@@ -140,7 +142,7 @@ const shown = computed(() => (useCats.value ? panel.filter((j) => picked.value.i
 const pickedKeys = computed(() => [...new Set(shown.value.map((j) => j.key))])
 const catText = computed(() => (useCats.value ? pickedKeys.value.join(' · ') : 'RFP 배점 기준'))
 const expectQ = computed(() => (useCats.value ? tpl.value.questions.filter((q) => pickedKeys.value.includes(q.judge)).length : tpl.value.questions.length))
-const canStart = computed(() => !(mode.value === 'practice' && catOn.value && !picked.value.length) && shown.value.length > 0)
+const canStart = computed(() => isPanelValid(panel) && !(mode.value === 'practice' && catOn.value && !picked.value.length) && shown.value.length > 0)
 
 function resetPanel() { panel.splice(0, panel.length, ...defaultPanel(tpl.value)); picked.value = [] }
 function addSeat() { panel.push(addPanelSeat(panel.map((j) => j.avatarId))) }
@@ -153,6 +155,10 @@ function load(k) {
   toast('심사위원 구성을 불러왔습니다.')
 }
 function go() {
+  if (!canStart.value) {
+    confirm.value = false
+    return
+  }
   setPending(p.value.id, { mode: mode.value, cats: useCats.value ? pickedKeys.value : [], panel: shown.value })
   router.push(`/proposals/${p.value.id}/sim`)
 }

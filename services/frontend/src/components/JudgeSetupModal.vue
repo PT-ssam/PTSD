@@ -25,7 +25,7 @@
           <SelectBox v-model="j.sub" :options="subsOf(j.key)" />
           <SelectBox v-model="j.rank" :options="ranks" />
           <div class="js-st" role="radiogroup" aria-label="우호도">
-            <button v-for="s in stances" :key="s.k" :class="[s.key, { on: j.stance === s.k }]" @click="j.stance = s.k"><i />{{ s.k }}</button>
+            <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
           </div>
         </div>
         <button class="js-x" aria-label="이 위원 빼기" :disabled="panel.length <= 1" @click="panel.splice(panel.indexOf(j), 1)"><Icon n="x" :s="16" /></button>
@@ -48,7 +48,7 @@ import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
-import { defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf } from '../lib/panel'
+import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf } from '../lib/panel'
 import { usePersonaOptions } from '../lib/personaOptions'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'

@@ -23,7 +23,7 @@
                 <span class="ph-f" v-html="faceSvg(j)" />
                 <b>{{ seatName(k.panel, j) }}</b>
                 <span class="ph-d">{{ [j.sub, j.rank].filter(Boolean).join(' · ') }}</span>
-                <i :class="stKey(j.stance)">{{ j.stance }}</i>
+                <i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i>
               </li>
             </ul>
             <button class="btn sm pri ph-load" @click="emit('load', k)">불러오기</button>
@@ -41,7 +41,7 @@
 <script setup>
 import { nextTick, ref } from 'vue'
 import { fmtMD, renamePanel } from '../lib/store'
-import { MODES, STANCES, seatName, faceSvg } from '../lib/panel'
+import { MODES, affinityOf, seatName, faceSvg } from '../lib/panel'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 
@@ -52,7 +52,6 @@ const byMode = (m) => props.p.panels.filter((k) => (k.mode || 'practice') === m)
 const renaming = ref(null)
 const draft = ref('')
 const nameEl = ref(null)
-const stKey = (k) => STANCES.find((s) => s.k === k).key
 function startRename(k) {
   renaming.value = k.id
   draft.value = k.name || ''

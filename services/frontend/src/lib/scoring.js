@@ -3,7 +3,7 @@
 // - 지표마다 최고점과 최저점을 하나씩 빼고 가운데 3명의 평균을 정수로 반올림합니다.
 // - 총점, 환산 점수, 수주 예측은 만들지 않습니다.
 import { TEMPLATES, METRICS } from './templates.js'
-import { defaultPanel, intensity, askerIndex } from './panel.js'
+import { defaultPanel, intensity, affinityOf, askerIndex } from './panel.js'
 
 export const MAX = 10
 export const LOW = 6 // 이 점수 미만이면 약점으로 표시
@@ -35,7 +35,7 @@ const cache = new Map()
 // 회차 결과. 실제 서비스에서는 서버가 내려 주는 값입니다.
 // 우호도는 질문의 세기를 바꿉니다. 공격적인 위원의 질문은 답하기 어려워 점수가 조금 낮게, 우호적인 위원의 질문은 조금 높게 나옵니다.
 // 채점 기준(4개 지표, 10점) 자체는 그대로라서 회차끼리 비교할 수 있고, 대신 회차마다 '질문 강도'를 함께 보여 줍니다.
-const STANCE_SHIFT = { 우호: 1, 중립: 0, 공격: -1 }
+
 
 export function sessionResult(p, no) {
   const sess = p.sessions.find((x) => x.no === no)
@@ -43,13 +43,17 @@ export function sessionResult(p, no) {
   const setup = sess?.setup || { cats: [], panel: defaultPanel(tpl) }
   const key = `${p.id}:${no}:${p.template}:${JSON.stringify(setup)}`
   if (cache.has(key)) return cache.get(key)
-  const r = rng(key)
+  // 같은 구성의 표시명만 바뀌어도 모의 점수 난수가 달라지지 않게 한다.
+  const seedPanel = setup.panel.map(({ affinityCode, stance, ...seat }) => ({
+    ...seat, affinityLevel: affinityOf({ affinityCode, stance }).level,
+  }))
+  const r = rng(`${p.id}:${no}:${p.template}:${JSON.stringify({ cats: setup.cats, panel: seedPanel, skip: setup.skip })}`)
   const trend = Math.min(1, Math.floor((no - 1) / 3))
   // 대부분은 ±1 안에서 비슷하게 주고, 가끔 한 명이 크게 벗어납니다. 이런 극단값을 빼려고 최고·최저를 제외합니다.
   const noise = () => (r() < 0.15 ? (r() < 0.5 ? -1 : 1) * (2 + Math.floor(r() * 2)) : Math.floor(r() * 3) - 1)
   const judgeKeys = setup.panel.map((j) => j.key)
   // 질문을 한 자리의 우호도 (그 분야 위원이 없으면 중립)
-  const stanceOf = (k) => setup.panel.find((j) => j.key === k)?.stance || '중립'
+  const scoreShift = (key) => 1 - affinityOf(setup.panel.find(seat => seat.key === key)).level
   const inCats = tpl.questions.map((q, qi) => ({ q, qi })).filter(({ q }) => !setup.cats.length || setup.cats.includes(q.judge))
   // 사용자가 '별로예요'로 평가해 뺀 질문 (회차 시작 때 기록). 다 빠지면 빼지 않음
   const kept = inCats.filter(({ q }) => !(setup.skip || []).includes(q.title))
@@ -58,7 +62,7 @@ export function sessionResult(p, no) {
     const base = tpl.items.find((i) => i.name === q.item).base
     // judges[j][m]: 심사위원 j가 지표 m에 준 점수
     const judges = judgeKeys.map(() =>
-      base.map((b) => Math.max(1, Math.min(MAX, b + trend + noise() - (q.focus ? 1 : 0) + STANCE_SHIFT[stanceOf(q.judge)]))),
+      base.map((b) => Math.max(1, Math.min(MAX, b + trend + noise() - (q.focus ? 1 : 0) + scoreShift(q.judge)))),
     )
     const per = METRICS.map((_, m) => trimmed(judges.map((js) => js[m])))
     // 끼어들기는 이번 회차에 앉은 위원만 할 수 있음 (연습에서 고른 분야 밖 위원은 끼어들지 않음)

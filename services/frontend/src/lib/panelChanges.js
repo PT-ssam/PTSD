@@ -1,8 +1,11 @@
 import { request } from './api.js'
 
-const questionFields = ['personaId', 'key', 'sub', 'rank', 'stance']
+import { affinityCodeOf } from './panel.js'
+
+const questionFields = ['personaId', 'key', 'sub', 'rank']
 export function sameQuestionPanel(saved, edited) {
   return saved.length === edited.length && saved.every((seat, i) =>
+    (affinityCodeOf(seat) ?? seat.stance) === (affinityCodeOf(edited[i]) ?? edited[i].stance) &&
     questionFields.every(field => seat[field] === edited[i][field]))
 }
 
