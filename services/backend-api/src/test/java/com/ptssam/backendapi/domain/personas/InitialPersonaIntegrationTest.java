@@ -138,6 +138,36 @@ class InitialPersonaIntegrationTest {
     }
 
     @Test
+    @DisplayName("공통 선택지가 같으면 304, 이미지 주소가 없어지면 새 ETag와 200을 반환한다")
+    void revalidatesPersonaOptions() {
+        String token = jwt.createAccessToken(owner, 0);
+        var first = client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                .exchange().expectStatus().isOk()
+                .expectHeader().value("Cache-Control", value -> assertThat(value).contains("no-cache", "private"))
+                .expectBody().returnResult();
+        String etag = first.getResponseHeaders().getETag();
+        assertThat(etag).matches("W/\"[0-9a-f]{64}\"");
+
+        client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                .header("If-None-Match", etag).exchange().expectStatus().isNotModified()
+                .expectHeader().valueEquals("ETag", etag)
+                .expectHeader().value("Cache-Control", value -> assertThat(value).contains("no-cache", "private"))
+                .expectBody().isEmpty();
+
+        db.sql("UPDATE persona_avatars SET image_url=NULL WHERE avatar_id='m1'").then().block(TIMEOUT);
+        try {
+            var updated = client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                    .header("If-None-Match", etag).exchange().expectStatus().isOk().expectBody().returnResult();
+            assertThat(updated.getResponseHeaders().getETag()).isNotNull().isNotEqualTo(etag);
+            var avatar = mapper.readTree(updated.getResponseBody()).path("data").path("avatars").valueStream()
+                    .filter(value -> "m1".equals(value.path("avatarId").asString())).findFirst().orElseThrow();
+            assertThat(avatar.path("imageUrl").isNull()).isTrue();
+        } finally {
+            db.sql("UPDATE persona_avatars SET image_url='/avatars/m1.svg' WHERE avatar_id='m1'").then().block(TIMEOUT);
+        }
+    }
+
+    @Test
     @DisplayName("공통 선택지 미인증 조회는 401이고 로그인해도 이전 아바타 경로는 404다")
     void requiresLoginAndRemovesAvatarCatalogRoute() {
         client.get().uri(OPTIONS).exchange().expectStatus().isUnauthorized();
