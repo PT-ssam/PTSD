@@ -128,8 +128,8 @@ CREATE TABLE persona_positions (
 
 INSERT INTO persona_positions (code, name) VALUES
     ('PRACTITIONER', '실무진'),
-    ('TEAM_LEAD', '팀장급'),
-    ('C_LEVEL', 'C-level'),
+    ('TEAM_LEAD', '팀장'),
+    ('C_LEVEL', '임원'),
     ('PROFESSOR', '대학교수');
 
 CREATE TABLE persona_fields (
