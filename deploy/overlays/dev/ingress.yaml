@@ -14,7 +14,7 @@ metadata:
     # 큰 파일을 nginx 에 다 모으지 않고 바로 백엔드로 흘려보냄
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
 spec:
-  ingressClassName: public-nginx
+  ingressClassName: nginx
   tls:
     - hosts: [u1-6.skala-us.com]
       secretName: team-tls # 강사 제공 인증서 (자동 갱신)
