@@ -21,7 +21,7 @@ export async function savePanelAvatars(project, edited, live) {
     prep.panel.some(seat => seat.personaId != null))
   if (remote && !(serverId(project.projectId) && serverId(prep.personaSetId) &&
     changes.every(({ saved }) => serverId(saved.personaId)))) {
-    throw new Error('아바타를 저장할 프로젝트와 심사위원 구성 정보를 확인할 수 없습니다.')
+    throw new Error('심사위원 프로필을 저장하지 못했습니다.')
   }
   for (const { saved, avatarId } of changes) {
     if (remote) {

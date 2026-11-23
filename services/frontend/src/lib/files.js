@@ -4,10 +4,10 @@ export const FORMAT_TEXT = 'PDF, XLSX, PPT, PPTX, HWP, HWPX, DOC, DOCX, TXT, MD'
 export const MAX_MB = 400
 
 export const SLOTS = [
-  { key: 'rfp', name: 'RFP', req: true, multi: true },
+  { key: 'rfp', name: 'RFP', req: true, multi: true, max: 3 }, // 여러 파일은 최대 3개 (RFP · 참고자료)
   { key: 'proposal', name: '제안서', req: true }, // 한 파일만 (여러 파일은 RFP만)
   { key: 'qa', name: '예상 Q&A', req: false }, // 발표자료처럼 * 없이. 없으면 AI가 RFP와 제안서로 질문을 만듭니다
-  { key: 'deck', name: '참고자료', req: false, multi: true }, // 발표자료 · 보충 자료 등. 키는 예전 그대로 deck
+  { key: 'deck', name: '참고자료', req: false, multi: true, max: 3 }, // 발표자료 · 보충 자료 등. 키는 예전 그대로 deck
 ]
 
 const size = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`)
@@ -29,9 +29,4 @@ export async function check(file) {
   return out
 }
 
-// 제안 추가 · 수정 모달 폭: 가장 긴 파일 이름에 맞춰 820 ~ 1200px. 자료 칸 두 개가 같은 폭으로 나란히.
-const textW = (t) => [...t].reduce((w, ch) => w + (/[\u3131-\uD79D]/.test(ch) ? 13.5 : 7.6), 0)
-export function slotModalWidth(files) {
-  const longest = Math.max(0, ...Object.values(files).flat().map((f) => textW(f.name || '')))
-  return Math.round(Math.min(1200, Math.max(820, (longest + 130) * 2 + 12 + 56)))
-}
+

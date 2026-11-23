@@ -213,7 +213,7 @@ const removing = ref(null)
 function doRemove() { deleteSession(p.value.id, removing.value.no); removing.value = null; toast('기록을 삭제했습니다.') }
 function startNext() {
   if (p.value.run) return router.push({ path: '/', query: { resume: p.value.id } })
-  if (gen.value) return toast('결과 분석이 끝난 뒤 시작할 수 있습니다.')
+  if (gen.value) return toast('결과를 분석하는 중입니다. 잠시만 기다려 주세요.')
   openStart(p.value)
 }
 // 누적 보고서: 지금 보고 있는 모드만 정리

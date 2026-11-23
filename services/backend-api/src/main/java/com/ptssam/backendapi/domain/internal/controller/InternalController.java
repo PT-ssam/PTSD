@@ -5,13 +5,17 @@ import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.RegisterInitialPersonaSetRequest;
+import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.response.ApiResponse;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import com.ptssam.backendapi.domain.personas.service.PersonaResultService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -23,6 +27,17 @@ public class InternalController {
     private final DocumentJobService documentJobService;
 
     private final PersonaResultService personaResults;
+    private final SessionService sessionService;
+    private final ObjectMapper objectMapper;
+
+    // AI가 WebSocket에서 받은 회차 ID로 시작 질문 후보를 가져간다.
+    @GetMapping("/sessions/{sessionId}/questions")
+    public Mono<ResponseEntity<ApiResponse<JsonNode>>> sessionQuestions(@PathVariable("sessionId") long sessionId) {
+        return sessionService.findStartQuestions(sessionId)
+                .map(objectMapper::readTree)
+                .map(questions -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .body(ApiResponse.of(HttpStatus.OK, "세션 질문을 조회했습니다.", questions)));
+    }
 
     // AI가 정한 최초 5명을 등록한다. 같은 초안을 다시 보내면 기존 구성 ID를 반환한다.
     @PostMapping("/project/{projectId}/personas/initial")

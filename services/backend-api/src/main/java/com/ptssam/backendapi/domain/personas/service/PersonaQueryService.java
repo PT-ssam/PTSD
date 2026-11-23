@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.personas.service;
 
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
+
 import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
@@ -63,9 +65,9 @@ public class PersonaQueryService {
             var first = rows.getFirst();
             var participants = rows.stream().filter(SessionMemberRow::participated)
                     .map(row -> row.member().personaId()).toList();
-            // 구성 밖의 참여 기록이나 실전 회차의 누락을 부분 성공으로 응답하지 않는다.
+            // 구성 밖 참여 기록과 최소 인원에 못 미치는 실전 기록은 조회를 거절한다.
             if (participants.isEmpty() || participants.size() != first.participantCount()
-                    || (first.realMode() && participants.size() != rows.size())) {
+                    || (first.realMode() && participants.size() < SessionMode.MIN_REAL_PARTICIPANTS)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "회차의 심사위원 참여 기록이 일치하지 않습니다.");
             }
             return new SessionPersonaSetResponse(Long.toString(first.sessionId()), first.setId().toString(),
