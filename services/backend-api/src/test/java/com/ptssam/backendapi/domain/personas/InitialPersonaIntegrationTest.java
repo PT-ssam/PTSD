@@ -122,16 +122,19 @@ class InitialPersonaIntegrationTest {
         assertThat(avatars.isArray()).isTrue();
         var expectedAvatars = db.sql("""
                 SELECT avatar_id AS "avatarId", gender_code AS "genderCode",
-                       age_group AS "ageGroup", voice_pack_id AS "voicePackId" FROM persona_avatars
+                       age_group AS "ageGroup", voice_pack_id AS "voicePackId", image_url AS "imageUrl" FROM persona_avatars
                 """).fetch().all().map(row -> (JsonNode) mapper.valueToTree(row)).collectList().block(TIMEOUT);
         assertThat(expectedAvatars).hasSize(16);
         var first = avatars.valueStream().filter(a -> "m1".equals(a.path("avatarId").asString()))
                 .findFirst().orElseThrow();
-        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId");
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId", "imageUrl");
         assertThat(first.path("genderCode").asString()).isEqualTo("MALE");
         assertThat(first.path("ageGroup").asString()).isEqualTo("중년");
         assertThat(first.path("voicePackId").isNull()).isTrue();
         assertThat(avatars.values()).containsExactlyInAnyOrderElementsOf(expectedAvatars);
+        assertThat(avatars.values()).allSatisfy(avatar ->
+                assertThat(avatar.path("imageUrl").asString())
+                        .isEqualTo("/avatars/" + avatar.path("avatarId").asString() + ".svg"));
     }
 
     @Test
