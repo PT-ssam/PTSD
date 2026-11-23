@@ -1,15 +1,21 @@
-<!-- 시작: 자동 구성(또는 바꾼 구성)의 심사위원을 보여 주고, 모드를 고른 뒤 장치 점검 후 시작. 연습은 일부 위원만 고를 수 있음. -->
+<!-- 시작: 모드를 고르고 심사위원을 확인한 뒤 장치 점검 후 시작.
+     연습: 구성 중 일부 위원만 골라서 할 수 있음 / 실전: 구성한 위원 전원이 참여, 5명 이상이어야 시작 (둘 다 심사위원 설정으로 바꿀 수 있음) -->
 <template>
   <Modal v-if="!check && !confirm" title="심사 시작" :sub="p.name" icon="play" :width="720" @close="emit('close')">
     <div class="sm-modes">
-      <button v-for="m in MODE_CARDS" :key="m.key" class="sm-mode" :class="{ on: mode === m.key }" @click="mode = m.key">
+      <button v-for="m in MODE_CARDS" :key="m.key" class="sm-mode" :class="{ on: mode === m.key }" @click.stop="pickMode(m.key)">
         <span class="sm-mi"><Icon :n="m.icon" :s="18" /></span>
         <div><b>{{ MODES[m.key].long }}<em>{{ nextSeq(p, m.key) }}회차</em></b><p>{{ m.desc }}</p></div>
       </button>
+      <!-- 실전은 5명 이상: 모자라면 실전 카드 바로 아래 작은 경고 (일정 화면 항목 지우기 확인과 같은 모양) -->
+      <div v-if="realWarn" class="sm-wp" role="alert" @click.stop>
+        <p><b>실전 모드는 심사위원 {{ REAL_MIN }}명 이상이 필요합니다.</b></p>
+        <div><button type="button" class="sm-wb" @click="realWarn = false">닫기</button><button type="button" class="sm-wb red" @click="realWarn = false; emit('resetup')">심사위원 설정</button></div>
+      </div>
     </div>
 
     <div class="sm-pick">
-      <b class="sm-lab">심사위원 정보<em>{{ mode === 'practice' ? '연습할 위원만 고를 수 있습니다.' : '모든 위원이 참여합니다.' }}</em></b>
+      <b class="sm-lab">심사위원 정보<em>{{ mode === 'practice' ? '연습할 위원을 골라 주세요.' : '모든 위원이 참여합니다.' }}</em></b>
       <div class="sm-js" :class="{ ro: mode !== 'practice' }">
         <button v-for="j in panel" :key="j.id" :class="{ on: mode !== 'practice' || picked.includes(j.id) }" :tabindex="mode === 'practice' ? 0 : -1" @click="mode === 'practice' && toggle(j.id)">
           <span class="sm-f" v-html="faceSvg(j)" /><span class="sm-ck"><Icon n="check" :s="8" :w="3.4" /></span>
@@ -22,7 +28,7 @@
       <p v-else-if="loading" role="status">심사위원 선택지를 불러오는 중입니다.</p>
       <p v-else-if="!isPanelValid(panel)" role="status">심사위원 설정에서 현재 사용할 수 있는 선택지를 골라 주세요.</p>
     <dl class="sm-sum">
-      <div><dt>질문 분야</dt><dd>{{ useSome ? keys.join(' · ') : 'RFP 배점 기준' }}</dd></div>
+      <div><dt>질문 분야</dt><dd>{{ useSome ? keys.join(' · ') || '-' : 'RFP 배점 기준' }}</dd></div>
       <div><dt>심사위원</dt><dd>{{ shown.length }}명 · {{ panelText(shown) }}</dd></div>
       <div v-if="rs"><dt>질문 평가 반영</dt><dd>{{ rs }}</dd></div>
     </dl>
@@ -39,7 +45,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePersonaOptions } from '../lib/personaOptions'
 import { useRouter } from 'vue-router'
 import { nextSeq, setPending, startMode, rateSummary, skipTitles } from '../lib/store'
@@ -54,20 +60,35 @@ const emit = defineEmits(['close', 'resetup', 'started'])
 const router = useRouter()
 const MODE_CARDS = [
   { key: 'practice', icon: 'target', desc: '원하는 위원만 골라 연습' },
-  { key: 'real', icon: 'flag', desc: 'RFP 평가 항목 배점에 맞춰 출제' },
+  { key: 'real', icon: 'flag', desc: '모든 위원이 참여하는 실전형 질의응답' },
 ]
-const mode = ref(props.mode || startMode(props.p))
+// 실전은 위원 5명 이상일 때만
+const REAL_MIN = 5
+const mode = ref(props.mode === 'real' && props.p.prep.panel.length < REAL_MIN ? 'practice' : props.mode || startMode(props.p))
 const check = ref(false)
 const confirm = ref(false)
-const panel = props.p.prep.panel
-const picked = ref(props.cats ? panel.filter((j) => props.cats.includes(j.key)).map((j) => j.id) : [])
+const panel = computed(() => props.p.prep.panel)
+const realShort = computed(() => mode.value === 'real' && panel.value.length < REAL_MIN)
+const realWarn = ref(false)
+function pickMode(m) {
+  realWarn.value = m === 'real' && panel.value.length < REAL_MIN
+  if (!realWarn.value) mode.value = m
+}
+// 경고 밖을 누르면 닫힘
+const closeWarn = () => (realWarn.value = false)
+onMounted(() => document.addEventListener('click', closeWarn))
+onBeforeUnmount(() => document.removeEventListener('click', closeWarn))
+// 연습에서 고른 위원. 대시보드에서 분야를 정해 열면 그 분야 위원을, 위원이 한 명뿐이면 그 위원을 미리 골라 둠
+const prepPanel = props.p.prep.panel
+const picked = ref(props.cats ? prepPanel.filter((j) => props.cats.includes(j.key)).map((j) => j.id) : prepPanel.length === 1 ? [prepPanel[0].id] : [])
 const toggle = (id) => (picked.value = picked.value.includes(id) ? picked.value.filter((x) => x !== id) : [...picked.value, id])
-// 연습: 고른 위원만. 아무도 안 고르면 전체(RFP 배점 기준)
-const useSome = computed(() => mode.value === 'practice' && picked.value.length)
-const shown = computed(() => (useSome.value ? panel.filter((j) => picked.value.includes(j.id)) : panel))
+// 연습: 고른 위원만 (한 명도 안 고르면 시작할 수 없음) / 실전: 전원
+const useSome = computed(() => mode.value === 'practice')
+const shown = computed(() => (useSome.value ? panel.value.filter((j) => picked.value.includes(j.id)) : panel.value))
 const keys = computed(() => [...new Set(shown.value.map((j) => j.key))])
 const { isPanelValid, loading, failed, reload } = usePersonaOptions()
-const canStart = computed(() => isPanelValid(panel) && shown.value.length > 0)
+// 연습은 위원을 한 명 이상 골라야, 실전은 5명 이상이어야 시작
+const canStart = computed(() => isPanelValid(panel.value) && shown.value.length > 0 && !realShort.value && (mode.value !== 'practice' || picked.value.length > 0))
 const rs = computed(() => rateSummary(props.p))
 
 function go() {
@@ -75,14 +96,14 @@ function go() {
     confirm.value = false
     return
   }
-  setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel, skip: skipTitles(props.p) })
+  setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel.value, skip: skipTitles(props.p) })
   emit('started')
   router.push(`/proposals/${props.p.id}/sim`)
 }
 </script>
 
 <style scoped>
-.sm-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+.sm-modes { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
 .sm-mode { display: flex; align-items: center; gap: 12px; text-align: left; padding: 14px 16px; border: 1.5px solid var(--line2); border-radius: 12px; background: var(--card); color: var(--ink); font: inherit; cursor: pointer }
 .sm-mode:hover { border-color: var(--pri) }
 .sm-mode.on { border-color: var(--pri); background: var(--chip) }
@@ -123,4 +144,12 @@ function go() {
 .sm-sum dt { color: var(--ink3) }
 .sm-sum dd { color: var(--ink); font-weight: 600; text-align: right }
 .sm-re { margin-right: auto }
+/* 실전 5명 미만 경고: 실전 카드 아래 작은 창 (일정 화면 항목 지우기 확인과 같은 모양 · 색) */
+.sm-wp { position: absolute; z-index: 3; top: calc(100% + 8px); right: 0; padding: 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4); display: flex; flex-direction: column; gap: 12px; white-space: nowrap }
+.sm-wp p { display: flex; flex-direction: column; gap: 3px }
+.sm-wp p b { font-size: 13px; color: var(--ink) }
+.sm-wp > div { display: flex; justify-content: flex-end; gap: 6px }
+.sm-wb { height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--seg); font: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink2); cursor: pointer }
+.sm-wb:hover { background: var(--line2) }
+.sm-wb.red { background: var(--bad); color: #fff }
 </style>

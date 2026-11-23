@@ -1,15 +1,15 @@
 // 화면 상태 저장소. 실제 서비스에서는 API 호출로 바꿉니다.
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
-import { defaultPanel, affinityCodeOf, sameSetup, MODES } from './panel.js'
-import { legacyAvatarId } from './faces.js'
+import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
+import { legacyAvatarId, FACE_IDS } from './faces.js'
 import { LIVE } from './mode.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 38 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 41 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
@@ -43,16 +43,27 @@ const ago = (days, h, m) => {
 function mk(tplKey, list) {
   const tpl = TEMPLATES[tplKey]
   const seq = { practice: 0, real: 0 }
+  const clone = (x) => JSON.parse(JSON.stringify(x))
   const base = defaultPanel(tpl) // 자료 분석 때 RFP 평가 항목으로 만든 기본 구성 (모든 회차가 같은 얼굴)
   const out = list.map(([mode, at, dur, cats = [], stances = {}], i) => {
-    const full = base.map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) // 그 회차의 전체 구성
+    const n = seq[mode] // 이 회차 전까지의 같은 모드 회차 수
+    // 실전: RFP 기반 기본 위원 그대로(우호도만 회차마다 다르게) / 연습: 회차마다 세부 분야 · 직책 · 얼굴 · 인원을 조금씩 바꿔 기록이 서로 달라 보이게
+    const full = mode === 'real' ? clone(base).map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) : base
+      .filter((j, idx) => !(n % 3 === 2 && idx === base.length - 1 && !cats.includes(j.key)))
+      .map((j, idx) => {
+        const st = stances[j.key] || '중립'
+        if (!n) return { ...j, stance: st, affinityCode: affinityCodeOf({ stance: st }) }
+        const subs = subsOf(j.key)
+        return { ...j, sub: subs[(n + idx) % subs.length], rank: RANKS[(n + idx) % RANKS.length],
+          avatarId: FACE_IDS[(FACE_IDS.indexOf(j.avatarId) + n * 3) % FACE_IDS.length],
+          stance: st, affinityCode: affinityCodeOf({ stance: st }) }
+      }) // 그 회차의 전체 구성
     return {
       no: i + 1, mode, seq: ++seq[mode], at, dur, report: 100, counts: { q: 6, tail: 2, intr: 1 },
       setup: { cats, panel: full.filter((j) => !cats.length || cats.includes(j.key)), full },
     }
   })
   // base: 기본값(최적 구성) / prep: 다음 회차를 열 때 보이는 구성 = 직전 회차의 전체 구성
-  const clone = (x) => JSON.parse(JSON.stringify(x))
   out.extra = { base: clone(base), prep: out.length ? { panel: clone(out.at(-1).setup.full), progress: 100 } : undefined }
   return out
 }
@@ -70,7 +81,7 @@ const panelsFrom = (sessions) => {
 export const CAT_COLORS = ['#dc2626', '#2563eb', '#16a34a', '#eab308', '#1f2937', '#06b6d4', '#92400e'] // + 하늘(청록빛) · 갈색. 보라는 파랑과 헷갈려 뺌
 const seedPres = () => ({ name: '발표', color: '#dc2626' }) // 제안 발표일 항목(이름 · 색만 바꿀 수 있고 지울 수 없음)
 const seedCats = () => [
-  { id: 'ev', name: '일정', color: '#2563eb', fixed: true }, // 기본 항목(지울 수 없음). 파랑
+  { id: 'ev', name: '일정', color: '#2563eb' }, // 기본 항목. 파랑 (2026-11-23부터 지울 수 있음)
 ]
 function seedEvents() {
   return [
@@ -161,9 +172,9 @@ function migrate(st) {
     st.trash = []
     // 시험하며 추가한 제안(위에서 예시 제안으로 교체)과 직접 추가한 일정 항목만 뺌.
     // 일정은 그대로 두되, 빠진 항목으로 넣은 일정만 함께 뺌 (기본 '일정' 항목 · 발표 이름/색은 유지)
-    const added = (st.cats || []).filter((c) => !c.fixed).map((c) => c.id)
+    const added = (st.cats || []).filter((c) => c.id !== 'ev').map((c) => c.id)
     st.events = (st.events || []).filter((e) => !added.includes(e.cat))
-    st.cats = (st.cats || []).filter((c) => c.fixed)
+    st.cats = (st.cats || []).filter((c) => c.id === 'ev')
     if (!st.cats.length) st.cats = null
     st.ver = DATA_VER
   }
@@ -189,6 +200,8 @@ function migrate(st) {
   }
   st.events = (st.events || seedEvents()).map(fixEvent)
   st.cats ||= seedCats()
+  for (const c of st.cats) delete c.fixed // 기본 '일정' 항목도 지울 수 있게 (예전 저장분의 고정 표시 제거)
+  if (!st.cats.length) st.cats = seedCats() // 범례는 하나 이상 있어야 함
   st.presCat ||= seedPres()
   const ev = st.cats.find((c) => c.id === 'ev')
   if (ev && ['#7c5cff', '#3b82f6'].includes(ev.color)) ev.color = '#2563eb'
@@ -218,10 +231,12 @@ function load() {
         value.avatarId ??= legacyAvatarId(value.face)
         delete value.face
       }
+      if (!LIVE && value && typeof value.rank === 'string' && Object.hasOwn(OLD_RANK, value.rank)) value.rank = OLD_RANK[value.rank] // 예전 직책 이름 (목업만. 백엔드 모드는 서버 직책 이름 그대로)
       return value
     }))
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
   st ||= seed()
+  st.sort = 'recent' // 첫 화면 정렬은 항상 최근 연습순 (바꾼 정렬은 그 방문 동안만)
   // 백엔드 연결 모드: 로그인 상태는 저장하지 않고, 시작할 때 서버에서 복원(restoreSession)
   if (LIVE) {
     st.user = null
@@ -234,7 +249,7 @@ function load() {
 }
 
 export const store = reactive(load())
-export const ui = reactive({ toast: null, add: null, start: null, notice: null }) // notice: 로그인 화면에 한 번 보여 줄 안내
+export const ui = reactive({ toast: null, add: null, start: null, notice: null, welcome: false }) // notice: 로그인 화면에 한 번 보여 줄 안내 · welcome: 로그인 직후 전환 화면
 
 watch(store, (v) => {
   // 백엔드 연결 모드의 로그인 정보는 저장하지 않음 (목업 모드가 같은 저장소를 읽어 실제 계정으로 시작하지 않게)
@@ -496,10 +511,26 @@ export async function uploadItem(id, kind, item) {
     item.state = 'done'
   } catch (e) {
     item.state = 'fail'
-    item.upErr = e.message
+    item.upErr = uploadErrText(e)
   }
   return item.state === 'done'
 }
+// 올리기 실패 문구: 서버 문구를 쓰되, 서버 내부 문구(예: 업로드 기능이 없는 404)는 사용자가 알아들을 말로
+function uploadErrText(e) {
+  if (e.status === 0) return '서버에 연결하지 못했습니다.'
+  if (e.status === 404 || e.status >= 500) return '지금은 파일을 받을 수 없습니다. 잠시 뒤 다시 시도해 주세요.'
+  return e.message
+}
+// 아직 안 올린 파일만 각각 올림(실패한 것은 다시). 서버가 같은 파일로 본 줄(같은 fileId)은 하나만 남김. 실패한 파일 목록을 돌려줌
+export async function uploadPending(id, files) {
+  // 실제로 고른 파일(file 이 있는 줄)만 올림. 서버에서 불러온 줄 · 빈 자리는 건너뜀
+  const todo = Object.entries(files).flatMap(([k, list]) => list.filter((f) => f.file && f.state !== 'done').map((f) => [k, f]))
+  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(id, k, f)))
+  for (const k of Object.keys(files)) files[k] = files[k].filter((f, i, arr) => !f.fileId || arr.findIndex((g) => g.fileId === f.fileId) === i)
+  return todo.filter((_, i) => !ok[i]).map(([, f]) => f)
+}
+// 실패 안내 한 줄: 몇 개가 실패했는지 + 대표 이유
+export const failText = (failed) => `파일 ${failed.length}개를 올리지 못했습니다. ${failed[0].upErr}`
 // 등록 중 올린 파일 취소. 성공하면 null, 실패하면 문구
 export async function removeUploaded(id, fileId) {
   try { await projectApi.removeFile(id, fileId); return null } catch (e) { return e.message }
@@ -546,6 +577,18 @@ export function deleteProposal(id) {
   if (!p) return
   store.trash.unshift({ ...JSON.parse(JSON.stringify(p)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
   store.proposals = store.proposals.filter((x) => x.id !== id)
+}
+// 백엔드 연결 모드의 제안 삭제. 성공하면 null, 실패하면 문구
+export async function deleteProject(id) {
+  if (!LIVE) { deleteProposal(id); return null }
+  try {
+    await projectApi.remove(id)
+    loadSeq++ // 삭제 전에 보낸 목록 요청이 늦게 와서 되살리지 않게
+    store.proposals = store.proposals.filter((x) => x.id !== id)
+    return null
+  } catch (e) {
+    return e.status === 404 || e.status === 405 ? '제안을 삭제하지 못했습니다.' : e.message || '제안을 삭제하지 못했습니다.' // 404 · 405: 서버에 삭제 기능이 아직 없음
+  }
 }
 export function restoreProposal(id) {
   const t = store.trash.find((x) => x.id === id)
@@ -614,16 +657,18 @@ export function rateSummary(p) {
 }
 export function toggleMark(p, title, no) {
   p.marks ||= []
-  if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 뺐습니다.') }
+  if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 해제했습니다.') }
   else { p.marks.unshift({ title, no, at: Date.now() }); toast('북마크했습니다. 대시보드에서 모아 볼 수 있습니다.') }
 }
-export const catOf = (id) => store.cats.find((c) => c.id === id) || store.cats[0]
+// 항목을 모두 지웠거나 항목이 없는 일정은 회색 '미분류'로
+const NO_CAT = { id: '', name: '미분류', color: '#9ca3af' }
+export const catOf = (id) => store.cats.find((c) => c.id === id) || NO_CAT
 export function addCat(name, color) {
   const c = { id: 'c' + Date.now().toString(36), name: name.trim(), color }
   store.cats.push(c)
   return c
 }
-// 범례를 지우면 그 범례의 일정은 '일정'으로 옮깁니다(일정은 지우지 않음).
+// 범례를 지우면 그 범례로 넣은 일정도 함께 지웁니다. 기본 '일정' 항목도 지울 수 있음
 export function removeCat(id) {
   store.events = store.events.filter((e) => e.cat !== id) // 그 항목으로 넣은 일정도 함께 지움
   store.cats = store.cats.filter((c) => c.id !== id)
@@ -663,7 +708,7 @@ export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
 export function openStart(p, mode, cats) {
   // 백엔드 연결 모드: 심사위원 구성 · 회차 시작 API 연결 전 (다음 작업). 목업 질문 틀이 없으므로 여기서 멈춤
-  if (LIVE && !p.template) return toast('심사 시작은 심사위원 구성 연결 뒤에 열립니다.')
+  if (LIVE && !p.template) return toast('아직 준비 중인 기능입니다.')
   if (!p.prep && p.template) autoPrep(p)
   if (prepStep(p) === 'gen') return toast(`질문을 만드는 중입니다. (${p.prep.progress}%)`)
   ui.start = { id: p.id, step: 'start', mode, cats }
@@ -672,7 +717,6 @@ export const startMode = () => 'practice' // 모드는 시작 모달에서 고�
 export function startLabel(p) {
   return prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작'
 }
-export function renamePanel(p, id, name) { const k = p.panels.find((x) => x.id === id); if (k) k.name = name.trim() || undefined }
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
 // 질의응답이 끝나면 회차를 기록하고 보고서를 만들기 시작합니다.
@@ -701,13 +745,13 @@ setInterval(() => {
         p.status = 'ready'
         p.template = 'B'
         autoPrep(p)
-        toast(`${p.name} 자료 분석이 끝났습니다. 바로 시작할 수 있습니다.`)
+        toast(`${p.name} 자료 분석이 끝났습니다.`)
       }
     }
     for (const s of p.sessions) if (s.report < 100) s.report = Math.min(100, s.report + 4)
     if (p.prep && p.prep.progress < 100) {
       p.prep.progress = Math.min(100, p.prep.progress + 10)
-      if (p.prep.progress >= 100) toast(`${p.name} 질문을 다 만들었습니다. 시작할 수 있습니다.`)
+      if (p.prep.progress >= 100) toast(`${p.name} 질문을 다 만들었습니다.`)
     }
   }
 }, 1000)
@@ -734,8 +778,8 @@ export function statusLine(p) {
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
 export function openProposal(router, p) {
-  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 담당자에게 문의해 주세요.')
-  if (p.status === 'analyzing') return toast('자료 분석이 끝나면 시작 버튼이 활성화됩니다.')
+  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.')
+  if (p.status === 'analyzing') return toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)
   if (g) return router.push(`/proposals/${p.id}/report`)

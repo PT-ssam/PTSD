@@ -68,7 +68,7 @@ onBeforeUnmount(() => clearTimeout(timer))
   position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; overflow: hidden; cursor: pointer;
   font-family: Pretendard, sans-serif; color: var(--ink); transition: opacity .3s;
   background: radial-gradient(900px 620px at 50% 42%, #ffffff 0%, #f5f3fc 60%, #ece9f7 100%) }
-:global([data-theme=dark]) .splash { --ink: #eeedf8; --pri: #8b6bff; --muted: #9a98b8; --sub: #c3c1dc;
+:global([data-theme=dark] .splash) { --ink: #eeedf8; --pri: #8b6bff; --muted: #9a98b8; --sub: #c3c1dc;
   background: radial-gradient(900px 620px at 50% 42%, #221c4a 0%, #13112b 60%, #0b0a1c 100%) }
 .splash.out { opacity: 0 }
 .sp-stage { display: flex; flex-direction: column; align-items: center }

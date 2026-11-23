@@ -4,7 +4,8 @@
       <MascotMark :size="38" glass />
       <span class="hbrand">PTSD</span>
     </RouterLink>
-    <nav v-if="store.proposals.length" class="hnav">
+    <!-- 메뉴는 늘 보임. 대시보드는 연습한 제안이 있어야 눌림, 일정은 제안이 없어도 씀 -->
+    <nav class="hnav">
       <span :class="{ on: nav === '홈' }" @click="router.push('/')"><Icon n="home" :s="15" />홈</span>
       <span :class="{ on: nav === '대시보드', dis: !dashTarget }" @click="goDash"><Icon n="chart" :s="15" />대시보드</span>
       <!-- 홈 · 대시보드는 제안을 보는 묶음, 일정은 따로 쓰는 기능이라 얇은 세로선으로 구분 -->
@@ -70,7 +71,7 @@ async function doLogout() { menu.value = false; await logout(); router.push('/lo
 .hnav span { width: 84px; justify-content: center; padding: 7px 0; border-radius: 8px; color: rgba(255, 255, 255, .72); transition: background .15s, color .15s }
 .hnav span:not(.on):not(.dis):hover { color: #fff; background: rgba(255, 255, 255, .08) }
 .hnav span.on { background: rgba(255, 255, 255, .18); color: #fff }
-:global([data-theme=dark]) .hnav span.on { color: #fff }
+:global([data-theme=dark] .hnav span.on) { color: #fff }
 /* 로고 + 한글 이름 */
 .hbrand { color: #fff; font-size: 19px; font-weight: 800; letter-spacing: .06em; margin-right: 28px; white-space: nowrap }
 

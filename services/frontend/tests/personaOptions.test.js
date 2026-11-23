@@ -56,3 +56,22 @@ test('avatar labels resolve through gender code and unknown codes remain neutral
   assert.equal(groups.get('G9')[0].voicePackId, 'v')
   assert.equal(groups.get('other')[0].genderName, '미지정')
 })
+
+test('refresh keeps showing cached options and swaps in newer ones quietly', async () => {
+  let version = 0
+  let fail = false
+  const cache = createPersonaOptionsCache(async () => {
+    if (fail) throw new Error('down')
+    return { ...options, fields: [`v${++version}`] }
+  })
+  await cache.load()
+  assert.deepEqual(cache.data.value.fields, ['v1'])
+  const pending = cache.refresh()
+  assert.deepEqual(cache.data.value.fields, ['v1']) // 새 값이 오기 전에는 이전 값 그대로
+  await pending
+  assert.deepEqual(cache.data.value.fields, ['v2'])
+  fail = true
+  await cache.refresh()
+  assert.deepEqual(cache.data.value.fields, ['v2']) // 실패하면 가지고 있던 값 유지
+  assert.equal(cache.failed.value, false)
+})

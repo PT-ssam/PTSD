@@ -15,6 +15,8 @@ export function createPersonaOptionsCache(fetchOptions) {
     loading.value = failed.value = false
   }
 
+  const valid = result => ['fields', 'positions', 'affinities', 'genders', 'avatars'].every(key => Array.isArray(result?.[key]))
+
   function load() {
     if (data.value || pending) return pending ?? Promise.resolve()
     const current = session
@@ -22,7 +24,7 @@ export function createPersonaOptionsCache(fetchOptions) {
     loading.value = true
     pending = Promise.resolve().then(fetchOptions).then(result => {
       if (session !== current) return
-      if (!['fields', 'positions', 'affinities', 'genders', 'avatars'].every(key => Array.isArray(result?.[key]))) {
+      if (!valid(result)) {
         throw new Error('Invalid persona options')
       }
       data.value = result
@@ -36,7 +38,19 @@ export function createPersonaOptionsCache(fetchOptions) {
     })
     return pending
   }
-  return { data, loading, failed, load, invalidate }
+  // 이미 받은 선택지가 있으면 화면은 그대로 두고 조용히 다시 받아 바꿈 (서버 선택지가 바뀌었을 때 반영).
+  // 실패하면 가지고 있던 값을 계속 씀. 받은 적이 없으면 load 와 같음
+  let refreshing
+  function refresh() {
+    if (!data.value) return load()
+    if (refreshing) return refreshing
+    const current = session
+    refreshing = Promise.resolve().then(fetchOptions).then(result => {
+      if (session === current && valid(result)) data.value = result
+    }).catch(() => {}).finally(() => { refreshing = null })
+    return refreshing
+  }
+  return { data, loading, failed, load, refresh, invalidate }
 }
 
 export function groupAvatars(avatars, genders) {

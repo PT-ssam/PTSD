@@ -38,7 +38,7 @@
               @click="pick(i + 1, 5 + k, r.res ? r.res.metrics[k] : '')">{{ r.res ? r.res.metrics[k] : '' }}</td>
             <td :class="cellCls(i + 1, 9)" class="gs-act" @click="pick(i + 1, 9, '')">
               <template v-if="r.p.run"><button class="gs-b pri" @click.stop="emit('resume', r.p)">이어서 하기</button></template>
-              <template v-else-if="r.p.status === 'nofiles'"><button class="gs-b pri" @click.stop="openAdd(r.p.id)">자료 올리기</button></template>
+              <template v-else-if="r.p.status === 'nofiles'"><button class="gs-b pri" @click.stop="openAdd(r.p.id)">자료 등록</button></template>
               <template v-else-if="r.p.status === 'analyzing'"><span class="mut">분석 중…</span></template>
               <template v-else-if="r.gen"><button class="gs-b" @click.stop="router.push(`/proposals/${r.p.id}/report`)">진행 보기</button></template>
               <template v-else>

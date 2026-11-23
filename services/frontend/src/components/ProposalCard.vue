@@ -24,14 +24,14 @@
 
     <!-- 자료 없음 -->
     <template v-else-if="p.status === 'nofiles'">
-      <div class="cp"><span class="rsi mute"><Icon n="upload" :s="18" /></span><div><b>자료를 올려야 연습할 수 있습니다.</b><small>RFP · 제안서 · 예상 Q&amp;A</small></div></div>
-      <div class="pcb"><button class="btn pri" @click="openAdd(p.id)"><Icon n="upload" :s="14" />자료 올리기</button></div>
+      <div class="cp"><span class="rsi mute"><Icon n="upload" :s="18" /></span><div><b>자료 등록 후 연습할 수 있습니다.</b><small>RFP · 제안서 · 예상 Q&amp;A</small></div></div>
+      <div class="pcb"><button class="btn pri" @click="openAdd(p.id)"><Icon n="upload" :s="14" />자료 등록</button></div>
     </template>
 
     <!-- 분석 중 -->
     <template v-else-if="p.status === 'analyzing'">
       <div class="pcw mute"><Icon n="file" :s="14" />올린 자료 · {{ fileKinds }}</div>
-      <div class="pcb"><button class="btn ldb" :style="{ '--pg': p.progress + '%' }" @click="toast('자료 분석이 끝나면 1회차를 시작할 수 있습니다.')">
+      <div class="pcb"><button class="btn ldb" :style="{ '--pg': p.progress + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')">
         <i class="spin" /><span>자료 분석 중 {{ p.progress }}%</span></button></div>
     </template>
 
