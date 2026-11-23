@@ -81,7 +81,7 @@ const panelsFrom = (sessions) => {
 export const CAT_COLORS = ['#dc2626', '#2563eb', '#16a34a', '#eab308', '#1f2937', '#06b6d4', '#92400e'] // + 하늘(청록빛) · 갈색. 보라는 파랑과 헷갈려 뺌
 const seedPres = () => ({ name: '발표', color: '#dc2626' }) // 제안 발표일 항목(이름 · 색만 바꿀 수 있고 지울 수 없음)
 const seedCats = () => [
-  { id: 'ev', name: '일정', color: '#2563eb', fixed: true }, // 기본 항목(지울 수 없음). 파랑
+  { id: 'ev', name: '일정', color: '#2563eb' }, // 기본 항목. 파랑 (2026-11-23부터 지울 수 있음)
 ]
 function seedEvents() {
   return [
@@ -172,9 +172,9 @@ function migrate(st) {
     st.trash = []
     // 시험하며 추가한 제안(위에서 예시 제안으로 교체)과 직접 추가한 일정 항목만 뺌.
     // 일정은 그대로 두되, 빠진 항목으로 넣은 일정만 함께 뺌 (기본 '일정' 항목 · 발표 이름/색은 유지)
-    const added = (st.cats || []).filter((c) => !c.fixed).map((c) => c.id)
+    const added = (st.cats || []).filter((c) => c.id !== 'ev').map((c) => c.id)
     st.events = (st.events || []).filter((e) => !added.includes(e.cat))
-    st.cats = (st.cats || []).filter((c) => c.fixed)
+    st.cats = (st.cats || []).filter((c) => c.id === 'ev')
     if (!st.cats.length) st.cats = null
     st.ver = DATA_VER
   }
@@ -200,6 +200,8 @@ function migrate(st) {
   }
   st.events = (st.events || seedEvents()).map(fixEvent)
   st.cats ||= seedCats()
+  for (const c of st.cats) delete c.fixed // 기본 '일정' 항목도 지울 수 있게 (예전 저장분의 고정 표시 제거)
+  if (!st.cats.length) st.cats = seedCats() // 범례는 하나 이상 있어야 함
   st.presCat ||= seedPres()
   const ev = st.cats.find((c) => c.id === 'ev')
   if (ev && ['#7c5cff', '#3b82f6'].includes(ev.color)) ev.color = '#2563eb'
@@ -234,6 +236,7 @@ function load() {
     }))
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
   st ||= seed()
+  st.sort = 'recent' // 첫 화면 정렬은 항상 최근 연습순 (바꾼 정렬은 그 방문 동안만)
   // 백엔드 연결 모드: 로그인 상태는 저장하지 않고, 시작할 때 서버에서 복원(restoreSession)
   if (LIVE) {
     st.user = null
@@ -575,6 +578,18 @@ export function deleteProposal(id) {
   store.trash.unshift({ ...JSON.parse(JSON.stringify(p)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
   store.proposals = store.proposals.filter((x) => x.id !== id)
 }
+// 백엔드 연결 모드의 제안 삭제. 성공하면 null, 실패하면 문구
+export async function deleteProject(id) {
+  if (!LIVE) { deleteProposal(id); return null }
+  try {
+    await projectApi.remove(id)
+    loadSeq++ // 삭제 전에 보낸 목록 요청이 늦게 와서 되살리지 않게
+    store.proposals = store.proposals.filter((x) => x.id !== id)
+    return null
+  } catch (e) {
+    return e.status === 404 || e.status === 405 ? '제안을 삭제하지 못했습니다.' : e.message || '제안을 삭제하지 못했습니다.' // 404 · 405: 서버에 삭제 기능이 아직 없음
+  }
+}
 export function restoreProposal(id) {
   const t = store.trash.find((x) => x.id === id)
   if (!t) return
@@ -645,13 +660,15 @@ export function toggleMark(p, title, no) {
   if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 뺐습니다.') }
   else { p.marks.unshift({ title, no, at: Date.now() }); toast('북마크했습니다. 대시보드에서 모아 볼 수 있습니다.') }
 }
-export const catOf = (id) => store.cats.find((c) => c.id === id) || store.cats[0]
+// 항목을 모두 지웠거나 항목이 없는 일정은 회색 '미분류'로
+const NO_CAT = { id: '', name: '미분류', color: '#9ca3af' }
+export const catOf = (id) => store.cats.find((c) => c.id === id) || NO_CAT
 export function addCat(name, color) {
   const c = { id: 'c' + Date.now().toString(36), name: name.trim(), color }
   store.cats.push(c)
   return c
 }
-// 범례를 지우면 그 범례의 일정은 '일정'으로 옮깁니다(일정은 지우지 않음).
+// 범례를 지우면 그 범례로 넣은 일정도 함께 지웁니다. 기본 '일정' 항목도 지울 수 있음
 export function removeCat(id) {
   store.events = store.events.filter((e) => e.cat !== id) // 그 항목으로 넣은 일정도 함께 지움
   store.cats = store.cats.filter((c) => c.id !== id)

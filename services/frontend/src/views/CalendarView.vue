@@ -26,7 +26,8 @@
                     <div class="cl-cpr">
                       <button type="button" class="cl-dot" :class="{ on: colorEdit === c.id }" aria-label="색 바꾸기" @click="colorEdit = colorEdit === c.id ? null : c.id" />
                       <input class="cl-cpt" :value="c.name" maxlength="10" aria-label="이름 고치기" @keyup.enter="$event.target.blur()" @change="renameCat(c, $event.target.value, $event)" />
-                      <button v-if="!c.fixed" type="button" class="cl-cx" aria-label="지우기" @click="dropping = dropping?.id === c.id ? null : c; colorEdit = null"><Icon n="x" :s="13" /></button>
+                      <!-- 범례는 하나 이상 남아야 함: 마지막 하나는 지우기 버튼을 흐리게 -->
+                      <button v-if="!c.fixed" type="button" class="cl-cx" :disabled="store.cats.length <= 1" :title="store.cats.length <= 1 ? '범례는 하나 이상 있어야 합니다.' : ''" aria-label="지우기" @click="dropping = dropping?.id === c.id ? null : c; colorEdit = null"><Icon n="x" :s="13" /></button>
                     </div>
                     <!-- 지우기 확인: 화면 전체 창 대신 그 항목 바로 아래 작은 경고 -->
                     <div v-if="dropping?.id === c.id" class="cl-warn">
@@ -79,7 +80,6 @@
           <form class="cl-form" @submit.prevent="add">
             <SelectBox v-model="f.pid" :options="pOpts" />
             <!-- 목록에서 일정을 누르면 이 칸들에 불러와서 고칠 수 있음 -->
-            <div v-if="editing" class="cl-edh"><Icon n="edit" :s="13" />일정 수정 중</div>
             <input v-model="f.title" class="cl-in" :placeholder="editing ? '일정 이름' : '일정 추가'" maxlength="40" />
             <div class="cl-cats"><button v-for="c in store.cats" :key="c.id" type="button" :class="{ on: f.cat === c.id }" :style="{ '--k': c.color }" @click="f.cat = c.id"><i />{{ c.name }}</button></div>
             <div class="cl-when">
@@ -88,10 +88,10 @@
               <div v-if="!f.allDay" class="cl-times">
                 <TimeSelect v-model="f.t1" />
                 <span>~</span>
-                <TimeSelect v-model="f.t2" :min="f.start === f.end ? f.t1 : ''" />
+                <TimeSelect v-model="f.t2" />
               </div>
             </div>
-            <div v-if="editing" class="cl-edb"><button type="button" class="btn" @click="cancelEdit">취소</button><button class="btn pri" :class="{ off: !f.title.trim() }" :disabled="!f.title.trim()">수정</button></div>
+            <div v-if="editing" class="cl-edb"><button type="button" class="btn" @click="cancelEdit">취소</button><button class="btn pri" :class="{ off: !f.title.trim() }" :disabled="!f.title.trim()">저장</button></div>
             <button v-else class="btn pri full" :class="{ off: !f.title.trim() }" :disabled="!f.title.trim()">추가</button>
           </form>
         </div>
@@ -103,7 +103,7 @@
 
 <script setup>
 import SelectBox from '../components/SelectBox.vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { store, openAdd, dday, fmtDate, ymd, todayYmd, addEvent, updateEvent, deleteEvent, toggleDone, getProposal, toast, addCat, removeCat, catCount, CAT_COLORS } from '../lib/store'
 import { loadAround, refresh, monthItems, ymKey } from '../lib/calendarApi'
@@ -196,29 +196,73 @@ function when(e) {
 }
 const pname = (e) => (e.kind === 'ev' ? getProposal(e.pid)?.name : '')
 
-const f = reactive({ cat: 'ev', pid: '', title: '', start: today, end: today, allDay: false, t1: '10:00', t2: '11:00' })
-watch(sel, (k) => { if (editing.value) cancelEdit(); f.start = k; f.end = k })
-watch(() => f.t1, (t) => { if (f.start === f.end && f.t2 <= t) { const [h, m] = t.split(':').map(Number); f.t2 = h < 23 ? `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}` : '23:30' } })
+// 새 일정의 기본 시간: 지금 시각 다음 30분 단위부터 1시간 (예: 14:12 → 14:30~15:30, 23:10 → 23:30~다음 날 00:30)
+const pad2 = (n) => String(n).padStart(2, '0')
+const hhmm = (min) => `${pad2(Math.floor(min / 60) % 24)}:${pad2(min % 60)}`
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m }
+const addHour = (t) => hhmm(toMin(t) + 60)
+const nextDay = (d) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + 1); return ymd(x) }
+function nextSlot() {
+  const d = new Date()
+  const m = Math.min(23 * 60 + 30, Math.floor((d.getHours() * 60 + d.getMinutes()) / 30) * 30 + 30)
+  return { t1: hhmm(m), t2: hhmm(m + 60) }
+}
+const f = reactive({ cat: store.cats[0]?.id || '', pid: '', title: '', start: today, end: today, allDay: false, ...nextSlot() })
+// 끝 시간은 아무 때나 고를 수 있음. 하루 일정에서 끝이 시작보다 이르거나 같으면 자정을 넘긴 것으로 보고 끝 날짜를 다음 날로
+// (예: 23:30~00:30). 다시 끝을 시작보다 늦게 고르면 같은 날로 되돌림.
+//   overnight: '자정을 넘긴 하루 일정'으로 다루는 중인지. 기간을 직접 고르면(끝 날짜를 손으로 바꾸면) 꺼짐
+//   loading: 폼에 값을 한꺼번에 채우는 동안(일정 열기 · 취소 · 날짜 고르기)은 아래 자동 조정을 멈춤
+let overnight = false
+let loading = false
+let selfEnd = false
+const setEnd = (v) => { if (f.end !== v) { selfEnd = true; f.end = v } }
+const isOvernight = () => !f.allDay && f.end === nextDay(f.start) && f.t2 <= f.t1
+function fixDays() {
+  if (f.allDay) return
+  if (f.start === f.end && f.t2 <= f.t1) { setEnd(nextDay(f.start)); overnight = true }
+  else if (overnight && f.end === nextDay(f.start) && f.t2 > f.t1) { setEnd(f.start); overnight = false }
+}
+// 폼 채우기: 값을 넣고 나서 지금 값 기준으로 자정 넘김 여부를 다시 판단
+async function loadForm(v) {
+  loading = true
+  Object.assign(f, v)
+  await nextTick()
+  loading = false
+  selfEnd = false
+  overnight = isOvernight()
+  fixDays()
+}
+watch(() => f.end, () => { if (loading) return; if (selfEnd) { selfEnd = false; return } overnight = false }) // 끝 날짜를 손으로 바꿈
+watch(() => f.t1, (t) => { if (!loading && !f.allDay && ((f.start === f.end && f.t2 <= t) || overnight)) f.t2 = addHour(t) }) // 시작을 바꾸면 끝은 1시간 뒤로
+watch(() => [f.t1, f.t2, f.start, f.allDay], () => { if (!loading) fixDays() })
+loadForm({})
+watch(sel, (k) => {
+  // 날짜를 고르면 그 날로. 수정 중이었으면 수정을 취소하고 새 일정 칸으로
+  const wasEditing = !!editing.value
+  editing.value = null
+  loadForm({ start: k, end: k, ...(wasEditing ? { title: '', ...nextSlot() } : {}) })
+})
 // 일정 수정
 const editing = ref(null)
 function startEdit(e) {
   const src = store.events.find((x) => x.id === e.id)
   if (!src) return
   editing.value = src.id
-  Object.assign(f, { cat: src.cat || 'ev', pid: src.pid || '', title: src.title, start: src.start, end: src.end, allDay: !!src.allDay, t1: src.t1 || '10:00', t2: src.t2 || '11:00' })
+  // 끝 시간이 없는 예전 일정은 시작 1시간 뒤로 (하루를 넘긴 일정으로 바뀌지 않게)
+  loadForm({ cat: src.cat || '', pid: src.pid || '', title: src.title, start: src.start, end: src.end, allDay: !!src.allDay, ...(src.t1 ? { t1: src.t1, t2: src.t2 || addHour(src.t1) } : nextSlot()) })
 }
-function cancelEdit() { editing.value = null; f.title = ''; f.start = sel.value; f.end = sel.value }
+function cancelEdit() { editing.value = null; loadForm({ title: '', start: sel.value, end: sel.value, ...nextSlot() }) }
 async function add() {
   if (!f.title.trim()) return
   if (editing.value) {
     updateEvent(editing.value, { cat: f.cat, pid: f.pid, title: f.title, start: f.start, end: f.end, allDay: f.allDay, t1: f.allDay ? '' : f.t1, t2: f.allDay ? '' : f.t2 })
     editing.value = null
-    f.title = ''
+    loadForm({ title: '', ...nextSlot() })
     await refresh()
     return toast('일정을 수정했습니다.')
   }
   addEvent({ cat: f.cat, pid: f.pid, title: f.title, start: f.start, end: f.end, allDay: f.allDay, t1: f.allDay ? '' : f.t1, t2: f.allDay ? '' : f.t2 })
-  f.title = ''
+  loadForm({ title: '', ...nextSlot() })
   await refresh()
   toast('일정을 추가했습니다.')
 }
@@ -262,9 +306,10 @@ async function recolor(c, col) {
 }
 const dropping = ref(null) // 지우기 확인 창
 async function dropCat(c) {
+  if (store.cats.length <= 1) return // 마지막 범례는 지울 수 없음
   const n = catCount(c.id)
   removeCat(c.id)
-  if (f.cat === c.id) f.cat = 'ev'
+  if (f.cat === c.id) f.cat = store.cats[0]?.id || ''
   dropping.value = null
   await refresh()
   toast(n ? `'${c.name}'과(와) 일정 ${n}개를 지웠습니다.` : `'${c.name}'을(를) 지웠습니다.`)
@@ -305,7 +350,8 @@ onBeforeUnmount(() => document.removeEventListener('click', closeCat))
 input.cl-cpt:hover { border-color: var(--line2) }
 input.cl-cpt:focus { outline: 0; border-color: var(--pri); background: var(--field) }
 .cl-cx { margin-left: auto; width: 24px; height: 24px; flex: none; border: 0; border-radius: 6px; background: none; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center }
-.cl-cx:hover { background: var(--badBg); color: var(--bad) }
+.cl-cx:hover:not(:disabled) { background: var(--badBg); color: var(--bad) }
+.cl-cx:disabled { opacity: .35; cursor: default }
 /* 지우기 확인: 목록을 늘리지 않고 그 항목 오른쪽에 작은 말풍선으로 */
 .cl-cp li { position: relative }
 .cl-warn { position: absolute; z-index: 2; top: -6px; left: calc(100% + 22px); padding: 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4); display: flex; flex-direction: column; gap: 12px; white-space: nowrap } /* + 버튼 창과 같은 모양 */
@@ -375,8 +421,7 @@ input.cl-cpt:focus { outline: 0; border-color: var(--pri); background: var(--fie
 .cl-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--soft); cursor: default }
 .cl-list li.pres, .cl-list li.ev { cursor: pointer }
 .cl-list li.ev:hover { box-shadow: inset 0 0 0 1px var(--line2) }
-.cl-list li.editing { box-shadow: inset 0 0 0 1.5px var(--pri) }
-.cl-edh { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--pri) }
+.cl-list li.editing { background: var(--seg) } /* 고치는 중인 일정: 보라 테두리 대신 회색 바탕 */
 .cl-edb { display: grid; grid-template-columns: 1fr 2fr; gap: 8px }
 .cl-side .cl-edb .btn { height: 46px; font-size: 15px }
 .cl-chk { width: 18px; height: 18px; flex: none; padding: 0; border: 1.5px solid var(--k); border-radius: 50%; background: var(--card); color: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center }
