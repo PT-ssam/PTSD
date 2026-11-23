@@ -246,7 +246,7 @@ function load() {
 }
 
 export const store = reactive(load())
-export const ui = reactive({ toast: null, add: null, start: null, notice: null }) // notice: 로그인 화면에 한 번 보여 줄 안내
+export const ui = reactive({ toast: null, add: null, start: null, notice: null, welcome: false }) // notice: 로그인 화면에 한 번 보여 줄 안내 · welcome: 로그인 직후 전환 화면
 
 watch(store, (v) => {
   // 백엔드 연결 모드의 로그인 정보는 저장하지 않음 (목업 모드가 같은 저장소를 읽어 실제 계정으로 시작하지 않게)
