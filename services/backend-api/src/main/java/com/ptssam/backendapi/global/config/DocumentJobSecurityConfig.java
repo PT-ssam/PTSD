@@ -31,21 +31,26 @@ import java.util.List;
 public class DocumentJobSecurityConfig {
 
     private static final String WORKER = "document-worker";
-    private static final String RESULT_AUTHORITY = "DOCUMENT_JOB_RESULT";
+    private static final String SERVICE_AUTHORITY = "AI_INTERNAL";
     private static final String BEARER = "Bearer ";
     private static final String AUTH_ERROR = "유효한 문서 처리 서비스 토큰이 필요합니다.";
 
-    // 쿠키를 사용하지 않는 워커의 결과 통지 POST에만 서비스 토큰과 별도 CSRF 규칙을 적용한다.
+    // 워커 결과 통지와 AI의 세션 질문 조회에 서비스 토큰을 적용한다.
     @Bean
     @Order(-2)
     SecurityWebFilterChain documentJobResultSecurity(ServerHttpSecurity http, SecurityErrorResponse errorResponse,
                                                      @Value("${app.document-jobs.callback-token}") String token) {
-        var matcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
+        var resultMatcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
                 "/internal/project/{projectId}/personas/initial",
                 "/internal/document-jobs/{jobId}/result",
                 "/internal/file-parsing-jobs/{jobId}/result",
                 "/internal/file-embedding-jobs/{jobId}/result",
                 "/internal/persona-generation-jobs/{jobId}/result");
+        String questionsPath = "/internal/sessions/{sessionId}/questions";
+        var matcher = ServerWebExchangeMatchers.matchers(
+                resultMatcher,
+                ServerWebExchangeMatchers.pathMatchers(HttpMethod.GET, questionsPath),
+                ServerWebExchangeMatchers.pathMatchers(HttpMethod.HEAD, questionsPath));
         var noSession = NoOpServerSecurityContextRepository.getInstance();
         byte[] expected = token.getBytes(StandardCharsets.UTF_8);
         ReactiveAuthenticationManager authenticate = request -> {
@@ -54,7 +59,7 @@ public class DocumentJobSecurityConfig {
                 return Mono.error(new BadCredentialsException(AUTH_ERROR));
             }
             return Mono.just(UsernamePasswordAuthenticationToken.authenticated(
-                    WORKER, null, List.of(new SimpleGrantedAuthority(RESULT_AUTHORITY))));
+                    WORKER, null, List.of(new SimpleGrantedAuthority(SERVICE_AUTHORITY))));
         };
 
         var filter = new AuthenticationWebFilter(authenticate);
@@ -79,7 +84,7 @@ public class DocumentJobSecurityConfig {
                 .exceptionHandling(spec -> spec.authenticationEntryPoint((exchange, error) ->
                         errorResponse.write(exchange, HttpStatus.UNAUTHORIZED, AUTH_ERROR, Reason.INVALID_SERVICE_TOKEN)))
                 .addFilterAt(filter, SecurityWebFiltersOrder.AUTHENTICATION)
-                .authorizeExchange(spec -> spec.anyExchange().hasAuthority(RESULT_AUTHORITY))
+                .authorizeExchange(spec -> spec.anyExchange().hasAuthority(SERVICE_AUTHORITY))
                 .build();
     }
 }

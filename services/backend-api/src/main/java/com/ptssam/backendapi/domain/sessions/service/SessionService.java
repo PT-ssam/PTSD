@@ -171,6 +171,12 @@ public class SessionService {
                 .defaultIfEmpty(false);
     }
 
+    public Mono<String> findStartQuestions(long sessionId) {
+        return sessionRepository.findStartQuestions(sessionId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
+    }
+
     public Mono<Void> end(long sessionId) {
         return sessionRepository.end(sessionId);
     }

@@ -144,6 +144,27 @@ public class SessionRepository {
                 .map(count -> count == 1);
     }
 
+    // 진행 중인 회차의 실제 참여 위원 질문만 AI 초기화에 사용한다.
+    public Mono<String> findStartQuestions(long sessionId) {
+        return databaseClient.sql("""
+                SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                    'questionId', q.id::text,
+                    'personaId', q.persona_id::text,
+                    'text', q.question_text,
+                    'priority', q.priority,
+                    'metadata', q.metadata
+                ) ORDER BY q.persona_id, q.id) FILTER (WHERE q.id IS NOT NULL), '[]'::jsonb)::text
+                FROM sessions s
+                JOIN projects p ON p.id = s.project_id AND p.user_id = s.user_id AND p.deleted_at IS NULL
+                JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
+                LEFT JOIN session_personas sp ON sp.session_id = s.id
+                LEFT JOIN personas person ON person.persona_id = sp.persona_id AND person.project_id = p.id
+                LEFT JOIN questions q ON q.persona_id = person.persona_id AND q.priority <> 0
+                WHERE s.id = :sessionId AND s.status = 'IN_PROGRESS'
+                GROUP BY s.id
+                """).bind("sessionId", sessionId).mapValue(String.class).one();
+    }
+
     public Mono<Void> end(long sessionId) {
         return databaseClient.sql("""
                 UPDATE sessions
