@@ -56,7 +56,7 @@ import static org.mockito.Mockito.when;
 })
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("[API] 프로젝트 · 생성·파일 업로드·조회·등록 완료")
+@DisplayName("[API] 프로젝트 · 생성·삭제·파일 업로드·조회·등록 완료")
 class ProjectHttpIntegrationTest {
 
     private static final String PROJECT = "/api/project";
@@ -184,6 +184,67 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].presentationAt").isEqualTo(null)
                     .jsonPath("$.data[1].presentationAt").isEqualTo("2027-01-01T03:00:00Z")
                     .jsonPath("$.data[2].presentationAt").isEqualTo("2026-12-31T03:00:00Z");
+        }
+    }
+
+    @Nested
+    @DisplayName("DELETE /api/project/{projectId} · 프로젝트 소프트 삭제")
+    class ProjectDeletion {
+
+        @Test
+        @DisplayName("삭제 후 목록과 상세에서 숨기고 파일·파싱 작업·세션은 보존한다")
+        void hidesProjectAndPreservesRecords() {
+            String projectId = create(Map.of("title", "삭제할 프로젝트"));
+            long id = Long.parseLong(projectId);
+            String key = ProjectFileFixtures.insertPdf(database, id, "RFP", "source.pdf", "UPLOADED");
+            insertParsingJob(key, "PENDING", null);
+            database.sql("""
+                    INSERT INTO sessions (project_id, user_id, status)
+                    VALUES (:id, :user, 'READY')
+                    """).bind("id", id).bind("user", owner).then().block(TIMEOUT);
+
+            mutate(HttpMethod.DELETE, PROJECT + "/" + projectId)
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.message").isEqualTo("프로젝트를 삭제했습니다.");
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+            client.get().uri(PROJECT + "/{id}", projectId).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isNotFound();
+            files(projectId, owner).expectStatus().isNotFound();
+            client.get().uri(PROJECT + "/{id}/sessions", projectId)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isNotFound();
+
+            assertThat(database.sql("""
+                    SELECT p.deleted_at, p.status::text, f.storage_key
+                    FROM projects p
+                    JOIN project_files f ON f.project_id = p.id AND f.deleted_at IS NULL
+                    JOIN project_file_parsing_jobs j ON j.file_id = f.id
+                    JOIN sessions s ON s.project_id = p.id
+                    WHERE p.id = :id AND j.status = 'PENDING' AND s.status = 'READY'
+                    """).bind("id", id).fetch().one().block(TIMEOUT))
+                    .containsEntry("storage_key", key)
+                    .containsEntry("status", "UPLOADING")
+                    .hasEntrySatisfying("deleted_at", value -> assertThat(value).isNotNull());
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("미인증은 401, 타인 소유·없는 ID·이미 삭제된 프로젝트는 404를 반환한다")
+        void rejectsUnavailableProjects() {
+            String ownId = create(Map.of("title", "내 프로젝트"));
+            long otherId = projects.create(createUser(), "타인 프로젝트", null).block(TIMEOUT);
+
+            mutate(HttpMethod.DELETE, PROJECT + "/" + ownId).headers(h -> h.remove("Authorization"))
+                    .exchange().expectStatus().isUnauthorized();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + otherId).exchange().expectStatus().isNotFound();
+            mutate(HttpMethod.DELETE, PROJECT + "/9223372036854775807").exchange().expectStatus().isNotFound();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + ownId).exchange().expectStatus().isOk();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + ownId).exchange().expectStatus().isNotFound();
+
+            assertThat(database.sql("SELECT deleted_at IS NULL FROM projects WHERE id = :id")
+                    .bind("id", otherId).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
         }
     }
 

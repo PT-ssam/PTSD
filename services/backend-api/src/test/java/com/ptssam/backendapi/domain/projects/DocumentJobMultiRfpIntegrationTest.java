@@ -181,13 +181,16 @@ class DocumentJobMultiRfpIntegrationTest {
                 """).bind("id", project).map((row, meta) -> Map.of(
                         "fileId", row.get("id", String.class), "fileType", row.get("file_type", String.class),
                         "embeddingJobId", row.get("job_id", String.class))).all().collectList().block(TIMEOUT);
-        var specialty = database.sql("""
+        database.sql("""
                 INSERT INTO project_persona_specialties(project_id, persona_field_id, name)
                 SELECT :id, persona_field_id, '보안 심사' FROM persona_fields WHERE code = 'SECURITY'
-                RETURNING project_persona_specialty_id::text AS id, name, persona_field_id::text AS field
-                """).bind("id", project).map((row, meta) -> Map.of("id", row.get("id", String.class),
-                        "name", row.get("name", String.class), "fieldId", row.get("field", String.class)))
-                .one().block(TIMEOUT);
+                """).bind("id", project).then().block(TIMEOUT);
+        var expectedSpecialties = database.sql("""
+                SELECT project_persona_specialty_id::text AS id, name, persona_field_id::text AS "fieldId"
+                FROM project_persona_specialties WHERE project_id = :id AND is_active
+                ORDER BY project_persona_specialty_id
+                """).bind("id", project).fetch().all().collectList().block(TIMEOUT);
+        assertThat(expectedSpecialties).hasSize(20);
         UUID job = database.sql("SELECT job_id FROM project_document_jobs WHERE project_id = :id")
                 .bind("id", project).mapValue(UUID.class).one().block(TIMEOUT);
         ai = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
@@ -217,7 +220,7 @@ class DocumentJobMultiRfpIntegrationTest {
         assertThat(expectedFiles).hasSize(2);
         assertThat(body.path("files")).isEqualTo(mapper.valueToTree(expectedFiles));
         assertThat(body.path("options").path("requiredFields").size()).isEqualTo(5);
-        assertThat(body.path("options").path("specialties")).isEqualTo(mapper.valueToTree(List.of(specialty)));
+        assertThat(body.path("options").path("specialties")).isEqualTo(mapper.valueToTree(expectedSpecialties));
 
         // 최초 전송 뒤 준비 조건이 깨져도 같은 작업은 저장된 본문으로 재선점한다.
         assertThat(database.sql("""
@@ -226,7 +229,7 @@ class DocumentJobMultiRfpIntegrationTest {
                 """).bind("id", project).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1L);
         assertThat(database.sql("""
                 UPDATE project_persona_specialties SET is_active = false WHERE project_id = :id
-                """).bind("id", project).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1L);
+                """).bind("id", project).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(expectedSpecialties.size());
         database.sql("UPDATE project_document_jobs SET next_dispatch_at = CURRENT_TIMESTAMP WHERE job_id = :id")
                 .bind("id", job).then().block(TIMEOUT);
         new DocumentJobDispatcher(jobs, mapper, uri, properties).dispatchDueJobs().block(TIMEOUT);

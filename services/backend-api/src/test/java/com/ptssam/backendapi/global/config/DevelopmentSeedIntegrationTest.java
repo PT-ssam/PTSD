@@ -77,6 +77,10 @@ class DevelopmentSeedIntegrationTest {
         };
         new DevelopmentSeedConfig(database, manager, recordingEncoder, PASSWORD, ADMIN_PASSWORD).seed().block(TIMEOUT);
         assertThat(hashingThreads).hasSize(4).allMatch(name -> name.startsWith("boundedElastic-"));
+        var fields = database.sql("""
+                SELECT code FROM persona_fields WHERE is_active ORDER BY persona_field_id
+                """).mapValue(String.class).all().collectList().block(TIMEOUT);
+        assertThat(fields).containsExactly("FINANCE", "TECHNOLOGY", "SECURITY", "DOMAIN", "OPERATIONS");
         for (String email : List.of("user1@ptsd.demo", "user2@ptsd.demo", "user3@ptsd.demo", "admin1@ptsd.demo")) {
             boolean admin = email.startsWith("admin");
             var user = users.authenticate(new LoginRequest(email, admin ? ADMIN_PASSWORD : PASSWORD)).block(TIMEOUT);
@@ -163,12 +167,23 @@ class DevelopmentSeedIntegrationTest {
         long set = (Long) project.get("persona_set_id");
         var members = database.sql("""
                 SELECT m.persona_id FROM persona_set_members m JOIN personas p USING (persona_id)
+                JOIN persona_positions pos USING (persona_position_id)
+                JOIN persona_genders g USING (persona_gender_id)
+                JOIN persona_affinities a USING (persona_affinity_id)
                 WHERE m.persona_set_id=:s AND p.project_id=:p AND p.prompt ~ '[^[:space:]]'
+                  AND pos.code='PRACTITIONER' AND g.code='MALE' AND a.code='NEUTRAL'
                   AND EXISTS (SELECT 1 FROM questions q WHERE q.persona_id=p.persona_id
                               AND q.question_text ~ '[^[:space:]]')
                 """).bind("s", set).bind("p", projectId).mapValue(Long.class).all().collectList().block(TIMEOUT);
         assertThat(members).as("프롬프트와 질문을 가진 같은 프로젝트의 위원").hasSize(5).doesNotHaveDuplicates();
         assertThat(count("SELECT count(*) FROM persona_set_members WHERE persona_set_id=" + set)).isEqualTo(5);
+        var specialties = database.sql("""
+                SELECT f.code || ':' || s.name
+                FROM project_persona_specialties s JOIN persona_fields f USING (persona_field_id)
+                WHERE s.project_id=:p AND s.is_active
+                """).bind("p", projectId).mapValue(String.class).all().collectList().block(TIMEOUT);
+        assertThat(specialties).hasSize(19).contains(
+                "TECHNOLOGY:아키텍처", "SECURITY:정보보호 관리", "OPERATIONS:장애 대응");
 
         var client = TestHttp.client(port, TIMEOUT);
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();

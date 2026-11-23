@@ -57,6 +57,15 @@ public class ProjectService {
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
     }
 
+    // 소유자의 활성 프로젝트만 소프트 삭제한다. 파일과 세션은 복구를 위해 보존한다.
+    public Mono<Void> delete(long userId, long projectId) {
+        return projectRepository.softDelete(userId, projectId)
+                .filter(count -> count == 1)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
+                .then();
+    }
+
     private static OffsetDateTime presentationNoon(OffsetDateTime value) {
         if (value == null) {
             return null;
