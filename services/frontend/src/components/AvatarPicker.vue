@@ -1,11 +1,11 @@
 <template>
   <div class="avatar-picker" @click.stop>
-    <p v-if="loading" role="status">아바타를 불러오는 중입니다.</p>
+    <p v-if="loading" role="status">심사위원 프로필을 불러오는 중입니다.</p>
     <template v-else-if="failed">
-      <p role="status">아바타를 불러오지 못했습니다.</p>
+      <p role="status">심사위원 프로필을 불러오지 못했습니다.</p>
       <button type="button" @click="reload">다시 시도</button>
     </template>
-    <p v-else-if="!groups.size">선택할 아바타가 없습니다.</p>
+    <p v-else-if="!groups.size">고를 수 있는 심사위원 프로필이 없습니다.</p>
     <div v-for="[code, entries] in groups" :key="code" role="group" :aria-label="entries[0].genderName">
       <small>{{ entries[0].genderName }}</small>
       <div class="options">

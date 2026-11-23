@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.personas.service;
 
+import com.ptssam.backendapi.domain.personas.exception.PersonaOptionInvalidException;
+
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.ExistingSet;
@@ -88,7 +90,9 @@ public class PersonaService {
                     } else {
                         Member target = members.stream().filter(member -> member.personaId() == personaId)
                                 .findFirst().orElseThrow();
-                        if (target.draft().equals(draft)) return Mono.just(new Revision(setId, false));
+                        if (target.draft().equals(draft)) {
+                            return validateOptions(projectId, draft).thenReturn(new Revision(setId, false));
+                        }
                         newOrder = target.displayOrder();
                         avatarId = target.avatarId();
                     }
@@ -110,7 +114,7 @@ public class PersonaService {
                 .flatMap(key -> repository.findRevision(projectId, key).map(id -> new Revision(id, false))
                         .switchIfEmpty(Mono.defer(() -> readyMembers(projectId, setId, personaId)
                                 .flatMap(members -> repository.lockAvatar(avatarId)
-                                        .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                                        .switchIfEmpty(Mono.error(new PersonaOptionInvalidException(
                                                 "등록되지 않은 아바타입니다.")))
                                         .flatMap(avatar -> copyWithAvatar(projectId, setId, personaId, avatar, key, members))))));
     }
@@ -148,11 +152,15 @@ public class PersonaService {
 
     private Mono<Revision> createRevision(long projectId, List<Member> members, int newOrder, String avatarId, PersonaDraft draft,
                                           byte[] revisionKey) {
-        return repository.lockActiveFieldId(projectId, draft)
-                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효하지 않은 선택지입니다.")))
+        return validateOptions(projectId, draft)
                 .then(repository.insertPersona(projectId, draft))
                 .flatMap(newId -> repository.insertSet(projectId, revisionKey)
                         .flatMap(newSet -> copyMembers(newSet, members, newOrder, newId, avatarId)));
+    }
+
+    private Mono<Long> validateOptions(long projectId, PersonaDraft draft) {
+        return repository.lockActiveFieldId(projectId, draft)
+                .switchIfEmpty(Mono.error(new PersonaOptionInvalidException("유효하지 않은 선택지입니다.")));
     }
 
     // 속성을 수정한 위원은 기존 아바타를 계승하고, 새로 추가한 위원은 아바타 없이 시작한다.

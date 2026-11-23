@@ -14,18 +14,19 @@ export const MODES = {
 }
 
 // 심사위원 직책
-export const RANKS = ['대학 교수', '발주기관 담당자', '업계 전문가', '연구기관 연구원']
-const RANK_OF = { 기술: '업계 전문가', 인프라: '업계 전문가', 보안: '연구기관 연구원', 재무: '발주기관 담당자', 사업관리: '발주기관 담당자', 운영: '발주기관 담당자', 도메인: '대학 교수' }
+export const RANKS = ['실무진', '팀장', 'C-level', '대학교수']
+const RANK_OF = { 재무: 'C-level', 기술: '실무진', 보안: '팀장', 도메인: '대학교수', 운영: '실무진' }
+// 예전 직책 이름(2026-11-23 전) → 새 직책
+export const OLD_RANK = { '대학 교수': '대학교수', '발주기관 담당자': '팀장', '업계 전문가': '실무진', '연구기관 연구원': '대학교수', '팀장급': '팀장' }
 
-// 세부 분야: 같은 기술 위원이라도 보는 파트가 다름
+// 분야는 5개 고정(서버 persona_fields): 재무 · 기술 · 보안 · 도메인 · 운영
+// 세부 분야: 같은 기술 위원이라도 보는 파트가 다름. 값은 AI 서버(ai_eval/modes.py SPECIALTY_OPTIONS)와 같게 고정
 export const SUBS = {
-  기술: ['아키텍처', '데이터', 'AI · 분석', '소프트웨어 개발', '품질 · 테스트'],
-  인프라: ['클라우드', '네트워크', '서버 · 스토리지', '운영 자동화'],
-  보안: ['정보보호 관리', '개인정보', '네트워크 보안', '인증 · 접근통제'],
   재무: ['사업비 산정', '원가 · 예산', '투자 효과'],
-  사업관리: ['일정 관리', '위험 관리', '품질 관리', '조직 · 인력'],
-  운영: ['유지보수', '서비스 운영', '교육 · 이관', '장애 대응'],
+  기술: ['아키텍처', '데이터', 'AI · 분석', '소프트웨어 개발', '품질 · 테스트'],
+  보안: ['정보보호 관리', '개인정보', '네트워크 보안', '인증 · 접근통제'],
   도메인: ['정책 · 제도', '업무 프로세스', '현장 적용'],
+  운영: ['유지보수', '서비스 운영', '교육 · 이관', '장애 대응'],
 }
 export const subsOf = (key) => SUBS[key] || ['일반']
 
@@ -100,6 +101,10 @@ export function stanceCount(panel) {
   return [...counts.values()].sort((a, b) => a.level - b.level)
 }
 export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
+// 완전히 같은 심사위원: 분야 · 세부 분야 · 직책 · 우호도 · 성별이 모두 같음 (얼굴 그림은 달라도 같은 위원으로 봄)
+//   genderOf(avatarId): 얼굴의 성별
+export const sameJudge = (a, b, genderOf) => a.key === b.key && (a.sub || '') === (b.sub || '') && a.rank === b.rank &&
+  (affinityCodeOf(a) ?? a.stance) === (affinityCodeOf(b) ?? b.stance) && genderOf(a.avatarId) === genderOf(b.avatarId)
 // 기록 비교용: 얼굴 · id는 빼고 분야 · 직책 · 우호도만
 const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, j.sub || '', j.rank, affinityCodeOf(j) ?? j.stance])])
 export const sameSetup = (a, b) => sig(a) === sig(b)
