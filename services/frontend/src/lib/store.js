@@ -1,15 +1,15 @@
 // 화면 상태 저장소. 실제 서비스에서는 API 호출로 바꿉니다.
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
-import { defaultPanel, affinityCodeOf, sameSetup, MODES } from './panel.js'
-import { legacyAvatarId } from './faces.js'
+import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
+import { legacyAvatarId, FACE_IDS } from './faces.js'
 import { LIVE } from './mode.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 38 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 41 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
@@ -43,16 +43,27 @@ const ago = (days, h, m) => {
 function mk(tplKey, list) {
   const tpl = TEMPLATES[tplKey]
   const seq = { practice: 0, real: 0 }
+  const clone = (x) => JSON.parse(JSON.stringify(x))
   const base = defaultPanel(tpl) // 자료 분석 때 RFP 평가 항목으로 만든 기본 구성 (모든 회차가 같은 얼굴)
   const out = list.map(([mode, at, dur, cats = [], stances = {}], i) => {
-    const full = base.map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) // 그 회차의 전체 구성
+    const n = seq[mode] // 이 회차 전까지의 같은 모드 회차 수
+    // 실전: RFP 기반 기본 위원 그대로(우호도만 회차마다 다르게) / 연습: 회차마다 세부 분야 · 직책 · 얼굴 · 인원을 조금씩 바꿔 기록이 서로 달라 보이게
+    const full = mode === 'real' ? clone(base).map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) : base
+      .filter((j, idx) => !(n % 3 === 2 && idx === base.length - 1 && !cats.includes(j.key)))
+      .map((j, idx) => {
+        const st = stances[j.key] || '중립'
+        if (!n) return { ...j, stance: st, affinityCode: affinityCodeOf({ stance: st }) }
+        const subs = subsOf(j.key)
+        return { ...j, sub: subs[(n + idx) % subs.length], rank: RANKS[(n + idx) % RANKS.length],
+          avatarId: FACE_IDS[(FACE_IDS.indexOf(j.avatarId) + n * 3) % FACE_IDS.length],
+          stance: st, affinityCode: affinityCodeOf({ stance: st }) }
+      }) // 그 회차의 전체 구성
     return {
       no: i + 1, mode, seq: ++seq[mode], at, dur, report: 100, counts: { q: 6, tail: 2, intr: 1 },
       setup: { cats, panel: full.filter((j) => !cats.length || cats.includes(j.key)), full },
     }
   })
   // base: 기본값(최적 구성) / prep: 다음 회차를 열 때 보이는 구성 = 직전 회차의 전체 구성
-  const clone = (x) => JSON.parse(JSON.stringify(x))
   out.extra = { base: clone(base), prep: out.length ? { panel: clone(out.at(-1).setup.full), progress: 100 } : undefined }
   return out
 }
@@ -218,6 +229,7 @@ function load() {
         value.avatarId ??= legacyAvatarId(value.face)
         delete value.face
       }
+      if (!LIVE && value && typeof value.rank === 'string' && Object.hasOwn(OLD_RANK, value.rank)) value.rank = OLD_RANK[value.rank] // 예전 직책 이름 (목업만. 백엔드 모드는 서버 직책 이름 그대로)
       return value
     }))
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
@@ -672,7 +684,6 @@ export const startMode = () => 'practice' // 모드는 시작 모달에서 고�
 export function startLabel(p) {
   return prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작'
 }
-export function renamePanel(p, id, name) { const k = p.panels.find((x) => x.id === id); if (k) k.name = name.trim() || undefined }
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
 // 질의응답이 끝나면 회차를 기록하고 보고서를 만들기 시작합니다.

@@ -14,8 +14,10 @@ export const MODES = {
 }
 
 // 심사위원 직책
-export const RANKS = ['대학 교수', '발주기관 담당자', '업계 전문가', '연구기관 연구원']
-const RANK_OF = { 기술: '업계 전문가', 인프라: '업계 전문가', 보안: '연구기관 연구원', 재무: '발주기관 담당자', 사업관리: '발주기관 담당자', 운영: '발주기관 담당자', 도메인: '대학 교수' }
+export const RANKS = ['실무진', '팀장', 'C-level', '대학교수']
+const RANK_OF = { 기술: '실무진', 인프라: '실무진', 보안: '팀장', 재무: 'C-level', 사업관리: '팀장', 운영: '실무진', 도메인: '대학교수' }
+// 예전 직책 이름(2026-11-23 전) → 새 직책
+export const OLD_RANK = { '대학 교수': '대학교수', '발주기관 담당자': '팀장', '업계 전문가': '실무진', '연구기관 연구원': '대학교수', '팀장급': '팀장' }
 
 // 세부 분야: 같은 기술 위원이라도 보는 파트가 다름
 export const SUBS = {
@@ -100,6 +102,10 @@ export function stanceCount(panel) {
   return [...counts.values()].sort((a, b) => a.level - b.level)
 }
 export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
+// 완전히 같은 심사위원: 분야 · 세부 분야 · 직책 · 우호도 · 성별이 모두 같음 (얼굴 그림은 달라도 같은 위원으로 봄)
+//   genderOf(avatarId): 얼굴의 성별
+export const sameJudge = (a, b, genderOf) => a.key === b.key && (a.sub || '') === (b.sub || '') && a.rank === b.rank &&
+  (affinityCodeOf(a) ?? a.stance) === (affinityCodeOf(b) ?? b.stance) && genderOf(a.avatarId) === genderOf(b.avatarId)
 // 기록 비교용: 얼굴 · id는 빼고 분야 · 직책 · 우호도만
 const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, j.sub || '', j.rank, affinityCodeOf(j) ?? j.stance])])
 export const sameSetup = (a, b) => sig(a) === sig(b)
