@@ -13,12 +13,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.r2dbc.connection.init.ResourceDatabasePopulator;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
 
 import java.time.Duration;
 import java.util.List;
@@ -94,6 +97,66 @@ class DevelopmentSeedIntegrationTest {
             if (!admin) assertReadySession(user.getId());
         }
         assertThat(count("SELECT count(*) FROM users WHERE email IN " + EMAILS)).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("기본 심사위원 직책을 확정된 표시명과 순서로 초기화한다")
+    void seedsAgreedPositionLabels() {
+        var rows = database.sql("""
+                SELECT code, name FROM persona_positions WHERE is_active ORDER BY persona_position_id
+                """).fetch().all().collectList().block(TIMEOUT);
+        assertThat(rows).containsExactly(
+                Map.of("code", "PRACTITIONER", "name", "실무진"),
+                Map.of("code", "TEAM_LEAD", "name", "팀장"),
+                Map.of("code", "C_LEVEL", "name", "임원"),
+                Map.of("code", "PROFESSOR", "name", "대학교수"));
+    }
+
+    @Test
+    @DisplayName("직책 시드를 두 번 적용해도 기존 페르소나는 같은 직책을 참조한다")
+    void renamesExistingPositionsWithoutChangingPersonaReferences() {
+        var migration = new ResourceDatabasePopulator(
+                new ClassPathResource("db/migrations/032-seed-persona-positions.sql"));
+        var apply = database.inConnection(migration::populate);
+        TransactionalOperator.create(manager).execute(transaction -> {
+            // 카탈로그의 기존 이름과 테스트 데이터는 이 트랜잭션 안에서만 변경한다.
+            transaction.setRollbackOnly();
+            return database.sql("""
+                    UPDATE persona_positions SET name = CASE code WHEN 'TEAM_LEAD' THEN '팀장급' ELSE 'C-level' END
+                    WHERE code IN ('TEAM_LEAD', 'C_LEVEL')
+                    """).then()
+                    .then(database.sql("""
+                            INSERT INTO users(email, password, name) VALUES ('position-migration@example.invalid', 'unused', '테스트')
+                            RETURNING id
+                            """).mapValue(Long.class).one())
+                    .flatMap(ownerId -> database.sql("""
+                            INSERT INTO projects(user_id, title) VALUES (:owner, '기존 프로젝트') RETURNING id
+                            """).bind("owner", ownerId).mapValue(Long.class).one())
+                    .flatMap(projectId -> database.sql("""
+                            INSERT INTO personas(project_id, name, persona_position_id,
+                                persona_field_id, persona_gender_id, persona_affinity_id)
+                            SELECT :project, pos.code, pos.persona_position_id, f.persona_field_id,
+                                   g.persona_gender_id, a.persona_affinity_id
+                            FROM persona_positions pos, persona_fields f, persona_genders g, persona_affinities a
+                            WHERE pos.code IN ('TEAM_LEAD', 'C_LEVEL') AND f.code = 'FINANCE'
+                              AND g.code = 'MALE' AND a.code = 'NEUTRAL'
+                            RETURNING name, persona_position_id
+                            """).bind("project", projectId).fetch().all()
+                            .collectMap(row -> (String) row.get("name"), row -> (Long) row.get("persona_position_id"))
+                            .flatMap(ids -> {
+                                assertThat(ids).containsOnlyKeys("TEAM_LEAD", "C_LEVEL");
+                                return apply.then(apply).thenMany(database.sql("""
+                                        SELECT p.name AS persona, p.persona_position_id, pos.code, pos.name FROM personas p
+                                        JOIN persona_positions pos USING (persona_position_id)
+                                        WHERE p.project_id = :project
+                                        """).bind("project", projectId).fetch().all()).collectList()
+                                        .doOnNext(rows -> assertThat(rows).containsExactlyInAnyOrder(
+                                                Map.of("persona", "TEAM_LEAD", "persona_position_id", ids.get("TEAM_LEAD"),
+                                                        "code", "TEAM_LEAD", "name", "팀장"),
+                                                Map.of("persona", "C_LEVEL", "persona_position_id", ids.get("C_LEVEL"),
+                                                        "code", "C_LEVEL", "name", "임원")));
+                            }));
+        }).single().block(TIMEOUT);
     }
 
     @Test

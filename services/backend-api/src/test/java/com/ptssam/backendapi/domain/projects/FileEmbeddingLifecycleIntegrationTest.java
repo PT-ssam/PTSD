@@ -1,10 +1,13 @@
 package com.ptssam.backendapi.domain.projects;
 
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
+import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingCompletionHook;
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingDispatcher;
+import com.ptssam.backendapi.domain.projects.service.FileParsingDispatcher;
+import com.ptssam.backendapi.domain.projects.service.FileParsingResultReconciler;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.AfterEach;
@@ -17,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
@@ -72,6 +76,7 @@ class FileEmbeddingLifecycleIntegrationTest {
     @Autowired ProjectFileRepository files;
     @Autowired ReactiveTransactionManager transactions;
     @Autowired FileEmbeddingJobRepository jobs;
+    @Autowired FileParsingJobRepository parsingJobs;
     @Autowired DocumentJobService results;
     @MockitoSpyBean FileEmbeddingCompletionHook completion;
     @LocalServerPort int port;
@@ -170,6 +175,60 @@ class FileEmbeddingLifecycleIntegrationTest {
         embedId = (UUID) state().get("job_id");
         assertThat(embedId).isNotNull().isNotEqualTo(parseId);
         assertState("PENDING", 0);
+    }
+
+    @Test
+    @DisplayName("휴지통에서 파싱 성공 콜백이 반복돼도 임베딩은 한 건만 등록되고 복구 후 전송된다")
+    void dispatchesAfterRestoringProjectWithLateParsingCallback() {
+        changeProject(HttpMethod.DELETE).expectStatus().isOk();
+        registerEmbedding();
+        parseSuccess();
+
+        var worker = mockAi((request, response) -> response.status(202).send().then());
+        assertPausedThenResumed(worker, List.of());
+    }
+
+    @Test
+    @DisplayName("AI 조회 응답이 휴지통 이동 뒤 도착하면 임베딩을 보류하고 복구 후 전송한다")
+    void dispatchesAfterRestoringProjectWithLateParsingLookup() {
+        db.sql("""
+                UPDATE project_file_parsing_jobs
+                SET next_dispatch_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP - INTERVAL '3 minutes'
+                WHERE job_id = :id
+                """).bind("id", parseId).then().block(WAIT);
+
+        var lookup = new Request("GET", "/internal/file-parsing-jobs/" + parseId, "Bearer dispatch-test", null);
+        var worker = mockAi((request, response) -> {
+            if (!request.equals(lookup)) {
+                return response.status(202).send().then();
+            }
+            // 조회를 받은 다음 삭제를 커밋해야, 이미 선점된 결과가 휴지통에서 반영된다.
+            return db.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
+                    .bind("id", project).then()
+                    .then(Mono.defer(() -> response.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                            .sendString(Mono.just(mapper.createObjectNode().put("jobId", parseId.toString())
+                                    .put("projectId", Long.toString(project)).put("fileId", Long.toString(file))
+                                    .put("status", "SUCCEEDED").toString())).then()));
+        });
+        URI endpoint = URI.create("ws://127.0.0.1:" + ai.port());
+        var parsingDispatcher = new FileParsingDispatcher(parsingJobs, endpoint, "dispatch-test");
+        new FileParsingResultReconciler(parsingJobs, results, parsingDispatcher, endpoint, "dispatch-test")
+                .recover().block(WAIT);
+
+        assertThat(state()).isNotNull();
+        embedId = (UUID) state().get("job_id");
+        assertPausedThenResumed(worker, List.of(lookup));
+    }
+
+    @Test
+    @DisplayName("휴지통에 있는 프로젝트라도 취소된 파일은 임베딩 작업을 만들지 않는다")
+    void doesNotQueueEmbeddingForCancelledFileInTrash() {
+        deleteFile();
+        changeProject(HttpMethod.DELETE).expectStatus().isOk();
+        parseSuccess();
+
+        assertThat(parseStatus()).isEqualTo("SUCCEEDED");
+        assertThat(state()).isNull();
     }
 
     @Test
@@ -535,6 +594,31 @@ class FileEmbeddingLifecycleIntegrationTest {
     private void deleteFile() {
         db.sql("UPDATE project_files SET deleted_at=CURRENT_TIMESTAMP WHERE id=:id")
                 .bind("id", file).then().block(WAIT);
+    }
+
+    private void assertPausedThenResumed(FileEmbeddingDispatcher worker, List<Request> previousRequests) {
+        assertState("PENDING", 0);
+        worker.runDueJobs().block(WAIT);
+        assertThat(requests).containsExactlyElementsOf(previousRequests);
+        assertState("PENDING", 0);
+
+        changeProject(HttpMethod.POST).expectStatus().isOk()
+                .expectBody().jsonPath("$.data.projectId").isEqualTo(Long.toString(project));
+        worker.dispatchDueJobs().block(WAIT);
+        assertState("PROCESSING", 1);
+        assertThat(requests).hasSize(previousRequests.size() + 1);
+        assertThat(requests.getLast()).isEqualTo(expectedPost());
+    }
+
+    private WebTestClient.ResponseSpec changeProject(HttpMethod method) {
+        var client = TestHttp.client(port, WAIT);
+        var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
+        var token = mapper.readTree(csrf.getResponseBody()).path("data");
+        var path = "/api/project/" + project + (method == HttpMethod.POST ? "/restore" : "");
+        return client.method(method).uri(path)
+                .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                .header(token.path("headerName").asString(), token.path("token").asString()).exchange();
     }
 
     private String parseStatus() {
