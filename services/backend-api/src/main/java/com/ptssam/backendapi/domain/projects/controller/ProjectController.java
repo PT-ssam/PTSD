@@ -52,6 +52,14 @@ public class ProjectController {
                 .map(project -> ApiResponse.respond(HttpStatus.OK, "프로젝트 정보를 수정했습니다.", project));
     }
 
+    // 내 프로젝트를 목록에서 숨기고 휴지통 복구에 필요한 기록은 보존한다.
+    @DeleteMapping("/project/{projectId}")
+    public Mono<ResponseEntity<ApiResponse<Void>>> delete(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
+        return projectService.delete(userId, projectId)
+                .thenReturn(ApiResponse.respond(HttpStatus.OK, "프로젝트를 삭제했습니다.", null));
+    }
+
     // 파일 업로드가 끝나면 문서 분석 작업을 등록하고 프로젝트 상태를 반환한다.
     @PostMapping("/project/{projectId}/complete")
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> completeUploads(

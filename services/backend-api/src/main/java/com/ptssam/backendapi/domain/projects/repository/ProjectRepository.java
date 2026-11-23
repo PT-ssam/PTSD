@@ -101,6 +101,21 @@ public class ProjectRepository {
                 .one();
     }
 
+    // 회원탈퇴와 경합하면 활성 소유자 확인을 먼저 마친 요청이 프로젝트를 갱신한다.
+    public Mono<Long> softDelete(long userId, long projectId) {
+        return databaseClient.sql("""
+                WITH active_owner AS MATERIALIZED (
+                    SELECT id FROM users WHERE id = :userId AND deleted_at IS NULL FOR SHARE
+                )
+                UPDATE projects p SET deleted_at = CURRENT_TIMESTAMP
+                FROM active_owner u
+                WHERE p.id = :projectId AND p.user_id = u.id AND p.deleted_at IS NULL
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .fetch().rowsUpdated();
+    }
+
     // 소유자의 프로젝트 상태를 조회하고, 완료 검증 중 파일 등록과 상태 변경을 잠금으로 조율한다.
     public Mono<ProjectStatus> lockOwnedStatus(long projectId, long userId) {
         return databaseClient.sql("""
