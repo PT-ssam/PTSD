@@ -136,6 +136,8 @@ export const projects = {
     form.append('file', file)
     return request('PUT', `/project/${id}/files/${fileType}`, { form })
   },
+  // 제안 삭제: 백엔드에 아직 없음(요청함). 생기면 이 주소로 맞춤
+  remove: (id) => request('DELETE', `/project/${id}`),
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
   complete: (id) => request('POST', `/project/${id}/complete`),

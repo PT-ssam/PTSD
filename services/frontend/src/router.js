@@ -26,13 +26,21 @@ const routes = [
 // 한 파일짜리 html(파일로 바로 열기)로 만들 때는 주소에 # 를 쓰는 방식으로 이동합니다.
 const router = createRouter({ history: import.meta.env.VITE_SINGLE ? createWebHashHistory() : createWebHistory(), routes })
 
+// 시작(로고) 화면은 이 브라우저에서 서비스를 처음 열 때 딱 한 번만. 새로고침 · 다시 방문 때는 보이지 않음
+const SPLASH_KEY = 'ptsd-splash-seen'
+const splashSeen = () => { try { return localStorage.getItem(SPLASH_KEY) === '1' } catch { return true } }
+const markSplash = () => { try { localStorage.setItem(SPLASH_KEY, '1') } catch { /* 저장 못 하면 다음에도 안 보여 줌 */ } }
 let booted = false
 router.beforeEach(async (to) => {
-  // 앱을 처음 열 때 한 번만 로고 화면을 보여 줍니다. 백엔드 연결 모드에서는 그동안 로그인 상태를 복원합니다.
+  // 앱을 열 때 한 번: 백엔드 연결 모드에서는 로그인 상태를 복원합니다.
   if (!booted) {
     booted = true
     await restoreSession()
-    if (to.name !== 'splash') return { name: 'splash', query: { next: to.fullPath } }
+    // 처음 방문이고 로그인 전이면 시작 화면부터
+    if (to.name !== 'splash' && !store.user && !splashSeen()) {
+      markSplash()
+      return { name: 'splash', query: { next: to.fullPath } }
+    }
   }
   if (!to.meta.public && !store.user) return { name: 'login' }
   // 관리자 계정 관리는 아직 API가 없어 백엔드 연결 모드에서는 막음 (목업 모드에서만 보임)
