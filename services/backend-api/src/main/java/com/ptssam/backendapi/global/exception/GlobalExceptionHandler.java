@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.global.exception;
 
+import com.ptssam.backendapi.domain.personas.exception.PersonaOptionInvalidException;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import com.ptssam.backendapi.global.security.SecurityFailureLog;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +16,8 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebInputException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+
+import java.util.Map;
 
 @Slf4j
 @RestControllerAdvice
@@ -39,6 +42,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ServerWebInputException.class)
     public ResponseEntity<ApiResponse<Void>> handleInput(ServerWebInputException exception) {
         return ApiResponse.respond(HttpStatus.BAD_REQUEST, "요청 본문이 올바르지 않습니다.", null);
+    }
+
+    @ExceptionHandler(PersonaOptionInvalidException.class)
+    public ResponseEntity<ApiResponse<Map<String, String>>> handlePersonaOption(PersonaOptionInvalidException exception) {
+        return ApiResponse.respond(HttpStatus.BAD_REQUEST, exception.getMessage(),
+                Map.of("errorCode", "PERSONA_OPTION_INVALID"));
     }
 
     @ExceptionHandler(ResponseStatusException.class)
