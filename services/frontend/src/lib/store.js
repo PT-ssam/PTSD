@@ -508,10 +508,26 @@ export async function uploadItem(id, kind, item) {
     item.state = 'done'
   } catch (e) {
     item.state = 'fail'
-    item.upErr = e.message
+    item.upErr = uploadErrText(e)
   }
   return item.state === 'done'
 }
+// 올리기 실패 문구: 서버 문구를 쓰되, 서버 내부 문구(예: 업로드 기능이 없는 404)는 사용자가 알아들을 말로
+function uploadErrText(e) {
+  if (e.status === 0) return '서버에 연결하지 못했습니다.'
+  if (e.status === 404 || e.status >= 500) return '지금은 파일을 받을 수 없습니다. 잠시 뒤 다시 시도해 주세요.'
+  return e.message
+}
+// 아직 안 올린 파일만 각각 올림(실패한 것은 다시). 서버가 같은 파일로 본 줄(같은 fileId)은 하나만 남김. 실패한 파일 목록을 돌려줌
+export async function uploadPending(id, files) {
+  // 실제로 고른 파일(file 이 있는 줄)만 올림. 서버에서 불러온 줄 · 빈 자리는 건너뜀
+  const todo = Object.entries(files).flatMap(([k, list]) => list.filter((f) => f.file && f.state !== 'done').map((f) => [k, f]))
+  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(id, k, f)))
+  for (const k of Object.keys(files)) files[k] = files[k].filter((f, i, arr) => !f.fileId || arr.findIndex((g) => g.fileId === f.fileId) === i)
+  return todo.filter((_, i) => !ok[i]).map(([, f]) => f)
+}
+// 실패 안내 한 줄: 몇 개가 실패했는지 + 대표 이유
+export const failText = (failed) => `파일 ${failed.length}개를 올리지 못했습니다. ${failed[0].upErr}`
 // 등록 중 올린 파일 취소. 성공하면 null, 실패하면 문구
 export async function removeUploaded(id, fileId) {
   try { await projectApi.removeFile(id, fileId); return null } catch (e) { return e.message }

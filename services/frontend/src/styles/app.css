@@ -30,9 +30,13 @@ input[type=date]::-webkit-calendar-picker-indicator { opacity: 0; position: abso
 /* 모달 */
 .dim { position: fixed }
 .modal { position: fixed; top: 50%; transform: translate(-50%, -50%) }
-.modal.big { width: 820px; min-height: 560px; display: flex; flex-direction: column; transition: width .25s ease }
+/* 창이 화면보다 길어지면 화면 밖으로 넘치지 않고 본문만 스크롤 (예: 파일 오류가 많을 때) */
+.modal { max-height: calc(100vh - 32px); display: flex; flex-direction: column }
+.modal > * { flex: none }
+.modal > .mbd { flex: 1 1 auto; min-height: 0; overflow-y: auto }
+.modal.big { width: 820px; min-height: min(570px, calc(100vh - 32px)); display: flex; flex-direction: column }
 /* 파일 칸: 두 칸이 항상 같은 폭, 긴 파일 이름은 칸 안에서 말줄임 */
-.slots { grid-template-columns: repeat(2, minmax(0, 1fr)) !important }
+.slots { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; align-items: start } /* 한 칸이 늘어나도 옆 칸은 그대로 */
 .slot { min-width: 0 }
 .sf .sfn { flex: 1; min-width: 0 }
 .sf b { max-width: none !important }
