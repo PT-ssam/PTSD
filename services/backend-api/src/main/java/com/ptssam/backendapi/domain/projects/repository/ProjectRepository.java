@@ -5,7 +5,9 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
@@ -114,6 +116,42 @@ public class ProjectRepository {
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .fetch().rowsUpdated();
+    }
+
+    // 삭제와 복구는 같은 프로젝트 행을 갱신한다. 재요청도 소유권 확인 후 같은 ID를 반환한다.
+    public Mono<ProjectResponse> restore(long userId, long projectId) {
+        return databaseClient.sql("""
+                WITH active_owner AS MATERIALIZED (
+                    SELECT id FROM users WHERE id = :userId AND deleted_at IS NULL FOR SHARE
+                )
+                UPDATE projects p SET deleted_at = NULL
+                FROM active_owner u
+                WHERE p.id = :projectId AND p.user_id = u.id
+                RETURNING p.id, p.status::text AS status
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> new ProjectResponse(row.get("id", Long.class).toString(),
+                        ProjectStatus.valueOf(row.get("status", String.class))))
+                .one();
+    }
+
+    public Flux<TrashedProjectResponse> findTrashedOwned(long userId, long offset, int size) {
+        return databaseClient.sql("""
+                SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at, p.deleted_at
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                WHERE p.user_id = :userId AND p.deleted_at IS NOT NULL
+                ORDER BY p.deleted_at DESC, p.id DESC
+                LIMIT :size OFFSET :offset
+                """)
+                .bind("userId", userId)
+                .bind("size", size)
+                .bind("offset", offset)
+                .map((row, metadata) -> new TrashedProjectResponse(row.get("id", Long.class).toString(),
+                        row.get("title", String.class), ProjectStatus.valueOf(row.get("status", String.class)),
+                        utc(row, "created_at"), utc(row, "presentation_at"), utc(row, "deleted_at")))
+                .all();
     }
 
     // 소유자의 프로젝트 상태를 조회하고, 완료 검증 중 파일 등록과 상태 변경을 잠금으로 조율한다.

@@ -6,7 +6,9 @@ import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
+import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
@@ -64,6 +66,21 @@ public class ProjectService {
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
                 .then();
+    }
+
+    // 내 프로젝트의 삭제 시각을 비운다. 복구 요청을 다시 보내도 같은 프로젝트를 반환한다.
+    public Mono<ProjectResponse> restore(long userId, long projectId) {
+        return projectRepository.restore(userId, projectId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
+    }
+
+    // 휴지통 페이지 크기를 제한하고, 개수와 무관하게 삭제 시각과 ID로 정렬한다.
+    public Mono<List<TrashedProjectResponse>> listTrash(long userId, int page, int size) {
+        if (page < 0 || size < 1 || size > 100) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "페이지 범위가 올바르지 않습니다."));
+        }
+        return projectRepository.findTrashedOwned(userId, (long) page * size, size).collectList();
     }
 
     private static OffsetDateTime presentationNoon(OffsetDateTime value) {
