@@ -9,7 +9,7 @@ import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 41 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 42 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
