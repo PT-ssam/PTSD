@@ -73,7 +73,8 @@ public class PersonaResultService {
                 && text(result.basePromptVersion()) && result.basePromptVersion().length() <= 128
                 && people != null && people.size() == PersonaService.INITIAL_MEMBER_COUNT
                 && people.stream().allMatch(p -> p != null && p.personaId() > 0 && text(p.prompt())
-                        && p.questions() != null && !p.questions().isEmpty() && p.questions().stream().allMatch(PersonaResultService::text))
+                        && p.questions() != null && !p.questions().isEmpty()
+                        && p.questions().stream().allMatch(q -> q != null && text(q.text())))
                 && people.stream().map(Member::personaId).distinct().count() == people.size();
     }
 
