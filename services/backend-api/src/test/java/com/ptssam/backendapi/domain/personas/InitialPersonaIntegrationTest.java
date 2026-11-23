@@ -128,16 +128,49 @@ class InitialPersonaIntegrationTest {
         assertThat(avatars.isArray()).isTrue();
         var expectedAvatars = db.sql("""
                 SELECT avatar_id AS "avatarId", gender_code AS "genderCode",
-                       age_group AS "ageGroup", voice_pack_id AS "voicePackId" FROM persona_avatars
+                       age_group AS "ageGroup", voice_pack_id AS "voicePackId", image_url AS "imageUrl" FROM persona_avatars
                 """).fetch().all().map(row -> (JsonNode) mapper.valueToTree(row)).collectList().block(TIMEOUT);
         assertThat(expectedAvatars).hasSize(16);
         var first = avatars.valueStream().filter(a -> "m1".equals(a.path("avatarId").asString()))
                 .findFirst().orElseThrow();
-        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId");
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId", "imageUrl");
         assertThat(first.path("genderCode").asString()).isEqualTo("MALE");
         assertThat(first.path("ageGroup").asString()).isEqualTo("중년");
         assertThat(first.path("voicePackId").isNull()).isTrue();
         assertThat(avatars.values()).containsExactlyInAnyOrderElementsOf(expectedAvatars);
+        assertThat(avatars.values()).allSatisfy(avatar ->
+                assertThat(avatar.path("imageUrl").asString())
+                        .isEqualTo("/avatars/" + avatar.path("avatarId").asString() + ".svg"));
+    }
+
+    @Test
+    @DisplayName("공통 선택지가 같으면 304, 이미지 주소가 없어지면 새 ETag와 200을 반환한다")
+    void revalidatesPersonaOptions() {
+        String token = jwt.createAccessToken(owner, 0);
+        var first = client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                .exchange().expectStatus().isOk()
+                .expectHeader().value("Cache-Control", value -> assertThat(value).contains("no-cache", "private"))
+                .expectBody().returnResult();
+        String etag = first.getResponseHeaders().getETag();
+        assertThat(etag).matches("W/\"[0-9a-f]{64}\"");
+
+        client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                .header("If-None-Match", etag).exchange().expectStatus().isNotModified()
+                .expectHeader().valueEquals("ETag", etag)
+                .expectHeader().value("Cache-Control", value -> assertThat(value).contains("no-cache", "private"))
+                .expectBody().isEmpty();
+
+        db.sql("UPDATE persona_avatars SET image_url=NULL WHERE avatar_id='m1'").then().block(TIMEOUT);
+        try {
+            var updated = client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                    .header("If-None-Match", etag).exchange().expectStatus().isOk().expectBody().returnResult();
+            assertThat(updated.getResponseHeaders().getETag()).isNotNull().isNotEqualTo(etag);
+            var avatar = mapper.readTree(updated.getResponseBody()).path("data").path("avatars").valueStream()
+                    .filter(value -> "m1".equals(value.path("avatarId").asString())).findFirst().orElseThrow();
+            assertThat(avatar.path("imageUrl").isNull()).isTrue();
+        } finally {
+            db.sql("UPDATE persona_avatars SET image_url='/avatars/m1.svg' WHERE avatar_id='m1'").then().block(TIMEOUT);
+        }
     }
 
     @Test

@@ -201,7 +201,8 @@ CREATE TABLE persona_avatars (
     avatar_id TEXT PRIMARY KEY,
     gender_code VARCHAR(100) REFERENCES persona_genders (code),
     age_group TEXT NOT NULL,
-    voice_pack_id TEXT
+    voice_pack_id TEXT,
+    image_url TEXT
 );
 
 -- 기존 코드와 표시명을 보존한다. 비활성 행도 새 표준 코드의 중복 생성을 막는다.
@@ -216,7 +217,7 @@ WHERE NOT EXISTS (
 -- 코드 또는 이름으로 식별한 후보가 여러 개이거나, 비활성이거나,
 -- 표준 코드와 남녀 표시명이 상충하면 해당 얼굴의 gender_code는 NULL로 둔다.
 -- 아바타별 음성팩 매핑은 아직 정의되지 않았다.
-INSERT INTO persona_avatars (avatar_id, gender_code, age_group)
+INSERT INTO persona_avatars (avatar_id, gender_code, age_group, image_url)
 SELECT face.avatar_id, (
     SELECT min(g.code) FROM persona_genders g
     WHERE g.code = CASE face.gender_label WHEN '남' THEN 'MALE' ELSE 'FEMALE' END
@@ -225,7 +226,7 @@ SELECT face.avatar_id, (
        AND bool_and(g.code <> CASE face.gender_label WHEN '남' THEN 'FEMALE' ELSE 'MALE' END)
        AND bool_and(CASE face.gender_label WHEN '남' THEN g.name NOT IN ('여', '여성')
                                            ELSE g.name NOT IN ('남', '남성') END)
-), face.age_group
+), face.age_group, '/avatars/' || face.avatar_id || '.svg'
 FROM (VALUES
     ('m1', '남', '중년'),
     ('m2', '남', '장년'),

@@ -166,6 +166,56 @@ class SessionCreationTest {
         assertParticipants(session, set, selected);
     }
 
+    @Test
+    @DisplayName("실전 7명 구성에서 4명은 거절하고 5명만 선택하면 생성·조회할 수 있다")
+    void createsRealSessionWithFiveOfSevenMembers() {
+        long set = copyInitialMembers();
+        for (int order = 5; order < 7; order++) {
+            database.sql("""
+                    WITH extra AS (
+                        INSERT INTO personas(project_id,name,persona_position_id,persona_field_id,
+                            persona_gender_id,persona_affinity_id,prompt)
+                        SELECT project_id,name,persona_position_id,persona_field_id,
+                            persona_gender_id,persona_affinity_id,prompt
+                        FROM personas WHERE persona_id=:original
+                        RETURNING persona_id
+                    )
+                    INSERT INTO persona_set_members(persona_set_id,persona_id,display_order)
+                    SELECT :set,persona_id,:order FROM extra
+                    """).bind("original", members(initialSet(OWN_PROJECT)).getFirst())
+                    .bind("set", set).bind("order", order).then().block(TIMEOUT);
+        }
+        database.sql("INSERT INTO persona_generation_jobs(persona_set_id,status,completed_at) VALUES (:s,'SUCCEEDED',now())")
+                .bind("s", set).then().block(TIMEOUT);
+        var all = database.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s ORDER BY display_order")
+                .bind("s", set).mapValue(Long.class).all().collectList().block(TIMEOUT);
+        assertThat(all).hasSize(7);
+
+        assertRejected(OWN_PROJECT, Map.of("projectId", OWN_PROJECT, "mode", "REAL", "personaSetId", set,
+                "participantPersonaIds", all.subList(0, 4)), 400);
+        var selected = all.subList(2, 7);
+        var response = create(Map.of("projectId", OWN_PROJECT, "mode", "REAL", "personaSetId", set,
+                "participantPersonaIds", selected), accessToken).expectStatus().isCreated().expectBody().returnResult();
+        long session = Long.parseLong(mapper.readTree(response.getResponseBody()).path("data").path("sessionId").asString());
+        assertParticipants(session, set, selected);
+
+        client.get().uri("/api/project/{projectId}/sessions/{sessionId}/personas", OWN_PROJECT, session)
+                .headers(headers -> headers.setBearerAuth(accessToken)).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.personas.length()").isEqualTo(7)
+                .jsonPath("$.data.participantPersonaIds").isEqualTo(selected.stream().map(String::valueOf).toList());
+    }
+
+    @Test
+    @DisplayName("실전에서 참여자를 생략해도 전체 구성원이 4명이면 생성할 수 없다")
+    void rejectsImplicitRealRosterUnderMinimum() {
+        long set = copyInitialMembers();
+        database.sql("DELETE FROM persona_set_members WHERE persona_set_id=:s AND display_order=4")
+                .bind("s", set).then().block(TIMEOUT);
+        database.sql("INSERT INTO persona_generation_jobs(persona_set_id,status,completed_at) VALUES (:s,'SUCCEEDED',now())")
+                .bind("s", set).then().block(TIMEOUT);
+        assertRejected(OWN_PROJECT, Map.of("projectId", OWN_PROJECT, "mode", "REAL", "personaSetId", set), 400);
+    }
+
     @ParameterizedTest(name = "{0} 참여 요청은 400이고 세션과 참여자는 저장되지 않는다")
     @ValueSource(strings = {"빈 배열", "중복", "0", "음수", "같은 프로젝트의 다른 구성원", "다른 프로젝트의 구성원", "실전 일부"})
     void rejectsInvalidParticipants(String scenario) {

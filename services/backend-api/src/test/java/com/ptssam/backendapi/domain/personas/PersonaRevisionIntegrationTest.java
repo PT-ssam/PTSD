@@ -257,7 +257,8 @@ class PersonaRevisionIntegrationTest {
         @DisplayName("등록되지 않은 아바타 키는 400이고 저장된 데이터는 그대로다")
         void rejectsUnknownAvatar() {
             var before = snapshot();
-            changeAvatar("unknown-avatar").expectStatus().isBadRequest();
+            assertInvalidOption(changeAvatar("unknown-avatar"));
+            changeAvatar(" ").expectStatus().isBadRequest().expectBody().jsonPath("$.data").isEmpty();
             assertThat(snapshot()).isEqualTo(before);
         }
 
@@ -359,7 +360,9 @@ class PersonaRevisionIntegrationTest {
         @ValueSource(strings = {"직책", "분야", "세부분야", "성별", "우호도"})
         void rejectsInactiveOption(String choice) {
             disableChoice(choice);
-            rejectAdd(source, ownerToken, 400);
+            var before = snapshot();
+            assertInvalidOption(add(source, ownerToken));
+            assertThat(snapshot()).isEqualTo(before);
         }
 
         @ParameterizedTest(name = "{0} 상태에서는 409이고 추가 구성이나 작업을 만들지 않는다")
@@ -428,11 +431,23 @@ class PersonaRevisionIntegrationTest {
         assertThat(snapshot()).isEqualTo(before);
     }
 
+    @Test
+    @DisplayName("기존과 같은 내용으로 수정해도 비활성 선택지가 있으면 오류 코드를 반환한다")
+    void rejectsInactiveOptionWhenDraftMatches() {
+        var unchanged = draft(target);
+        exec("UPDATE persona_positions SET is_active=false WHERE persona_position_id=" + unchanged.positionId());
+        var before = snapshot();
+        assertInvalidOption(post(PROJECT, source, target, ownerToken, true, unchanged));
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
     @ParameterizedTest(name = "{0} 선택지가 비활성이면 변경 전체를 거절한다")
     @ValueSource(strings = {"직책", "분야", "세부분야", "성별", "우호도"})
     void rejectsInactiveChoice(String choice) {
         disableChoice(choice);
-        reject(PROJECT, source, target, ownerToken, true, changed, 400);
+        var before = snapshot();
+        assertInvalidOption(post(PROJECT, source, target, ownerToken, true, changed));
+        assertThat(snapshot()).isEqualTo(before);
     }
 
     private void disableChoice(String choice) {
@@ -826,6 +841,11 @@ class PersonaRevisionIntegrationTest {
         var value = mapper.readTree(body).path("data").path("personaSetId");
         assertThat(value.isString()).isTrue();
         return Long.parseLong(value.asString());
+    }
+
+    private void assertInvalidOption(WebTestClient.ResponseSpec response) {
+        response.expectStatus().isBadRequest().expectBody()
+                .jsonPath("$.data.errorCode").isEqualTo("PERSONA_OPTION_INVALID");
     }
 
     private void reject(long project, long set, long persona, String token, boolean csrf, PersonaDraft body, int status) {
