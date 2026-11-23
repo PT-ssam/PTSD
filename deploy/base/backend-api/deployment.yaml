@@ -17,8 +17,6 @@ spec:
       labels: { app: backend-api }
     spec:
       serviceAccountName: s3-access # 강사 제공 SA. S3 접근용 IAM 역할이 연결돼 있어 코드에 AWS 키가 필요 없다
-      imagePullSecrets:
-        - name: harbor-cred # s3-access SA 에는 harbor-cred 가 연결돼 있지 않아 직접 지정
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001 # Dockerfile 의 app 사용자
@@ -26,7 +24,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: backend-api
-          image: backend-api # 실제 경로·태그는 overlays/dev/kustomization.yaml 의 images 에서 지정 (CI가 수정)
+          image: backend-api # 실제 경로·태그는 배포 workflow 가 ECR 이미지로 지정
           ports:
             - name: http
               containerPort: 8080
