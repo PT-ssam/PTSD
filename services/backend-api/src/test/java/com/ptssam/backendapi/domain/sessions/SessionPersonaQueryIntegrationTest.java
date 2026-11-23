@@ -153,17 +153,18 @@ class SessionPersonaQueryIntegrationTest {
     }
 
     @Test
-    @DisplayName("실전 회차에 한 명이 빠지면 두 조회 모두 409이고 전원이 참여하면 표시 순서대로 반환한다")
-    void requiresFullRealRosterOnBothRoutes() {
-        long started = session(project, initial.id(), START);
+    @DisplayName("실전 구성 7명 중 실제 참여자가 4명이면 409, 5명이면 두 경로에서 조회된다")
+    void requiresMinimumRealRosterOnBothRoutes() {
+        var expanded = panel("확장", 7);
+        long started = session(project, expanded.id(), START);
         db.sql("UPDATE sessions SET mode='REAL' WHERE id=:id").bind("id", started).then().block(WAIT);
-        participate(started, initial, 4, 0, 3, 1);
+        participate(started, expanded, 6, 0, 3, 1);
         get(project, "latest", owner).expectStatus().isEqualTo(409);
         get(project, started, owner).expectStatus().isEqualTo(409);
 
-        participate(started, initial, 2);
-        assertView(get(project, "latest", owner), started, initial, 0, 1, 2, 3, 4);
-        assertView(get(project, started, owner), started, initial, 0, 1, 2, 3, 4);
+        participate(started, expanded, 2);
+        assertView(get(project, "latest", owner), started, expanded, 0, 1, 2, 3, 6);
+        assertView(get(project, started, owner), started, expanded, 0, 1, 2, 3, 6);
     }
 
     @Test
@@ -187,11 +188,15 @@ class SessionPersonaQueryIntegrationTest {
     private record Panel(long id, List<Member> members) {}
 
     private Panel panel(String label) {
+        return panel(label, 5);
+    }
+
+    private Panel panel(String label, int count) {
         long set = db.sql("INSERT INTO persona_sets(project_id) VALUES (:p) RETURNING persona_set_id")
                 .bind("p", project).mapValue(Long.class).one().block(WAIT);
         var members = new ArrayList<Member>();
         // PK 순서와 표시 순서를 반대로 만들어 응답의 정렬 기준을 구분한다.
-        for (int order = 4; order >= 0; order--) {
+        for (int order = count - 1; order >= 0; order--) {
             var insert = db.sql("""
                     INSERT INTO personas(project_id,name,persona_position_id,persona_field_id,persona_gender_id,
                                          persona_affinity_id,project_persona_specialty_id,prompt)
