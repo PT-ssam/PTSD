@@ -20,7 +20,8 @@ async function encryptedPdf(file) {
 
 export async function check(file) {
   const ext = (file.name.split('.').pop() || '').toLowerCase()
-  const out = { name: file.name, meta: `${ext.toUpperCase()} · ${size(file.size)}`, err: null }
+  // file: 실제 파일 (백엔드 연결 모드에서 올릴 때 씀)
+  const out = { name: file.name, meta: `${ext.toUpperCase()} · ${size(file.size)}`, err: null, file }
   if (!FORMATS.includes(ext)) out.err = `지원하지 않는 형식입니다.\n${FORMAT_TEXT}로 올려 주세요.`
   else if (file.size > MAX_MB * 1048576) out.err = `파일이 ${MAX_MB}MB를 넘습니다.\n나눠서 올리거나 용량을 줄여 주세요.`
   else if (file.size === 0) out.err = '빈 파일입니다.\n내용이 있는 파일을 올려 주세요.'
