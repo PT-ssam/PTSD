@@ -657,7 +657,7 @@ export function rateSummary(p) {
 }
 export function toggleMark(p, title, no) {
   p.marks ||= []
-  if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 뺐습니다.') }
+  if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 해제했습니다.') }
   else { p.marks.unshift({ title, no, at: Date.now() }); toast('북마크했습니다. 대시보드에서 모아 볼 수 있습니다.') }
 }
 // 항목을 모두 지웠거나 항목이 없는 일정은 회색 '미분류'로
@@ -708,7 +708,7 @@ export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
 export function openStart(p, mode, cats) {
   // 백엔드 연결 모드: 심사위원 구성 · 회차 시작 API 연결 전 (다음 작업). 목업 질문 틀이 없으므로 여기서 멈춤
-  if (LIVE && !p.template) return toast('심사 시작은 심사위원 구성 연결 뒤에 열립니다.')
+  if (LIVE && !p.template) return toast('아직 준비 중인 기능입니다.')
   if (!p.prep && p.template) autoPrep(p)
   if (prepStep(p) === 'gen') return toast(`질문을 만드는 중입니다. (${p.prep.progress}%)`)
   ui.start = { id: p.id, step: 'start', mode, cats }
@@ -745,13 +745,13 @@ setInterval(() => {
         p.status = 'ready'
         p.template = 'B'
         autoPrep(p)
-        toast(`${p.name} 자료 분석이 끝났습니다. 바로 시작할 수 있습니다.`)
+        toast(`${p.name} 자료 분석이 끝났습니다.`)
       }
     }
     for (const s of p.sessions) if (s.report < 100) s.report = Math.min(100, s.report + 4)
     if (p.prep && p.prep.progress < 100) {
       p.prep.progress = Math.min(100, p.prep.progress + 10)
-      if (p.prep.progress >= 100) toast(`${p.name} 질문을 다 만들었습니다. 시작할 수 있습니다.`)
+      if (p.prep.progress >= 100) toast(`${p.name} 질문을 다 만들었습니다.`)
     }
   }
 }, 1000)
@@ -778,8 +778,8 @@ export function statusLine(p) {
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
 export function openProposal(router, p) {
-  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 담당자에게 문의해 주세요.')
-  if (p.status === 'analyzing') return toast('자료 분석이 끝나면 시작 버튼이 활성화됩니다.')
+  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.')
+  if (p.status === 'analyzing') return toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)
   if (g) return router.push(`/proposals/${p.id}/report`)
