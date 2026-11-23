@@ -4,9 +4,10 @@ import { TEMPLATES } from './templates.js'
 import { defaultPanel, affinityCodeOf, sameSetup, MODES } from './panel.js'
 import { legacyAvatarId } from './faces.js'
 import { LIVE } from './mode.js'
-import { auth as authApi, clearAuth } from './api.js'
+import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
-const KEY = 'ptsd-state-v1'
+// 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
+const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
 const DATA_VER = 38 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
@@ -222,7 +223,13 @@ function load() {
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
   st ||= seed()
   // 백엔드 연결 모드: 로그인 상태는 저장하지 않고, 시작할 때 서버에서 복원(restoreSession)
-  if (LIVE) st.user = null
+  if (LIVE) {
+    st.user = null
+    // 제안은 서버 목록(loadProjects)만 씀. 목업 제안 · 휴지통 · 목업 일정은 쓰지 않음
+    st.proposals = []
+    st.trash = []
+    if (!st.liveInit) { st.events = []; st.liveInit = true }
+  }
   return st
 }
 
@@ -231,7 +238,8 @@ export const ui = reactive({ toast: null, add: null, start: null, notice: null }
 
 watch(store, (v) => {
   // 백엔드 연결 모드의 로그인 정보는 저장하지 않음 (목업 모드가 같은 저장소를 읽어 실제 계정으로 시작하지 않게)
-  try { localStorage.setItem(KEY, JSON.stringify(LIVE ? { ...v, user: null } : v)) } catch (e) { /* noop */ }
+  // 백엔드 연결 모드: 로그인 정보와 서버 제안 목록은 저장하지 않음 (화면 설정 · 일정만)
+  try { localStorage.setItem(KEY, JSON.stringify(LIVE ? { ...v, user: null, proposals: [], trash: [] } : v)) } catch (e) { /* noop */ }
 }, { deep: true })
 
 export function resetDemo() {
@@ -278,6 +286,7 @@ export async function restoreSession() {
     const me = await authApi.restore()
     store.user = me ? toUser(me) : null
   } catch { store.user = null }
+  if (store.user) await loadProjects()
 }
 // 성공하면 null, 실패하면 화면에 보여 줄 문구
 export async function login(email, password) {
@@ -287,6 +296,7 @@ export async function login(email, password) {
     } catch (e) { return e.message }
     try {
       store.user = toUser(await authApi.me())
+      await loadProjects()
       return null
     } catch (e) {
       // 로그인은 됐는데 내 정보 조회가 실패하면 토큰 · 쿠키를 남기지 않음
@@ -345,7 +355,10 @@ export async function signup(data) {
   return null
 }
 export async function logout() {
-  if (LIVE) await authApi.logout().catch(() => {}) // 서버 응답과 상관없이 이 브라우저에서는 로그아웃
+  if (LIVE) {
+    await authApi.logout().catch(() => {}) // 서버 응답과 상관없이 이 브라우저에서는 로그아웃
+    store.proposals = []
+  }
   store.user = null
 }
 // 탈퇴: 백엔드 연결 모드에서는 현재 비밀번호 확인. 성공하면 null, 실패하면 문구
@@ -407,6 +420,98 @@ export function fmtDur(sec) {
   return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
 }
 export const lastAt = (p) => (p.sessions.length ? p.sessions[p.sessions.length - 1].at : 0)
+
+// ───────── 백엔드 연결 모드: 프로젝트 · 파일 (서버 응답만 믿음. 실패를 로컬 성공으로 바꾸지 않음)
+// 화면 자료 칸 ↔ 서버 파일 종류
+export const FILE_TYPES = { rfp: 'RFP', proposal: 'PROPOSAL', qa: 'EXPECTED_QA', deck: 'ADDITIONAL' }
+const KIND_OF = Object.fromEntries(Object.entries(FILE_TYPES).map(([k, v]) => [v, k]))
+// 발표일: 화면은 날짜(YYYY-MM-DD), 서버는 시간대가 있는 ISO 이고 한국 시간 정오로 저장함
+// 컴퓨터 시간대와 상관없이 한국 날짜 기준으로 읽고 보냄 (해외 시간대에서 하루씩 밀리지 않게)
+export const toServerDate = (date) => (date ? `${date}T12:00:00+09:00` : null)
+const KST_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' })
+const fromServerDate = (iso) => (iso ? KST_DAY.format(new Date(iso)) : '')
+// 서버 상태 → 화면 상태. 진행률은 올린 파일 중 분석(파싱)이 끝난 비율
+const STATUS = { UPLOADING: 'nofiles', PROCESSING: 'analyzing', READY: 'ready', FAILED: 'failed' }
+function fromServer(sp) {
+  const counts = sp.fileCounts || {}
+  return {
+    id: sp.projectId, name: sp.title, date: fromServerDate(sp.presentationAt), server: sp.status,
+    status: STATUS[sp.status] || 'nofiles',
+    progress: sp.uploadedFileCount ? Math.min(99, Math.round((sp.parsedFileCount / sp.uploadedFileCount) * 100)) : 0,
+    // 목록에는 파일 개수만 옴 (이름은 파일 목록 API로)
+    files: Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, Array.from({ length: counts[FILE_TYPES[k]] || 0 }, () => ({ name: '' }))])),
+    createdAt: Date.parse(sp.createdAt) || 0, sessionCount: sp.sessionCount || 0,
+    template: null, sessions: [], panels: [], marks: [], run: null, live: true,
+  }
+}
+// 홈 · 왼쪽 목록이 쓰는 제안 목록을 서버에서 다시 받음. 실패하면 문구
+// 요청이 겹치면(5초 새로고침 · 등록 완료 뒤 새로고침) 가장 나중에 보낸 요청의 응답만 반영
+let loadSeq = 0
+export async function loadProjects() {
+  if (!LIVE || !store.user) return null
+  const seq = ++loadSeq
+  try {
+    const list = (await projectApi.list()).map(fromServer)
+    if (seq === loadSeq) store.proposals = list
+    return null
+  } catch (e) { return seq === loadSeq ? e.message : null }
+}
+// 제안 만들기(이름 · 발표일). 성공하면 제안, 실패하면 { error }
+export async function createProject(name, date) {
+  try {
+    const d = await projectApi.create(name, toServerDate(date))
+    const p = fromServer({ projectId: d.projectId, title: name, status: d.status, presentationAt: toServerDate(date), createdAt: new Date().toISOString() })
+    loadSeq++ // 만들기 전에 보낸 목록 요청이 늦게 와서 새 제안을 지우지 않게
+    store.proposals.push(p)
+    return p
+  } catch (e) { return { error: e.message } }
+}
+// 이름 · 발표일 수정. 발표일을 지우면 null 로 보내 해제. 성공하면 null, 실패하면 문구
+export async function saveProjectInfo(id, { name, date }) {
+  if (!LIVE) { updateProposal(id, { name, date }); return null }
+  try {
+    const d = await projectApi.update(id, { title: name, presentationAt: toServerDate(date) })
+    const p = getProposal(id)
+    if (p) Object.assign(p, { name: d.title, date: fromServerDate(d.presentationAt) })
+    return null
+  } catch (e) { return e.message }
+}
+// 이미 올라간 파일 (다시 열었을 때 복원). 화면 자료 칸별로 묶어서
+export async function projectFiles(id) {
+  const out = Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, []]))
+  for (const f of await projectApi.files(id)) {
+    const k = KIND_OF[f.fileType]
+    if (k) out[k].push({ name: f.originalName, meta: fileMeta(f.originalName, f.fileSize), fileId: f.fileId, state: 'done' })
+  }
+  return out
+}
+const fileMeta = (name, size) => `${(name.split('.').pop() || '').toUpperCase()} · ${size >= 1048576 ? `${(size / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(size / 1024))}KB`}`
+// 파일 하나 올리기: item.state 를 up → done | fail 로 바꿈 (실패하면 item.upErr 에 서버 문구)
+export async function uploadItem(id, kind, item) {
+  item.state = 'up'
+  item.upErr = null
+  try {
+    const d = await projectApi.upload(id, FILE_TYPES[kind], item.file)
+    item.fileId = d.fileId
+    item.state = 'done'
+  } catch (e) {
+    item.state = 'fail'
+    item.upErr = e.message
+  }
+  return item.state === 'done'
+}
+// 등록 중 올린 파일 취소. 성공하면 null, 실패하면 문구
+export async function removeUploaded(id, fileId) {
+  try { await projectApi.removeFile(id, fileId); return null } catch (e) { return e.message }
+}
+// 고른 파일이 모두 올라간 뒤 등록 완료. 성공하면 null, 실패하면 문구
+export async function completeProject(id) {
+  try {
+    await projectApi.complete(id)
+    await loadProjects()
+    return null
+  } catch (e) { return e.message }
+}
 
 export function createProposal(name, date) {
   const p = {
@@ -557,6 +662,8 @@ export const prepStep = (p) => (p.prep && p.prep.progress < 100 ? 'gen' : 'ready
 export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(panel)), progress: 0 } }
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
 export function openStart(p, mode, cats) {
+  // 백엔드 연결 모드: 심사위원 구성 · 회차 시작 API 연결 전 (다음 작업). 목업 질문 틀이 없으므로 여기서 멈춤
+  if (LIVE && !p.template) return toast('심사 시작은 심사위원 구성 연결 뒤에 열립니다.')
   if (!p.prep && p.template) autoPrep(p)
   if (prepStep(p) === 'gen') return toast(`질문을 만드는 중입니다. (${p.prep.progress}%)`)
   ui.start = { id: p.id, step: 'start', mode, cats }
@@ -618,6 +725,7 @@ export function statusLine(p) {
   const g = generating(p)
   if (p.status === 'analyzing') return { t: `자료 분석 중 · ${p.progress}%`, hl: true }
   if (p.status === 'nofiles') return { t: '자료 없음', hl: true }
+  if (p.status === 'failed') return { t: '자료 분석 실패', hl: true }
   if (p.run) return { t: `${p.run.label || p.run.no + '회차'} 진행 중 · 질문 ${p.run.q + 1}에서 멈춤`, hl: true }
   if (g) return { t: `보고서 생성 중 · ${g.report}%`, hl: true }
   if (p.sessions.length) return { t: `${countText(p)} · 최근 ${fmtMD(lastAt(p))}`, hl: false }
@@ -626,6 +734,7 @@ export function statusLine(p) {
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
 export function openProposal(router, p) {
+  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 담당자에게 문의해 주세요.')
   if (p.status === 'analyzing') return toast('자료 분석이 끝나면 시작 버튼이 활성화됩니다.')
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)

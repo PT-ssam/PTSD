@@ -57,6 +57,7 @@
             <td class="hm-act" @click.stop>
               <button v-if="r.p.run" class="btn pri sm hm-wide" @click="resuming = r.p">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 올리기</button>
+              <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide off" @click="openProposal(router, r.p)">분석 실패</button>
               <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료 분석이 끝나면 시작할 수 있습니다.')"><span>분석 중 {{ r.p.progress }}%</span></button>
               <button v-else-if="r.gen" class="btn sm hm-gen hm-wide" :title="`${sessLabel(r.gen)} 결과 분석 중`" @click="router.push(`/proposals/${r.p.id}/report`)">결과 분석 중</button>
               <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 다 만들면 시작할 수 있습니다.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
@@ -64,7 +65,8 @@
             </td>
             <td class="hm-ops" @click.stop>
               <button class="hm-ib" aria-label="수정" @click="editing = r.p"><Icon n="edit" :s="15" /></button>
-              <button class="hm-ib r" aria-label="삭제" @click="removing = r.p"><Icon n="x" :s="16" /></button>
+              <!-- 프로젝트 삭제 API가 없어 백엔드 연결 모드에서는 숨김 -->
+              <button v-if="!LIVE" class="hm-ib r" aria-label="삭제" @click="removing = r.p"><Icon n="x" :s="16" /></button>
             </td>
           </tr>
         </tbody>
@@ -114,10 +116,12 @@
 </template>
 
 <script setup>
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, sorted, SORTS, openAdd, openProposal, deleteProposal, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
+import { LIVE } from '../lib/mode'
+import { loadProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
 import { TEMPLATES, judgeOf } from '../lib/templates'
 import AppShell from '../components/AppShell.vue'
@@ -130,6 +134,16 @@ const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
 const route = useRoute()
 const router = useRouter()
 const editing = ref(null)
+// 백엔드 연결 모드: 화면을 열 때 서버 목록을 다시 받고, 분석 중인 제안이 있으면 5초마다 새로 받음 (화면을 떠나면 멈춤)
+let poll = 0
+onMounted(async () => {
+  if (!LIVE) return
+  // 타이머를 먼저 걸어 둠: 첫 목록을 받는 사이 화면을 떠나도 onBeforeUnmount 가 멈출 수 있게
+  poll = setInterval(() => { if (store.proposals.some((p) => p.status === 'analyzing')) loadProjects() }, 5000)
+  const err = await loadProjects()
+  if (err) toast(err)
+})
+onBeforeUnmount(() => clearInterval(poll))
 const removing = ref(null)
 const resuming = ref(null)
 
