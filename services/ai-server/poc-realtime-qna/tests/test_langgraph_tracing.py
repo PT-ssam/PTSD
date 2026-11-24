@@ -12,6 +12,27 @@ from src.ai_eval.bedrock_gateway import OpenAIStructuredGateway
 from src.ai_eval.embeddings import BGEM3Provider
 from tests import test_proposals as tp
 
+
+# These tests cover the legacy question pipeline (initial-25 per expected Q&A); the agent pipeline (default since
+# sprint 11/23) is covered by test_agent_pipeline.py.
+_PIPELINE_BEFORE = None
+
+
+def setUpModule():
+    global _PIPELINE_BEFORE
+    import os
+    _PIPELINE_BEFORE = os.environ.get('PTSSAM_QUESTION_PIPELINE')
+    os.environ['PTSSAM_QUESTION_PIPELINE'] = 'legacy'
+
+
+def tearDownModule():
+    import os
+    if _PIPELINE_BEFORE is None:
+        os.environ.pop('PTSSAM_QUESTION_PIPELINE', None)
+    else:
+        os.environ['PTSSAM_QUESTION_PIPELINE'] = _PIPELINE_BEFORE
+
+
 MMD_PATH = Path(__file__).resolve().parents[2] / 'docs' / 'langgraph' / 'analysis.mmd'
 
 
@@ -69,11 +90,14 @@ class AnalysisGraphTest(tp.ProposalApiTest):
         graph = proposals.analysis_graph().get_graph()
         self.assertEqual(set(graph.nodes) - {'__start__', '__end__'}, set(proposals.ANALYSIS_NODES))
         edges = {(e.source, e.target): e.conditional for e in graph.edges}
-        for pair in (('__start__', 'document_parse'), ('document_parse', 'evidence_index'),
-                     ('evidence_index', 'evaluation_items'), ('evidence_index', 'rfp_requirements'),   # parallel
+        for pair in (('__start__', 'ingest'),
+                     ('ingest', 'evaluation_items'), ('ingest', 'rfp_requirements'),   # parallel
                      ('evaluation_items', 'rfp_alignment'), ('rfp_requirements', 'rfp_alignment'),     # join
                      ('rfp_alignment', 'expected_qa_generation'), ('expected_qa_generation', 'judge_composition')):
             self.assertIn(pair, edges)
+        ingest = proposals.build_ingest_graph().get_graph()
+        self.assertEqual(set(ingest.nodes) - {'__start__', '__end__'}, set(proposals.INGEST_NODES))
+        self.assertIn(('document_parse', 'evidence_index'), {(e.source, e.target) for e in ingest.edges})
         self.assertTrue(edges[('judge_composition', 'initial_questions')])  # Send fan-out
         self.assertTrue(edges[('judge_composition', 'gap_questions')])
         for pair in (('initial_questions', 'question_index'), ('gap_questions', 'question_index'),
@@ -134,7 +158,7 @@ class AnalysisGraphTest(tp.ProposalApiTest):
         [root] = [run for run in fake.created if not run.get('parent_run_id')]
         self.assertEqual(root['name'], 'proposal_analysis')
         names = Counter(run['name'] for run in fake.created)
-        for node in proposals.ANALYSIS_NODES:
+        for node in (*proposals.ANALYSIS_NODES, *proposals.INGEST_NODES):
             self.assertGreaterEqual(names[node], 1, node)
         self.assertEqual(names['initial_questions'], 4)  # 2 graph-node runs + 2 LLM runs named by purpose
         self.assertEqual(names['gap_questions'], 2)      # 1 graph-node run + 1 LLM run

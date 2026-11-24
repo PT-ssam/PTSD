@@ -29,10 +29,6 @@ function messageFor(status, body) {
   return `요청을 처리하지 못했습니다 (${status}).`;
 }
 
-// 팀 도메인(u1-6.skala-us.com)의 /api 는 팀원 백엔드가 쓰므로, 실제 요청은 /ptssam-api 로 보낸다.
-// 서버는 /ptssam-api/* 를 /api/* 로 받아 처리한다(web_demo._ApiAliasMiddleware). 화면 코드는 계속 '/api/...' 로 쓴다.
-const wire = (url) => (url.startsWith('/api/') ? '/ptssam-api/' + url.slice(5) : url);
-
 function onUnauthorized(url) {
   if (!url.startsWith('/api/auth/')) window.dispatchEvent(new CustomEvent('pt:unauthorized'));
 }
@@ -47,7 +43,7 @@ export async function api(method, url, opts = {}) {
     if (opts.json !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.json); }
     else if (opts.form) init.body = opts.form;
     let res;
-    try { res = await fetch(wire(url), init); }
+    try { res = await fetch(url, init); }
     catch (e) {
       if (e.name === 'AbortError') throw e;
       throw new ApiError(0, messageFor(0), {});
@@ -73,7 +69,7 @@ export function upload(method, url, form, onProgress) {
   if (IS_MOCK) return mock().then((m) => m.upload(method, url, form, onProgress));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open(method, wire(url));
+    xhr.open(method, url);
     xhr.withCredentials = true;
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
@@ -92,7 +88,7 @@ export function upload(method, url, form, onProgress) {
 export async function blob(method, url, form) {
   if (IS_MOCK) return (await mock()).blob(method, url, form);
   let res;
-  try { res = await fetch(wire(url), { method, body: form, credentials: 'same-origin' }); }
+  try { res = await fetch(url, { method, body: form, credentials: 'same-origin' }); }
   catch { throw new ApiError(0, messageFor(0), {}); }
   if (!res.ok) {
     const text = await res.text().catch(() => '');

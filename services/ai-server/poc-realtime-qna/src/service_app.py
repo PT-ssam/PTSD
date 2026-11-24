@@ -48,6 +48,23 @@ app = FastAPI(title='PT쌤 AI 워커 (내부 API)', version='1.0.0', lifespan=li
 app.add_exception_handler(document_jobs.InternalAuthError, document_jobs.internal_auth_error_handler)
 app.include_router(router)
 
+# AI 작업(P-04): 최초 위원 초안 · 페르소나(질문 생성) · 평가. 위 라우터 뒤에 붙여서 겹치는 경로
+# (/internal/document-jobs)는 프로필 쪽 구현이 그대로 우선한다. PTSSAM_AI_JOBS=off 로 끌 수 있다.
+# Dockerfile.file-jobs(최소 패키지 임베딩 워커)처럼 에이전트 의존성이 없는 이미지에서는 건너뛴다.
+ai_jobs_enabled = False
+if os.environ.get('PTSSAM_AI_JOBS', 'on').strip().lower() not in {'off', '0', 'false'}:
+    try:
+        from .ai_eval.be_initial_drafts import router as be_initial_drafts_router
+        from .ai_eval.be_jobs import router as be_jobs_router
+        from .ai_eval.evaluation_jobs import router as evaluation_jobs_router
+    except ImportError as exc:
+        print(f'AI job routes disabled (missing dependency: {exc.name})', flush=True)
+    else:
+        app.include_router(be_initial_drafts_router)
+        app.include_router(be_jobs_router)
+        app.include_router(evaluation_jobs_router)
+        ai_jobs_enabled = True
+
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:

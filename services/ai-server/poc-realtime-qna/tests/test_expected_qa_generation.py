@@ -6,6 +6,27 @@ from src.ai_eval import proposals
 import test_proposals as tp
 
 
+# These tests cover the legacy question pipeline (initial-25 per expected Q&A); the agent pipeline (default since
+# sprint 11/23) is covered by test_agent_pipeline.py.
+_PIPELINE_BEFORE = None
+
+
+def setUpModule():
+    global _PIPELINE_BEFORE
+    import os
+    _PIPELINE_BEFORE = os.environ.get('PTSSAM_QUESTION_PIPELINE')
+    os.environ['PTSSAM_QUESTION_PIPELINE'] = 'legacy'
+
+
+def tearDownModule():
+    import os
+    if _PIPELINE_BEFORE is None:
+        os.environ.pop('PTSSAM_QUESTION_PIPELINE', None)
+    else:
+        os.environ['PTSSAM_QUESTION_PIPELINE'] = _PIPELINE_BEFORE
+
+
+
 class ExpectedQaGenerationTest(tp.ProposalApiTest):
     def create_without_qa(self):
         return self.alice.post('/api/proposals', data={'title': 'MBTA 제안', 'presentation_date': '2026-12-01'},

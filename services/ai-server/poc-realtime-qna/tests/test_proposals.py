@@ -14,6 +14,27 @@ from src.ai_eval import lab_auth, lab_store, proposals
 from src.ai_eval.bedrock_gateway import GatewayConfigurationError
 from src.ai_eval.local_vector_store import LocalVectorStore
 
+
+# These tests cover the legacy question pipeline (initial-25 per expected Q&A); the agent pipeline (default since
+# sprint 11/23) is covered by test_agent_pipeline.py.
+_PIPELINE_BEFORE = None
+
+
+def setUpModule():
+    global _PIPELINE_BEFORE
+    import os
+    _PIPELINE_BEFORE = os.environ.get('PTSSAM_QUESTION_PIPELINE')
+    os.environ['PTSSAM_QUESTION_PIPELINE'] = 'legacy'
+
+
+def tearDownModule():
+    import os
+    if _PIPELINE_BEFORE is None:
+        os.environ.pop('PTSSAM_QUESTION_PIPELINE', None)
+    else:
+        os.environ['PTSSAM_QUESTION_PIPELINE'] = _PIPELINE_BEFORE
+
+
 PASSWORD = 'correct horse battery staple'
 RFP = '# 평가\n\n기술 접근법 40점: 차량 설계 조직과 인력, 시스템 통합을 평가한다.\n\n품질보증 계획: 품질 관리 체계를 평가한다.'
 PROPOSAL = '# 제안\n\n당사는 창원에서 시제차를 조립하고 스프링필드에서 양산차를 최종 조립한다.\n\n품질 감사를 실시한다.'
@@ -293,8 +314,12 @@ class ProposalApiTest(unittest.TestCase):
         after = self.analysis(pid)
         self.assertEqual(after['file_ids']['RFP'], kinds['RFP']['id'])
         self.assertEqual(after['file_ids']['PRESENTATION'], kinds['PRESENTATION']['id'])
-        self.assertNotEqual(after['doc_namespace'], before['doc_namespace'])
-        old_docs = LocalVectorStore(os.environ['PTSSAM_VECTOR_DB_PATH'], namespace=before['doc_namespace'],
+        # Per-file evidence: the replaced RFP's namespace is gone, the unchanged files' namespaces are reused.
+        old_rfp_ns = [ns for ns in before['doc_namespace'] if old_rfp['id'] in ns]
+        self.assertEqual(len(old_rfp_ns), 1)
+        self.assertEqual(set(before['doc_namespace']) - set(after['doc_namespace']), set(old_rfp_ns))
+        self.assertEqual(len(after['doc_namespace']), 4)   # RFP, PROPOSAL, EXPECTED_QA, PRESENTATION
+        old_docs = LocalVectorStore(os.environ['PTSSAM_VECTOR_DB_PATH'], namespace=old_rfp_ns[0],
                                     model_id='fake-embed', dimensions=4)
         self.assertEqual(old_docs.count(), 0)
 
@@ -361,7 +386,7 @@ class ProposalApiTest(unittest.TestCase):
         self.assertFalse(audio.exists())
         self.assertEqual(lab_store.list_project_files(pid), [])
         self.assertIsNone(lab_store.get_deleted_proposal(pid))
-        for namespace in (analysis['doc_namespace'], f'pq:{pid}'):
+        for namespace in (*analysis['doc_namespace'], f'pq:{pid}'):
             store = LocalVectorStore(os.environ['PTSSAM_VECTOR_DB_PATH'], namespace=namespace, model_id='fake-embed',
                                      dimensions=4)
             self.assertEqual(store.count(), 0, namespace)

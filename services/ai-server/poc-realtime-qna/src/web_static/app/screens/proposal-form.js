@@ -2,7 +2,7 @@
 import { h, fileSize, ext, FILE_KINDS } from '../dom.js';
 import { icon } from '../components/icons.js';
 import { openModal, modalHeader, confirmModal, toast } from '../components/modal.js';
-import { upload, get, del, enc, ApiError } from '../api.js';
+import { upload, get, post, del, enc, ApiError } from '../api.js';
 import { loadProposals, store } from '../state.js';
 import { navigate } from '../layout.js';
 import { datePicker } from '../components/datepicker.js';
@@ -158,6 +158,67 @@ export async function openProposalForm({ id = null }) {
   draw();
 }
 
+// 용어 사전: 문서에서 자동으로 뽑은 용어(자동)와 직접 넣은 용어(직접). 최종 음성 인식 힌트 · 교정과 답변 판정에 쓴다.
+// 추가 · 삭제는 바로 저장된다(제안서 저장 버튼과 별개).
+function termsSection(id) {
+  const state = { terms: null, error: '', busy: false };
+  const list = h('div', { class: 'terms', style: 'display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow:auto;margin-top:6px' });
+  const input = h('input', { id: 'pe_term', type: 'text', maxlength: '60', placeholder: '예) 레이크하우스, SER-004' });
+  const addBtn = h('button', { type: 'button', class: 'btn' }, '추가');
+  const note = h('p', { class: 'hint', style: 'margin:6px 0 0' });
+  const el = h('div', { style: 'margin-top:16px' },
+    h('label', { class: 'lab', for: 'pe_term' }, '용어 사전', h('i', { text: '음성 인식 교정 · 답변 판정에 씀' })),
+    h('div', { style: 'display:flex;gap:8px' }, h('div', { class: 'fld', style: 'flex:1' }, input), addBtn),
+    list, note);
+
+  function draw() {
+    if (state.terms === null) { list.replaceChildren(h('span', { class: 'hint', text: '용어를 불러오는 중…' })); return; }
+    list.replaceChildren(...(state.terms.length ? state.terms.map((t) => h('span', { class: 'chip', title: t.source === 'user' ? '직접 추가한 용어' : `문서에서 ${t.freq}번 나온 용어` },
+      h('span', { text: t.term }),
+      h('small', { style: 'font-weight:500;opacity:.7', text: t.source === 'user' ? '직접' : '자동' }),
+      h('button', { type: 'button', class: 'rm', style: 'border:0;background:none;padding:0 0 0 2px;cursor:pointer;color:inherit', 'aria-label': `${t.term} 용어 지우기`, onclick: () => remove(t) }, icon('x', 12, 2.2)),
+    )) : [h('span', { class: 'hint', text: '아직 용어가 없습니다. 자주 틀리게 받아 적히는 이름이나 약어를 넣어 주세요.' })]));
+    note.textContent = state.error || (state.terms.length ? `${state.terms.length}개 · 앞쪽 용어부터 음성 인식 힌트로 씁니다(숫자 용어 제외).` : '');
+    note.style.color = state.error ? 'var(--bad)' : '';
+    addBtn.disabled = state.busy;
+  }
+
+  async function load() {
+    try { state.terms = (await get(`/api/proposals/${enc(id)}/terms`)).terms || []; state.error = ''; }
+    catch (ex) { state.terms = []; state.error = `용어 사전을 불러오지 못했습니다. ${ex.message}`; }
+    draw();
+  }
+
+  async function add() {
+    const term = input.value.trim();
+    if (!term || state.busy) return;
+    state.busy = true; draw();
+    try {
+      const res = await post(`/api/proposals/${enc(id)}/terms`, { term });
+      state.terms = [res.term, ...(state.terms || []).filter((t) => t.id !== res.term.id)];
+      input.value = ''; state.error = '';
+    } catch (ex) { state.error = ex.message; }
+    state.busy = false; draw();
+    input.focus();
+  }
+
+  async function remove(t) {
+    if (state.busy) return;
+    state.busy = true; draw();
+    try {
+      await del(`/api/proposals/${enc(id)}/terms/${enc(t.id)}`);
+      state.terms = state.terms.filter((x) => x.id !== t.id); state.error = '';
+    } catch (ex) { state.error = `지우지 못했습니다. ${ex.message}`; }
+    state.busy = false; draw();
+  }
+
+  addBtn.addEventListener('click', add);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); } });
+  draw();
+  load();
+  return el;
+}
+
 async function openEdit(id) {
   let detail;
   try { detail = await get(`/api/proposals/${enc(id)}`); }
@@ -208,7 +269,7 @@ async function openEdit(id) {
         h('div', { class: 'nrow' },
           h('div', null, h('label', { class: 'lab', for: 'pe_title' }, '제안서 이름', h('em', { text: '*' })), h('div', { class: 'fld' }, titleInput)),
           h('div', null, h('label', { class: 'lab', for: 'pe_date' }, '발표 예정일', h('i', { text: '선택' })), date.el)),
-        h('span', { class: 'lab', text: '올린 자료' }), list, msg),
+        h('span', { class: 'lab', text: '올린 자료' }), list, msg, termsSection(id)),
       h('div', { class: 'mft' }, h('span', { class: 'h' }), cancel, save),
     ],
   });

@@ -34,13 +34,13 @@ from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import lab_store, modes
+from . import lab_store, modes, term_dictionary
 from .ai_log import bind, log_context, set_log_fields
 from .bedrock_gateway import GatewayConfigurationError, configured_gateway
 from .decision_workflow import SessionDecisionWorkflow
 from .embeddings import configured_embedding_provider
 from .lab_auth import current_user
-from .mariadb_vector_store import open_vector_store
+from .mariadb_vector_store import open_document_store, open_vector_store
 from .question_generation import EvidenceExcerpt, QuestionGenerator
 from .round_prompts import INTERRUPTION_PROMPT, NEXT_QUESTION_SELECT_PROMPT
 from .question_store import ASKED, MAX_FAILURES, PENDING, POOL_SCORE_BAND, QuestionStoreUnavailable, open_question_store
@@ -222,9 +222,14 @@ def public_judges(judges: list[dict]) -> list[dict]:
     return [{key: judge.get(key) for key in ('key', 'name', 'focus', 'base_role', 'item_keys', 'points')} for judge in judges]
 
 
-def _pool_questions(analysis: dict, judge_keys: list[str]) -> list[dict]:
+def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None) -> list[dict]:
+    raw_questions = analysis.get('questions') or []
+    if analysis.get('pipeline') == 'agents' and project_id:
+        # 질문 세트 학습 신호: 신뢰도(현장 피드백) + 사용자 지수(이전 회차 미완료·보류) → 우선순위 재조정
+        from . import question_set
+        raw_questions = question_set.apply_learning(project_id, [q for q in raw_questions if isinstance(q, dict)])
     questions = []
-    for raw in analysis.get('questions') or []:
+    for raw in raw_questions:
         if not isinstance(raw, dict) or not raw.get('id') or not str(raw.get('question_text') or '').strip():
             continue
         item = copy.deepcopy(raw)
@@ -436,14 +441,15 @@ def _speech(question: dict | None, judge_key: str | None = None, round_id: str |
 
 # ---------------------------------------------------------------- vectors / evidence
 
-def retrieve_evidence(doc_namespace: str | None, query_text: str, *, limit: int = 6) -> list[dict]:
-    """Proposal evidence near `query_text` (full metadata kept, e.g. `section`). Fail-soft."""
+def retrieve_evidence(doc_namespace: str | list[str] | None, query_text: str, *, limit: int = 6) -> list[dict]:
+    """Proposal evidence near `query_text` (full metadata kept, e.g. `section`). Fail-soft.
+    `doc_namespace`: per-file namespaces (list) since phase 2, or one legacy namespace."""
     if not doc_namespace or not query_text.strip():
         return []
     try:
         provider = configured_embedding_provider()
         query = provider.embed([query_text[:2000]])[0]
-        store = open_vector_store(namespace=doc_namespace, model_id=provider.model_id, dimensions=provider.dimensions)
+        store = open_document_store(doc_namespace, model_id=provider.model_id, dimensions=provider.dimensions)
         return [dict(match['metadata']) for match in store.query(vector=query.vector, filters={}, limit=limit)
                 if isinstance(match.get('metadata'), dict)]
     except Exception:
@@ -550,6 +556,16 @@ def _join_answer(answer: dict) -> None:
         answer['live_transcript'] = live
     else:
         answer.pop('live_transcript', None)
+    # 용어 사전 교정: 채점은 교정된 transcript로, 교정 전 최종 STT 원문(raw_transcript)과 적용한 교정 목록은 따로 둔다.
+    raw = ' '.join(p.get('raw_transcript', p['transcript']).strip() for p in parts
+                   if p.get('raw_transcript', p['transcript']).strip())
+    corrections = [item for p in parts for item in p.get('stt_corrections') or []]
+    if raw != answer['transcript'] or corrections:
+        answer['raw_transcript'] = raw
+        answer['stt_corrections'] = corrections
+    else:
+        answer.pop('raw_transcript', None)
+        answer.pop('stt_corrections', None)
 
 
 def _record_answer(state: dict, turn: dict, transcript: str, duration_sec: float, audio_file: str | None) -> dict:
@@ -572,7 +588,8 @@ def _final_stt_enabled() -> bool:
     return os.environ.get('PTSSAM_FINAL_STT_MODEL', 'faster-whisper-turbo').strip() not in ('', 'off')
 
 
-def _apply_final_transcript(turn: dict, seq: int, text: str) -> None:
+def _apply_final_transcript(turn: dict, seq: int, text: str, raw: str | None = None,
+                            corrections: list[dict] | None = None) -> None:
     part = next((p for p in (turn.get('answer') or {}).get('parts', []) if p['seq'] == seq), None)
     if part is None:
         return
@@ -580,19 +597,54 @@ def _apply_final_transcript(turn: dict, seq: int, text: str) -> None:
         part.setdefault('live_transcript', part['transcript'])
         part['transcript'] = text
         part['final_stt'] = 'done'
+        if corrections:
+            part['raw_transcript'] = raw if raw is not None else text
+            part['stt_corrections'] = corrections
+        else:
+            part.pop('raw_transcript', None)
+            part.pop('stt_corrections', None)
     else:
         part['final_stt'] = 'failed'  # keep the live transcript
     _join_answer(turn['answer'])
 
 
+def _env_on(name: str, default: str = 'on') -> bool:
+    return os.environ.get(name, default).strip().lower() not in ('', 'off', '0', 'false', 'no')
+
+
+def _dictionary_transcript(project_id: str | None, audio_bytes: bytes) -> tuple[str, str, list[dict]]:
+    """최종 STT + 제안 용어 사전: (교정된 전사, 교정 전 원문, 적용한 교정). 실패하면 ('', '', []).
+
+    교정(PTSSAM_STT_CORRECTION)은 기본으로 켜고, Whisper 힌트(PTSSAM_STT_HOTWORDS)는 기본으로 끈다: 실녹음에서
+    힌트가 긴 답변 뒷부분을 잘라 먹거나 수치를 바꾸는 일이 있었다(term_dictionary 모듈 설명). 힌트가 없으면
+    예전과 같은 호출(_final_transcript(audio_bytes))이다.
+    """
+    dictionary = term_dictionary.load_dictionary(project_id) if project_id else term_dictionary.Dictionary()
+    hotwords = dictionary.terms if dictionary and _env_on('PTSSAM_STT_HOTWORDS', 'off') else None
+    raw = _final_transcript(audio_bytes, hotwords=hotwords) if hotwords else _final_transcript(audio_bytes)
+    if not raw or not dictionary or not _env_on('PTSSAM_STT_CORRECTION'):
+        return raw, raw, []
+    try:
+        text, corrections = term_dictionary.correct_transcript(raw, dictionary)
+    except Exception:
+        logger.exception('term correction failed; keeping the raw final transcript')
+        return raw, raw, []
+    return text, raw, corrections
+
+
+def _round_project(round_id: str, owner: str | None) -> str | None:
+    row = get_round(round_id, owner)
+    return row['project_id'] if row else None
+
+
 def _final_stt_job(round_id: str, owner: str | None, turn_id: str, seq: int, data: bytes) -> None:
     with log_context(round_id=round_id, turn_id=turn_id, purpose='final_stt'):
-        text = _final_transcript(data)
+        text, raw, corrections = _dictionary_transcript(_round_project(round_id, owner), data)
 
     def apply(state):
         turn = _turn(state, turn_id)
         if turn is not None:
-            _apply_final_transcript(turn, seq, text)
+            _apply_final_transcript(turn, seq, text, raw, corrections)
     try:
         update_state(round_id, owner, apply)
     except KeyError:
@@ -632,11 +684,41 @@ def _generate_dynamic(request: dict, gateway) -> list[dict]:
         criterion_key=current['criterion_key'], current_question=current['question_text'],
         answer_transcript=transcript, missing_points=request['missing_points'],
         evidence=[EvidenceExcerpt(**item) for item in evidence], already_asked=request['asked_texts'])
+    return dynamic_additions(current, generated.data)
+
+
+def dynamic_additions(current: dict, batch: dict) -> list[dict]:
+    """Validated dynamicQuestionBatch -> round questions (same criterion, asker, experts, RFP item as current)."""
     return [{**item, 'id': str(uuid.uuid4()), 'asker': current['asker'],
              'expert_roles': list(current.get('expert_roles') or []), 'item_key': current.get('item_key'),
              'parent_question_id': thread_root(current), 'expected_qa_index': current.get('expected_qa_index'),
              'origin': 'DYNAMIC', 'priority': min(5, max(1, int(item.get('priority') or 3)))}
-            for item in generated.data['questions'] if item['criterion_key'] == current['criterion_key']]
+            for item in batch['questions'] if item['criterion_key'] == current['criterion_key']]
+
+
+def agent_followup_additions(current: dict, drafts: list[dict]) -> list[dict]:
+    """질문 업데이트 에이전트의 추가 질문 초안 -> round questions (same criterion, asker, RFP item as current)."""
+    batch = {'questions': [{'question_text': draft['question_text'], 'criterion_key': current['criterion_key'],
+                            'purpose': draft.get('purpose') or draft.get('purpose_type', ''),
+                            'purpose_type': draft.get('purpose_type'), 'question_type': draft.get('purpose_type'),
+                            'model_answer': draft.get('model_answer', ''), 'attitude': current.get('attitude', 'NEUTRAL'),
+                            'priority': 1, 'evidence_refs': draft['evidence_refs']} for draft in drafts]}
+    additions = dynamic_additions(current, batch)
+    for item in additions:
+        item['category'] = current.get('category') or {'key': current.get('asker'), 'name': ''}
+        item['crosswalk_id'] = current.get('crosswalk_id')
+    return additions
+
+
+def _followup_additions(round_id: str, owner: str | None, state: dict, request: dict, gateway) -> list[dict]:
+    """The follow-up generation node body: the bounded agent when PTSSAM_AGENT_FOLLOWUP is on (falls back to
+    _generate_dynamic on any failure), otherwise exactly _generate_dynamic."""
+    from . import agent_loop
+    if not agent_loop.flag_on('PTSSAM_AGENT_FOLLOWUP'):
+        return _generate_dynamic(request, gateway)
+    from . import agent_nodes
+    return agent_nodes.followups_with_agent(request, gateway, agent_nodes.round_followup_sources(
+        round_id, owner, state.get('project_id'), request['doc_namespace']))[0]
 
 
 def _insert_dynamic(state: dict, current_id: str, additions: list[dict]) -> list[dict]:
@@ -843,15 +925,21 @@ def _judge_job(round_id: str, owner: str | None, turn_id: str, part_seq: int | N
         _judge_job_body(round_id, owner, turn_id, part_seq, audio_bytes, allow_followups)
 
 
-# Judge-job steps. round_graphs.judge_graph wires them as LangGraph nodes:
-# final_stt → answer_judgment → (similarity_propagation | followup_generation | -) → tts_prefetch.
+# Judge-job steps. The final STT runs first (outside the graph); round_graphs.judge_graph then wires the rest as
+# LangGraph nodes from the transcript: (answer_judgment ∥ similarity_candidates)
+#   → (similarity_propagation | followup_generation | -) → [next_question_select] → tts_prefetch.
 
 def judge_step_final_stt(round_id: str, owner: str | None, turn_id: str, part_seq: int | None,
-                         audio_bytes: bytes | None) -> None:
+                         audio_bytes: bytes | None) -> str:
+    """Accurate final STT of the submitted part (when there is audio); returns the turn's answer transcript —
+    the judge graph's input. A failed STT keeps the live transcript (part final_stt='failed'), which is then
+    judged as a valid transcript, so STT failures never count against the failure budget."""
     set_log_fields(purpose='final_stt')
     if audio_bytes and part_seq is not None and _final_stt_enabled():
-        text = _final_transcript(audio_bytes)
-        update_state(round_id, owner, lambda state: _apply_final_transcript(_turn(state, turn_id), part_seq, text))
+        text, raw, corrections = _dictionary_transcript(_round_project(round_id, owner), audio_bytes)
+        update_state(round_id, owner, lambda state: _apply_final_transcript(_turn(state, turn_id), part_seq, text,
+                                                                            raw, corrections))
+    return _turn_context(round_id, owner, turn_id)[3]
 
 
 def _turn_context(round_id: str, owner: str | None, turn_id: str) -> tuple[dict, dict, dict, str]:
@@ -879,15 +967,25 @@ def _judgment_inputs(state: dict, turn: dict, current: dict) -> tuple[str, list[
     return text, evidence
 
 
-def judge_step_judgment(round_id: str, owner: str | None, turn_id: str) -> dict:
-    """Luna judgment + failure budget, recorded in the live set and the SQLite state."""
-    state, turn, current, transcript = _turn_context(round_id, owner, turn_id)
+def judge_step_judgment(round_id: str, owner: str | None, turn_id: str, transcript: str | None = None) -> dict:
+    """Luna judgment + failure budget, recorded in the live set and the SQLite state. `transcript` is the graph
+    input (from judge_step_final_stt); None reads the turn's current transcript."""
+    state, turn, current, stored = _turn_context(round_id, owner, turn_id)
+    transcript = stored if transcript is None else transcript.strip()
     set_log_fields(project_id=state['project_id'], purpose='answer_judgment')
+    drafts: list[dict] = []
+    agent_summary = None
     if transcript:
         question_text, evidence = _judgment_inputs(state, turn, current)
-        judgment, _ = SessionDecisionWorkflow(configured_gateway()).judge_answer(
-            question_id=current['id'], criterion_key=current['criterion_key'], question_text=question_text,
-            answer_transcript=transcript, evidence=evidence)
+        # 용어 사전(상한 있음): 용어를 잘못 받아 적었어도 의미가 분명하면 unclassified 대신 의미로 판정하게 한다.
+        terms = term_dictionary.judge_terms(term_dictionary.load_dictionary(state.get('project_id')))
+        updated = _question_update(round_id, owner, state, current, question_text, transcript, evidence, terms)
+        if updated is not None:
+            judgment, drafts, agent_summary = updated
+        else:
+            judgment, _ = SessionDecisionWorkflow(configured_gateway()).judge_answer(
+                question_id=current['id'], criterion_key=current['criterion_key'], question_text=question_text,
+                answer_transcript=transcript, evidence=evidence, **({'term_dictionary': terms} if terms else {}))
     else:
         judgment = _no_response_judgment(current['criterion_key'])
     status = AnswerStatus(judgment['status'])
@@ -906,29 +1004,135 @@ def judge_step_judgment(round_id: str, owner: str | None, turn_id: str) -> dict:
         live_turn['judgment'] = judgment
         live_turn['judgment_status'] = 'done'
         live_turn['judgment_notices'] = [failure.reason]
+        if agent_summary is not None:
+            live_turn['question_update'] = {'mode': agent_summary.get('mode'),
+                                            'tool_calls': agent_summary.get('tool_calls'),
+                                            'fallback_reason': agent_summary.get('fallback_reason'),
+                                            'latency_ms': agent_summary.get('latency_ms')}
+            state.setdefault('agent_followups', {})[turn_id] = drafts
+        _reprioritize_after_judgment(state, store, current, status.value)
         return failure
     failure = update_state(round_id, owner, record)
+    _record_question_stats(state, current, status.value, bool(transcript))
     return {'status': status.value, 'judgment': judgment, 'has_transcript': bool(transcript),
-            'blocked': failure.related_questions_blocked}
+            'blocked': failure.related_questions_blocked, 'agent_followups': len(drafts)}
 
 
-def judge_step_propagation(round_id: str, owner: str | None, turn_id: str) -> int:
+def _question_update_enabled(state: dict) -> bool:
+    from .agents import agents_enabled
+    return state.get('pipeline') == 'agents' and agents_enabled('PTSSAM_AGENT_QUESTION_UPDATE')
+
+
+def _question_update(round_id: str, owner: str | None, state: dict, current: dict, question_text: str,
+                     transcript: str, evidence: list[dict], terms) -> tuple[dict, list[dict], dict] | None:
+    """질문 업데이트 에이전트 (luna): judgment + feedback + follow-up drafts, or None (legacy judgment runs)."""
+    if not _question_update_enabled(state):
+        return None
+    from . import agent_nodes, agents
+    set_log_fields(purpose='question_update')
+    project = get_project(state.get('project_id'), owner) if state.get('project_id') else None
+    crosswalk = project_analysis(project).get('crosswalk') or [] if project else []
+
+    def asked() -> list[str]:
+        row = get_round(round_id, owner)
+        live = row['state'] if row else state
+        return [t['text'] for t in live['turns'] if t['kind'] in ASKED_KINDS] + \
+            [q['question_text'] for q in live['questions'] if q.get('origin') == 'DYNAMIC']
+    budget = min(MAX_DYNAMIC_FOLLOWUPS, modes.followup_budget(state, current, thread_root(current)))
+    try:
+        return agents.run_question_update(
+            configured_gateway(), current=current, question_text=question_text, transcript=transcript,
+            evidence=evidence, search=agent_nodes.vector_search(state.get('doc_namespace')), crosswalk=crosswalk,
+            asked=asked, followup_budget=budget, term_dictionary=terms or None, flow=f'round:{round_id}')
+    except GatewayConfigurationError:
+        raise
+    except Exception:
+        logger.exception('question-update agent failed for round %s; legacy judgment', round_id)
+        return None
+
+
+def _reprioritize_after_judgment(state: dict, store, current: dict, status: str) -> None:
+    """우선순위 갱신 (같은 회차 안): 완료 → 같은 평가 항목의 남은 질문을 한 단계 뒤로, 미완료·보류 → 앞으로."""
+    if state.get('pipeline') != 'agents' or current.get('origin') == 'DYNAMIC':
+        return
+    try:
+        from . import question_set
+        ids = question_set.sibling_ids(state, current)
+        scores = question_set.shifted_scores(state, ids, +1 if status == 'complete' else -1)
+        if not scores:
+            return
+        store.reprioritize(state['round_id'], scores)
+        for item in state['questions']:
+            if item['id'] in scores:
+                item['queue_score'] = scores[item['id']]
+        state.setdefault('priority_updates', []).append(
+            {'question_id': current['id'], 'status': status, 'moved': len(scores),
+             'direction': 'later' if status == 'complete' else 'sooner', 'at': _now()})
+    except Exception:
+        logger.warning('in-round reprioritisation failed', exc_info=True)
+
+
+def _record_question_stats(state: dict, current: dict, status: str, has_transcript: bool) -> None:
+    """질문 세트 누적 지표(판정 유무 · 사용자 지수의 근거). Pool questions only; never raises."""
+    if state.get('pipeline') != 'agents' or current.get('origin') == 'DYNAMIC' or not state.get('project_id'):
+        return
+    try:
+        from . import doc_store
+        doc_store.record_judgment(state['project_id'], current['id'], current.get('question_text', ''),
+                                  status if has_transcript else 'incomplete', state.get('round_id'))
+    except Exception:
+        logger.warning('question stats update failed', exc_info=True)
+
+
+def judge_step_similar_candidates(round_id: str, owner: str | None, turn_id: str) -> list[dict] | None:
+    """Nominate similar-question candidates (embedding search; depends only on the answered question), run in
+    parallel with the Luna judgment. Never raises: None means "not computed" and propagation searches itself."""
     set_log_fields(purpose='similarity_propagation')
-    state, _, current, transcript = _turn_context(round_id, owner, turn_id)
-    candidates = _similar_candidates(state, current)
+    try:
+        state, _, current, _ = _turn_context(round_id, owner, turn_id)
+        return [{'id': question['id'], 'score': score} for question, score in _similar_candidates(state, current)]
+    except Exception:
+        logger.warning('similar-question nomination failed for round %s; propagation will retry', round_id,
+                       exc_info=True)
+        return None
+
+
+def _refresh_candidates(state: dict, current: dict, nominated: list[dict]) -> list[tuple[dict, float]]:
+    """Re-apply _similar_candidates' state filters to candidates nominated before the judgment finished."""
+    by_id = {item['id']: item for item in state['questions']}
+    asked = _asked_ids(state) | {current['id']}
+    status = state.get('question_status', {})
+    return [(copy.deepcopy(by_id[item['id']]), item['score']) for item in nominated
+            if item['id'] in by_id and item['id'] not in asked and status.get(item['id']) != 'complete']
+
+
+def judge_step_propagation(round_id: str, owner: str | None, turn_id: str, transcript: str | None = None,
+                           nominated: list[dict] | None = None) -> int:
+    set_log_fields(purpose='similarity_propagation')
+    state, _, current, stored = _turn_context(round_id, owner, turn_id)
+    transcript = stored if transcript is None else transcript.strip()
+    candidates = (_similar_candidates(state, current) if nominated is None
+                  else _refresh_candidates(state, current, nominated))
     if candidates:
         _propagation_job(round_id, owner, current, transcript, candidates)
     return len(candidates)
 
 
-def judge_step_followups(round_id: str, owner: str | None, turn_id: str, judgment: dict) -> int:
+def judge_step_followups(round_id: str, owner: str | None, turn_id: str, judgment: dict,
+                         transcript: str | None = None) -> int:
     set_log_fields(purpose='followup_generation')
-    state, _, current, transcript = _turn_context(round_id, owner, turn_id)
+    state, _, current, stored = _turn_context(round_id, owner, turn_id)
+    transcript = stored if transcript is None else transcript.strip()
     # 우호도별 꼬리 질문 상한(modes.FOLLOWUP_POLICY): 우호 적게, 공격 많게. 남은 몫이 없으면 생성 호출도 안 한다.
     budget = min(MAX_DYNAMIC_FOLLOWUPS, modes.followup_budget(state, current, thread_root(current)))
     if budget <= 0:
         return 0
-    additions = _generate_dynamic(_dynamic_request(state, current, transcript, judgment), configured_gateway())
+    drafts = (state.get('agent_followups') or {}).get(turn_id)
+    if drafts:      # 질문 업데이트 에이전트가 판정과 함께 만든 추가 질문
+        additions = agent_followup_additions(current, drafts)
+    else:
+        additions = _followup_additions(round_id, owner, state, _dynamic_request(state, current, transcript, judgment),
+                                        configured_gateway())
     additions = additions[:budget]
     store = _sync_store(state)
 
@@ -950,13 +1154,33 @@ def judge_step_prefetch(round_id: str) -> None:
     _prefetch_queue(round_id)
 
 
+def _traced_final_stt(round_id: str, owner: str | None, turn_id: str, part_seq: int | None,
+                      audio_bytes: bytes | None) -> str:
+    """judge_step_final_stt + one admin flow-trace row (it used to be a judge-graph node)."""
+    from . import flow_trace
+    started, t0 = flow_trace.ai_log._now(), time.perf_counter()
+    context = {'flow': 'round', 'kind': 'voice', 'step': 'final_stt', 'started_at': started,
+               'input': {'part_seq': part_seq, 'audio': audio_bytes}, 'round_id': round_id, 'turn_id': turn_id}
+    try:
+        transcript = judge_step_final_stt(round_id, owner, turn_id, part_seq, audio_bytes)
+    except Exception as exc:
+        flow_trace.record_step(**context, status='ERROR', error=f'{type(exc).__name__}: {exc}',
+                               latency_ms=round((time.perf_counter() - t0) * 1000))
+        raise
+    flow_trace.record_step(**context, output={'transcript_chars': len(transcript)},
+                           latency_ms=round((time.perf_counter() - t0) * 1000))
+    return transcript
+
+
 def _judge_job_body(round_id: str, owner: str | None, turn_id: str, part_seq: int | None, audio_bytes: bytes | None,
                     allow_followups: bool) -> None:
     from .round_graphs import run_judge_graph  # lazy: round_graphs imports this module
     store = _store()
     started = time.perf_counter()
     try:
-        result = run_judge_graph(round_id, owner, turn_id, part_seq, audio_bytes, allow_followups)
+        # Final STT before the graph (same 'judge' job, so wait_background/ensure_final_transcripts still cover it).
+        transcript = _traced_final_stt(round_id, owner, turn_id, part_seq, audio_bytes)
+        result = run_judge_graph(round_id, owner, turn_id, transcript, allow_followups)
         logger.info('round %s judged %s: %s in %dms', round_id, turn_id, result.get('status'),
                     round((time.perf_counter() - started) * 1000))
     except KeyError:
@@ -1101,7 +1325,8 @@ def start_round(project_id: str, owner: str | None, options: dict | None = None)
              'time_limit_sec': TIME_LIMIT_SEC, 'end_reason': None,
              'judges': copy.deepcopy(judges), 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
              'doc_namespace': analysis.get('doc_namespace'),
-             'questions': _pool_questions(analysis, judge_keys), 'question_status': {}, 'propagations': [],
+             'questions': _pool_questions(analysis, judge_keys, project_id), 'question_status': {}, 'propagations': [],
+             'pipeline': analysis.get('pipeline', 'legacy'), 'agent_followups': {},
              'failure_counts': {}, 'turns': [], 'current_turn_id': None, 'pending_return': None,
              'counts': {'questions': 0, 'followups': 0, 'interruptions': 0},
              'report_progress': 0, 'report_stage': None, 'report_error': None, 'turn_seq': 0, 'seq': 0,
@@ -1400,8 +1625,10 @@ def round_snapshot(round_id: str, owner: str | None) -> dict:
     state = row['state']
     turns = [{key: turn.get(key) for key in ('id', 'kind', 'question_id', 'judge_key', 'text', 'parent_turn_id',
                                              'interrupt_reason', 'question_no', 'asked_at', 'judgment',
-                                             'judgment_status')}
-             | {'answer': ({key: turn['answer'].get(key) for key in ('transcript', 'duration_sec', 'audio_file', 'partial')}
+                                             'judgment_status', 'question_update')}
+             | {'answer': ({key: turn['answer'].get(key) for key in ('transcript', 'duration_sec', 'audio_file', 'partial',
+                                                                   'raw_transcript', 'stt_corrections')
+                            if key in turn['answer'] or key in ('transcript', 'duration_sec', 'audio_file', 'partial')}
                            if turn.get('answer') else None)}
              for turn in state['turns']]
     return {'round_id': round_id, 'project_id': row['project_id'], 'round_no': state['round_no'],
@@ -1412,6 +1639,7 @@ def round_snapshot(round_id: str, owner: str | None) -> dict:
             'turns': turns, 'turn': public_turn(_turn(state, state.get('current_turn_id'))),
             'current_turn': public_turn(_turn(state, state.get('current_turn_id'))),
             'current_turn_id': state.get('current_turn_id'),
+            'pipeline': state.get('pipeline', 'legacy'), 'priority_updates': state.get('priority_updates', [])[-20:],
             'pending_return': state.get('pending_return'), 'counts': counts(state),
             'question_count': len(state['questions']), 'question_status': state.get('question_status', {}),
             'propagations': state.get('propagations', []), 'failure_counts': state.get('failure_counts', {}),
@@ -1528,19 +1756,22 @@ async def answer(round_id: str, turn_id: str = Form(..., min_length=1, max_lengt
                        duration_sec=duration_sec, audio=payload)
 
 
-def _final_transcript(audio_bytes: bytes) -> str:
+def _final_transcript(audio_bytes: bytes, hotwords: list[str] | None = None) -> str:
     """Re-transcribe the submitted answer with an accurate local model.
 
     The browser's live transcript comes from the fast streaming model (zipformer-ko), which drops much
     of a longer Korean answer; scoring needs the full text. Local model only (no audio leaves the host).
     Runs in a background job after the answer is judged; its text replaces the stored transcript (the live one
     is kept as `live_transcript`). Returns '' on failure (live transcript kept). PTSSAM_FINAL_STT_MODEL=off disables.
+    `hotwords`: 제안 용어 사전 상위 용어(faster-whisper 힌트). 교정은 호출한 쪽(_dictionary_transcript)이 한다.
     """
     model = os.environ.get('PTSSAM_FINAL_STT_MODEL', 'faster-whisper-turbo').strip()
     if not audio_bytes or model in ('', 'off'):
         return ''
     try:
         from ..web_demo import _local_transcribe
+        if hotwords:
+            return _local_transcribe(model, audio_bytes, 'ko', hotwords=hotwords).strip()
         return _local_transcribe(model, audio_bytes, 'ko').strip()
     except Exception:
         logger.exception('final answer transcription failed; using the live transcript')

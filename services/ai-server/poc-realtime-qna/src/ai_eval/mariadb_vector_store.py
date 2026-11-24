@@ -144,3 +144,40 @@ def open_vector_store(*, namespace: str, model_id: str, dimensions: int, kind: s
         path = Path(os.environ.get('PTSSAM_VECTOR_DB_PATH', '~/.local/share/ptssam/vectors.sqlite3')).expanduser()
         return LocalVectorStore(path, namespace=namespace, model_id=model_id, dimensions=dimensions)
     raise VectorStoreConfigurationError("PTSSAM_VECTOR_BACKEND must be 'mariadb' or 'sqlite'.")
+
+
+class CompositeVectorStore:
+    """Read-only view over several namespaces (one per ingested file): exact top-K = merge of each namespace's
+    top-K. Ties keep namespace order, then vector_id — the same order a single combined namespace would give
+    up to exact-score ties across files."""
+
+    def __init__(self, stores: Sequence[Any]):
+        self.stores = list(stores)
+
+    def query(self, *, vector: Sequence[float], filters: dict[str, Any], limit: int) -> list[dict[str, Any]]:
+        merged = []
+        for position, store in enumerate(self.stores):
+            merged.extend((position, match) for match in store.query(vector=vector, filters=filters, limit=limit))
+        merged.sort(key=lambda item: (-item[1]['score'], item[0], item[1]['vector_id']))
+        return [match for _, match in merged[:limit]]
+
+    def count(self) -> int:
+        return sum(store.count() for store in self.stores)
+
+
+def document_namespaces(doc_namespace: str | Sequence[str] | None) -> list[str]:
+    """analysis_json['doc_namespace'] is a list of per-file namespaces since phase 2 (a single string before)."""
+    if not doc_namespace:
+        return []
+    if isinstance(doc_namespace, str):
+        return [doc_namespace]
+    return [item for item in doc_namespace if isinstance(item, str) and item]
+
+
+def open_document_store(doc_namespace: str | Sequence[str] | None, *, model_id: str, dimensions: int):
+    """Evidence store for a proposal analysis: one namespace (legacy) or a composite of per-file namespaces."""
+    stores = [open_vector_store(namespace=namespace, model_id=model_id, dimensions=dimensions)
+              for namespace in document_namespaces(doc_namespace)]
+    if not stores:
+        raise ValueError('no document namespace')
+    return stores[0] if len(stores) == 1 else CompositeVectorStore(stores)

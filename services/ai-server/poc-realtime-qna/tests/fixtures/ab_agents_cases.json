@@ -1,0 +1,60 @@
+{
+  "description": "Phase 3 A/B fixture (synthetic, PTSSAM 가상 테스트 문서 기반). corpus = 검색 대상 문단(어휘 겹침 검색), analysis = 평가 항목·RFP 정합성. 실제 회차로 비교하려면 --round 를 쓴다.",
+  "corpus": [
+    {"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.43", "section": "3.5 성능 검증", "quote": "파일럿 테스트에서 동시 접속 200명 기준 평균 응답 시간 2.4초를 기록하였다."},
+    {"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.44", "section": "3.6 부하 시험", "quote": "부하 시험은 2026년 3월 외부 시험 기관(한국정보통신기술협회)에서 수행하였으며 결과 보고서를 부록 C에 첨부하였다."},
+    {"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.21", "section": "2.3 보안 아키텍처", "quote": "망분리 환경에서 외부 클라우드 LLM을 호출하지 않고 온프레미스 GPU 서버 4대에 모델을 배치한다."},
+    {"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.22", "section": "2.3 보안 아키텍처", "quote": "GPU 서버 용량은 피크 시간 동시 질의 120건을 기준으로 산정하였고 30% 여유율을 두었다."},
+    {"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.57", "section": "4.2 인력 운영", "quote": "운영 단계에는 상주 인력 6명(PM 1, 개발 3, 운영 2)을 배치하고 장애 대응은 24시간 이내 복구를 목표로 한다."},
+    {"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.12", "section": "1.4 수행 실적", "quote": "최근 3년간 공공기관 챗봇 구축 실적 5건을 보유하고 있으며 ISO 27001 인증을 유지하고 있다."},
+    {"file_id": "file-rfp", "source_type": "RFP", "locator": "p.15", "section": "4.5 성능 요구사항", "quote": "챗봇 응답 시간은 동시 접속 300명 기준 평균 3초 이내여야 한다."},
+    {"file_id": "file-rfp", "source_type": "RFP", "locator": "p.9", "section": "3.2 보안 요구사항", "quote": "모든 처리 시스템은 망분리 환경에 설치하며 외부 인터넷 API 호출을 금지한다."},
+    {"file_id": "file-rfp", "source_type": "RFP", "locator": "p.18", "section": "5.1 운영 요구사항", "quote": "운영 기간 중 장애 발생 시 4시간 이내 복구하여야 하며 상주 인력은 최소 5명 이상이어야 한다."},
+    {"file_id": "file-rfp", "source_type": "RFP", "locator": "p.16", "section": "4.6 시험 요구사항", "quote": "성능 시험은 공인 시험 기관에서 수행하고 시험 결과서를 제출하여야 한다."}
+  ],
+  "analysis": {
+    "evaluation_items": [
+      {"key": "I1", "name": "성능 및 안정성", "points": 20},
+      {"key": "I2", "name": "보안", "points": 20},
+      {"key": "I3", "name": "운영 및 유지보수", "points": 15}
+    ],
+    "alignment": [
+      {"id": "R1", "requirement": "동시 접속 300명 기준 평균 3초 이내 응답", "item_key": "I1", "status": "CONTRADICTED", "reason": "제안서 성능 검증은 200명 기준뿐", "severity": 3,
+       "rfp_ref": {"file_id": "file-rfp", "source_type": "RFP", "locator": "p.15", "section": "4.5 성능 요구사항", "quote": "챗봇 응답 시간은 동시 접속 300명 기준 평균 3초 이내여야 한다."},
+       "proposal_refs": [{"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.43", "section": "3.5 성능 검증", "quote": "파일럿 테스트에서 동시 접속 200명 기준 평균 응답 시간 2.4초를 기록하였다."}]},
+      {"id": "R2", "requirement": "장애 발생 시 4시간 이내 복구, 상주 인력 5명 이상", "item_key": "I3", "status": "PARTIAL", "reason": "복구 목표 24시간으로 RFP보다 김", "severity": 2,
+       "rfp_ref": {"file_id": "file-rfp", "source_type": "RFP", "locator": "p.18", "section": "5.1 운영 요구사항", "quote": "운영 기간 중 장애 발생 시 4시간 이내 복구하여야 하며 상주 인력은 최소 5명 이상이어야 한다."},
+       "proposal_refs": [{"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.57", "section": "4.2 인력 운영", "quote": "운영 단계에는 상주 인력 6명(PM 1, 개발 3, 운영 2)을 배치하고 장애 대응은 24시간 이내 복구를 목표로 한다."}]}
+    ]
+  },
+  "cases": [
+    {"kind": "followup", "id": "F1-성능",
+     "current": {"id": "q1", "question_text": "제시하신 응답 시간 2.4초는 어떤 조건에서 측정한 수치인가요?", "criterion_key": "성능/응답시간 검증",
+                 "asker": "J2", "expert_roles": ["TEC"], "item_key": "I1", "expected_qa_index": 1,
+                 "evidence_refs": [{"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.43", "quote": "파일럿 테스트에서 동시 접속 200명 기준 평균 응답 시간 2.4초를 기록하였다."}]},
+     "transcript": "파일럿에서 측정했고 충분히 빠릅니다. 실제 운영에서도 문제없을 것으로 봅니다.",
+     "missing_points": ["측정 시 동시 접속자 수", "RFP 기준(300명) 충족 여부", "시험 수행 기관"],
+     "asked_texts": ["제시하신 응답 시간 2.4초는 어떤 조건에서 측정한 수치인가요?"],
+     "round_state": {"turns": [{"kind": "QUESTION", "question_id": "q1", "text": "제시하신 응답 시간 2.4초는 어떤 조건에서 측정한 수치인가요?"}],
+                     "question_status": {},
+                     "questions": [{"id": "q1", "question_text": "제시하신 응답 시간 2.4초는 어떤 조건에서 측정한 수치인가요?", "criterion_key": "성능/응답시간 검증"},
+                                   {"id": "q7", "question_text": "부하 시험은 어느 기관에서 수행했나요?", "criterion_key": "성능/응답시간 검증"}]}},
+    {"kind": "followup", "id": "F2-운영",
+     "current": {"id": "q3", "question_text": "장애가 나면 얼마나 빨리 복구할 수 있나요?", "criterion_key": "운영/장애 대응",
+                 "asker": "J3", "expert_roles": ["OPS"], "item_key": "I3", "expected_qa_index": 2,
+                 "evidence_refs": [{"file_id": "file-prop", "source_type": "PROPOSAL", "locator": "p.57", "quote": "운영 단계에는 상주 인력 6명(PM 1, 개발 3, 운영 2)을 배치하고 장애 대응은 24시간 이내 복구를 목표로 한다."}]},
+     "transcript": "상주 인력이 있어서 빠르게 대응합니다. 하루 안에는 복구합니다.",
+     "missing_points": ["RFP 요구 4시간 이내 복구와의 차이", "야간·주말 대응 체계"],
+     "asked_texts": ["장애가 나면 얼마나 빨리 복구할 수 있나요?"],
+     "round_state": {"turns": [{"kind": "QUESTION", "question_id": "q3", "text": "장애가 나면 얼마나 빨리 복구할 수 있나요?"}],
+                     "question_status": {}, "questions": []}},
+    {"kind": "claim", "id": "C1-성능",
+     "thread": {"root": {"id": "q1", "question_text": "제시하신 응답 시간 2.4초는 어떤 조건에서 측정한 수치인가요?"},
+                "entries": [{"kind": "QUESTION", "judge_key": "J2", "text": "제시하신 응답 시간 2.4초는 어떤 조건에서 측정한 수치인가요?"},
+                            {"kind": "ANSWER", "text": "파일럿에서 동시 접속 300명 기준으로 2.4초를 기록했습니다. 시험은 공인 기관에서 수행했습니다. 결과서도 제출할 예정입니다."}]}},
+    {"kind": "claim", "id": "C2-보안",
+     "thread": {"root": {"id": "q2", "question_text": "망분리 환경에서 LLM은 어떻게 운영하나요?"},
+                "entries": [{"kind": "QUESTION", "judge_key": "J4", "text": "망분리 환경에서 LLM은 어떻게 운영하나요?"},
+                            {"kind": "ANSWER", "text": "외부 API는 쓰지 않고 온프레미스 GPU 서버 6대에 모델을 올립니다. 피크 동시 질의 120건 기준으로 용량을 잡았습니다. ISO 27001 인증도 유지하고 있습니다."}]}}
+  ]
+}

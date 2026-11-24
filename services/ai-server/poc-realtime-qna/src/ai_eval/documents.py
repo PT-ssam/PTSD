@@ -34,6 +34,9 @@ _R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 _PKG_REL = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 
 
+PARSER_VERSION = 'local-text-v2'   # bump when extraction/chunking changes: cached ingests are then re-parsed
+
+
 class UnsupportedDocumentError(ValueError):
     """Extension the service cannot read; message is user-facing Korean (B06)."""
 
@@ -313,4 +316,4 @@ def parse_document(path: str | Path, *, file_id: str, source_type: str, chunk_ch
     excerpts = units_to_excerpts(units, file_id=file_id, source_type=source_type, chunk_chars=chunk_chars)
     if not excerpts:
         raise ValueError('no extractable text found; scanned documents may require OCR')
-    return ParsedDocument(file_id, source_type, _sha256(path), 'local-text-v2', tuple(excerpts), page_count)
+    return ParsedDocument(file_id, source_type, _sha256(path), PARSER_VERSION, tuple(excerpts), page_count)

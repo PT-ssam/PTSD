@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ptssam/be-ai-contract-v1-draft",
+  "title": "PT쌤 BE↔AI 작업 계약 (초안, QA 검증용)",
+  "description": "BE(origin/develop) 디스패처가 실제로 보내는 본문(PersonaDispatcher, FileParsingDispatcher, FileEmbeddingDispatcher, SessionWebSocketHandler)과 DB 설계 v2.07을 기준으로 QA가 옮겨 적은 초안이다. 월요일 계약 동결 문서가 나오면 이 파일을 그 정본으로 교체한다. enum: 분야 = DB 5대 분야 코드(D3), 등급 = RED/YELLOW/BLUE(D4).",
+  "$defs": {
+    "fieldCode": {"enum": ["FINANCE", "TECHNOLOGY", "SECURITY", "DOMAIN", "OPERATIONS"]},
+    "grade": {"enum": ["BLUE", "YELLOW", "RED"]},
+    "uuidish": {"type": "string", "minLength": 1, "maxLength": 64},
+    "fileRef": {
+      "type": "object", "required": ["fileId", "fileType", "storageKey"],
+      "properties": {
+        "fileId": {"$ref": "#/$defs/uuidish"},
+        "fileType": {"enum": ["RFP", "PROPOSAL", "EXPECTED_QA", "ADDITIONAL"]},
+        "storageKey": {"type": "string", "pattern": "^projects/[^/]+/files/[^/]+/"}
+      }
+    },
+    "personaInput": {
+      "type": "object", "required": ["personaId", "name", "position", "field"],
+      "properties": {
+        "personaId": {"$ref": "#/$defs/uuidish"},
+        "name": {"type": "string", "minLength": 1},
+        "position": {"type": "string", "minLength": 1},
+        "field": {"$ref": "#/$defs/fieldCode"},
+        "specialty": {"type": ["string", "null"]},
+        "gender": {"type": ["string", "null"]},
+        "affinity": {"type": ["string", "null"]}
+      }
+    },
+    "personaGenerationJobRequest": {
+      "type": "object", "required": ["jobId", "attemptNo", "projectId", "personaSetId", "files", "personas"],
+      "properties": {
+        "jobId": {"$ref": "#/$defs/uuidish"},
+        "attemptNo": {"type": "integer", "minimum": 1, "maximum": 4},
+        "projectId": {"$ref": "#/$defs/uuidish"},
+        "personaSetId": {"$ref": "#/$defs/uuidish"},
+        "files": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/fileRef"}},
+        "personas": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/personaInput"}}
+      }
+    },
+    "evidenceRef": {
+      "type": "object", "required": ["fileId", "locator", "quote"],
+      "properties": {
+        "fileId": {"$ref": "#/$defs/uuidish"},
+        "locator": {"type": "string", "minLength": 1},
+        "quote": {"type": "string", "minLength": 1}
+      }
+    },
+    "generatedQuestion": {
+      "type": "object", "required": ["questionText"],
+      "properties": {
+        "questionText": {"type": "string", "minLength": 5},
+        "criterionKey": {"type": ["string", "null"]},
+        "evidenceRefs": {"type": "array", "items": {"$ref": "#/$defs/evidenceRef"}}
+      }
+    },
+    "personaGenerationJobResult": {
+      "type": "object", "required": ["attemptNo", "status"],
+      "properties": {
+        "attemptNo": {"type": "integer", "minimum": 1, "maximum": 4},
+        "status": {"enum": ["SUCCEEDED", "FAILED"]},
+        "basePromptVersion": {"type": ["string", "null"]},
+        "errorCode": {"type": ["string", "null"]},
+        "personas": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["personaId", "prompt", "questions"],
+            "properties": {
+              "personaId": {"$ref": "#/$defs/uuidish"},
+              "prompt": {"type": "string", "minLength": 20},
+              "questions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/generatedQuestion"}}
+            }
+          }
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"const": "FAILED"}}}, "then": {"required": ["errorCode"], "properties": {"errorCode": {"type": "string", "minLength": 1}}}},
+        {"if": {"properties": {"status": {"const": "SUCCEEDED"}}}, "then": {"required": ["personas", "basePromptVersion"], "properties": {"personas": {"minItems": 1}}}}
+      ]
+    },
+    "fileParsingJobRequest": {
+      "type": "object", "required": ["jobId", "projectId", "fileId", "fileType", "storageKey"],
+      "properties": {
+        "jobId": {"$ref": "#/$defs/uuidish"},
+        "projectId": {"$ref": "#/$defs/uuidish"},
+        "fileId": {"$ref": "#/$defs/uuidish"},
+        "fileType": {"enum": ["RFP", "PROPOSAL", "EXPECTED_QA", "ADDITIONAL"]},
+        "storageKey": {"type": "string", "pattern": "^projects/[^/]+/files/[^/]+/source\\.[A-Za-z0-9]+$"}
+      }
+    },
+    "fileEmbeddingJobRequest": {
+      "type": "object", "required": ["jobId", "projectId", "fileId"],
+      "properties": {
+        "jobId": {"$ref": "#/$defs/uuidish"},
+        "projectId": {"$ref": "#/$defs/uuidish"},
+        "fileId": {"$ref": "#/$defs/uuidish"}
+      }
+    },
+    "sessionStartMessage": {
+      "type": "object", "required": ["v", "type", "data"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "session.start"},
+        "data": {"type": "object", "required": ["sessionId"], "properties": {"sessionId": {"$ref": "#/$defs/uuidish"}}}
+      }
+    },
+    "turnGradeEvent": {
+      "type": "object", "required": ["v", "type", "data"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "turn.judged"},
+        "data": {
+          "type": "object", "required": ["questionRef", "grade", "status"],
+          "properties": {
+            "questionRef": {"type": "string", "minLength": 1},
+            "grade": {"$ref": "#/$defs/grade"},
+            "status": {"enum": ["complete", "incomplete", "unclassified"]},
+            "missingPoints": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    }
+  }
+}

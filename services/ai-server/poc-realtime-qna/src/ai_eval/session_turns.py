@@ -1,0 +1,351 @@
+"""WS 턴 로직 (P-06): `interfaces.TurnHandler` 구현. 오디오 계층(이준영, `SessionTransport`)과 rounds 엔진 사이의 얇은 층.
+
+흐름 (02 6.2 · 11 5.3 · 계약 v1.1):
+  session.start → on_session_start: BE id → PoC 프로젝트·위원 매핑(be_registry) → rounds.start_round → session.ready data
+                  반환 → 첫 질문 send_question.
+  turn.end      → on_turn_end: rounds.answer_turn(답변 기록 + 백그라운드 판정 예약 + 다음 질문 즉시 선택, D36)
+                  → 다음 질문 send_question (판정을 기다리지 않음, 목표 ≤300ms) → 백그라운드 태스크가 판정 완료를
+                  기다렸다가 judgment.update / followup.added 를 send_event.
+  NO_SPEECH     → 빈 전사로 기록 → rounds가 LLM 없이 _no_response_judgment(미완료 → RED).
+  질문 소진      → 남은 판정을 내보낸 뒤 session.notice QUESTIONS_EXHAUSTED + session.ended, 회차 종료(보고서 준비).
+
+rounds 엔진(start_round / answer_turn / end_round / wait_background / get_round)은 그대로 재사용한다(동기 함수 →
+asyncio.to_thread). 변환은 모두 be_contract가 한다.
+
+환경 변수
+  PTSSAM_TURN_JUDGE_WAIT_SEC   백그라운드 판정 대기 상한(기본 60초). 넘기면 다음 턴·종료 때 다시 내보낸다.
+  PTSSAM_TURN_BRIDGE           on이면 다음 질문 송출 전에 판정을 최대 PTSSAM_TURN_BRIDGE_WAIT_SEC(기본 2.5초) 기다린다
+                               (지연만 추가; BRIDGE 맞장구 송출·꼬리질문 끼워넣기는 미구현 — 02 6.2 BRIDGE 규칙의 자리만
+                               잡아 둠). 기본 off.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from typing import Any
+
+from . import be_contract, be_registry, rounds
+from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
+
+logger = logging.getLogger('ptssam.session_turns')
+
+AUDIO_IN = {'encoding': 'pcm_s16le', 'sampleRateHz': 16000, 'channels': 1, 'frameBytes': 640}
+AUDIO_OUT = {'encoding': 'pcm_s16le', 'sampleRateHz': 24000, 'channels': 1}
+END_REASON = {'USER': 'user', 'TIME_LIMIT': 'timeout', 'QUESTIONS_EXHAUSTED': 'completed', 'ERROR': 'user'}
+
+
+class SessionError(Exception):
+    """Fatal session error; `code` is the 02 6.2 error code (CONTEXT_LOAD_FAILED, NO_QUESTIONS …)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def judge_wait_sec() -> float:
+    return _float_env('PTSSAM_TURN_JUDGE_WAIT_SEC', 60.0)
+
+
+def bridge_enabled() -> bool:
+    return os.environ.get('PTSSAM_TURN_BRIDGE', 'off').strip().lower() in ('1', 'on', 'true', 'yes')
+
+
+class TurnLogic:
+    """One instance per WS session. Not thread-safe; all calls come from the session's event loop."""
+
+    def __init__(self, transport: SessionTransport, *, owner: str | None = None):
+        self.transport = transport
+        self.owner = owner
+        self.ctx: SessionContext | None = None
+        self.round_id: str | None = None
+        self.project_id: str | None = None
+        self.persona_by_judge: dict[str, Any] = {}
+        self.current_turn_id: str | None = None
+        self.asked_at: float | None = None
+        self.ended = False
+        self.selection_ms: list[int] = []
+        self._emitted_judgments: set[str] = set()
+        self._emitted_followups: set[str] = set()
+        self._sweep_lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task] = set()
+        self._main_asked = 0
+        self._followups_asked = 0
+
+    # ------------------------------------------------------------ TurnHandler
+
+    async def on_session_start(self, ctx: SessionContext) -> dict:
+        self.ctx = ctx
+        started, judges, total = await asyncio.to_thread(self._start, ctx)
+        self.round_id = started['round_id']
+        be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
+        voices = be_registry.personas_for(self.project_id)
+        personas = []
+        for judge in judges:
+            pid = self.persona_by_judge.get(judge['key'], judge['key'])
+            mapped = voices.get(str(pid)) or {}
+            personas.append({'personaId': pid, 'name': judge.get('name') or judge['key'],
+                             'fieldCode': mapped.get('field_code') or be_contract.ROLE_FIELD.get(judge.get('base_role'),
+                                                                                                 'DOMAIN'),
+                             'voice': mapped.get('voice')})
+        ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
+                 'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
+        first = await asyncio.to_thread(self._turn_question, started['turn']['turn_id'])
+        await self._send(first)
+        return ready
+
+    async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None) -> None:
+        if self.round_id is None or self.ended:
+            return
+        if turn_id != self.current_turn_id:
+            await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
+                                                      'message': '현재 답변할 차례의 질문이 아닙니다.'})
+            return
+        text = '' if reason == 'NO_SPEECH' else (transcript or '')
+        duration = max(0.0, time.monotonic() - (self.asked_at or time.monotonic()))
+        started = time.perf_counter()
+        try:
+            result, question = await asyncio.to_thread(self._answer, turn_id, text, duration)
+        except rounds.RoundConflict as exc:
+            await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
+                                                      'message': str(exc)})
+            return
+        if question is not None and bridge_enabled():
+            question = await self._bridge(question)
+        ms = round((time.perf_counter() - started) * 1000)
+        self.selection_ms.append(ms)
+        logger.info('session %s turn %s (%s): next question selected in %sms (judgment async)',
+                    self.ctx.session_id if self.ctx else '-', turn_id, reason, ms)
+        if question is not None:
+            await self._send(question)
+            self._spawn(self._emit_when_judged())
+            return
+        self.current_turn_id = None
+        await self._finish('QUESTIONS_EXHAUSTED')
+
+    async def on_answer_finish(self, turn_id: str) -> None:
+        """No-op: the audio layer emits turn.end reason=MANUAL and then calls on_turn_end."""
+        return None
+
+    # ------------------------------------------------------------ extra hooks (FE session.end / time limit)
+
+    async def on_session_end(self, reason: str = 'USER') -> None:
+        if not self.ended:
+            await self._finish(reason)
+
+    async def drain(self) -> None:
+        """Wait for background emitters (tests, graceful shutdown)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    # ------------------------------------------------------------ rounds (sync, in threads)
+
+    def _start(self, ctx: SessionContext):
+        if ctx.project_id:
+            resolved = be_registry.project_for(ctx.project_id)
+            project_id = resolved[0] if resolved else ctx.project_id
+        else:
+            # 조직 BE(develop 44bcbb9): session.start = {sessionId}만. 질문 목록은 BE 내부 API에서 가져온다.
+            project_id, persona_ids = be_session_context(ctx.session_id)
+            ctx.participant_persona_ids = persona_ids
+        project = rounds.get_project(project_id, self.owner) if project_id else None
+        if project is None:
+            raise SessionError('CONTEXT_LOAD_FAILED', f'project not found for BE project {ctx.project_id!r}')
+        self.project_id = project_id
+        if self.owner is None:
+            self.owner = project.get('owner_id')
+        analysis = rounds.project_analysis(project)
+        judges = [j for j in analysis.get('judges') or [] if isinstance(j, dict) and j.get('key')]
+        mapped = be_registry.personas_for(project_id)
+        seated = []
+        for pid in ctx.participant_persona_ids:
+            info = mapped.get(str(pid))
+            if info:
+                self.persona_by_judge[info['judge_key']] = _persona_id(pid)
+                seated.append(info['judge_key'])
+        options: dict = {'mode': 'practice' if ctx.mode == 'PRACTICE' else 'real'}
+        if seated:
+            options['judge_keys'] = seated
+        try:
+            started = rounds.start_round(project_id, self.owner, options)
+        except rounds.RoundConflict as exc:
+            code = 'NO_QUESTIONS' if '질문' in str(exc) else 'CONTEXT_LOAD_FAILED'
+            raise SessionError(code, str(exc)) from exc
+        except ValueError as exc:
+            raise SessionError('CONTEXT_LOAD_FAILED', str(exc)) from exc
+        state = rounds.get_round(started['round_id'], self.owner)['state']
+        sat = [j for j in judges if not seated or j['key'] in seated]
+        total = sum(1 for q in state['questions'] if q.get('origin') != 'DYNAMIC')
+        return started, sat, total
+
+    def _turn_question(self, turn_id: str) -> OutgoingQuestion:
+        state = rounds.get_round(self.round_id, self.owner)['state']
+        return self._outgoing(state, rounds._turn(state, turn_id))
+
+    def _outgoing(self, state: dict, turn: dict) -> OutgoingQuestion:
+        question = rounds._question(state, turn['question_id'])
+        followup = turn['kind'] != 'QUESTION'
+        parent = None
+        if followup and question.get('parent_question_id'):
+            parent = be_contract.question_ref(rounds._question(state, question['parent_question_id']))
+        purpose_type = question.get('purpose_type') if question.get('purpose_type') in be_contract.PURPOSE_TYPES else None
+        return OutgoingQuestion(
+            turn_id=turn['id'], question_ref=be_contract.question_ref(question),
+            persona_id=self.persona_by_judge.get(turn['judge_key'], turn['judge_key']),
+            kind={'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}.get(turn['kind'], 'MAIN'),
+            question_no=int(turn.get('question_no') or 1), text=(turn.get('spoken_text') or turn['text'])[:300],
+            parent_question_ref=parent, purpose_type=purpose_type if followup else None,
+            purpose=(question.get('purpose') or None) if followup else None)
+
+    def _answer(self, turn_id: str, text: str, duration: float):
+        result = rounds.answer_turn(self.round_id, self.owner, turn_id=turn_id, transcript=text,
+                                    duration_sec=round(duration, 1))
+        nxt = result.get('turn')
+        if result.get('ended') or nxt is None:
+            return result, None
+        return result, self._turn_question(nxt['turn_id'])
+
+    def _collect(self) -> tuple[list[tuple[str, dict]], list[tuple[str, dict]]]:
+        """New judgment.update / followup.added payloads (not yet emitted)."""
+        row = rounds.get_round(self.round_id, self.owner)
+        if row is None:
+            return [], []
+        state = row['state']
+        judgments, followups = [], []
+        for turn in state['turns']:
+            if turn['id'] in self._emitted_judgments or turn.get('judgment_status') != 'done' or not turn.get('judgment'):
+                continue
+            current = rounds._question(state, turn['question_id'])
+            propagated = [be_contract.question_ref(rounds._question(state, rec['question_id']))
+                          for rec in state.get('propagations') or []
+                          if rec.get('source_question_id') == current['id'] and rec.get('propagated')]
+            data = be_contract.judgment_update_data(turn['id'], be_contract.question_ref(current), turn['judgment'],
+                                                    propagated)
+            judgments.append((turn['id'], data))
+        by_id = {q['id']: q for q in state['questions']}
+        for item in state['questions']:
+            if item.get('origin') != 'DYNAMIC' or item['id'] in self._emitted_followups:
+                continue
+            parent = by_id.get(item.get('parent_question_id'))
+            if parent is None:
+                continue
+            persona = self.persona_by_judge.get(item.get('asker'), item.get('asker'))
+            followups.append((item['id'], be_contract.followup_added_data(item, be_contract.question_ref(parent),
+                                                                           persona)))
+        return judgments, followups
+
+    # ------------------------------------------------------------ async helpers
+
+    async def _send(self, question: OutgoingQuestion) -> None:
+        self.current_turn_id = question.turn_id
+        self.asked_at = time.monotonic()
+        if question.kind == 'MAIN':
+            self._main_asked += 1
+        elif question.kind == 'FOLLOWUP':
+            self._followups_asked += 1
+        await self.transport.send_question(question, None)   # audio_ref: the audio layer synthesises / fetches TTS
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _emit_when_judged(self) -> None:
+        try:
+            await asyncio.to_thread(rounds.wait_background, self.round_id, kinds=('judge',), timeout=judge_wait_sec())
+            await self._sweep()
+        except Exception:
+            logger.exception('could not emit judgments for round %s', self.round_id)
+
+    async def _sweep(self) -> None:
+        async with self._sweep_lock:
+            judgments, followups = await asyncio.to_thread(self._collect)
+            for turn_id, data in judgments:
+                self._emitted_judgments.add(turn_id)
+                await self.transport.send_event('judgment.update', data)
+            for qid, data in followups:
+                self._emitted_followups.add(qid)
+                await self.transport.send_event('followup.added', data)
+
+    async def _bridge(self, question: OutgoingQuestion) -> OutgoingQuestion:
+        """PTSSAM_TURN_BRIDGE: wait ≤ PTSSAM_TURN_BRIDGE_WAIT_SEC for the judgment; a follow-up queued meanwhile is
+        not swapped in here (the queue already returned the next turn) — it simply comes next. Kept minimal on
+        purpose: it only delays the next question so the follow-up order matches the demo script."""
+        await asyncio.to_thread(rounds.wait_background, self.round_id, kinds=('judge',),
+                                timeout=_float_env('PTSSAM_TURN_BRIDGE_WAIT_SEC', 2.5))
+        return question
+
+    async def _self_evaluate(self) -> None:
+        """02 7.4 11/27 폴백: BE 평가 작업이 없을 때 AI가 session.ended 직후 스스로 평가를 시작한다(PTSSAM_EVAL_SELF_START)."""
+        from . import evaluation_jobs
+        if not evaluation_jobs.self_start_enabled():
+            return
+        try:
+            await asyncio.to_thread(evaluation_jobs.self_evaluate, self.ctx.session_id)
+        except Exception:
+            logger.exception('self evaluation could not start for session %s', self.ctx.session_id)
+
+    async def _finish(self, reason: str) -> None:
+        if self.ended:
+            return
+        self.ended = True
+        if reason == 'QUESTIONS_EXHAUSTED':
+            await self.transport.send_event('session.notice', {'code': 'QUESTIONS_EXHAUSTED', 'remainingSec': 0})
+        await asyncio.to_thread(rounds.wait_background, self.round_id, kinds=('judge',), timeout=judge_wait_sec())
+        await self.drain()
+        await self._sweep()
+        state = (await asyncio.to_thread(rounds.get_round, self.round_id, self.owner))['state']
+        completed = rounds.answered_count(state)
+        if completed:
+            try:
+                await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=None,
+                                        reason=END_REASON.get(reason, 'user'))
+            except Exception:
+                logger.exception('could not end round %s', self.round_id)
+        if self.ctx:
+            be_registry.end_session(self.ctx.session_id)
+            await self._self_evaluate()
+        await self.transport.send_event('session.ended', {'reason': reason, 'completedTurns': completed,
+                                                          'mainAsked': self._main_asked,
+                                                          'followupsAsked': self._followups_asked})
+
+
+def be_session_context(session_id: str) -> tuple[str, list[str]]:
+    """GET /api/internal/sessions/{sessionId}/questions (BE PR #42) → (PoC project id, BE persona ids in the session).
+    BE 응답 data[] = {questionId, personaId, text, priority, metadata}. metadata.questionRef(AI가 페르소나 콜백 때 보낸
+    값)로 be_registry에서 PoC 프로젝트를 찾는다. 404 = 진행 중 세션 없음, 빈 배열 = 출제 후보 없음."""
+    from . import be_jobs
+    got = be_jobs.get_from_be(f'/internal/sessions/{session_id}/questions')
+    if got is None:
+        raise SessionError('CONTEXT_LOAD_FAILED', 'session.start has no projectId and PTSSAM_BE_BASE_URL is unset')
+    status, body = got
+    if status == 404:
+        raise SessionError('CONTEXT_LOAD_FAILED', f'BE has no in-progress session {session_id}')
+    if status != 200 or not isinstance(body, dict):
+        raise SessionError('CONTEXT_LOAD_FAILED', f'BE session questions → HTTP {status}')
+    rows = body.get('data') if isinstance(body.get('data'), list) else []
+    if not rows:
+        raise SessionError('NO_QUESTIONS', f'BE session {session_id} has no candidate questions')
+    persona_ids = list(dict.fromkeys(str(row.get('personaId')) for row in rows if row.get('personaId') is not None))
+    projects = []
+    for row in rows:
+        ref = (row.get('metadata') or {}).get('questionRef')
+        linked = be_registry.question_for(str(ref)) if ref else None
+        if linked:
+            projects.append(linked['project_id'])
+    if not projects:
+        raise SessionError('CONTEXT_LOAD_FAILED', 'no BE question maps to an AI project (metadata.questionRef unknown)')
+    return max(set(projects), key=projects.count), persona_ids
+
+
+def _persona_id(value) -> Any:
+    text = str(value)
+    return int(text) if text.isdigit() else text
