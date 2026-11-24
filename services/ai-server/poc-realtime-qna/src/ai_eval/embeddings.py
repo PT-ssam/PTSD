@@ -92,7 +92,10 @@ class BGEM3Provider:
                 raise EmbeddingConfigurationError(
                     "BGE-M3 requires sentence-transformers. Install the bge optional dependency."
                 ) from error
-            self._model = SentenceTransformer(self._model_path, local_files_only=self._local_files_only)
+            device = os.environ.get("PTSSAM_BGE_DEVICE", "").strip() or None   # e.g. cuda, cpu (default: auto)
+            self._model = SentenceTransformer(self._model_path, device=device, local_files_only=self._local_files_only)
+            if os.environ.get("PTSSAM_BGE_FP16", "0") == "1" and str(self._model.device).startswith("cuda"):
+                self._model.half()   # ~half the GPU memory; vectors are re-normalized below
             _MODEL_CACHE[key] = (self._model, self._encode_lock)
         return self._model
 
@@ -145,9 +148,23 @@ def _log_embedding(model_id: str, texts: Sequence[str], started: float, error: s
         pass
 
 
+def remote_embedding_endpoint() -> tuple[str, str] | None:
+    """(url, token) of the remote BGE-M3 service, or None for the in-process model.
+
+    PTSSAM_EMBED_URL sends only embeddings away (LLM calls stay local);
+    PTSSAM_INFERENCE_URL sends both LLM and embeddings to the inference service.
+    """
+    url = os.environ.get("PTSSAM_EMBED_URL", "").strip()
+    if url:
+        return url, os.environ.get("PTSSAM_EMBED_TOKEN", "").strip() or os.environ.get("PTSSAM_INFERENCE_TOKEN", "")
+    url = os.environ.get("PTSSAM_INFERENCE_URL", "").strip()
+    return (url, os.environ.get("PTSSAM_INFERENCE_TOKEN", "")) if url else None
+
+
 def configured_embedding_provider():
-    """Use the internal inference service only when its URL is configured."""
-    if os.environ.get("PTSSAM_INFERENCE_URL", "").strip():
+    """Use the remote inference service when its URL is configured, else load BGE-M3 in-process."""
+    endpoint = remote_embedding_endpoint()
+    if endpoint:
         from .inference_client import InferenceClient
-        return InferenceClient()
+        return InferenceClient(base_url=endpoint[0], token=endpoint[1])
     return BGEM3Provider()

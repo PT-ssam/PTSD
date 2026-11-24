@@ -33,7 +33,7 @@ deploy/
 | `harbor-cred`           | 레지스트리 인증                                              | 이미지 pull (default ServiceAccount 에 연결됨)             | 강사 제공 (만들지 않음) |
 | `backend-api-secrets`   | `JWT_SECRET`, `JWT_REFRESH_SECRET`                           | backend-api 토큰 서명                                      | 인프라 담당             |
 | `document-job-tokens`   | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당             |
-| `ai-api-secrets`        | `OPENAI_API_KEY` | ai-server: 분석·질문 생성(OpenAI) | AI 담당 |
+| `ai-api-secrets`        | `OPENAI_API_KEY`, `PTSSAM_EMBED_URL`, `PTSSAM_EMBED_TOKEN`, `FILE_EMBEDDING_URL`, `FILE_EMBEDDING_TOKEN` | ai-server: 분석·질문 생성(OpenAI), 원격 BGE-M3(노트북 Funnel 주소·토큰, 두 쌍은 같은 값) | AI 담당 |
 | `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION`                                    | backend-api S3 업로드                                      | 강사 제공 (만들지 않음) |
 
 ```bash
@@ -49,8 +49,12 @@ kubectl create secret generic document-job-tokens -n u1-6 \
 
 # 이미 있는 키(예: 외부 API 키)는 화면·기록에 남지 않게 입력받는다
 read -s OPENAI_API_KEY; echo
-kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY"
-unset OPENAI_API_KEY
+read -s EMBED_TOKEN; echo
+EMBED_URL="https://<노트북 기기>.<tailnet>.ts.net"   # Tailscale Funnel 공개 주소 (tools/windows-embed/README.md)
+kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY" \
+  --from-literal=PTSSAM_EMBED_URL="$EMBED_URL" --from-literal=PTSSAM_EMBED_TOKEN="$EMBED_TOKEN" \
+  --from-literal=FILE_EMBEDDING_URL="$EMBED_URL" --from-literal=FILE_EMBEDDING_TOKEN="$EMBED_TOKEN"
+unset OPENAI_API_KEY EMBED_TOKEN
 
 kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 보인다
 ```
@@ -65,7 +69,7 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 | **합계**                             | 300m / 608Mi          | **1000m / 약 1.2Gi** |
 | 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi        | +700m / +1Gi         |
 
-ai-server(Service 이름 `ai-api:5001`)는 **requests 500m / 3Gi, limits 2 / 5Gi**. BGE-M3 를 파드 안에서 돌리고(기동 후 약 3.2Gi), 가중치는 `shared-efs` 의 `ptssam/hf-cache` 를 붙여 다시 받지 않는다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
+ai-server(Service 이름 `ai-api:5001`)는 **requests 500m / 1536Mi, limits 2 / 3Gi**. 임베딩은 노트북 GPU 의 BGE-M3 를 Tailscale Funnel 공개 HTTPS 주소로 부른다(파드가 밖으로 보내는 호출). 노트북이 꺼져 있으면 분석·파일 임베딩이 실패하고 재시도한다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
 외부 터널(Tailscale·cloudflared·ngrok) 파드·사이드카는 만들 수 없다.
 
 ### ai-server 처음 켤 때

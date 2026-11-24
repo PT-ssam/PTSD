@@ -32,7 +32,7 @@ spec:
             - secretRef:
                 name: document-job-tokens # backend-api 와 같은 Secret (DOCUMENT_JOB_DISPATCH_TOKEN · CALLBACK_TOKEN)
             - secretRef:
-                name: ai-api-secrets # Git 에 없음. OPENAI_API_KEY (deploy/README.md)
+                name: ai-api-secrets # Git 에 없음. OPENAI_API_KEY, PTSSAM_EMBED_URL/TOKEN, FILE_EMBEDDING_URL/TOKEN (deploy/README.md)
           env:
             - name: PTSSAM_S3_BUCKET
               valueFrom:
@@ -52,8 +52,8 @@ spec:
             periodSeconds: 20
             failureThreshold: 3
           resources: # overlays/dev/patches/resources.yaml 에서 환경별로 조정
-            requests: { cpu: 500m, memory: 3Gi }
-            limits: { cpu: "2", memory: 5Gi }
+            requests: { cpu: 500m, memory: 1536Mi }
+            limits: { cpu: "2", memory: 3Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -62,7 +62,6 @@ spec:
             - { name: data, mountPath: /data } # AI 작업 상태 · 위원/질문 매핑 · 벡터 (SQLite)
             - { name: tmp, mountPath: /tmp }
             - { name: cache, mountPath: /home/app/.cache }
-            - { name: shared, mountPath: /home/app/.cache/huggingface, subPath: ptssam/hf-cache } # BGE-M3 가중치(EFS, 이미 받아 둠)
             - { name: models, mountPath: /models }
       volumes:
         - name: data
@@ -73,5 +72,3 @@ spec:
           emptyDir: { sizeLimit: 256Mi }
         - name: models
           emptyDir: { sizeLimit: 256Mi }
-        - name: shared
-          persistentVolumeClaim: { claimName: shared-efs } # 강사 제공 팀 EFS (RWX)
