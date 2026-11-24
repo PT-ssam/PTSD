@@ -29,8 +29,10 @@ public class EvaluationJobDispatcher {
     private static final int CONCURRENCY = 4;
     private static final Duration LEASE = Duration.ofSeconds(15);
     private static final Duration LOOKUP_DELAY = Duration.ofMinutes(1);
+    private static final String DISPATCH_REJECTED = "AI_DISPATCH_REJECTED";
     private static final List<Duration> RETRY_DELAYS = List.of(
             Duration.ofSeconds(10), Duration.ofSeconds(30), Duration.ofSeconds(60));
+    static final int MAX_DISPATCH_ATTEMPTS = RETRY_DELAYS.size() + 1;
 
     private final EvaluationJobRepository jobs;
     private final WebClient ai;
@@ -44,7 +46,7 @@ public class EvaluationJobDispatcher {
 
     @Scheduled(fixedDelay = 1000)
     public Mono<Void> runDueJobs() {
-        return Mono.defer(() -> jobs.claimDue(CONCURRENCY, RETRY_DELAYS.size() + 1, LEASE)
+        return Mono.defer(() -> jobs.claimDue(CONCURRENCY, MAX_DISPATCH_ATTEMPTS, LEASE)
                 .collectList().flatMapMany(Flux::fromIterable)
                 .flatMap(claim -> dispatch(claim).onErrorResume(error -> {
                     log.error("평가 작업 전송 결과 반영 실패 jobId={}", claim.jobId(), error);
@@ -53,6 +55,23 @@ public class EvaluationJobDispatcher {
     }
 
     private Mono<Long> dispatch(EvaluationJobClaim claim) {
+        return post(claim).flatMap(status -> recordOutcome(claim, status));
+    }
+
+    Mono<Void> resendMissing(EvaluationJobClaim claim) {
+        return jobs.reserveResend(claim).flatMap(dispatchAttempts -> {
+            var reserved = new EvaluationJobClaim(claim.jobId(), claim.sessionId(), claim.projectId(), claim.mode(),
+                    claim.attemptNo(), dispatchAttempts, claim.leaseUntil());
+            return post(reserved).flatMap(status -> switch (status) {
+                case 202 -> jobs.markFound(reserved, null);
+                case 422 -> jobs.reject(reserved, DISPATCH_REJECTED).then();
+                // 접수 여부가 불명확하면 다음 GET에서 다시 확인한다.
+                default -> Mono.empty();
+            });
+        }).then();
+    }
+
+    private Mono<Integer> post(EvaluationJobClaim claim) {
         // AI는 회차 ID로 실제 참가자와 답변을 조회한다. 전송 재시도에서도 같은 본문을 사용한다.
         var request = new EvaluationJobRequest(claim.jobId(), claim.attemptNo(), Long.toString(claim.sessionId()),
                 Long.toString(claim.projectId()), claim.mode());
@@ -60,8 +79,7 @@ public class EvaluationJobDispatcher {
                 .exchangeToMono(response -> Mono.just(response.statusCode().value()))
                 .timeout(Duration.ofSeconds(3))
                 .onErrorReturn(WebClientRequestException.class, 0)
-                .onErrorReturn(TimeoutException.class, 0)
-                .flatMap(status -> recordOutcome(claim, status));
+                .onErrorReturn(TimeoutException.class, 0);
     }
 
     private Mono<Long> recordOutcome(EvaluationJobClaim claim, int status) {
@@ -72,7 +90,7 @@ public class EvaluationJobDispatcher {
                 claim.jobId(), claim.dispatchAttempts(), status);
         // 첫 422만 본문 거절로 확정한다. 인증·라우팅 오류와 늦은 422는 작업을 보존한다.
         if (claim.dispatchAttempts() == 1 && status == 422) {
-            return jobs.reject(claim);
+            return jobs.reject(claim, DISPATCH_REJECTED);
         }
         int delayIndex = claim.dispatchAttempts() - 1;
         // 마지막 응답도 유실될 수 있으므로 PENDING을 유지해 결과 조회에서 복구한다.

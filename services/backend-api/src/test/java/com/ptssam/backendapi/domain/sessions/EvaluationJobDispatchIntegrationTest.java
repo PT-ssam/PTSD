@@ -191,7 +191,7 @@ class EvaluationJobDispatchIntegrationTest {
 
         assertThat(repository.accept(previous, Duration.ofMinutes(1)).block(TIMEOUT)).isZero();
         assertThat(repository.scheduleRetry(previous, Duration.ofSeconds(10)).block(TIMEOUT)).isZero();
-        assertThat(repository.reject(previous).block(TIMEOUT)).isZero();
+        assertThat(repository.reject(previous, "AI_DISPATCH_REJECTED").block(TIMEOUT)).isZero();
         assertThat(state(jobId)).isEqualTo(before);
 
         assertThat(repository.accept(current, Duration.ofMinutes(1)).block(TIMEOUT)).isEqualTo(1L);

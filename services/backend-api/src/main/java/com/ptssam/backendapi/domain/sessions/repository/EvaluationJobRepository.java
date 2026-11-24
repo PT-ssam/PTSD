@@ -4,6 +4,7 @@ import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobClaim;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobResult;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobState;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
+import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
@@ -39,11 +40,56 @@ public class EvaluationJobRepository {
                           j.dispatch_attempts, j.next_dispatch_at
                 """).bind("limit", limit).bind("maxDispatchAttempts", maxDispatchAttempts)
                 .bind("leaseMs", lease.toMillis())
-                .map((row, metadata) -> new EvaluationJobClaim(row.get("job_id", UUID.class),
-                        row.get("session_id", Long.class), row.get("project_id", Long.class),
-                        SessionMode.valueOf(row.get("mode", String.class)), row.get("attempt_no", Integer.class),
-                        row.get("dispatch_attempts", Integer.class), row.get("next_dispatch_at", OffsetDateTime.class)))
-                .all();
+                .map((row, metadata) -> mapClaim(row)).all();
+    }
+
+    // 접수됐거나 POST 재시도를 소진한 행만 가져오고 다음 조회 시간을 선점한다.
+    public Flux<EvaluationJobClaim> claimLookups(int limit, int maxDispatchAttempts, Duration delay) {
+        return database.sql("""
+                WITH due AS (
+                    SELECT j.job_id, s.project_id, s.mode::text AS mode
+                    FROM evaluation_jobs j
+                    JOIN sessions s ON s.id = j.session_id AND s.status = 'EVALUATING'
+                    WHERE j.next_dispatch_at <= statement_timestamp()
+                      AND (j.status = 'DISPATCHED' OR (j.status = 'PENDING' AND j.dispatch_attempts >= :maxDispatchAttempts))
+                    ORDER BY j.next_dispatch_at, j.job_id
+                    LIMIT :limit FOR UPDATE OF j SKIP LOCKED
+                )
+                UPDATE evaluation_jobs j
+                SET next_dispatch_at = statement_timestamp() + :delayMs * interval '1 millisecond'
+                FROM due WHERE j.job_id = due.job_id
+                RETURNING j.job_id, j.session_id, due.project_id, due.mode, j.attempt_no,
+                          j.dispatch_attempts, j.next_dispatch_at
+                """).bind("limit", limit).bind("maxDispatchAttempts", maxDispatchAttempts)
+                .bind("delayMs", delay.toMillis()).map((row, metadata) -> mapClaim(row)).all();
+    }
+
+    private static EvaluationJobClaim mapClaim(Row row) {
+        return new EvaluationJobClaim(row.get("job_id", UUID.class),
+                row.get("session_id", Long.class), row.get("project_id", Long.class),
+                SessionMode.valueOf(row.get("mode", String.class)), row.get("attempt_no", Integer.class),
+                row.get("dispatch_attempts", Integer.class), row.get("next_dispatch_at", OffsetDateTime.class));
+    }
+
+    public Mono<Void> markFound(EvaluationJobClaim claim, OffsetDateTime heartbeatAt) {
+        var sql = bindClaim(database.sql("""
+                UPDATE evaluation_jobs SET status = 'DISPATCHED',
+                    last_heartbeat_at = GREATEST(last_heartbeat_at, :heartbeatAt)
+                WHERE job_id = :jobId AND status IN ('PENDING', 'DISPATCHED') AND attempt_no = :attemptNo
+                  AND dispatch_attempts = :dispatchAttempts AND next_dispatch_at = :leaseUntil
+                """), claim);
+        sql = heartbeatAt == null ? sql.bindNull("heartbeatAt", OffsetDateTime.class) : sql.bind("heartbeatAt", heartbeatAt);
+        return sql.fetch().rowsUpdated().then();
+    }
+
+    // 작업을 이미 콜백으로 종결했거나 조회 선점이 바뀌었으면 재전송 예약도 거절한다.
+    public Mono<Integer> reserveResend(EvaluationJobClaim claim) {
+        return bindClaim(database.sql("""
+                UPDATE evaluation_jobs SET dispatch_attempts = dispatch_attempts + 1
+                WHERE job_id = :jobId AND status IN ('PENDING', 'DISPATCHED') AND attempt_no = :attemptNo
+                  AND dispatch_attempts = :dispatchAttempts AND next_dispatch_at = :leaseUntil
+                RETURNING dispatch_attempts
+                """), claim).mapValue(Integer.class).one();
     }
 
     public Mono<Long> accept(EvaluationJobClaim claim, Duration lookupDelay) {
@@ -65,32 +111,33 @@ public class EvaluationJobRepository {
                 """), claim).bind("delayMs", delay.toMillis()).fetch().rowsUpdated();
     }
 
-    // 첫 요청이 명시적으로 거절된 경우 작업과 회차를 함께 실패 처리한다.
-    public Mono<Long> reject(EvaluationJobClaim claim) {
+    // 현재 선점에서 확인한 전송 거절 또는 시도 충돌을 작업과 회차에 함께 남긴다.
+    public Mono<Long> reject(EvaluationJobClaim claim, String errorCode) {
         return bindClaim(database.sql("""
                 WITH failed AS (
                     UPDATE evaluation_jobs
-                    SET status = 'FAILED', error_code = 'AI_DISPATCH_REJECTED', completed_at = statement_timestamp()
-                    WHERE job_id = :jobId AND status = 'PENDING' AND attempt_no = :attemptNo
+                    SET status = 'FAILED', error_code = :errorCode, completed_at = statement_timestamp()
+                    WHERE job_id = :jobId AND status IN ('PENDING', 'DISPATCHED') AND attempt_no = :attemptNo
                       AND dispatch_attempts = :dispatchAttempts AND next_dispatch_at = :leaseUntil
                     RETURNING session_id
                 )
                 UPDATE sessions s SET status = 'EVALUATION_FAILED'
                 FROM failed WHERE s.id = failed.session_id AND s.status = 'EVALUATING'
-                """), claim).fetch().rowsUpdated();
+                """), claim).bind("errorCode", errorCode).fetch().rowsUpdated();
     }
 
     // 같은 작업의 콜백과 결과 복구는 작업 행을 먼저 잠가 순서대로 반영한다.
     public Mono<EvaluationJobState> lockResult(UUID jobId) {
         return database.sql("""
                 SELECT j.session_id, j.attempt_no, j.dispatch_attempts, j.status::text AS job_status,
-                       s.status::text AS session_status, j.error_code
+                       s.status::text AS session_status, j.error_code, j.next_dispatch_at
                 FROM evaluation_jobs j JOIN sessions s ON s.id = j.session_id
                 WHERE j.job_id = :jobId FOR UPDATE OF j
                 """).bind("jobId", jobId).map((row, metadata) -> new EvaluationJobState(
                         row.get("session_id", Long.class), row.get("attempt_no", Integer.class),
                         row.get("dispatch_attempts", Integer.class), row.get("job_status", String.class),
-                        row.get("session_status", String.class), row.get("error_code", String.class))).one();
+                        row.get("session_status", String.class), row.get("error_code", String.class),
+                        row.get("next_dispatch_at", OffsetDateTime.class))).one();
     }
 
     public Mono<Boolean> matchesReport(long sessionId, EvaluationJobResult result) {

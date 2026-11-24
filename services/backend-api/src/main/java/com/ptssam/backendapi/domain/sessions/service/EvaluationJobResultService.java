@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.service;
 
+import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobClaim;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobResult;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobState;
 import com.ptssam.backendapi.domain.sessions.repository.EvaluationJobRepository;
@@ -48,8 +49,22 @@ public class EvaluationJobResultService {
         });
     }
 
-    // Jackson의 기본 트리 디코더가 중복 키를 덮어쓰기 전에 원문을 검사한다.
-    private JsonNode readResult(byte[] body) {
+    // 콜백이 먼저 반영되었거나 조회 선점이 바뀌었으면 늦은 GET은 무시한다.
+    @Transactional
+    public Mono<Void> applyRecovered(EvaluationJobClaim claim, JsonNode body) {
+        return Mono.defer(() -> {
+            EvaluationJobResult result = parse(body);
+            return lockTimeout.apply(jobs.lockResult(claim.jobId())
+                    .filter(job -> job.attemptNo() == claim.attemptNo()
+                            && job.dispatchAttempts() == claim.dispatchAttempts()
+                            && job.nextDispatchAt().isEqual(claim.leaseUntil())
+                            && "EVALUATING".equals(job.sessionStatus()))
+                    .flatMap(job -> applyLocked(claim.jobId(), job, result)), "평가 결과를 잠시 후 다시 조회해 주세요.");
+        });
+    }
+
+    // 콜백과 GET에서 Jackson이 중복 키를 덮어쓰기 전에 원문을 검사한다.
+    JsonNode readResult(byte[] body) {
         try {
             return resultReader.readTree(body);
         } catch (JacksonException error) {
@@ -118,6 +133,12 @@ public class EvaluationJobResultService {
                 || resolution == null || !RESOLUTIONS.contains(resolution)) {
             return false;
         }
+        JsonNode feedback = question.path("feedback");
+        JsonNode answerFeedback = question.path("answerFeedback");
+        if ((!feedback.isMissingNode() && !feedback.isString())
+                || (!answerFeedback.isMissingNode() && !answerFeedback.isNull() && !validAnswerFeedback(answerFeedback))) {
+            return false;
+        }
         String update = text(question.get("updateStatus"));
         if (update == null) {
             return true;
@@ -128,6 +149,34 @@ public class EvaluationJobResultService {
             case "incomplete" -> "RED".equals(grade) && "UNRESOLVED".equals(resolution);
             default -> false;
         };
+    }
+
+    private static boolean validAnswerFeedback(JsonNode value) {
+        if (!value.isObject() || value.size() != 4 || !value.path("summary").isString()
+                || !stringArray(value.path("weakLogic")) || !stringArray(value.path("suggestions"))
+                || !value.path("numericIssues").isArray()) {
+            return false;
+        }
+        for (JsonNode issue : value.path("numericIssues")) {
+            if (!issue.isObject() || !issue.path("claim").isString() || !issue.path("correct").isString()
+                    || (issue.has("locator") && !issue.path("locator").isString())
+                    || issue.size() != (issue.has("locator") ? 3 : 2)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean stringArray(JsonNode array) {
+        if (!array.isArray()) {
+            return false;
+        }
+        for (JsonNode item : array) {
+            if (!item.isString()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String text(JsonNode node) {
