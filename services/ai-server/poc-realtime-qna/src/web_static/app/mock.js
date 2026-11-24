@@ -164,10 +164,10 @@ function buildReport(roundNo, indicators, prevIndicators) {
         { kind: 'ANSWER', text: '그 부분은 확인해서 말씀드리겠습니다.', turn_id: 't3i', duration_sec: 6 },
       );
       scores = {
-        accuracy: { by_judge: { J1: 6, J2: 4, J3: 2, J4: 6, J5: 4 }, excluded: ['J1', 'J3'], protected: ['J3'], avg: 5, reason: '41쪽에 없는 경로를 있는 것처럼 답했고, 회선 비용(112쪽)을 대지 못함' },
-        logic: { by_judge: { J1: 6, J2: 8, J3: 4, J4: 6, J5: 6 }, excluded: ['J2', 'J3'], protected: ['J3'], avg: 6, reason: '경로 설명은 질문 요지에 맞지만, 예산 답변에 결론이 없음' },
-        persuasion: { by_judge: { J1: 4, J2: 6, J3: 2, J4: 4, J5: 6 }, excluded: ['J2', 'J3'], protected: ['J3'], avg: 5, reason: '수치와 쪽수 없이 "확인해서 말씀드리겠다"로 끝냄' },
-        attitude: { by_judge: { J1: 6, J2: 6, J3: 4, J4: 8, J5: 6 }, excluded: ['J3', 'J4'], protected: ['J3'], avg: 6, reason: '끼어들기에도 차분했지만 "41쪽에 없다"는 지적을 인정하지 않음' },
+        accuracy: { by_judge: { J1: 6, J2: 4, J3: 2, J4: 6, J5: 4 }, excluded: ['J1', 'J3'], protected: ['J3'], avg: 5, reason: '41쪽에 없는 경로를 있는 것처럼 답했고, 회선 비용(112쪽)을 대지 못했습니다.' },
+        logic: { by_judge: { J1: 6, J2: 8, J3: 4, J4: 6, J5: 6 }, excluded: ['J2', 'J3'], protected: ['J3'], avg: 6, reason: '경로 설명은 질문 요지에 맞지만, 예산 답변에 결론이 없습니다.' },
+        persuasion: { by_judge: { J1: 4, J2: 6, J3: 2, J4: 4, J5: 6 }, excluded: ['J2', 'J3'], protected: ['J3'], avg: 5, reason: '수치와 쪽수 없이 "확인해서 말씀드리겠다"로 끝냈습니다.' },
+        attitude: { by_judge: { J1: 6, J2: 6, J3: 4, J4: 8, J5: 6 }, excluded: ['J3', 'J4'], protected: ['J3'], avg: 6, reason: '끼어들기에도 차분했지만 "41쪽에 없다"는 지적을 인정하지 않았습니다.' },
       };
       ev.length = 0;
       ev.push(
@@ -234,6 +234,13 @@ const db = {
   rounds: {}, // rid → round
   trash: [], // 삭제된 제안(관리자 '삭제된 제안')
   panels: {}, // pid → { prep, history } (심사위원 구성)
+  // v6 시안: 구성 저장 라이브러리(내 구성 · 공유 구성). 공유 구성은 다른 사용자가 저장한 것
+  presets: [
+    { id: 'L1', name: "내 리허설용 (공격 위주)", projectName: "○○공단 차세대 데이터 플랫폼", ownerName: "나", mine: true, at: Date.now() - 1 * 86400000, panel: [{"key": "J1", "role": "임원", "stance": "hostile", "face": "m6", "sub": "원가 · 예산"}, {"key": "J2", "role": "팀장", "stance": "hostile", "face": "m3", "sub": "품질 · 테스트"}, {"key": "J3", "role": "실무진", "stance": "hostile", "face": "f1", "sub": "개인정보"}] },
+    { id: 'L2', name: "공공 SI 기술 중심", projectName: "△△시 스마트시티 통합관제", ownerName: "김한솔", mine: false, at: Date.now() - 2 * 86400000, panel: [{"key": "J2", "role": "실무진", "stance": "neutral", "face": "m3", "sub": "아키텍처"}, {"key": "J3", "role": "팀장", "stance": "neutral", "face": "f1", "sub": "정보보호 관리"}, {"key": "J5", "role": "실무진", "stance": "friendly", "face": "m8", "sub": "유지보수"}] },
+    { id: 'L3', name: "공공 예산 심사 대비", projectName: "◇◇원 클라우드 전환", ownerName: "이준영", mine: false, at: Date.now() - 4 * 86400000, panel: [{"key": "J1", "role": "임원", "stance": "hostile", "face": "m6", "sub": "사업비 산정"}, {"key": "J4", "role": "대학교수", "stance": "neutral", "face": "f4", "sub": "정책 · 제도"}, {"key": "J5", "role": "팀장", "stance": "neutral", "face": "m8", "sub": "서비스 운영"}] },
+    { id: 'L4', name: "금융권 보안 깐깐 구성", projectName: "◎◎은행 차세대 뱅킹", ownerName: "이성환", mine: false, at: Date.now() - 6 * 86400000, panel: [{"key": "J2", "role": "팀장", "stance": "hostile", "face": "m3", "sub": "품질 · 테스트"}, {"key": "J3", "role": "실무진", "stance": "hostile", "face": "f1", "sub": "개인정보"}, {"key": "J1", "role": "임원", "stance": "hostile", "face": "m6", "sub": "원가 · 예산"}, {"key": "J4", "role": "대학교수", "stance": "hostile", "face": "f4", "sub": "정책 · 제도"}, {"key": "J5", "role": "팀장", "stance": "hostile", "face": "m8", "sub": "장애 대응"}] },
+  ],
   events: [
     { id: 'e1', title: '보안 파트 리허설', start_date: '2026-11-18', end_date: '2026-11-18', all_day: false, start_time: '16:00', end_time: '17:00', project_id: 'p1', project_title: '○○공단 차세대 데이터 플랫폼' },
     { id: 'e2', title: '발표자료 최종 검토', start_date: '2026-11-19', end_date: '2026-11-19', all_day: false, start_time: '14:00', end_time: '15:00', project_id: 'p1', project_title: '○○공단 차세대 데이터 플랫폼' },
@@ -544,9 +551,9 @@ const rid = (round) => round.round_id;
 // ── 11.16 · 11.18 시안 화면용 픽스처(누적 보고서 · 심사위원 구성 · 일정 · 계정 · 삭제된 제안) ──
 function roundRfp(r) { return rfpOf(itemTableFor(r.indicators, I_P1, J_P1, r.judge_keys)); }
 const kindOf = (r) => (r.mode === 'custom' || r.mode === 'practice' ? 'practice' : 'real');
-const LABEL_IND = { accuracy: '정확성', logic: '논리성', persuasion: '설득력', attitude: '대응 태도' };
+const LABEL_IND = { accuracy: '정확성', logic: '논리성', persuasion: '설득력', attitude: '대응태도' };
 const STANCE_BY_ROUND = { J1: 'hostile', J2: 'friendly', J3: 'hostile', J4: 'neutral', J5: 'neutral' };
-const SUB_BY_JUDGE = { J1: ['사업비 산정', '발주기관 담당자'], J2: ['아키텍처', '업계 전문가'], J3: ['정보보호 관리', '연구기관 연구원'], J4: ['정책 · 제도', '대학 교수'], J5: ['유지보수', '발주기관 담당자'] };
+const SUB_BY_JUDGE = { J1: ['사업비 산정', '임원'], J2: ['아키텍처', '실무진'], J3: ['정보보호 관리', '팀장'], J4: ['정책 · 제도', '대학교수'], J5: ['유지보수', '실무진'] };
 function judgeResults(rep, round) {
   const keys = round.judge_keys || J_P1.map((j) => j.key);
   return keys.map((k) => {
@@ -584,8 +591,13 @@ function buildSummary(pid) {
   const weakItems = items.filter((x) => x.ready === false);
   const score = last.rfp_score;
   const top = [...weakItems].sort((a, b) => b.points - a.points)[0];
-  const headline = (score >= 85 ? `최근 ${bl} ${fmtN(score)}점으로 협상적격 기준(85점)을 넘었습니다.` : `최근 ${bl} ${fmtN(score)}점으로 협상적격 기준(85점)까지 ${fmtN(85 - score)}점 남았습니다.`)
-    + (top ? ` 배점이 가장 큰 보완 항목은 '${top.name}'(${top.points}점, ${top.lowest.label} ${top.lowest.value})입니다.` : ' 모든 항목이 기준 이상입니다.')
+  // v5 시안: 10점 만점 평균
+  const avgOf = (r) => { const v = IND.map((k) => r.indicators?.[k] ?? r._r?.indicators?.[k]).filter((x) => x !== null && x !== undefined); return v.length ? r1(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+  rounds.forEach((r) => { r.avg = avgOf(r); });
+  const avgNow = last.avg, avgFirst = first ? first.avg : null, avgDelta = avgNow !== null && avgFirst !== null ? r1(avgNow - avgFirst) : null;
+  const headline = `최근 ${bl} 평균 ${fmtN(avgNow)}점(10점 만점)입니다.`
+    + (avgDelta !== null ? ` 첫 ${bl}보다 ${avgDelta === 0 ? '±0' : `${avgDelta > 0 ? '+' : ''}${fmtN(avgDelta)}`}점.` : '')
+    + (top ? ` 배점이 가장 큰 보완 항목은 '${top.name}'(${top.points}점, ${top.lowest.label} ${top.lowest.value})입니다.` : '')
     + (real.length ? '' : ' 아직 실전 모드 기록이 없습니다.');
   const repeated = pid === 'p1' && rounds.length >= 2 ? [
     { question_text: '망분리 환경에서 클라우드 LLM 호출은 어떤 경로로 나갑니까?', title: '클라우드 LLM 호출 경로', judge_name: '보안 위원', item_name: '정보보호·망분리', count: Math.min(rounds.length, 6), low_indicators: ['accuracy', 'logic', 'persuasion', 'attitude'] },
@@ -600,8 +612,8 @@ function buildSummary(pid) {
   if (!todo.length) todo.push({ title: '실전 모드로 한 번 더 진행해 점수 유지 확인', detail: null });
   return { ...base, period: { start: rounds[0].started_at, end: rounds[rounds.length - 1].started_at },
     rounds: rounds.map(({ _r, ...r }) => r), basis, basis_label: bl,
-    latest: { round_id: last.round_id, kind: basis, no: last.no, rfp_score: score, first_rfp_score: first ? first.rfp_score : null, delta: first ? r1(score - first.rfp_score) : null },
-    counts: { real: real.length, practice: prac.length, real_best: real.length ? Math.max(...real.map((r) => r.rfp_score)) : null, practice_duration_sec: prac.reduce((a, r) => a + (r.duration_sec || 0), 0) },
+    latest: { round_id: last.round_id, kind: basis, no: last.no, rfp_score: score, first_rfp_score: first ? first.rfp_score : null, delta: first ? r1(score - first.rfp_score) : null, avg: avgNow, first_avg: avgFirst, avg_delta: avgDelta },
+    counts: { real: real.length, practice: prac.length, real_best: real.length ? Math.max(...real.map((r) => r.rfp_score)) : null, real_best_avg: real.length ? Math.max(...real.map((r) => r.avg ?? 0)) : null, practice_duration_sec: prac.reduce((a, r) => a + (r.duration_sec || 0), 0) },
     items, weak: { count: weakItems.length, total: items.length, points: weakItems.reduce((a, x) => a + x.points, 0) }, headline, repeated, total_rounds: rounds.length, todo };
 }
 function judgeStatsMock(pid, kind) {
@@ -610,7 +622,7 @@ function judgeStatsMock(pid, kind) {
   const p = findP(pid);
   return (p.judges || []).map((j, i) => ({ judge_key: j.key, name: j.name, rounds: rounds.length, questions: rounds.length * (i === 1 ? 2 : 1), followups: i % 2,
     attitudes: { friendly: j.key === 'J2' ? rounds.length : 0, neutral: ['J4', 'J5'].includes(j.key) ? rounds.length : j.key === 'J1' ? 1 : 0, hostile: j.key === 'J3' ? rounds.length : j.key === 'J1' ? rounds.length - 1 : 0 },
-    roles: [{ role: SUB_BY_JUDGE[j.key]?.[1] || '발주기관 담당자', count: rounds.length }], avg_score: [6.4, 8.8, 3.9, 7.5, 8.3][i] ?? 6, indicators: {}, complete_rate: 0.6 }));
+    roles: [{ role: SUB_BY_JUDGE[j.key]?.[1] || '실무진', count: rounds.length }], avg_score: [6.4, 8.8, 3.9, 7.5, 8.3][i] ?? 6, indicators: {}, complete_rate: 0.6 }));
 }
 function panelSlot(pid) { return db.panels[pid] || (db.panels[pid] = { prep: null, history: [] }); }
 function extraRoutes(method, u, path, opts) {
@@ -645,6 +657,23 @@ function extraRoutes(method, u, path, opts) {
     list.splice(i, 1);
     return json(200, { deleted: true });
   }
+  // 구성 저장(v6 시안)
+  if (path === '/api/judge-panels/presets' && method === 'GET') return json(200, { mine: db.presets.filter((x) => x.mine), shared: db.presets.filter((x) => !x.mine) });
+  if (path === '/api/judge-panels/presets' && method === 'POST') {
+    const name = String(body.name || '').trim();
+    if (!name || name.length > 30) return json(422, { error: '구성 이름은 1~30자여야 합니다.' });
+    const sig = (p) => JSON.stringify((p || []).map((x) => [x.key, x.role || '', x.stance || '', x.face || '', x.sub || '']).sort());
+    const dup = db.presets.find((x) => x.mine && sig(x.panel) === sig(body.panel));
+    if (dup) return json(409, { error: `이미 내 구성에 '${dup.name}'(으)로 저장되어 있습니다.`, name: dup.name });
+    const e = { id: uid('L'), name, projectName: body.projectName || '', ownerName: '나', mine: true, at: Date.now(), panel: body.panel || [] };
+    db.presets.unshift(e);
+    return json(200, e);
+  }
+  if ((m = /^\/api\/judge-panels\/presets\/([^/]+)$/.exec(path)) && method === 'DELETE') {
+    const before = db.presets.length;
+    db.presets = db.presets.filter((x) => !(x.id === m[1] && x.mine));
+    return before === db.presets.length ? json(404, { error: '구성을 찾을 수 없습니다.' }) : json(200, { ok: true });
+  }
   // 심사위원 구성
   if (path === '/api/judge-panels' && method === 'GET') return json(200, { panels: db.panels });
   if (path === '/api/judge-panels/import') return json(200, { imported: 0 });
@@ -673,6 +702,45 @@ function extraRoutes(method, u, path, opts) {
   if (path === '/api/account' && method === 'GET') return json(200, { account: { id: db.user.id, email: db.user.email, role: db.user.role, ...db.account } });
   if (path === '/api/account' && method === 'PATCH') { Object.assign(db.account, body); return json(200, { account: { id: db.user.id, email: db.user.email, role: db.user.role, ...db.account } }); }
   if (path === '/api/account/password') return json(200, { ok: true });
+  // v5 시안: 일정 항목 · 질문 평가 · 북마크
+  db.cats = db.cats || [{ id: 'c1', name: '리허설', color: '#dc2626' }, { id: 'c2', name: '검토', color: '#2563eb' }];
+  db.qfb = db.qfb || {};
+  const catOut = (c) => ({ ...c, event_count: db.events.filter((e) => e.category_id === c.id).length });
+  const withCat = (e) => { const c = db.cats.find((x) => x.id === e.category_id); return { ...e, done: !!e.done, category_id: c ? c.id : null, category_name: c ? c.name : null, color: c ? c.color : '#9ca3af' }; };
+  if (path === '/api/schedules/categories' && method === 'GET') return json(200, { categories: db.cats.map(catOut) });
+  if (path === '/api/schedules/categories' && method === 'POST') {
+    if (db.cats.some((c) => c.name === String(body.name).trim())) return json(422, { error: `'${body.name}'은(는) 이미 있습니다.` });
+    const c = { id: uid('c'), name: String(body.name).trim(), color: body.color || '#9ca3af' }; db.cats.push(c); return json(201, catOut(c));
+  }
+  if ((m = /^\/api\/schedules\/categories\/([^/]+)$/.exec(path))) {
+    const c = db.cats.find((x) => x.id === m[1]); if (!c) return json(404, { error: '일정 항목을 찾을 수 없습니다.' });
+    if (method === 'PATCH') { Object.assign(c, Object.fromEntries(Object.entries(body).filter(([, v]) => v !== null && v !== undefined))); return json(200, catOut(c)); }
+    if (method === 'DELETE') { const n = db.events.filter((e) => e.category_id === c.id).length; db.events = db.events.filter((e) => e.category_id !== c.id); db.cats = db.cats.filter((x) => x !== c); return json(200, { ok: true, removed_events: n }); }
+  }
+  if ((m = /^\/api\/proposals\/([^/]+)\/question-feedback(?:\/([^/]+))?$/.exec(path))) {
+    const store2 = (db.qfb[m[1]] = db.qfb[m[1]] || {});
+    const REASONS = { up: [['실전에 나올 법해요.', 'more'], ['다시 연습하고 싶어요.', 'include'], ['더 깊게 물어봐 주세요.', 'deeper']],
+      down: [['실전에 안 나올 것 같아요.', 'skip'], ['이미 충분히 준비했어요.', 'skip'], ['너무 어려워요.', 'easier'], ['너무 쉬워요.', 'harder'], ['질문이 이해하기 어려워요.', 'reword']] };
+    const actOf = (x) => (REASONS[x.rating] || []).find(([r]) => r === x.reason)?.[1] || null;
+    if (method === 'GET') {
+      const all = Object.values(store2);
+      const counts = {}; all.forEach((x) => { const a = actOf(x); if (a) counts[a] = (counts[a] || 0) + 1; });
+      const rw = (counts.easier || 0) + (counts.harder || 0) + (counts.reword || 0);
+      const summary = [['빼기', counts.skip], ['포함', counts.include], ['관련 질문 더', counts.more], ['더 깊게', counts.deeper], ['바꿔 묻기', rw]].filter(([, n]) => n).map(([l, n]) => `${l} ${n}개`).join(' · ');
+      return json(200, { ratings: all.filter((x) => x.rating), bookmarks: all.filter((x) => x.bookmarked), counts, summary });
+    }
+    if (method === 'PUT') {
+      const key = decodeURIComponent(m[2]);
+      const cur = store2[key] || { key, rating: null, reason: null, bookmarked: false };
+      if ('rating' in body) { if (body.rating !== cur.rating) cur.reason = null; cur.rating = body.rating; }
+      if ('reason' in body) cur.reason = body.reason;
+      if ('bookmarked' in body) { cur.bookmarked = !!body.bookmarked; cur.bookmarked_at = cur.bookmarked ? new Date().toISOString() : null; }
+      for (const f of ['title', 'round_id', 'question_no', 'snapshot']) if (body[f] !== undefined && body[f] !== null) cur[f] = body[f];
+      cur.act = actOf(cur);
+      if (!cur.rating && !cur.bookmarked) delete store2[key]; else store2[key] = cur;
+      return json(200, cur);
+    }
+  }
   // 일정
   if (path === '/api/schedules/upcoming') {
     const today = u.searchParams.get('today') || new Date().toISOString().slice(0, 10);
@@ -683,14 +751,15 @@ function extraRoutes(method, u, path, opts) {
   }
   if (path === '/api/schedules' && method === 'GET') {
     const a = u.searchParams.get('start') || '0000', b = u.searchParams.get('end') || '9999';
-    return json(200, { events: db.events.filter((e) => e.end_date >= a && e.start_date <= b),
+    return json(200, { categories: db.cats.map(catOut), events: db.events.filter((e) => e.end_date >= a && e.start_date <= b).map(withCat),
       presentations: db.proposals.filter((p) => p.presentation_date && p.presentation_date >= a && p.presentation_date <= b).map((p) => ({ project_id: p.id, title: p.title, date: p.presentation_date })) });
   }
   if (path === '/api/schedules' && method === 'POST') {
-    const e = { id: uid('e'), title: body.title, start_date: body.start_date, end_date: body.end_date || body.start_date, all_day: !!body.all_day, start_time: body.all_day ? null : body.start_time || null, end_time: body.all_day ? null : body.end_time || null, project_id: body.project_id || null, project_title: findP(body.project_id)?.title || null };
-    db.events.push(e); return json(201, e);
+    const e = { id: uid('e'), title: body.title, start_date: body.start_date, end_date: body.end_date || body.start_date, all_day: !!body.all_day, start_time: body.all_day ? null : body.start_time || null, end_time: body.all_day ? null : body.end_time || null, project_id: body.project_id || null, project_title: findP(body.project_id)?.title || null, category_id: body.category_id || null, done: false };
+    db.events.push(e); return json(201, withCat(e));
   }
   if ((m = /^\/api\/schedules\/([^/]+)$/.exec(path)) && method === 'DELETE') { db.events = db.events.filter((e) => e.id !== m[1]); return json(200, { ok: true }); }
+  if ((m = /^\/api\/schedules\/([^/]+)$/.exec(path)) && method === 'PATCH') { const e = db.events.find((x) => x.id === m[1]); if (!e) return json(404, { error: '일정을 찾을 수 없습니다.' }); Object.assign(e, body); return json(200, withCat(e)); }
   // 삭제된 제안(관리자)
   if (path.startsWith('/api/admin/') && db.user.role !== 'ADMIN') return json(403, { error: '관리자만 사용할 수 있습니다.' });
   if (path === '/api/admin/proposals/trash') return json(200, { proposals: db.trash.map(({ _p, ...x }) => x) });

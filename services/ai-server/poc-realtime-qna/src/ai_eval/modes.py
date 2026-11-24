@@ -28,8 +28,12 @@ GENDERS = {'male': '남성', 'female': '여성'}
 SENIORITIES = ('사원', '대리', '과장', '차장', '부장', '임원')
 DEPARTMENTS = ('기술', '사업', '품질', '운영', '구매', '경영기획')
 ATTITUDES = {'friendly': '우호', 'neutral': '중립', 'hostile': '비우호'}
-# 직책(심사위원 설정 화면의 '직책' 열, 11.16 시안). seniority(직급)와 별개인 선택 항목.
-ROLES = ('발주기관 담당자', '업계 전문가', '연구기관 연구원', '대학 교수')
+# 직책(심사위원 설정 화면의 '직책' 열). seniority(직급)와 별개인 선택 항목.
+# v6 시안(11.24): 실무진 · 팀장 · 임원 · 대학교수(조직 BE 032 시드와 같음). v5의 'C-level'은 옛 직책으로 계속 받는다.
+ROLES = ('실무진', '팀장', '임원', '대학교수')
+# 11.16~11.18 시안 직책: 이미 저장된 구성·회차를 읽고 고칠 수 있게 계속 받는다(새로 고를 수는 없음).
+LEGACY_ROLES = ('발주기관 담당자', '업계 전문가', '연구기관 연구원', '대학 교수', 'C-level')
+ALL_ROLES = ROLES + LEGACY_ROLES
 # 세부 분야(11.18 시안 심사위원 설정의 '세부 분야' 열). 분야(위원 이름의 기술·보안…)별 선택지, 모르는 분야는 '일반'.
 SPECIALTY_OPTIONS = {
     '기술': ('아키텍처', '데이터', 'AI · 분석', '소프트웨어 개발', '품질 · 테스트'),
@@ -114,7 +118,7 @@ def normalize_persona_settings(raw: Any, judge_keys: list[str]) -> dict[str, dic
     if not isinstance(raw, dict):
         raise ValueError('심사위원 설정 형식이 올바르지 않습니다.')
     allowed = {'gender': set(GENDERS), 'seniority': set(SENIORITIES), 'department': set(DEPARTMENTS),
-               'attitude': set(ATTITUDES), 'role': set(ROLES), 'specialty': set(SPECIALTIES)}
+               'attitude': set(ATTITUDES), 'role': set(ALL_ROLES), 'specialty': set(SPECIALTIES)}
     result: dict[str, dict[str, str]] = {}
     for judge_key, choice in raw.items():
         if judge_key not in judge_keys:
@@ -319,7 +323,15 @@ def persona_tts_instructions(base: str, persona: dict[str, str]) -> str:
     if persona.get('department'):
         lines.append(f"You represent the {persona['department']} department; stress the terms that matter to it.")
     role = persona.get('role')
-    if role == '발주기관 담당자':
+    if role == '실무진':
+        lines.append('You are a hands-on practitioner: ask concrete questions about how the work actually gets done.')
+    elif role == '팀장':
+        lines.append('You are a team lead: check schedules, staffing and how risks will be managed.')
+    elif role in ('임원', 'C-level'):
+        lines.append('You are a C-level executive: focus on business value, cost and accountability; brief and decisive.')
+    elif role == '대학교수':
+        lines.append('You are a university professor: measured, analytical questions about logic and rigor.')
+    elif role == '발주기관 담당자':
         lines.append('You are the client agency official: focus on requirements, budget and accountability.')
     elif role == '업계 전문가':
         lines.append('You are an industry expert: probe technical feasibility and real-world delivery.')

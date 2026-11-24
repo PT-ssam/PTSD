@@ -2,7 +2,7 @@
 import { h, dday, ddayHot, fmtMD } from './dom.js';
 import { icon } from './components/icons.js';
 import { popover, openModal, modalHeader, toast, confirmModal } from './components/modal.js';
-import { store, subscribe, displayName } from './state.js';
+import { store, subscribe, displayName, activeRound } from './state.js';
 import { post } from './api.js';
 import { logoMark } from './components/avatar.js';
 import { cached as cachedRecords, counts as modeCounts } from './records.js';
@@ -32,7 +32,15 @@ function proposalSub(p, selected) {
   if (rep) return [`보고서 생성 중 · ${Math.round(rep.progress || 0)}%`, 'pr'];
   if (p.status === 'ANALYZING') return [`자료 분석 중 · ${Math.round(Number(p.progress) || 0)}%`, 'pr'];
   if (p.status === 'FAILED') return ['분석 실패 · 다시 분석 필요', 'er'];
-  if (!p.round_count) return ['연습 기록 없음', ''];
+  // v5 시안: 이어서 할 회차가 있으면 '연습 5회차 진행 중 · 질문 1에서 멈춤'
+  const run = p.status === 'READY' ? activeRound(p.id) : null;
+  if (run) {
+    const rec0 = cachedRecords(p.id);
+    const kind = run.kind || 'practice';
+    const nth = rec0 ? modeCounts(rec0.rounds)[kind] + (rec0.rounds.some((r) => String(r.round_id) === String(run.round_id)) ? 0 : 1) : null;
+    return [`${kind === 'real' ? '실전' : '연습'} ${nth ? `${nth}회차 ` : ''}진행 중${run.question_no ? ` · 질문 ${run.question_no}에서 멈춤` : ''}`, 'pr'];
+  }
+  if (!p.round_count) return ['기록 없음', ''];
   const last = fmtMD(p.last_practiced_at);
   // 11.16 시안: 연습·실전 횟수를 나눠 보여 준다(기록을 불러온 제안만)
   const rec = cachedRecords(p.id);

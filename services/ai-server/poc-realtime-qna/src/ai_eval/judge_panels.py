@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import lab_store
 from .lab_auth import current_user
-from .modes import ATTITUDES, ROLES, SPECIALTIES
+from .modes import ALL_ROLES, ATTITUDES, SPECIALTIES
 
 router = APIRouter()
 
@@ -66,7 +66,7 @@ def clean_panel(raw) -> list[dict]:
             raise ValueError('심사위원 키가 올바르지 않습니다.')
         seen.add(key)
         role = str(item.get('role') or '').strip()
-        if role and role not in ROLES:
+        if role and role not in ALL_ROLES:
             raise ValueError(f'알 수 없는 직책입니다: {role}')
         stance = str(item.get('stance') or 'neutral').strip()
         if stance not in ATTITUDES:

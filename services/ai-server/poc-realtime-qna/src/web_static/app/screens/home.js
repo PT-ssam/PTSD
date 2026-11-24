@@ -1,4 +1,4 @@
-// 홈(11.18 시안): 왼쪽 '내 제안' 표(검색 · 정렬 · 제안 · 발표일 · 기록 · 최근 점수(RFP 환산) · 주 버튼 · 수정/삭제) + 오른쪽 '다가오는 일정' · '최근 기록'
+// 홈(11.18 시안 + v5): 왼쪽 '내 제안' 표(검색 · 정렬 · 제안 · 발표일 · 기록 · 최근 점수(10점 만점 평균) · 주 버튼 · 수정/삭제) + 오른쪽 '다가오는 일정' · '최근 기록'
 import { h, dday, ddayHot, fmtDate, fmtMD } from '../dom.js';
 import { selectBox } from '../components/select.js';
 import { icon } from '../components/icons.js';
@@ -8,9 +8,9 @@ import { store, subscribe, loadProposals } from '../state.js';
 import { navigate, proposalTarget } from '../layout.js';
 import { post, enc } from '../api.js';
 import { activeRound } from '../state.js';
-import { loadRecords, cached, counts, reportedOf, MODE } from '../records.js';
+import { loadRecords, cached, counts, reportedOf, avg4, MODE } from '../records.js';
 import { startAction } from './judges.js';
-import { cachedUpcoming, loadUpcoming, eventWhen, WEEK } from '../schedule.js';
+import { cachedUpcoming, loadUpcoming, eventWhen, dayCell } from '../schedule.js';
 
 // 분석 남은 시간: 일부러 거친 추정(보통 5문항 분석 약 2.5분). 3 → 2 → 1분, 3분이 지나면 "곧 끝납니다".
 // 시작 시각 = analysis_started_at · 이 화면에서 본 ANALYZING 전환 시각 · created_at 중 가장 늦은 것(재분석이면 다시 3분부터).
@@ -92,7 +92,7 @@ function spark(vals, color = 'var(--pri)') {
   const svg = svgEl('svg', { class: 'hm-spl', width: 62, height: 22, viewBox: '0 0 62 22', 'aria-hidden': 'true' });
   if (!pts.length) return svg;
   const x = (i) => (pts.length === 1 ? 31 : (i * 62) / (pts.length - 1));
-  const lo = Math.min(...pts) - 5, hi = Math.max(...pts) + 5; // 환산 점수(100점) 범위에 맞춰 그린다
+  const lo = Math.min(...pts) - 0.5, hi = Math.max(...pts) + 0.5; // 10점 만점 평균 범위에 맞춰 그린다
   const y = (v) => 20 - ((v - lo) / (hi - lo || 1)) * 18;
   const line = pts.length === 1 ? `0,${y(pts[0])} 62,${y(pts[0])}` : pts.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
   svg.append(svgEl('polyline', { points: line, fill: 'none', stroke: color, 'stroke-width': 1.6 }));
@@ -132,10 +132,10 @@ function row(p) {
   const resume = p.status === 'READY' ? activeRound(p.id) : null;
   const [ic, icCls] = iconFor(p, rounds, resume);
   const c = rounds ? counts(rounds) : null;
-  // 최근 점수 = RFP 환산 점수. 실전 기록이 있으면 실전, 없으면 연습 기준(최근 6회 추이)
+  // 최근 점수 = 4개 지표 평균(10점 만점, v5 시안). 실전 기록이 있으면 실전, 없으면 연습 기준(최근 6회 추이)
   const done = reportedOf(rounds);
   const base = done.some((r) => r.kind === 'real') ? 'real' : 'practice';
-  const trend = done.filter((r) => r.kind === base && r.rfp_score !== null && r.rfp_score !== undefined).slice(-6).map((r) => Number(r.rfp_score));
+  const trend = done.filter((r) => r.kind === base && avg4(r.indicators) !== null).slice(-6).map((r) => avg4(r.indicators));
   const edit = h('button', { type: 'button', class: 'hm-ib', title: '수정', 'aria-label': `${p.title} 수정`, onclick: async (e) => { e.stopPropagation(); const m = await import('./proposal-form.js'); m.openProposalForm({ id: p.id }); } }, icon('edit', 15));
   const delBtn = h('button', { type: 'button', class: 'hm-ib r', title: '삭제', 'aria-label': `${p.title} 삭제`, onclick: async (e) => { e.stopPropagation(); const m = await import('./proposal-form.js'); m.confirmDelete(p); } }, icon('x', 16));
   const tr = h('tr', { tabindex: '0', 'aria-label': p.title },
@@ -161,7 +161,6 @@ function row(p) {
 
 // 다가오는 일정(11.16 시안): 발표 예정일 + 개인 일정(서버 /api/schedules/upcoming). 불러오기 전·실패 시엔 발표 예정일만.
 function upcoming() {
-  const W = WEEK;
   let items = cachedUpcoming();
   loadUpcoming(); // 30초 캐시: 이미 있으면 요청하지 않음
   if (!items) {
@@ -173,11 +172,12 @@ function upcoming() {
   return h('section', { class: 'hm-card' },
     h('div', { class: 'hm-ch' }, h('b', { text: '다가오는 일정' }), h('a', { class: 'hm-more', href: '#/calendar' }, '일정 보기', icon('right', 13))),
     items.length ? h('ul', { class: 'hm-soon' }, ...items.map((it) => {
-      const d = new Date(`${it.date}T00:00:00`);
       const pres = it.kind === 'presentation';
-      const sub = pres ? (dday(ddOf(it.project_id)) || '') : [eventWhen(it), it.project_title].filter(Boolean).join(' · ');
-      return h('li', { class: pres ? 'pres' : 'ev', onclick: () => navigate(`#/calendar?d=${it.date}`) },
-        h('span', { class: 'hm-day' }, h('b', { text: fmtMD(d).replace(/\.$/, '') }), h('small', { text: W[d.getDay()] })),
+      // v5 시안: '16:00~17:30 · 제안', 여러 날이면 날짜 칸에 '11.29~12.1' / '일~화'
+      const sub = pres ? (dday(ddOf(it.project_id)) || '') : [eventWhen(it, { range: false, sep: '~' }), it.project_title].filter(Boolean).join(' · ');
+      const [dayTxt, wdTxt] = dayCell(it);
+      return h('li', { class: pres ? 'pres' : 'ev', style: it.color ? `--k:${it.color}` : null, onclick: () => navigate(`#/calendar?d=${it.date}`) },
+        h('span', { class: 'hm-day' }, h('b', { text: dayTxt }), h('small', { text: wdTxt })),
         h('div', null, h('b', { text: it.title }), h('small', { text: sub })));
     })) : h('p', { class: 'hm-none mut', text: '다가오는 일정이 없습니다.' }));
 }
@@ -191,8 +191,8 @@ function recent() {
     h('div', { class: 'hm-ch' }, h('b', { text: '최근 기록' })),
     top.length ? h('ul', { class: 'hm-rec' }, ...top.map(({ p, r }) => h('li', { onclick: () => navigate(`#/p/${enc(p.id)}/report/${enc(r.round_id)}`) },
       h('span', { class: `mdb ${r.kind}`, text: MODE[r.kind].label }),
-      h('div', null, h('b', { text: p.title }), h('small', { text: `${MODE[r.kind].label} ${r.no}회차 · ${fmtMD(r.started_at)}` })),
-      h('em', { text: r.rfp_score === null || r.rfp_score === undefined ? '-' : Number(r.rfp_score).toFixed(1) }))))
+      h('div', null, h('b', { text: p.title }), h('small', { text: `${r.no}회차 · ${fmtMD(r.started_at)}` })),
+      h('em', { text: avg4(r.indicators) === null ? '-' : avg4(r.indicators).toFixed(1) }))))
       : h('p', { class: 'hm-none mut', text: '아직 기록이 없습니다.' }));
 }
 

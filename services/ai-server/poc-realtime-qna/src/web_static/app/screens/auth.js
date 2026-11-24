@@ -1,16 +1,29 @@
 // A01 로그인 · A02 회원가입
 import { h } from '../dom.js';
+import { icon } from '../components/icons.js';
 import { post, ApiError } from '../api.js';
 import { rememberName } from '../state.js';
 
 function field({ label, required, hint, type = 'text', name, autocomplete, placeholder, value = '' }) {
   const id = `f_${name}`;
   const input = h('input', { id, name, type, autocomplete, placeholder, value, required: required || null });
+  // v5 시안: 비밀번호 칸 오른쪽 '비밀번호 보기 / 숨기기'
+  let eye = null;
+  if (type === 'password') {
+    eye = h('button', { type: 'button', class: 'pw-eye', 'aria-label': '비밀번호 보기', 'aria-pressed': 'false' }, icon('eye', 16));
+    eye.addEventListener('click', () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      eye.setAttribute('aria-label', show ? '비밀번호 숨기기' : '비밀번호 보기');
+      eye.setAttribute('aria-pressed', String(show));
+      eye.replaceChildren(icon(show ? 'eyeOff' : 'eye', 16));
+    });
+  }
   return {
     input,
     el: h('div', { class: 'row' },
       h('label', { class: 'lab', for: id }, label, required ? h('em', { text: '*' }) : null, hint ? h('i', { text: hint }) : null),
-      h('div', { class: 'fld' }, input)),
+      h('div', { class: `fld${eye ? ' pw' : ''}` }, input, eye)),
   };
 }
 
@@ -31,10 +44,10 @@ export function renderLogin(root, { onDone, onSwitch, initialEmail = '' }) {
   const pw = field({ label: '비밀번호', name: 'password', type: 'password', autocomplete: 'current-password', placeholder: '비밀번호' });
   const err = h('p', { class: 'ferr', role: 'alert', hidden: true });
   const submit = h('button', { type: 'submit', class: 'btn pri full lg' }, '로그인');
-  // 디자인 v2: 회원가입 링크 대신 관리자 안내(가입 화면은 #register 주소로만 열림)
-  void onSwitch;
+  // v5 시안: '계정이 없으신가요? 회원가입' + 비밀번호 분실 안내
   const form = h('form', { novalidate: true }, email.el, pw.el, err, submit,
-    h('p', { class: 'lgf2', text: '계정 발급과 비밀번호 초기화는 관리자에게 문의해 주세요.' }));
+    h('p', { class: 'lgf' }, '계정이 없으신가요? ', h('button', { type: 'button', onclick: onSwitch }, '회원가입')),
+    h('p', { class: 'lgf2', text: '비밀번호를 잊으셨다면 관리자에게 문의해 주세요.' }));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     err.hidden = true;
@@ -45,7 +58,7 @@ export function renderLogin(root, { onDone, onSwitch, initialEmail = '' }) {
       const body = await post('/api/auth/login', { email: em, password: p });
       onDone(body.user);
     } catch (ex) {
-      showErr(ex instanceof ApiError && ex.status === 422 ? '이메일 또는 비밀번호가 올바르지 않습니다.' : ex.message);
+      showErr(ex instanceof ApiError && (ex.status === 401 || ex.status === 422) ? '이메일 또는 비밀번호가 맞지 않습니다.' : ex.message);
       submit.disabled = false; submit.textContent = '로그인';
     }
   });
@@ -78,7 +91,7 @@ export function renderRegister(root, { onDone, onSwitch }) {
       rememberName(em, n);
       onDone(body.user);
     } catch (ex) {
-      fail(ex.message, null);
+      fail(ex instanceof ApiError && ex.status === 409 ? '이미 가입된 이메일입니다.' : ex.message, ex instanceof ApiError && ex.status === 409 ? email : null);
       submit.disabled = false; submit.textContent = '가입하기';
     }
   });
