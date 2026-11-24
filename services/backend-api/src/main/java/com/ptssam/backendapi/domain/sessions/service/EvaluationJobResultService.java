@@ -1,0 +1,150 @@
+package com.ptssam.backendapi.domain.sessions.service;
+
+import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobResult;
+import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobState;
+import com.ptssam.backendapi.domain.sessions.repository.EvaluationJobRepository;
+import com.ptssam.backendapi.global.db.JobLockTimeout;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Mono;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+@Service
+public class EvaluationJobResultService {
+    private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
+    private static final String REPORT_VERSION = "ptssam.report/v1";
+    private static final Set<String> GRADES = Set.of("BLUE", "YELLOW", "RED");
+    private static final Set<String> RESOLUTIONS = Set.of("RESOLVED", "UNVERIFIABLE", "UNRESOLVED");
+    private final EvaluationJobRepository jobs;
+    private final JobLockTimeout lockTimeout;
+    private final ObjectReader resultReader;
+
+    public EvaluationJobResultService(EvaluationJobRepository jobs, JobLockTimeout lockTimeout, ObjectMapper mapper) {
+        this.jobs = jobs;
+        this.lockTimeout = lockTimeout;
+        this.resultReader = mapper.readerFor(JsonNode.class)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+    }
+
+    // 접수 응답 전에 콜백이 와도, 전송을 시작한 현재 시도의 결과라면 저장한다.
+    @Transactional
+    public Mono<Void> apply(UUID jobId, byte[] body) {
+        return Mono.defer(() -> {
+            EvaluationJobResult result = parse(readResult(body));
+            return lockTimeout.apply(jobs.lockResult(jobId)
+                    .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "평가 작업을 찾을 수 없습니다.")))
+                    .flatMap(job -> applyLocked(jobId, job, result)), "평가 결과를 잠시 후 다시 전송해 주세요.");
+        });
+    }
+
+    // Jackson의 기본 트리 디코더가 중복 키를 덮어쓰기 전에 원문을 검사한다.
+    private JsonNode readResult(byte[] body) {
+        try {
+            return resultReader.readTree(body);
+        } catch (JacksonException error) {
+            throw invalid();
+        }
+    }
+
+    private Mono<Void> applyLocked(UUID jobId, EvaluationJobState job, EvaluationJobResult result) {
+        if (job.attemptNo() != result.attemptNo() || job.dispatchAttempts() == 0
+                || (result.succeeded() && !Long.toString(job.sessionId()).equals(result.report().path("sessionId").asString()))) {
+            return Mono.error(conflict());
+        }
+        if ("FAILED".equals(job.jobStatus()) || "SUCCEEDED".equals(job.jobStatus())) {
+            if (!job.jobStatus().equals(result.status()) || !Objects.equals(job.errorCode(), result.errorCode())) {
+                return Mono.error(conflict());
+            }
+            return result.succeeded() ? jobs.matchesReport(job.sessionId(), result).filter(Boolean.TRUE::equals)
+                    .switchIfEmpty(Mono.error(conflict())).then() : Mono.empty();
+        }
+        if (!"EVALUATING".equals(job.sessionStatus())) {
+            return Mono.error(conflict());
+        }
+        Mono<Void> save = result.succeeded() ? jobs.saveReport(job.sessionId(), result) : Mono.empty();
+        return save.then(jobs.finish(jobId, result)).filter(updated -> updated == 1)
+                .switchIfEmpty(Mono.error(conflict()))
+                .then(result.succeeded() ? jobs.deleteCheckpoint(job.sessionId()) : Mono.empty());
+    }
+
+    private static EvaluationJobResult parse(JsonNode body) {
+        if (body == null || !body.isObject()) {
+            throw invalid();
+        }
+        var attempt = body.path("attemptNo");
+        if (!attempt.isIntegralNumber() || !attempt.canConvertToInt() || attempt.asInt() < 1) {
+            throw invalid();
+        }
+        String status = text(body.get("status"));
+        String code = text(body.get("errorCode"));
+        String version = text(body.get("reportVersion"));
+        JsonNode report = body.get("report");
+        if ("FAILED".equals(status) && code != null && ERROR_CODE.matcher(code).matches()
+                && version == null && (report == null || report.isNull())) {
+            return new EvaluationJobResult(attempt.asInt(), status, code, null, null);
+        }
+        if ("SUCCEEDED".equals(status) && code == null && REPORT_VERSION.equals(version)
+                && report != null && report.isObject() && report.path("sessionId").isString()
+                && report.path("questions").isArray()) {
+            for (JsonNode question : report.path("questions")) {
+                if (!validQuestion(question)) {
+                    throw invalid();
+                }
+            }
+            return new EvaluationJobResult(attempt.asInt(), status, null, version, report);
+        }
+        throw invalid();
+    }
+
+    private static boolean validQuestion(JsonNode question) {
+        if (!question.isObject()) {
+            return false;
+        }
+        String ref = text(question.get("questionRef"));
+        String grade = text(question.get("grade"));
+        String resolution = text(question.get("resolution"));
+        if (ref == null || ref.isBlank() || ref.indexOf(0) >= 0 || grade == null || !GRADES.contains(grade)
+                || resolution == null || !RESOLUTIONS.contains(resolution)) {
+            return false;
+        }
+        String update = text(question.get("updateStatus"));
+        if (update == null) {
+            return true;
+        }
+        return switch (update) {
+            case "complete" -> "BLUE".equals(grade) && "RESOLVED".equals(resolution);
+            case "hold" -> "YELLOW".equals(grade) && "UNVERIFIABLE".equals(resolution);
+            case "incomplete" -> "RED".equals(grade) && "UNRESOLVED".equals(resolution);
+            default -> false;
+        };
+    }
+
+    private static String text(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isString()) {
+            throw invalid();
+        }
+        return node.asString();
+    }
+
+    private static ResponseStatusException invalid() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "평가 결과 형식이 올바르지 않습니다.");
+    }
+
+    private static ResponseStatusException conflict() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "현재 평가 작업과 결과가 일치하지 않습니다.");
+    }
+}

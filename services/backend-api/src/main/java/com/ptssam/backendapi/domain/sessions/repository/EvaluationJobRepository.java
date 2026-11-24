@@ -1,6 +1,8 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobClaim;
+import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobResult;
+import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobState;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -76,6 +78,59 @@ public class EvaluationJobRepository {
                 UPDATE sessions s SET status = 'EVALUATION_FAILED'
                 FROM failed WHERE s.id = failed.session_id AND s.status = 'EVALUATING'
                 """), claim).fetch().rowsUpdated();
+    }
+
+    // 같은 작업의 콜백과 결과 복구는 작업 행을 먼저 잠가 순서대로 반영한다.
+    public Mono<EvaluationJobState> lockResult(UUID jobId) {
+        return database.sql("""
+                SELECT j.session_id, j.attempt_no, j.dispatch_attempts, j.status::text AS job_status,
+                       s.status::text AS session_status, j.error_code
+                FROM evaluation_jobs j JOIN sessions s ON s.id = j.session_id
+                WHERE j.job_id = :jobId FOR UPDATE OF j
+                """).bind("jobId", jobId).map((row, metadata) -> new EvaluationJobState(
+                        row.get("session_id", Long.class), row.get("attempt_no", Integer.class),
+                        row.get("dispatch_attempts", Integer.class), row.get("job_status", String.class),
+                        row.get("session_status", String.class), row.get("error_code", String.class))).one();
+    }
+
+    public Mono<Boolean> matchesReport(long sessionId, EvaluationJobResult result) {
+        return database.sql("""
+                SELECT report_version = :version AND report = CAST(:report AS jsonb)
+                FROM session_reports WHERE session_id = :sessionId
+                """).bind("sessionId", sessionId).bind("version", result.reportVersion())
+                .bind("report", result.report().toString()).mapValue(Boolean.class).one().defaultIfEmpty(false);
+    }
+
+    public Mono<Void> saveReport(long sessionId, EvaluationJobResult result) {
+        return database.sql("""
+                INSERT INTO session_reports (session_id, report_version, report)
+                VALUES (:sessionId, :version, CAST(:report AS jsonb))
+                """).bind("sessionId", sessionId).bind("version", result.reportVersion())
+                .bind("report", result.report().toString()).fetch().rowsUpdated().then();
+    }
+
+    public Mono<Long> finish(UUID jobId, EvaluationJobResult result) {
+        var sql = database.sql("""
+                WITH finalized AS (
+                    UPDATE evaluation_jobs
+                    SET status = CAST(:jobStatus AS evaluation_job_status), error_code = :errorCode,
+                        completed_at = statement_timestamp()
+                    WHERE job_id = :jobId AND attempt_no = :attemptNo AND dispatch_attempts > 0
+                      AND status IN ('PENDING', 'DISPATCHED')
+                    RETURNING session_id
+                )
+                UPDATE sessions s SET status = CAST(:sessionStatus AS session_status)
+                FROM finalized WHERE s.id = finalized.session_id AND s.status = 'EVALUATING'
+                """).bind("jobStatus", result.status())
+                .bind("sessionStatus", result.succeeded() ? "EVALUATED" : "EVALUATION_FAILED")
+                .bind("jobId", jobId).bind("attemptNo", result.attemptNo());
+        sql = result.errorCode() == null ? sql.bindNull("errorCode", String.class) : sql.bind("errorCode", result.errorCode());
+        return sql.fetch().rowsUpdated();
+    }
+
+    public Mono<Void> deleteCheckpoint(long sessionId) {
+        return database.sql("DELETE FROM session_checkpoints WHERE session_id = :sessionId")
+                .bind("sessionId", sessionId).fetch().rowsUpdated().then();
     }
 
     private static DatabaseClient.GenericExecuteSpec bindClaim(DatabaseClient.GenericExecuteSpec spec,
