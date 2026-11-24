@@ -193,6 +193,31 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.transport.questions()), 1)
         self.assert_valid()
 
+    async def test_be_start_context_unlinked_project_falls_back_to_lookup(self):
+        """develop 7668b74: session.start에 BE projectId·mode·roundNo·참여 위원이 오지만 매핑이 없는 경우(파드 재시작 등)."""
+        import json as _json
+        from src.ai_eval import be_jobs, lab_store
+        analysis = _json.loads(lab_store.get_proposal(self.project_id, None)['analysis_json'])
+        rows, links = [], []
+        for key, pid in PERSONAS.items():
+            q = next((q for q in analysis['questions'] if q.get('asker') == key), None)
+            if q is None:
+                continue
+            ref = be_contract.question_ref(q)
+            links.append((ref, q['id'], str(pid)))
+            rows.append({'questionId': str(len(rows) + 1), 'personaId': str(pid), 'text': q['question_text'],
+                         'priority': 1, 'metadata': {'questionRef': ref}})
+        be_registry.link_questions(self.project_id, links)
+        seated = [r['personaId'] for r in rows][:3]
+        message = {'sessionId': '777', 'projectId': '9042', 'mode': 'REAL', 'roundNo': 2,
+                   'personaSetId': '31', 'participantPersonaIds': seated}
+        with patch.object(be_jobs, 'get_from_be', lambda path: (200, {'data': rows})):
+            ready = await self.logic.on_session_start(SessionContext.from_message(message))
+        self.assertEqual(be_registry.session_for('777')['project_id'], self.project_id)
+        self.assertEqual(ready['mode'], 'REAL')
+        self.assertEqual(sorted(str(p['personaId']) for p in ready['personas']), sorted(seated))  # BE 명단 우선
+        self.assert_valid()
+
     async def test_be_session_lookup_errors(self):
         from src.ai_eval import be_jobs
         for reply, code in (((404, None), 'CONTEXT_LOAD_FAILED'), ((200, {'data': []}), 'NO_QUESTIONS'),

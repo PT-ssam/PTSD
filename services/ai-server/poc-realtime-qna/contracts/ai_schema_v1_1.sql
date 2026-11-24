@@ -1,5 +1,8 @@
 -- PT쌤 계약 v1.1 추가분 — `ai` 스키마 신규 테이블 5개 + 폴백 1개 (06 D12·D38, 2026-11-23 동결)
--- BE 마이그레이션 030-create-ai-vectors.sql(02 4.2)에 이어서 넣는다. 소유: BE 마이그레이션, 읽기/쓰기: AI(ai_worker).
+-- BE의 다음 빈 번호 마이그레이션(예: 035-create-ai-schema.sql)으로 넣는다. 030은 BE가 이미 다른 용도로 씀.
+-- 벡터 테이블(ai.document_chunks, ai.question_vectors)은 docs/sprint-1123/02-be-ai-contracts.md 4.2 DDL을 같은 마이그레이션에 함께 넣는다.
+-- 소유: BE 마이그레이션, 읽기/쓰기: AI(ai_worker).
+-- 파일 종류: PoC의 PRESENTATION은 BE enum에 없으므로 ADDITIONAL로 넣는다.
 -- PoC SQLite 대응(src/ai_eval/doc_store.py): lab_document_units / lab_document_images / lab_document_summaries /
 --                                          lab_question_stats / lab_field_questions — 컬럼 이름·의미 동일.
 -- 코드 경계: src/ai_eval/interfaces.py DocStore(메서드 13개), PTSSAM_DOC_STORE=postgres.
@@ -31,7 +34,7 @@ CREATE TABLE IF NOT EXISTS ai.document_images (
     width        INTEGER,
     height       INTEGER,
     bytes        INTEGER,
-    stored_path  TEXT,                               -- projects/{p}/files/{f}/images/{sha256}.{ext}
+    stored_path  TEXT,                               -- file-jobs 산출물 키: projects/{p}/files/{f}/file-jobs/v1/parsed/assets/…
     summary      JSONB,                              -- {kind, title, summary, numbers[], text_in_image, useful}
     model        VARCHAR(64),
     status       VARCHAR(16) NOT NULL DEFAULT 'OK' CHECK (status IN ('OK', 'SKIPPED', 'NO_VISION', 'ERROR')),
@@ -89,9 +92,9 @@ CREATE TABLE IF NOT EXISTS ai.question_meta (
     PRIMARY KEY (persona_id, text_sha256)
 );
 
--- BE questions 2컬럼(06 통합 (c), 02 5.4 권장안)
-ALTER TABLE questions ADD COLUMN IF NOT EXISTS ai_question_ref UUID UNIQUE;
-ALTER TABLE questions ADD COLUMN IF NOT EXISTS meta JSONB;     -- contracts/be_ai_v1_1.json#/$defs/questionMeta
+-- BE questions: 질문 메타는 BE 033의 questions.metadata(JSONB)를 쓴다(별도 meta 컬럼 추가 안 함).
+-- questionRef는 metadata.questionRef에 들어 있으므로 ai_question_ref 컬럼도 선택 사항(조회 인덱스가 필요할 때만).
+-- ALTER TABLE questions ADD COLUMN IF NOT EXISTS ai_question_ref UUID UNIQUE;
 
 -- 권한(계정명은 인프라가 정함)
 -- GRANT SELECT, INSERT, UPDATE, DELETE ON ai.document_units, ai.document_images, ai.document_summaries,
