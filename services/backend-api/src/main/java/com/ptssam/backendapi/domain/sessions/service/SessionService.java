@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.sessions.service;
 
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
@@ -165,10 +166,9 @@ public class SessionService {
 
     // 티켓 소비 후에도 사용자 행을 잠그고, 탈퇴나 비밀번호 변경이 먼저 반영됐으면 시작을 거부한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Mono<Boolean> start(long sessionId, long userId, int authVersion) {
+    public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)
-                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion))
-                .defaultIfEmpty(false);
+                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion));
     }
 
     public Mono<String> findStartQuestions(long sessionId) {
