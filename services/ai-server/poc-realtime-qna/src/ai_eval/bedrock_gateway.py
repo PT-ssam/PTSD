@@ -166,7 +166,10 @@ class BedrockStructuredGateway:
         system_prompt: str,
         payload: dict[str, Any],
         temperature: float = 0,
+        images: list[dict[str, str]] | None = None,
     ) -> StructuredModelResult:
+        # `images`: optional vision input [{'mime': 'image/png', 'data': <base64>}] attached to the user message
+        # (image summary step). Logged as a count only, never the bytes.
         # Every attempt (success, schema failure, refusal, exception) is recorded for the admin AI log.
         model_id = self._models.get(task, "")
         reasoning_effort = self._reasoning_kwargs(task).get("reasoning_effort")
@@ -193,7 +196,8 @@ class BedrockStructuredGateway:
                     latency_ms=round((time.perf_counter() - attempt_started) * 1000) if attempt_started else None,
                     error=error, retry_count=retry_count, input_tokens=input_tokens, output_tokens=output_tokens,
                     reasoning_effort=reasoning_effort, system_prompt=system_prompt,
-                    request={"payload": payload, "followup_messages": (messages or [])[2:], "params": params or {}},
+                    request={"payload": payload, "followup_messages": (messages or [])[2:], "params": params or {},
+                             **({"images": len(images)} if images else {})},
                     response=None if response is None and content is None else {
                         "content": body, "finish_reason": getattr(choice, "finish_reason", None),
                         "refusal": getattr(getattr(choice, "message", None), "refusal", None), "usage": usage,
@@ -216,7 +220,8 @@ class BedrockStructuredGateway:
             try:
                 result = self._generate_json_logged(task=task, schema_name=schema_name, schema=schema,
                                                     system_prompt=system_prompt, payload=payload,
-                                                    temperature=temperature, model_id=model_id, record=record)
+                                                    temperature=temperature, model_id=model_id, record=record,
+                                                    images=images)
             except Exception as exc:
                 if not logged:
                     record("ERROR", 0, None, error=f"{type(exc).__name__}: {exc}")
@@ -230,7 +235,7 @@ class BedrockStructuredGateway:
             return result
 
     def _generate_json_logged(self, *, task, schema_name, schema, system_prompt, payload, temperature, model_id,
-                              record) -> StructuredModelResult:
+                              record, images=None) -> StructuredModelResult:
         if not model_id:
             raise GatewayConfigurationError(f"Set {self._model_env[task]} to a model ID.")
         Draft202012Validator.check_schema(schema)
@@ -238,9 +243,14 @@ class BedrockStructuredGateway:
         model_schema = bedrock_schema_subset(schema)
         validate_bedrock_strict_shape(model_schema)
         user_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        messages: list[dict[str, str]] = [
+        user_content: Any = user_payload
+        if images:
+            user_content = [{"type": "text", "text": user_payload}] + [
+                {"type": "image_url", "image_url": {"url": f"data:{item['mime']};base64,{item['data']}"}}
+                for item in images]
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_payload},
+            {"role": "user", "content": user_content},
         ]
         started = time.perf_counter()
         max_tokens = (getattr(self, "_initial_max_completion_tokens", self._max_completion_tokens)

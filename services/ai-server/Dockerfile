@@ -23,6 +23,7 @@ RUN uv venv .venv --python 3.12 \
     && rm -rf /root/.cache /tmp/req.txt
 
 COPY poc-realtime-qna/src ./src
+COPY poc-realtime-qna/contracts ./contracts
 COPY docs/ai-contracts-v1.json docs/judge-personas-v1.json /app/docs/
 
 ENV PYTHONUNBUFFERED=1 \

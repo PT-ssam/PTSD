@@ -320,6 +320,14 @@ function proposalSummary(p) {
   return { ...rest, has_presentation: (files || []).some((x) => x.kind === 'PRESENTATION'), latest, ...('alignment_summary' in al ? { alignment_summary: al.alignment_summary } : {}) };
 }
 
+// 용어 사전 픽스처(제안별, 처음 조회할 때 자동 용어로 채움)
+const MOCK_TERMS = [['레이크하우스', 'noun', 9], ['SER-004', 'id', 4], ['망연계', 'noun', 7], ['VDI', 'acronym', 5], ['프라이빗 엔드포인트', 'phrase', 3], ['99.5%', 'number', 2]];
+function termList(pid) {
+  db.terms = db.terms || {};
+  if (!db.terms[pid]) db.terms[pid] = MOCK_TERMS.map(([term, kind, freq], i) => ({ id: `t_${pid}_${i}`, term, kind, source: 'auto', freq }));
+  return db.terms[pid];
+}
+
 function json(status, body) { return { status, body: clone(body) }; }
 const findP = (id) => db.proposals.find((p) => p.id === id);
 
@@ -613,6 +621,29 @@ function extraRoutes(method, u, path, opts) {
     const mode = u.searchParams.get('mode');
     const kinds = mode ? [mode] : ['practice', 'real'];
     return json(200, { judge_stats: Object.fromEntries(kinds.map((k) => [k, judgeStatsMock(m[1], k)])) });
+  }
+  // 용어 사전
+  if ((m = /^\/api\/proposals\/([^/]+)\/terms$/.exec(path))) {
+    if (!findP(m[1])) return json(404, { error: '제안서를 찾을 수 없습니다.' });
+    const list = termList(m[1]);
+    if (method === 'GET') return json(200, { terms: list, max_terms: 400 });
+    if (method === 'POST') {
+      const term = String(body.term || '').trim();
+      if (!term) return json(422, { error: '용어를 입력해 주세요.' });
+      if (term.length > 60) return json(422, { error: '용어는 60자까지 입력할 수 있습니다.' });
+      const found = list.find((t) => t.term === term);
+      if (found) return json(201, { term: found });
+      const t = { id: uid('t'), term, kind: /[A-Za-z]/.test(term) ? 'acronym' : 'noun', source: 'user', freq: 0 };
+      list.unshift(t);
+      return json(201, { term: t });
+    }
+  }
+  if ((m = /^\/api\/proposals\/([^/]+)\/terms\/([^/]+)$/.exec(path)) && method === 'DELETE') {
+    const list = termList(m[1]);
+    const i = list.findIndex((t) => t.id === m[2]);
+    if (i < 0) return json(404, { error: '용어를 찾을 수 없습니다.' });
+    list.splice(i, 1);
+    return json(200, { deleted: true });
   }
   // 심사위원 구성
   if (path === '/api/judge-panels' && method === 'GET') return json(200, { panels: db.panels });

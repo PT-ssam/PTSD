@@ -128,8 +128,12 @@ def build_threads(state: dict) -> list[dict]:
             events.append((turn['seq'], entry))
             for part in (turn.get('answer') or {}).get('parts', []):
                 if part['transcript'].strip():
-                    events.append((part['seq'], {'kind': 'ANSWER', 'text': part['transcript'], 'turn_id': turn['id'],
-                                                 'duration_sec': part['duration_sec']}))
+                    answer = {'kind': 'ANSWER', 'text': part['transcript'], 'turn_id': turn['id'],
+                              'duration_sec': part['duration_sec']}
+                    if part.get('stt_corrections'):   # 용어 사전 교정: 채점은 text(교정본), 원문은 raw_text로 남긴다
+                        answer['raw_text'] = part.get('raw_transcript', part['transcript'])
+                        answer['stt_corrections'] = part['stt_corrections']
+                    events.append((part['seq'], answer))
         events.sort(key=lambda item: item[0])
         thread['entries'] = [entry for _, entry in events]
         if any(entry['kind'] == 'ANSWER' for entry in thread['entries']):
@@ -137,7 +141,7 @@ def build_threads(state: dict) -> list[dict]:
     return sorted(result, key=lambda item: item['no'])
 
 
-def _thread_evidence(thread: dict, doc_namespace: str | None) -> list[dict]:
+def _thread_evidence(thread: dict, doc_namespace: str | list[str] | None) -> list[dict]:
     """Full-metadata evidence (question refs + retrieval on the answers), deduplicated by contract key."""
     seen: dict[tuple, dict] = {}
     result = []
@@ -171,7 +175,11 @@ def _dialogue(thread: dict, judges: dict[str, dict]) -> list[dict]:
     lines = []
     for entry in thread['entries']:
         if entry['kind'] == 'ANSWER':
-            lines.append({'speaker': '발표자', 'kind': 'ANSWER', 'text': entry['text']})
+            line = {'speaker': '발표자', 'kind': 'ANSWER', 'text': entry['text']}
+            if entry.get('stt_corrections'):
+                line['raw_text'] = entry['raw_text']
+                line['stt_corrections'] = entry['stt_corrections']
+            lines.append(line)
         else:
             judge = judges.get(entry['judge_key'], {})
             lines.append({'speaker': f"{entry['judge_key']} {judge.get('name', '')}".strip(),
@@ -230,13 +238,13 @@ def claim_sentences(answers: list[str]) -> list[str]:
     return result[:MAX_CLAIM_SENTENCES]
 
 
-def claim_evidence(doc_namespace: str | None, sentences: list[str]) -> tuple[list[dict], list[list[int]]]:
+def claim_evidence(doc_namespace: str | list[str] | None, sentences: list[str]) -> tuple[list[dict], list[list[int]]]:
     """Local retrieval only (BGE-M3): per sentence top-3 PROPOSAL + top-2 RFP passages, deduplicated."""
     if not doc_namespace or not sentences:
         return [], [[] for _ in sentences]
     provider = configured_embedding_provider()
     vectors = provider.embed(sentences)
-    store = R.open_vector_store(namespace=doc_namespace, model_id=provider.model_id, dimensions=provider.dimensions)
+    store = R.open_document_store(doc_namespace, model_id=provider.model_id, dimensions=provider.dimensions)
     evidence: list[dict] = []
     index: dict[tuple, int] = {}
     per_sentence: list[list[int]] = []
@@ -278,21 +286,46 @@ def verify_claims(claims: list[dict], evidence: list[dict]) -> list[dict]:
     return result
 
 
-def check_claims(gateway, thread: dict, doc_namespace: str | None) -> list[dict]:
+def check_claims(gateway, thread: dict, doc_namespace: str | list[str] | None) -> list[dict]:
+    """The claim_check node body: the bounded agent when PTSSAM_AGENT_CLAIM_CHECK is on (falls back to
+    check_claims_baseline on any failure), otherwise exactly check_claims_baseline. Never raises."""
+    from . import agent_loop
+    if not agent_loop.flag_on('PTSSAM_AGENT_CLAIM_CHECK'):
+        return check_claims_baseline(gateway, thread, doc_namespace)
+    try:
+        from . import agent_nodes
+        return agent_nodes.claims_with_agent(gateway, thread, doc_namespace,
+                                             agent_nodes.vector_search(doc_namespace))[0]
+    except Exception:
+        logger.warning('claim check agent wrapper failed for %s', thread['root'].get('id'), exc_info=True)
+        return check_claims_baseline(gateway, thread, doc_namespace)
+
+
+def claim_answers(thread: dict) -> list[str]:
+    return [entry['text'] for entry in thread['entries'] if entry['kind'] == 'ANSWER']
+
+
+def claim_payload(question: str, sentences: list[str], evidence: list[dict], per_sentence: list[list[int]],
+                  quote_chars: int | None = None) -> dict:
+    return {'question': question,
+            'sentences': [{'index': i, 'text': text,
+                           'evidence': [{'n': n, 'source_type': evidence[n].get('source_type'),
+                                         'locator': evidence[n].get('locator'),
+                                         'section': evidence[n].get('section') or '',
+                                         'quote': (evidence[n].get('quote') if quote_chars is None
+                                                   else str(evidence[n].get('quote') or '')[:quote_chars])}
+                                        for n in per_sentence[i]]}
+                          for i, text in enumerate(sentences)]}
+
+
+def check_claims_baseline(gateway, thread: dict, doc_namespace: str | list[str] | None) -> list[dict]:
     """One neutral fact-check call per question thread. Never raises: a failure means no claim checks."""
     try:
-        answers = [entry['text'] for entry in thread['entries'] if entry['kind'] == 'ANSWER']
-        sentences = claim_sentences(answers)
+        sentences = claim_sentences(claim_answers(thread))
         evidence, per_sentence = claim_evidence(doc_namespace, sentences)
         if not sentences or not evidence:
             return []
-        payload = {'question': thread['root']['question_text'],
-                   'sentences': [{'index': i, 'text': text,
-                                  'evidence': [{'n': n, 'source_type': evidence[n].get('source_type'),
-                                                'locator': evidence[n].get('locator'),
-                                                'section': evidence[n].get('section') or '',
-                                                'quote': evidence[n].get('quote')} for n in per_sentence[i]]}
-                                 for i, text in enumerate(sentences)]}
+        payload = claim_payload(thread['root']['question_text'], sentences, evidence, per_sentence)
         with log_context(purpose='report_claim_check'):
             result = _retry(lambda: gateway.generate_json(task='judge_evaluation', schema_name='ptssam_round_claim_check',
                                                           schema=CLAIM_CHECK_SCHEMA, system_prompt=CLAIM_CHECK_PROMPT,
@@ -642,9 +675,17 @@ def compose_indicators(questions: list[dict], previous: dict | None) -> tuple[di
     return indicators, lowest_indicator(indicators)
 
 
-def prepare_report(round_id: str, owner: str | None) -> dict:
-    """Stage 1: wait for pending judgments/STT, build question threads and their evidence."""
-    R.ensure_final_transcripts(round_id, owner)  # score the accurate local transcript, not the live one
+def settle_round(round_id: str, owner: str | None) -> None:
+    """Before a report: wait (bounded) for this process's pending judgments/STT and transcribe what is left, so
+    the report scores the accurate local transcript, not the live one. In-process (round futures, section 6 of
+    docs/ai-worker-architecture.md) — kept outside the report graph."""
+    R.ensure_final_transcripts(round_id, owner)
+
+
+def prepare_report(round_id: str, owner: str | None, *, settle: bool = True) -> dict:
+    """Stage 1: (optionally settle the round, then) build question threads and their evidence from saved state."""
+    if settle:
+        settle_round(round_id, owner)
     row = R.get_round(round_id, owner)
     if row is None:
         raise KeyError(round_id)

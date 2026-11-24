@@ -1,0 +1,29 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	answer_judgment(answer_judgment)
+	similarity_candidates(similarity_candidates)
+	similarity_propagation(similarity_propagation)
+	followup_generation(followup_generation)
+	next_question_select(next_question_select)
+	tts_prefetch(tts_prefetch)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> answer_judgment;
+	__start__ --> similarity_candidates;
+	answer_judgment -.-> followup_generation;
+	answer_judgment -.-> similarity_propagation;
+	answer_judgment -.-> tts_prefetch;
+	followup_generation -.-> next_question_select;
+	followup_generation -.-> tts_prefetch;
+	next_question_select --> tts_prefetch;
+	similarity_propagation -.-> next_question_select;
+	similarity_propagation -.-> tts_prefetch;
+	similarity_candidates --> __end__;
+	tts_prefetch --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

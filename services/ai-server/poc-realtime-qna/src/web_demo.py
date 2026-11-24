@@ -30,6 +30,7 @@ import asyncio
 import hashlib
 import gc
 import importlib.util
+import inspect
 import io
 import json
 import logging
@@ -43,7 +44,9 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from collections.abc import Sequence
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, Form, UploadFile
@@ -71,32 +74,13 @@ from .ai_eval.round_aggregates import router as round_aggregates_router
 from .ai_eval.schedules import router as schedules_router
 from .ai_eval.judge_panels import router as judge_panels_router
 from .ai_eval.account import router as account_router
+from .ai_eval.be_jobs import router as be_jobs_router
+from .ai_eval.be_initial_drafts import router as be_initial_drafts_router
+from .ai_eval.evaluation_jobs import router as evaluation_jobs_router
 
 app = FastAPI(title="PT쌤 실시간 QnA 웹 데모 (Pipeline A vs B 비교)")
 app.middleware('http')(auth_middleware)
 app.add_middleware(FlowTraceMiddleware)
-
-class _ApiAliasMiddleware:
-    """/ptssam-api/* 를 /api/* 로 처리한다. 팀 도메인의 /api 는 팀원 백엔드가 쓰기 때문에 화면은 /ptssam-api 로 요청한다."""
-
-    PREFIX = '/ptssam-api'
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope['type'] in ('http', 'websocket'):
-            path = scope.get('path', '')
-            if path == self.PREFIX or path.startswith(self.PREFIX + '/'):
-                scope = dict(scope)
-                scope['path'] = '/api' + path[len(self.PREFIX):]
-                raw = scope.get('raw_path')
-                if raw:
-                    scope['raw_path'] = b'/api' + raw[len(self.PREFIX):]
-        await self.app(scope, receive, send)
-
-
-app.add_middleware(_ApiAliasMiddleware)   # 마지막에 추가 = 가장 바깥에서 경로를 바꾼 뒤 인증·추적 미들웨어로 넘긴다
 app.include_router(lab_router)
 app.include_router(lab_reports_router)
 app.include_router(lab_auth_router)
@@ -110,6 +94,9 @@ app.include_router(round_aggregates_router)   # 11.16 시안: 누적 보고서
 app.include_router(schedules_router)          # 일정
 app.include_router(judge_panels_router)       # 심사위원 구성
 app.include_router(account_router)            # 계정 정보
+app.include_router(be_jobs_router)            # BE 연동: /internal/persona-generation-jobs, /internal/document-jobs (P-05)
+app.include_router(evaluation_jobs_router)    # BE 연동: /internal/evaluation-jobs (P-07, 조직 BE에는 아직 없음)
+app.include_router(be_initial_drafts_router)  # BE 연동: /internal/initial-persona-draft-jobs (조직 develop PR #39)
 
 
 @app.on_event("startup")
@@ -118,6 +105,13 @@ def _recover_interrupted_analyses() -> None:
     proposals_module.recover_interrupted_analyses()
     from .ai_eval.rounds import recover_interrupted_rounds
     recover_interrupted_rounds()  # 재시작으로 끊긴 회차 판정·보고서 작업을 다시 돌린다
+    from .ai_eval import jobs
+    jobs.start_embedded_worker()  # PTSSAM_ROLE=all + PTSSAM_JOB_QUEUE=db|redis 일 때만: 이 프로세스에서 작업도 소비
+
+@app.on_event("shutdown")
+def _stop_embedded_worker() -> None:
+    from .ai_eval import jobs
+    jobs.stop_embedded_worker()
 
 @app.on_event("startup")
 def _install_db_log_handler() -> None:
@@ -596,13 +590,17 @@ def _decode_audio_16k(audio_bytes: bytes):
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
 
 
-def _local_transcribe(model: str, audio_bytes: bytes, language: str, *, log: bool = True) -> str:
+def _local_transcribe(model: str, audio_bytes: bytes, language: str, *, log: bool = True,
+                      hotwords: Sequence[str] | None = None) -> str:
+    """`hotwords`: 제안 용어 사전의 상위 용어(점수 순). faster-whisper 최종 STT에만 힌트로 쓴다.
+    넘기지 않으면(벤치마크 · 라이브 미리보기) 예전과 똑같이 동작한다."""
     if not log:  # live partial previews (every ~second): neither logged nor traced
-        return _local_transcribe_raw(model, audio_bytes, language)
+        return _local_transcribe_raw(model, audio_bytes, language, hotwords=hotwords)
     from .ai_eval.tracing import span
     started = time.perf_counter()
-    with span("stt", run_type="tool", inputs={"model": model, "audio_bytes": len(audio_bytes), "language": language}) as run:
-        text = _local_transcribe_raw(model, audio_bytes, language)
+    with span("stt", run_type="tool", inputs={"model": model, "audio_bytes": len(audio_bytes), "language": language,
+                                              "hotword_terms": len(hotwords or ())}) as run:
+        text = _local_transcribe_raw(model, audio_bytes, language, hotwords=hotwords)
         run.outputs({"chars": len(text), "latency_ms": round((time.perf_counter() - started) * 1000)})
     if log:
         _voice_log.info("STT %s: %d audio bytes -> %d chars in %dms", model, len(audio_bytes), len(text),
@@ -619,7 +617,31 @@ FASTER_WHISPER_MODELS = {
 }
 
 
-def _local_transcribe_raw(model: str, audio_bytes: bytes, language: str) -> str:
+@lru_cache(maxsize=8)
+def _transcribe_hint_parameter(engine_type: type) -> str:
+    """설치된 faster-whisper가 `hotwords`를 받으면 그것을, 아니면 `initial_prompt`를 쓴다(1.2.1은 hotwords 지원)."""
+    try:
+        parameters = inspect.signature(engine_type.transcribe).parameters
+    except (TypeError, ValueError):
+        return "initial_prompt"
+    return "hotwords" if "hotwords" in parameters else "initial_prompt"
+
+
+def _whisper_hint_options(engine, terms: Sequence[str]) -> dict:
+    """용어 목록 → transcribe() 키워드 인자. Whisper가 프롬프트를 223토큰에서 자르므로 실제 토크나이저로 200토큰 안에 맞춘다."""
+    from .ai_eval.term_dictionary import hotword_prompt
+
+    tokenizer = getattr(engine, "hf_tokenizer", None)
+    count = None
+    if tokenizer is not None and hasattr(tokenizer, "encode"):
+        def count(text: str) -> int:
+            return len(tokenizer.encode(" " + text, add_special_tokens=False).ids)
+    prompt = hotword_prompt(terms, count_tokens=count)
+    return {_transcribe_hint_parameter(type(engine)): prompt} if prompt else {}
+
+
+def _local_transcribe_raw(model: str, audio_bytes: bytes, language: str, *,
+                          hotwords: Sequence[str] | None = None) -> str:
     import numpy as np
 
     samples = _decode_audio_16k(audio_bytes)
@@ -637,7 +659,8 @@ def _local_transcribe_raw(model: str, audio_bytes: bytes, language: str) -> str:
             model,
             lambda: WhisperModel(str(snapshots[0]), device="cpu", compute_type="int8", cpu_threads=threads),
         )
-        segments, _ = engine.transcribe(samples, language=language, beam_size=1, vad_filter=False)
+        hints = _whisper_hint_options(engine, hotwords) if hotwords else {}
+        segments, _ = engine.transcribe(samples, language=language, beam_size=1, vad_filter=False, **hints)
         return " ".join(part.text.strip() for part in segments).strip()
 
     if model == "sensevoice":

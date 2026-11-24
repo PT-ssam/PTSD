@@ -8,6 +8,27 @@ from src.ai_eval.local_vector_store import LocalVectorStore
 from src.ai_eval.question_generation import EvidenceExcerpt, QuestionGenerator
 from tests import test_proposals as tp
 
+
+# These tests cover the legacy question pipeline (initial-25 per expected Q&A); the agent pipeline (default since
+# sprint 11/23) is covered by test_agent_pipeline.py.
+_PIPELINE_BEFORE = None
+
+
+def setUpModule():
+    global _PIPELINE_BEFORE
+    import os
+    _PIPELINE_BEFORE = os.environ.get('PTSSAM_QUESTION_PIPELINE')
+    os.environ['PTSSAM_QUESTION_PIPELINE'] = 'legacy'
+
+
+def tearDownModule():
+    import os
+    if _PIPELINE_BEFORE is None:
+        os.environ.pop('PTSSAM_QUESTION_PIPELINE', None)
+    else:
+        os.environ['PTSSAM_QUESTION_PIPELINE'] = _PIPELINE_BEFORE
+
+
 RFP1 = EvidenceExcerpt('rfp', 'RFP', 'page:7', '기본 물량은 오렌지라인 152량, 레드라인 74량이며 각각 2량 1조이다.')
 RFP2 = EvidenceExcerpt('rfp', 'RFP', 'page:9', '양산 차량의 최종 조립은 매사추세츠주에서 수행해야 한다.')
 PROP1 = EvidenceExcerpt('prop', 'PROPOSAL', 'page:3', '당사는 오렌지라인 150량과 레드라인 74량을 공급한다.')

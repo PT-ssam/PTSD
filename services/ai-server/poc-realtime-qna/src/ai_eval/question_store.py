@@ -143,6 +143,24 @@ class MemoryQuestionStore:
         with self._lock:
             self._rounds[rid]['status'][qid] = status
 
+    def reprioritize(self, rid: str, scores: dict[str, float]) -> int:
+        """Move still-queued pending questions to new scores (질문 업데이트 에이전트의 우선순위 갱신).
+        Returns how many moved; a change invalidates the pre-selected next question."""
+        with self._lock:
+            data = self._rounds.get(rid)
+            if data is None:
+                return 0
+            moved = 0
+            for qid, score in scores.items():
+                if qid in data['queue'] and data['status'].get(qid) == PENDING:
+                    data['queue'][qid] = float(score)
+                    data['q'][qid]['queue_score'] = float(score)
+                    moved += 1
+            if moved:
+                data['qver'] += 1
+                data['next'] = None
+            return moved
+
     def mark_complete_if_unasked(self, rid: str, qid: str) -> bool:
         with self._lock:
             data = self._rounds[rid]
@@ -345,6 +363,25 @@ class RedisQuestionStore:
 
     def set_status(self, rid: str, qid: str, status: str) -> None:
         self._call(lambda: self._r.hset(self._k(rid, 'status'), qid, status))
+
+    def reprioritize(self, rid: str, scores: dict[str, float]) -> int:
+        if not scores:
+            return 0
+
+        def run():
+            ids = list(scores)
+            status = self._r.hmget(self._k(rid, 'status'), ids)
+            live = [qid for qid, s in zip(ids, status) if s == PENDING]
+            if not live:
+                return 0
+            pipe = self._r.pipeline(transaction=True)
+            pipe.zadd(self._k(rid, 'queue'), {qid: float(scores[qid]) for qid in live}, xx=True)
+            pipe.hincrby(self._k(rid, 'meta'), 'qver', 1)
+            pipe.hdel(self._k(rid, 'meta'), 'next', 'next_reason')
+            self._touch(pipe, rid)
+            pipe.execute()
+            return len(live)
+        return self._call(run)
 
     def mark_complete_if_unasked(self, rid: str, qid: str) -> bool:
         return bool(self._call(lambda: self._complete(keys=[self._k(rid, 'status')], args=[qid])))

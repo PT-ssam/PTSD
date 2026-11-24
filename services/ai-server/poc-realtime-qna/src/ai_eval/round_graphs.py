@@ -1,13 +1,21 @@
 """LangGraph views of the two round multi-agent flows (LangGraph Studio / LangSmith).
 
-* ``judge_graph`` — the background judgment of one answered turn (never on the /answer request path):
-  final_stt → answer_judgment → similarity_propagation (complete) | followup_generation (incomplete, not
-  blocked) | – → next_question_select (only when the queue changed) → tts_prefetch.
+* ``judge_graph`` — the background judgment of one answered turn (never on the /answer request path). Its input
+  is the transcript: the final STT runs just before it in the same job (``rounds.judge_step_final_stt``).
+  (answer_judgment ∥ similarity_candidates) → similarity_propagation (complete) | followup_generation (incomplete,
+  not blocked) | – → next_question_select (only when the queue changed) → tts_prefetch.
+  Propagation and follow-ups are mutually exclusive by judgment status, so they stay one conditional branch; what
+  runs in parallel is the candidate nomination (embedding search over the question pool, which depends only on
+  the answered question) alongside the Luna judgment.
 * ``next_question_graph`` — Luna pre-selects the next question in the background (never awaited by a request):
   collect_candidates → luna_select → store_next (Redis `next`; the rule order is the fallback).
 * ``report_graph`` — the 4-indicator report: prepare → fan-out per question (Send) into
   ``question_graph`` [claim_check (RAG fact-check of the answer) → judge_scoring (J1–J5 in parallel) → coaching → audit ⟲ rewrite (≤2) | human_review
   → finalize] → aggregate (item table, deltas, weakest note) → save.
+
+Phase 3 (flags PTSSAM_AGENT_FOLLOWUP / PTSSAM_AGENT_CLAIM_CHECK, default off): followup_generation and claim_check
+may gather evidence with a bounded tool loop inside the same node (``agent_nodes``); node names stay the same and
+the agent shows up as a ``<node>:agent`` sub-step in the flow trace.
 
 Nodes only call the existing step functions in ``rounds`` / ``round_reports``; behaviour, ai_log tags
 (log_context / bind) and timings are the same as before. Runtime-only objects (the counting gateway,
@@ -64,44 +72,53 @@ class JudgeState(TypedDict, total=False):
     round_id: str
     owner: str | None
     turn_id: str
-    part_seq: int | None
-    audio_bytes: bytes | None
+    transcript: str                 # input: the answer transcript after the final STT
     allow_followups: bool
     status: str
     judgment: dict
     has_transcript: bool
     blocked: bool
+    similar_candidates: list | None  # [{id, score}] nominated in parallel with the judgment (None = not computed)
     propagation_candidates: int
     followups_added: int
     next_select: dict
-
-
-def _final_stt(state: JudgeState) -> dict:
-    R.judge_step_final_stt(state['round_id'], state.get('owner'), state['turn_id'], state.get('part_seq'),
-                           state.get('audio_bytes'))
-    return {}
+    agent_followups: int            # follow-up drafts the question-update agent produced with the judgment
 
 
 def _answer_judgment(state: JudgeState) -> dict:
-    return R.judge_step_judgment(state['round_id'], state.get('owner'), state['turn_id'])
+    return R.judge_step_judgment(state['round_id'], state.get('owner'), state['turn_id'], state.get('transcript'))
+
+
+def _similarity_candidates(state: JudgeState) -> dict:
+    # Only a transcribed answer can be complete (route_after_judgment), so skip the search without one.
+    if not (state.get('transcript') or '').strip():
+        return {'similar_candidates': None}
+    return {'similar_candidates': R.judge_step_similar_candidates(state['round_id'], state.get('owner'),
+                                                                  state['turn_id'])}
 
 
 def route_after_judgment(state: JudgeState) -> str:
     if state.get('status') == 'complete' and state.get('has_transcript'):
         return 'similarity_propagation'
     if (state.get('status') == 'incomplete' and state.get('allow_followups') and state.get('has_transcript')
-            and not state.get('blocked') and (state.get('judgment') or {}).get('missing_points')):
+            and not state.get('blocked') and ((state.get('judgment') or {}).get('missing_points')
+                                              or state.get('agent_followups'))):
+        return 'followup_generation'
+    # 보류(hold = unclassified): 질문 업데이트 에이전트가 추가 질문을 만들었을 때만 이어서 묻는다.
+    if (state.get('status') == 'unclassified' and state.get('agent_followups') and state.get('allow_followups')
+            and state.get('has_transcript') and not state.get('blocked')):
         return 'followup_generation'
     return 'tts_prefetch'
 
 
 def _similarity_propagation(state: JudgeState) -> dict:
-    return {'propagation_candidates': R.judge_step_propagation(state['round_id'], state.get('owner'), state['turn_id'])}
+    return {'propagation_candidates': R.judge_step_propagation(state['round_id'], state.get('owner'), state['turn_id'],
+                                                               state.get('transcript'), state.get('similar_candidates'))}
 
 
 def _followup_generation(state: JudgeState) -> dict:
     return {'followups_added': R.judge_step_followups(state['round_id'], state.get('owner'), state['turn_id'],
-                                                      state['judgment'])}
+                                                      state['judgment'], state.get('transcript'))}
 
 
 def route_after_side_work(state: JudgeState) -> str:
@@ -128,14 +145,15 @@ def _tts_prefetch(state: JudgeState) -> dict:
 
 def build_judge_graph():
     graph = StateGraph(JudgeState)
-    graph.add_node('final_stt', _final_stt)
     graph.add_node('answer_judgment', _answer_judgment)
+    graph.add_node('similarity_candidates', _similarity_candidates)
     graph.add_node('similarity_propagation', _similarity_propagation)
     graph.add_node('followup_generation', _followup_generation)
     graph.add_node('next_question_select', _next_question_select)
     graph.add_node('tts_prefetch', _tts_prefetch)
-    graph.add_edge(START, 'final_stt')
-    graph.add_edge('final_stt', 'answer_judgment')
+    graph.add_edge(START, 'answer_judgment')
+    graph.add_edge(START, 'similarity_candidates')     # parallel; both finish before routing (same superstep)
+    graph.add_edge('similarity_candidates', END)       # contributes state only; the branch ends here
     graph.add_conditional_edges('answer_judgment', route_after_judgment,
                                 ['similarity_propagation', 'followup_generation', 'tts_prefetch'])
     graph.add_conditional_edges('similarity_propagation', route_after_side_work, ['next_question_select', 'tts_prefetch'])
@@ -148,11 +166,11 @@ def build_judge_graph():
 judge_graph = build_judge_graph()
 
 
-def run_judge_graph(round_id: str, owner: str | None, turn_id: str, part_seq: int | None, audio_bytes: bytes | None,
-                    allow_followups: bool) -> dict:
+def run_judge_graph(round_id: str, owner: str | None, turn_id: str, transcript: str, allow_followups: bool) -> dict:
+    """Judge one answered turn from its (final) transcript. No STT and no audio here."""
     metadata = {'round_id': round_id, 'turn_id': turn_id}
     run = _traced(lambda: judge_graph.invoke(
-        {'round_id': round_id, 'owner': owner, 'turn_id': turn_id, 'part_seq': part_seq, 'audio_bytes': audio_bytes,
+        {'round_id': round_id, 'owner': owner, 'turn_id': turn_id, 'transcript': transcript or '',
          'allow_followups': allow_followups},
         config=_trace_config('round_judge', metadata)), 'round_judge', metadata)
     return run()
@@ -277,7 +295,7 @@ class QuestionState(TypedDict, total=False):
     judges: list
     items: dict
     evidence: list
-    doc_namespace: str | None
+    doc_namespace: str | list[str] | None   # per-file namespaces (phase 2) or one legacy namespace
     claim_checks: list
     scored: dict
     current: dict
@@ -391,7 +409,7 @@ question_graph = build_question_graph()
 def _prepare(state: ReportState, config: RunnableConfig) -> dict:
     _, tracker = _runtime(config)
     tracker.report(2, 0)
-    ctx = RR.prepare_report(state['round_id'], state.get('owner'))
+    ctx = RR.prepare_report(state['round_id'], state.get('owner'), settle=False)   # settled by run_report_graph
     tracker.total = len(ctx['threads'])
     # One fact-check call per question, all at once (≤ PTSSAM_CLAIM_CHECK_CONCURRENCY): branch concurrency
     # (max_concurrency) would otherwise serialize them in waves ahead of judge scoring.
@@ -456,8 +474,13 @@ report_graph = build_report_graph()
 
 def run_report_graph(round_id: str, owner: str | None, *, progress: Callable[[int, str], None] = lambda p, s: None,
                      persist: bool = True) -> tuple[dict, dict]:
+    """Report job boundary: inputs are ids only (round_id, owner, persist); the output is (report, timings),
+    saved by the graph's `save` node when persist. Waiting for this process's pending judgments/STT happens
+    here, before the graph, so the graph itself reads only saved round state (no in-process futures)."""
     gateway = RR._CountingGateway(RR.configured_gateway())
     tracker = _Tracker(progress)
+    tracker.report(2, 0)
+    RR.settle_round(round_id, owner)
     workers = max(1, int(os.environ.get('PTSSAM_REPORT_CONCURRENCY', '4')))
     metadata = {'round_id': round_id}
     run = _traced(lambda: report_graph.invoke(

@@ -5,7 +5,7 @@ RUN pip install --no-cache-dir 'fastapi>=0.115,<1' 'pydantic>=2,<3' 'celery[redi
     && useradd --create-home --uid 10001 app && mkdir /data && chown app:app /data
 COPY poc-realtime-qna/src ./src
 COPY docs/ai-contracts-v1.json docs/judge-personas-v1.json /app/docs/
-ENV PTSSAM_PROFILE=dev FILE_EMBEDDING_PROVIDER=remote PTSSAM_HOST=0.0.0.0 PTSSAM_PORT=8000 PYTHONUNBUFFERED=1
+ENV PTSSAM_PROFILE=dev PTSSAM_AI_JOBS=off FILE_EMBEDDING_PROVIDER=remote PTSSAM_HOST=0.0.0.0 PTSSAM_PORT=8000 PYTHONUNBUFFERED=1
 USER 10001
 EXPOSE 8000
 CMD ["python", "-m", "src.run_service"]
