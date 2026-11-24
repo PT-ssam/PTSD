@@ -1,6 +1,8 @@
 package com.ptssam.backendapi.domain.user;
 
 import com.ptssam.backendapi.support.TestHttp;
+import com.ptssam.backendapi.support.SessionFixtures;
+import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.user.entity.User;
@@ -83,14 +85,13 @@ class AccountWithdrawalIntegrationTest {
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", userId).mapValue(Long.class).one().block(TIMEOUT);
         // 기존 READY 세션을 준비해 인증 변경·탈퇴와 세션 시작의 경합을 검증한다.
-        sessionId = database.sql("INSERT INTO sessions (project_id, user_id) VALUES (:project, :owner) RETURNING id")
-                .bind("project", projectId).bind("owner", userId).mapValue(Long.class).one().block(TIMEOUT);
+        sessionId = SessionFixtures.readySession(database, projectId, userId).block(TIMEOUT);
     }
 
     @AfterEach
     void cleanUp() {
         if (refresh != null) refreshTokens.delete(refresh.tokenId(), userId).block(TIMEOUT);
-        if (sessionId != null) database.sql("DELETE FROM sessions WHERE id = :id").bind("id", sessionId).then().block(TIMEOUT);
+        if (sessionId != null) SessionFixtures.removeReadySessionFixture(database, sessionId, projectId).block(TIMEOUT);
         if (projectId != null) database.sql("DELETE FROM projects WHERE id = :id").bind("id", projectId).then().block(TIMEOUT);
         if (newUserId != null) users.deleteById(newUserId).block(TIMEOUT);
         if (userId != null) users.deleteById(userId).block(TIMEOUT);
@@ -202,7 +203,7 @@ class AccountWithdrawalIntegrationTest {
         @DisplayName("세션 진행 중 탈퇴 → 409, 종료 후 탈퇴 성공")
         @Test
         void returnsConflictWhileTheSessionIsInProgress() {
-            assertThat(sessions.start(sessionId, userId, 0).block(TIMEOUT)).isTrue();
+            assertThat(sessions.start(sessionId, userId, 0).block(TIMEOUT)).isNotNull();
             withdraw(PASSWORD).expectStatus().isEqualTo(HttpStatus.CONFLICT);
             assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNull();
             assertThat(status()).isEqualTo("IN_PROGRESS");
@@ -231,7 +232,7 @@ class AccountWithdrawalIntegrationTest {
             } finally {
                 release.tryEmitEmpty();
             }
-            assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isNotNull();
             assertThat(outcome.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(HttpStatus.CONFLICT);
             assertThat(status()).isEqualTo("IN_PROGRESS");
         }
@@ -243,7 +244,6 @@ class AccountWithdrawalIntegrationTest {
             var release = Sinks.<Void>one();
             var transaction = TransactionalOperator.create(transactionManager);
             var start = transaction.execute(tx -> sessions.start(sessionId, userId, 0).flatMap(started -> {
-                assertThat(started).isTrue();
                 tx.setRollbackOnly();
                 ready.tryEmitEmpty();
                 return release.asMono();
@@ -274,7 +274,7 @@ class AccountWithdrawalIntegrationTest {
             var ready = Sinks.<Void>one();
             var release = Sinks.<Void>one();
             var deleting = holdBeforeCommit(withdrawal.withdraw(userId, PASSWORD).thenReturn(true), ready, release);
-            CompletableFuture<Boolean> start;
+            CompletableFuture<SessionStartData> start;
             try {
                 ready.asMono().block(TIMEOUT);
                 start = sessions.start(sessionId, userId, 0).toFuture();
@@ -283,7 +283,7 @@ class AccountWithdrawalIntegrationTest {
                 release.tryEmitEmpty();
             }
             assertThat(deleting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
-            assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isFalse();
+            assertThat(start.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isNull();
             assertThat(status()).isEqualTo("READY");
         }
     }

@@ -1,10 +1,13 @@
 package com.ptssam.backendapi.domain.sessions.websocket;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.socket.CloseStatus;
 import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketMessage;
@@ -16,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 @Component
@@ -24,16 +28,19 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private final SessionService sessionService;
     private final ObjectMapper objectMapper;
     private final URI aiUrl;
+    private final String aiDispatchToken;
     private final ReactorNettyWebSocketClient aiClient = new ReactorNettyWebSocketClient();
 
     public SessionWebSocketHandler(
             SessionService sessionService,
             ObjectMapper objectMapper,
-            @Value("${app.ws.ai-url}") URI aiUrl
+            @Value("${app.ws.ai-url}") URI aiUrl,
+            @Value("${app.document-jobs.dispatch.token}") String aiDispatchToken
     ) {
         this.sessionService = sessionService;
         this.objectMapper = objectMapper;
         this.aiUrl = aiUrl;
+        this.aiDispatchToken = aiDispatchToken;
     }
 
     // FE ↔ BE 웹소켓이 열리면 티켓 인증에서 만든 세션·회원 정보를 꺼내 중계를 시작한다.
@@ -59,21 +66,27 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         // 시작 결과를 공유해 소켓이 커밋을 기다리다 끊겨도 실제로 시작된 세션을 종료한다.
         return Mono.usingWhen(
                 Mono.fromSupplier(() -> sessionService.start(
-                        principal.sessionId(), principal.userId(), principal.authVersion()).cache()),
-                start -> start.flatMap(started -> started
-                        ? connectToAi(browser, principal.sessionId())
+                        principal.sessionId(), principal.userId(), principal.authVersion())
+                        .map(Optional::of).defaultIfEmpty(Optional.empty()).cache()),
+                start -> start.flatMap(started -> started.isPresent()
+                        ? connectToAi(browser, started.orElseThrow())
                         : closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"))),
-                start -> start.onErrorReturn(false)
-                        .flatMap(started -> started ? sessionService.end(principal.sessionId()) : Mono.empty()));
+                start -> start.onErrorReturn(Optional.empty())
+                        .flatMap(started -> started.isPresent() ? sessionService.end(principal.sessionId()) : Mono.empty()));
     }
 
-    private Mono<Void> connectToAi(WebSocketSession browser, long sessionId) {
+    private Mono<Void> connectToAi(WebSocketSession browser, SessionStartData data) {
         String start = objectMapper.writeValueAsString(Map.of(
                 "v", 1,
                 "type", "session.start",
-                "data", Map.of("sessionId", Long.toString(sessionId))));
+                "data", data));
 
-        return aiClient.execute(aiUrl, ai -> relay(browser, ai, start))
+        var headers = new HttpHeaders();
+        // AI 전송 토큰은 서버 간 핸드셰이크에만 쓰고, 토큰이 없는 로컬 설정은 그대로 지원한다.
+        if (StringUtils.hasText(aiDispatchToken)) {
+            headers.setBearerAuth(aiDispatchToken);
+        }
+        return aiClient.execute(aiUrl, headers, ai -> relay(browser, ai, start))
                 .then(Mono.defer(() -> closeIfOpen(browser, CloseStatus.NORMAL)));
     }
 

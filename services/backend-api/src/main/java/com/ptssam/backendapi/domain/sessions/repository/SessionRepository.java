@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import lombok.RequiredArgsConstructor;
@@ -127,21 +128,52 @@ public class SessionRepository {
                 .one();
     }
 
-    public Mono<Boolean> start(long sessionId, long userId, int authVersion) {
-        // READY 조건을 UPDATE에 넣어 티켓이 여러 장이어도 AI 연결은 하나만 열게 한다.
+    public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
+        // READY를 획득한 요청에만 저장된 회차 정보와 실제 참여자를 구성 순서대로 반환한다.
+        // 사용자 잠금을 획득한 뒤 실행한 UPDATE 시각으로 회차 순서를 정한다.
         return databaseClient.sql("""
-                UPDATE sessions s
-                SET status = 'IN_PROGRESS', started_at = CURRENT_TIMESTAMP
-                FROM projects p, users u
-                WHERE s.id = :sessionId AND s.user_id = :userId AND s.status = 'READY'
-                  AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
-                  AND u.id = :userId AND u.auth_version = :authVersion
+                WITH started AS (
+                    UPDATE sessions s
+                    SET status = 'IN_PROGRESS', started_at = statement_timestamp()
+                    FROM projects p, users u
+                    WHERE s.id = :sessionId AND s.user_id = :userId AND s.status = 'READY'
+                      AND s.persona_set_id IS NOT NULL
+                      AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
+                      AND u.id = :userId AND u.auth_version = :authVersion
+                    RETURNING s.id, s.project_id, s.user_id, s.mode, s.persona_set_id, s.started_at
+                )
+                SELECT s.id::text AS session_id, s.project_id::text AS project_id, s.mode::text AS mode,
+                       s.persona_set_id::text AS persona_set_id, roster.participant_ids, roster.valid,
+                       1 + (
+                           SELECT count(*) FROM sessions prior
+                           WHERE prior.project_id = s.project_id AND prior.user_id = s.user_id AND prior.mode = s.mode
+                             AND prior.started_at IS NOT NULL
+                             AND (prior.started_at, prior.id) < (s.started_at, s.id)
+                       ) AS round_no
+                FROM started s
+                CROSS JOIN LATERAL (
+                    SELECT array_agg(sp.persona_id::text ORDER BY m.display_order) AS participant_ids,
+                           bool_and(m.persona_id IS NOT NULL) AS valid
+                    FROM session_personas sp
+                    LEFT JOIN persona_set_members m ON m.persona_set_id = s.persona_set_id
+                                                   AND m.persona_id = sp.persona_id
+                    WHERE sp.session_id = s.id
+                ) roster
                 """)
                 .bind("sessionId", sessionId)
                 .bind("userId", userId)
                 .bind("authVersion", authVersion)
-                .fetch().rowsUpdated()
-                .map(count -> count == 1);
+                .map((row, metadata) -> {
+                    // 명단이 깨진 회차는 잘못된 위원으로 시작하지 않도록 롤백한다.
+                    if (!Boolean.TRUE.equals(row.get("valid", Boolean.class))) {
+                        throw new IllegalStateException("회차 참여 명단이 구성과 일치하지 않습니다.");
+                    }
+                    return new SessionStartData(row.get("session_id", String.class),
+                            row.get("project_id", String.class), SessionMode.valueOf(row.get("mode", String.class)),
+                            row.get("round_no", Long.class),
+                            row.get("persona_set_id", String.class),
+                            List.of(row.get("participant_ids", String[].class)));
+                }).one();
     }
 
     // 진행 중인 회차의 실제 참여 위원 질문만 AI 초기화에 사용한다.
