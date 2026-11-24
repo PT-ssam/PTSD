@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.personas;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.GeneratedQuestion;
 import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.domain.personas.service.PersonaResultService;
 import com.ptssam.backendapi.domain.personas.service.PersonaDispatcher;
@@ -39,6 +40,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import reactor.netty.http.server.HttpServer;
 import reactor.core.scheduler.Schedulers;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,6 +62,10 @@ class InitialPersonaIntegrationTest {
     private static final String OPTIONS = "/api/persona-options";
     private static final String PROJECT_DETAIL = "/api/project/{projectId}";
     private static final String INTERNAL_INITIAL = "/api/internal/project/{projectId}/personas/initial";
+
+    private static List<GeneratedQuestion> questions(String... texts) {
+        return Arrays.stream(texts).map(GeneratedQuestion::fromLegacyText).toList();
+    }
 
     @LocalServerPort int port;
     @Autowired DatabaseClient db;
@@ -122,16 +128,49 @@ class InitialPersonaIntegrationTest {
         assertThat(avatars.isArray()).isTrue();
         var expectedAvatars = db.sql("""
                 SELECT avatar_id AS "avatarId", gender_code AS "genderCode",
-                       age_group AS "ageGroup", voice_pack_id AS "voicePackId" FROM persona_avatars
+                       age_group AS "ageGroup", voice_pack_id AS "voicePackId", image_url AS "imageUrl" FROM persona_avatars
                 """).fetch().all().map(row -> (JsonNode) mapper.valueToTree(row)).collectList().block(TIMEOUT);
         assertThat(expectedAvatars).hasSize(16);
         var first = avatars.valueStream().filter(a -> "m1".equals(a.path("avatarId").asString()))
                 .findFirst().orElseThrow();
-        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId");
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder("avatarId", "genderCode", "ageGroup", "voicePackId", "imageUrl");
         assertThat(first.path("genderCode").asString()).isEqualTo("MALE");
         assertThat(first.path("ageGroup").asString()).isEqualTo("중년");
         assertThat(first.path("voicePackId").isNull()).isTrue();
         assertThat(avatars.values()).containsExactlyInAnyOrderElementsOf(expectedAvatars);
+        assertThat(avatars.values()).allSatisfy(avatar ->
+                assertThat(avatar.path("imageUrl").asString())
+                        .isEqualTo("/avatars/" + avatar.path("avatarId").asString() + ".svg"));
+    }
+
+    @Test
+    @DisplayName("공통 선택지가 같으면 304, 이미지 주소가 없어지면 새 ETag와 200을 반환한다")
+    void revalidatesPersonaOptions() {
+        String token = jwt.createAccessToken(owner, 0);
+        var first = client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                .exchange().expectStatus().isOk()
+                .expectHeader().value("Cache-Control", value -> assertThat(value).contains("no-cache", "private"))
+                .expectBody().returnResult();
+        String etag = first.getResponseHeaders().getETag();
+        assertThat(etag).matches("W/\"[0-9a-f]{64}\"");
+
+        client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                .header("If-None-Match", etag).exchange().expectStatus().isNotModified()
+                .expectHeader().valueEquals("ETag", etag)
+                .expectHeader().value("Cache-Control", value -> assertThat(value).contains("no-cache", "private"))
+                .expectBody().isEmpty();
+
+        db.sql("UPDATE persona_avatars SET image_url=NULL WHERE avatar_id='m1'").then().block(TIMEOUT);
+        try {
+            var updated = client.get().uri(OPTIONS).headers(headers -> headers.setBearerAuth(token))
+                    .header("If-None-Match", etag).exchange().expectStatus().isOk().expectBody().returnResult();
+            assertThat(updated.getResponseHeaders().getETag()).isNotNull().isNotEqualTo(etag);
+            var avatar = mapper.readTree(updated.getResponseBody()).path("data").path("avatars").valueStream()
+                    .filter(value -> "m1".equals(value.path("avatarId").asString())).findFirst().orElseThrow();
+            assertThat(avatar.path("imageUrl").isNull()).isTrue();
+        } finally {
+            db.sql("UPDATE persona_avatars SET image_url='/avatars/m1.svg' WHERE avatar_id='m1'").then().block(TIMEOUT);
+        }
     }
 
     @Test
@@ -422,7 +461,7 @@ class InitialPersonaIntegrationTest {
                 if (!lost) {
                     var people = new ArrayList<Member>();
                     for (var person : request.path("personas")) {
-                        people.add(new Member(Long.parseLong(person.path("personaId").asString()), "프롬프트", List.of("질문")));
+                        people.add(new Member(Long.parseLong(person.path("personaId").asString()), "프롬프트", questions("질문")));
                     }
                     callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null), "test-persona-worker")
                             .expectStatus().isNoContent();
@@ -538,7 +577,7 @@ class InitialPersonaIntegrationTest {
                 result.put("basePromptVersion", "v1");
                 result.put("personas", db.sql("SELECT persona_id FROM personas WHERE project_id=:p")
                         .bind("p", project).mapValue(Long.class).all()
-                        .map(id -> new Member(id, "프롬프트", List.of("질문"))).collectList().block(TIMEOUT));
+                        .map(id -> new Member(id, "프롬프트", questions("질문"))).collectList().block(TIMEOUT));
             } else {
                 result.put("errorCode", "GENERATION_FAILED");
             }
@@ -665,7 +704,7 @@ class InitialPersonaIntegrationTest {
                     """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
             var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s")
                     .bind("s", set).mapValue(Long.class).all()
-                    .map(id -> new Member(id, "위원 프롬프트", List.of("질문"))).collectList().block(TIMEOUT);
+                    .map(id -> new Member(id, "위원 프롬프트", questions("질문"))).collectList().block(TIMEOUT);
             callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null), "test-persona-worker")
                     .expectStatus().isNoContent();
             get(project, owner).expectStatus().isOk();
@@ -676,6 +715,43 @@ class InitialPersonaIntegrationTest {
 
     private WebTestClient.ResponseSpec failure(UUID job, int attempt, String code) {
         return callback(job, new PersonaGenerationResult(attempt, "FAILED", null, null, code), "test-persona-worker");
+    }
+
+    @Test
+    @DisplayName("질문 상세를 JSONB에 보존하고 문자열 질문과 정수 우선순위를 함께 처리한다")
+    void storesQuestionMetadataAndPriority() {
+        long set = registerInitialSet();
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET dispatch_attempts=1 WHERE persona_set_id=:s RETURNING persona_generation_job_id
+                """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s ORDER BY persona_id")
+                .bind("s", set).mapValue(Long.class).all()
+                .map(id -> new Member(id, "위원 프롬프트", questions("기존 질문"))).collectList().block(TIMEOUT);
+        ObjectNode result = mapper.valueToTree(new PersonaGenerationResult(1, "SUCCEEDED", "v3-draft", people, null));
+        var firstQuestions = (tools.jackson.databind.node.ArrayNode) result.path("personas").get(0).path("questions");
+        firstQuestions.removeAll().add("문자열 질문");
+        firstQuestions.addObject().put("text", "근거가 있는 질문").put("priority", 1.9)
+                .put("sampleAnswer", "답변 예시").putArray("evidence").addObject().put("page", 12);
+
+        var path = "/api/internal/persona-generation-jobs/" + job + "/result";
+        client.post().uri(path).headers(h -> h.setBearerAuth("test-persona-worker"))
+                .bodyValue(result).exchange().expectStatus().isBadRequest();
+        assertUnpublished();
+
+        ((ObjectNode) firstQuestions.get(1)).put("priority", 0);
+        client.post().uri(path).headers(h -> h.setBearerAuth("test-persona-worker"))
+                .bodyValue(result).exchange().expectStatus().isNoContent();
+
+        var rows = db.sql("""
+                SELECT question_text, priority, metadata::text FROM questions WHERE persona_id=:p ORDER BY id
+                """).bind("p", people.getFirst().personaId()).fetch().all().collectList().block(TIMEOUT);
+        assertThat(rows).hasSize(2);
+        assertThat(rows.getFirst()).containsEntry("question_text", "문자열 질문").containsEntry("priority", 1);
+        assertThat(rows.getLast()).containsEntry("question_text", "근거가 있는 질문").containsEntry("priority", 0);
+        assertThat(mapper.readTree((String) rows.getLast().get("metadata")))
+                .isEqualTo(mapper.readTree("""
+                        {"sampleAnswer":"답변 예시","evidence":[{"page":12}]}
+                        """));
     }
 
     private WebTestClient.ResponseSpec callback(UUID job, PersonaGenerationResult result, String token) {
@@ -693,7 +769,7 @@ class InitialPersonaIntegrationTest {
                 """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
         var people = db.sql("SELECT persona_id FROM personas WHERE project_id=:p ORDER BY persona_id")
                 .bind("p", project).mapValue(Long.class).all()
-                .map(id -> new Member(id, "프롬프트 " + id, List.of("질문 " + id, "추가 질문")))
+                .map(id -> new Member(id, "프롬프트 " + id, questions("질문 " + id, "추가 질문")))
                 .collectList().block(TIMEOUT);
         var success = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
         callback(job, success, jwt.createAccessToken(owner, 0)).expectStatus().isUnauthorized();
@@ -714,7 +790,7 @@ class InitialPersonaIntegrationTest {
         for (var member : people) {
             assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:id ORDER BY id")
                     .bind("id", member.personaId()).mapValue(String.class).all().collectList().block(TIMEOUT))
-                    .isEqualTo(member.questions());
+                    .isEqualTo(member.questions().stream().map(GeneratedQuestion::text).toList());
         }
         assertThat(db.sql("SELECT base_prompt_version FROM persona_generation_jobs WHERE persona_set_id=:s")
                 .bind("s", set).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("v1");
@@ -730,7 +806,7 @@ class InitialPersonaIntegrationTest {
                 """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
         var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s")
                 .bind("s", set).mapValue(Long.class).all()
-                .map(id -> new Member(id, "프롬프트 " + id, List.of("질문 " + id))).collectList().block(TIMEOUT);
+                .map(id -> new Member(id, "프롬프트 " + id, questions("질문 " + id))).collectList().block(TIMEOUT);
         var success = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
         var holder = Mono.from(connections.create()).block(TIMEOUT);
         try {
@@ -754,7 +830,7 @@ class InitialPersonaIntegrationTest {
         for (Member member : people) {
             assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:id")
                     .bind("id", member.personaId()).mapValue(String.class).all().collectList().block(TIMEOUT))
-                    .isEqualTo(member.questions());
+                    .isEqualTo(member.questions().stream().map(GeneratedQuestion::text).toList());
         }
     }
 
@@ -768,7 +844,7 @@ class InitialPersonaIntegrationTest {
                 """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
         var people = db.sql("SELECT persona_id FROM personas WHERE project_id=:p ORDER BY persona_id")
                 .bind("p", project).mapValue(Long.class).all()
-                .map(id -> new Member(id, "위원 프롬프트", List.of("예상 질문"))).collectList().block(TIMEOUT);
+                .map(id -> new Member(id, "위원 프롬프트", questions("예상 질문"))).collectList().block(TIMEOUT);
         var result = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
         String constraint = "test_question_write_" + project;
         db.sql("ALTER TABLE questions ADD CONSTRAINT " + constraint

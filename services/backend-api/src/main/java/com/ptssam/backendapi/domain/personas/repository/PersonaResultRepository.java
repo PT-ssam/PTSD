@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.repository;
 
+import com.ptssam.backendapi.domain.personas.dto.GeneratedQuestion;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
@@ -49,9 +50,12 @@ public class PersonaResultRepository {
                 .bind("prompt", prompt).bind("id", persona).then();
     }
 
-    public Mono<Void> addQuestion(long persona, String question) {
-        return db.sql("INSERT INTO questions(persona_id, question_text) VALUES (:id, :question)")
-                .bind("id", persona).bind("question", question).then();
+    public Mono<Void> addQuestion(long persona, GeneratedQuestion question) {
+        return db.sql("""
+                INSERT INTO questions(persona_id, question_text, priority, metadata)
+                VALUES (:id, :text, :priority, CAST(:metadata AS jsonb))
+                """).bind("id", persona).bind("text", question.text())
+                .bind("priority", question.priority()).bind("metadata", question.metadata().toString()).then();
     }
 
     public Mono<Void> publish(UUID jobId, Job job, String version) {

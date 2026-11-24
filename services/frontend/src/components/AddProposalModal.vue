@@ -1,11 +1,11 @@
 <!-- 제안 추가: 1단계에서 이름과 발표일을 먼저 저장하고, 2단계에서 자료를 올립니다. -->
 <template>
-  <Modal title="제안 추가" big :width="modalW" :body-class="step === 1 ? 's1' : ''" @close="close">
+  <Modal title="제안 추가" big :width="820" :body-class="step === 1 ? 's1' : ''" @close="close">
     <template #head>
       <div class="stp">
         <span class="si" :class="step === 1 ? 'on' : 'dn'"><i><Icon v-if="step > 1" n="check" :s="11" :w="3" /><template v-else>1</template></i>기본 정보</span>
         <span class="sl"><Icon n="right" :s="13" /></span>
-        <span class="si" :class="{ on: step === 2 }"><i>2</i>자료 올리기</span>
+        <span class="si" :class="{ on: step === 2 }"><i>2</i>자료 등록</span>
       </div>
     </template>
 
@@ -46,9 +46,9 @@
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { ui, getProposal, createProposal, updateProposal, registerFiles, fmtDate, toast, todayYmd, isPast, createProject, saveProjectInfo, projectFiles, uploadItem, removeUploaded, completeProject } from '../lib/store'
+import { ui, getProposal, createProposal, updateProposal, registerFiles, fmtDate, toast, todayYmd, isPast, createProject, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
 import { LIVE } from '../lib/mode'
-import { SLOTS, FORMAT_TEXT, MAX_MB, slotModalWidth } from '../lib/files'
+import { SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
 import Modal from './Modal.vue'
 import FileSlot from './FileSlot.vue'
 import DatePicker from './DatePicker.vue'
@@ -80,7 +80,6 @@ watch(step, (v) => v === 1 && focus())
 const files = reactive({ rfp: [], proposal: [], qa: [], deck: [] })
 
 // 파일 이름 길이에 맞춰 창 폭을 늘립니다 (820 ~ 1200px). 제안 수정 모달도 같은 규칙
-const modalW = computed(() => slotModalWidth(files))
 const badCount = computed(() => Object.values(files).flat().filter((f) => f.err).length)
 const ready = computed(() => !badCount.value && SLOTS.every((s) => !s.req || files[s.key].length))
 
@@ -120,27 +119,24 @@ async function submit() {
   const clean = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, v.map(({ name, meta }) => ({ name, meta }))]))
   registerFiles(pid.value, clean)
   ui.add = null
-  toast('자료를 분석하고 있습니다. 끝나면 알려 드립니다.')
+  toast('자료 분석을 시작했습니다.')
 }
 // 백엔드 연결 모드: 아직 안 올린 파일만 각각 올리고(실패한 것만 다시), 모두 올라가면 등록 완료
 async function submitLive() {
   if (busy.value || restoring.value) return
   busy.value = true
   err.value = ''
-  const todo = Object.entries(files).flatMap(([k, list]) => list.filter((f) => f.state !== 'done').map((f) => [k, f]))
-  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(pid.value, k, f)))
-  // 서버가 같은 파일로 본 줄(같은 fileId)은 하나만 남김 (하나를 빼면 다른 줄이 지워진 파일을 가리키게 되므로)
-  for (const k of Object.keys(files)) files[k] = files[k].filter((f, i, arr) => !f.fileId || arr.findIndex((g) => g.fileId === f.fileId) === i)
-  if (ok.some((x) => !x)) {
+  const failed = await uploadPending(pid.value, files)
+  if (failed.length) {
     busy.value = false
-    err.value = `파일 ${ok.filter((x) => !x).length}개를 올리지 못했습니다. 확인한 뒤 다시 시도해 주세요.`
+    err.value = failText(failed)
     return
   }
   const msg = await completeProject(pid.value)
   busy.value = false
   if (msg) return (err.value = msg)
   ui.add = null
-  toast('자료를 분석하고 있습니다. 끝나면 알려 드립니다.')
+  toast('자료 분석을 시작했습니다.')
 }
 function close() { ui.add = null }
 </script>

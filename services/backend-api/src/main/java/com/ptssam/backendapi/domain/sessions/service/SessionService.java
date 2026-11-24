@@ -100,15 +100,15 @@ public class SessionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "구성원이 준비되지 않았습니다.");
         }
         List<Long> all = members.stream().map(SessionRepository.SetMember::id).toList();
-        if (requested == null) return all;
-        if (requested.isEmpty() || requested.stream().anyMatch(id -> id == null || id <= 0)
-                || new HashSet<>(requested).size() != requested.size() || !all.containsAll(requested)) {
+        List<Long> selected = requested == null ? all : requested;
+        if (requested != null && (requested.isEmpty() || requested.stream().anyMatch(id -> id == null || id <= 0)
+                || new HashSet<>(requested).size() != requested.size() || !all.containsAll(requested))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "참여자는 구성원 중에서 중복 없이 선택해야 합니다.");
         }
-        if (mode == SessionMode.REAL && requested.size() != all.size()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실전 모드에는 구성원 전원이 참여해야 합니다.");
+        if (mode == SessionMode.REAL && selected.size() < SessionMode.MIN_REAL_PARTICIPANTS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실전 모드에는 심사위원이 최소 5명 필요합니다.");
         }
-        return requested;
+        return selected;
     }
 
     /**
@@ -169,6 +169,12 @@ public class SessionService {
         return userRepository.lockActiveUser(userId)
                 .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion))
                 .defaultIfEmpty(false);
+    }
+
+    public Mono<String> findStartQuestions(long sessionId) {
+        return sessionRepository.findStartQuestions(sessionId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
     }
 
     public Mono<Void> end(long sessionId) {

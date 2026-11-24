@@ -30,9 +30,13 @@ input[type=date]::-webkit-calendar-picker-indicator { opacity: 0; position: abso
 /* 모달 */
 .dim { position: fixed }
 .modal { position: fixed; top: 50%; transform: translate(-50%, -50%) }
-.modal.big { width: 820px; min-height: 560px; display: flex; flex-direction: column; transition: width .25s ease }
+/* 창이 화면보다 길어지면 화면 밖으로 넘치지 않고 본문만 스크롤 (예: 파일 오류가 많을 때) */
+.modal { max-height: calc(100vh - 32px); display: flex; flex-direction: column }
+.modal > * { flex: none }
+.modal > .mbd { flex: 1 1 auto; min-height: 0; overflow-y: auto }
+.modal.big { width: 820px; min-height: min(570px, calc(100vh - 32px)); display: flex; flex-direction: column }
 /* 파일 칸: 두 칸이 항상 같은 폭, 긴 파일 이름은 칸 안에서 말줄임 */
-.slots { grid-template-columns: repeat(2, minmax(0, 1fr)) !important }
+.slots { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; align-items: start } /* 한 칸이 늘어나도 옆 칸은 그대로 */
 .slot { min-width: 0 }
 .sf .sfn { flex: 1; min-width: 0 }
 .sf b { max-width: none !important }
@@ -145,15 +149,18 @@ select option { background: var(--panel); color: var(--ink) }
 @media (prefers-reduced-motion: reduce) { .main > * { animation: none } }
 
 /* 모달 · 팝업 · 목록이 뜰 때 부드럽게 (화면 전환 · 계정 메뉴와 같은 느낌) */
-.dim { animation: dimIn .22s ease both }
-.modal { animation: popIn .26s cubic-bezier(.2, .7, .2, 1) both }
-.sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .kmenu, .js-fp { animation: dropIn .2s cubic-bezier(.2, .7, .2, 1) both; transform-origin: top center }
+.dim { animation: dimIn .2s ease both }
+.modal { animation: popIn .2s ease-out both } /* 크기 변화 없이 살짝 떠오르며 흐릿하게 나타남 (튀는 느낌 없이) */
+.dim.swap { animation: none } /* 모달 → 모달로 넘어갈 때는 배경을 다시 깜빡이지 않음 */
+.modal.swap { animation: swapIn .15s ease-out both }
+@keyframes swapIn { from { opacity: 0 } }
+.sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .sm-wp, .kmenu, .js-fp { animation: dropIn .2s cubic-bezier(.2, .7, .2, 1) both; transform-origin: top center }
 .toast { animation: toastIn .28s cubic-bezier(.2, .7, .2, 1) both }
 @keyframes dimIn { from { opacity: 0 } }
-@keyframes popIn { from { opacity: 0; scale: .96 } }
+@keyframes popIn { from { opacity: 0; translate: 0 6px } }
 @keyframes dropIn { from { opacity: 0; translate: 0 -6px; scale: .98 } }
 @keyframes toastIn { from { opacity: 0; translate: 0 10px } }
-@media (prefers-reduced-motion: reduce) { .dim, .modal, .sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .kmenu, .js-fp, .toast { animation: none } }
+@media (prefers-reduced-motion: reduce) { .dim, .modal, .sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .sm-wp, .kmenu, .js-fp, .toast { animation: none } }
 
 /* 본문 폭: 모든 화면(홈 · 대시보드 · 일정 · 회차 결과 …)이 같은 규칙
    · 양옆 여백은 창 폭에 따라 늘었다 줄었다 함 (창 폭의 5.5%, 최소 24px ~ 최대 96px)

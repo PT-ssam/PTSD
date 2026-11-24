@@ -34,7 +34,9 @@ async function submit() {
   busy.value = true
   err.value = (await login(email.value, pw.value)) || ''
   busy.value = false
-  if (!err.value) router.push('/')
+  if (err.value) return
+  ui.welcome = true // 로그인 직후 잠깐 '오늘의 팁' 전환 화면 (그동안 홈을 불러옴)
+  router.push('/')
 }
 </script>
 

@@ -1,6 +1,9 @@
-<!-- 심사위원 설정: 시작 모달에서 엽니다. 처음엔 지금 구성(자료 분석 때 자동으로 만든 구성 또는 바꾼 구성)이 나옵니다.
+<!-- 심사위원 설정: 시작 모달에서 엽니다. 처음엔 기본 구성(직전 회차 구성, 회차가 없으면 자료 분석 때 자동으로 만든 구성)이 나옵니다.
+     · 기본 구성 아래에 구분선을 두고, '심사위원 추가'로 넣은 위원은 그 아래에 따로 모입니다.
+     · 모두 지울 수 있습니다(가운데에 안내). 분야 · 세부 분야 · 직책 · 우호도 · 성별이 모두 같은 위원은 둘 이상 둘 수 없습니다.
+     · 추가한 위원이 지운 기본 위원과 완전히 같으면, 저장할 때 그 기본 위원의 서버 정보(personaId)를 이어 붙여 질문을 다시 쓸 수 있게 함(화면에는 표시 없음).
      분야 · 세부 분야 · 직책 · 우호도 중 하나라도 바꾸고 확인하면 질문을 다시 만듭니다(메인에 '질문 생성 중 N%'). 최대 10명.
-     위원이 많아져도 모달 크기는 그대로, 목록만 스크롤됩니다. -->
+     연습 · 실전 모두 이 구성을 씁니다(실전은 5명 이상일 때 시작). -->
 <template>
   <Modal v-if="!hist" title="심사위원 설정" :sub="p.name" icon="users" :width="980" body-class="jfix" :inert="saving" @close="!saving && emit('close')">
     <div class="js-bar">
@@ -12,30 +15,39 @@
     </div>
 
     <p v-if="failed" role="status">심사위원 선택지를 불러오지 못했습니다. <button type="button" @click="reload">다시 시도</button></p>
-    <div class="js-line js-headl"><div class="js-head"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span></div><span /></div>
+    <div v-if="panel.length" class="js-line js-headl"><div class="js-head"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span></div><span /></div>
     <div class="js-list">
-      <div v-for="j in panel" :key="j.id" class="js-line">
-        <div class="js-row">
-          <div class="js-fw">
-            <button class="js-face" :class="{ on: facePick === j.id }" aria-label="얼굴 바꾸기" @click.stop="facePick = facePick === j.id ? null : j.id"><span v-html="faceSvg(j)" /></button>
-            <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
-            <AvatarPicker v-if="facePick === j.id" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
+      <template v-for="(group, gi) in groups" :key="gi">
+        <div v-if="gi === 1 && group.length" class="js-div"><span>추가한 심사위원 {{ group.length }}명</span></div>
+        <div v-for="j in group" :key="j.id" class="js-line">
+          <div class="js-row" :class="{ dup: dupIds.has(j.id) }">
+            <div class="js-fw">
+              <button class="js-face" :class="{ on: facePick === j.id }" aria-label="심사위원 프로필 바꾸기" @click.stop="facePick = facePick === j.id ? null : j.id"><span v-html="faceSvg(j)" /></button>
+              <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
+              <AvatarPicker v-if="facePick === j.id" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
+            </div>
+            <SelectBox v-model="j.key" :options="fieldOpts" @change="j.sub = subsOf(j.key)[0]" />
+            <SelectBox v-model="j.sub" :options="subsOf(j.key)" />
+            <SelectBox v-model="j.rank" :options="ranks" />
+            <div class="js-st" role="radiogroup" aria-label="우호도">
+              <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
+            </div>
+            <p v-if="dupIds.has(j.id)" class="js-dupm"><Icon n="alert" :s="13" />같은 심사위원이 이미 있습니다.</p>
           </div>
-          <SelectBox v-model="j.key" :options="fieldOpts" @change="j.sub = subsOf(j.key)[0]" />
-          <SelectBox v-model="j.sub" :options="subsOf(j.key)" />
-          <SelectBox v-model="j.rank" :options="ranks" />
-          <div class="js-st" role="radiogroup" aria-label="우호도">
-            <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
-          </div>
+          <button class="js-x" aria-label="이 위원 빼기" @click="panel.splice(panel.indexOf(j), 1)"><Icon n="x" :s="16" /></button>
         </div>
-        <button class="js-x" aria-label="이 위원 빼기" :disabled="panel.length <= 1" @click="panel.splice(panel.indexOf(j), 1)"><Icon n="x" :s="16" /></button>
+      </template>
+      <div v-if="!panel.length" class="js-empty">
+        <Icon n="users" :s="28" />
+        <b>심사위원이 없습니다</b>
+        <p>아래 '심사위원 추가'로 원하는 위원을 직접 구성해 주세요.<br>'기본값'을 누르면 자동 구성으로 돌아갑니다.</p>
       </div>
     </div>
     <button class="js-add" :disabled="panel.length >= MAX_JUDGES || !fields.length" @click="add"><Icon n="plus" :s="14" />{{ panel.length >= MAX_JUDGES ? `최대 ${MAX_JUDGES}명까지` : '심사위원 추가' }}</button>
 
     <template #foot>
       <button class="btn" style="margin-left:auto" @click="emit('back')">이전</button>
-      <button class="btn pri" @click="ok">확인</button>
+      <button class="btn pri" :class="{ off: blocked }" :disabled="!!blocked" @click="ok">확인</button>
     </template>
   </Modal>
   <PanelHistory v-else :p="p" @close="hist = false" @load="load" />
@@ -48,8 +60,9 @@ import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
-import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf } from '../lib/panel'
-import { usePersonaOptions } from '../lib/personaOptions'
+import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge } from '../lib/panel'
+import { FACE_META } from '../lib/faces'
+import { usePersonaOptions, refreshPersonaOptions } from '../lib/personaOptions'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelHistory from './PanelHistory.vue'
@@ -58,58 +71,89 @@ import Icon from './Icon.vue'
 const props = defineProps({ p: Object })
 const emit = defineEmits(['close', 'back', 'done'])
 const tpl = TEMPLATES[props.p.template]
-const { addPanelSeat, fields, ranks, stances, failed, reload } = usePersonaOptions(() => categories(tpl).map(c => c.key))
+const { addPanelSeat, fields, ranks, stances, groups: avatarGroups, failed, reload } = usePersonaOptions(() => categories(tpl).map(c => c.key))
 const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name} 위원` })))
 const hist = ref(false)
 const facePick = ref(null)
 const closePick = () => (facePick.value = null)
-onMounted(() => document.addEventListener('click', closePick))
+onMounted(() => { document.addEventListener('click', closePick); refreshPersonaOptions() }) // 열 때마다 서버 선택지를 최신으로
 onBeforeUnmount(() => document.removeEventListener('click', closePick))
 
+// 얼굴 → 성별 (목업은 얼굴 정보, 백엔드 연결 모드는 서버 아바타 목록)
+const genderMap = computed(() => {
+  const m = new Map()
+  for (const [code, list] of avatarGroups.value) for (const a of list) m.set(a.avatarId, code)
+  return m
+})
+const genderOf = (avatarId) => genderMap.value.get(avatarId) ?? FACE_META[avatarId]?.genderLabel ?? ''
+
+const clone = (x) => JSON.parse(JSON.stringify(x))
 const copyPanel = (list) => {
   const used = []
   return list.slice(0, MAX_JUDGES).map((j) => {
     const avatarId = j.avatarId ?? randomFace(used)
     used.push(avatarId)
-    return { ...j, id: newSeatId(), avatarId, sub: subsOf(j.key).includes(j.sub) ? j.sub : subsOf(j.key)[0] }
+    return { ...j, id: newSeatId(), avatarId, added: false, sub: subsOf(j.key).includes(j.sub) ? j.sub : subsOf(j.key)[0] }
   })
 }
-// 처음 여는 구성: 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
+// 처음 여는 구성(= 기본 구성): 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
 const start = props.p.prep?.panel
-const panel = reactive(start ? copyPanel(start) : defaultPanel(tpl))
+const panel = reactive(start ? copyPanel(start) : defaultPanel(tpl).map((j) => ({ ...j, added: false })))
+const origin = clone(panel) // 처음 기본 구성 (지운 기본 위원과 똑같이 다시 넣으면 그 위원의 서버 정보를 이어 붙일 때 씀)
+// 화면: [기본 구성] 구분선 [추가한 위원]
+const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) => j.added)])
 
-function add() { if (panel.length < MAX_JUDGES) panel.push(addPanelSeat(panel.map((j) => j.avatarId))) }
+// 완전히 같은 위원이 앞에 이미 있으면 뒤의 것을 표시
+const dupIds = computed(() => new Set(panel.filter((j, i) => panel.slice(0, i).some((x) => sameJudge(x, j, genderOf))).map((j) => j.id)))
+const blocked = computed(() => !panel.length ? '심사위원을 한 명 이상 넣어 주세요.' : dupIds.value.size ? '같은 심사위원이 겹쳐 있습니다.' : '')
+
+function add() {
+  if (panel.length >= MAX_JUDGES) return
+  const seat = { ...addPanelSeat(panel.map((j) => j.avatarId)), added: true }
+  // 넣자마자 겹치지 않게: 같은 위원이 있으면 세부 분야 → 직책 순으로 바꿔 봄
+  const clash = () => panel.some((x) => sameJudge(x, seat, genderOf))
+  for (const sub of subsOf(seat.key)) { if (!clash()) break; seat.sub = sub }
+  for (const rank of ranks.value) { if (!clash()) break; seat.rank = rank }
+  panel.push(seat)
+}
 // 기본값 = 자료 분석 때 자동으로 만든 구성
-function reset() { panel.splice(0, panel.length, ...(props.p.base ? copyPanel(props.p.base) : defaultPanel(tpl))) }
+function reset() { panel.splice(0, panel.length, ...(props.p.base ? copyPanel(props.p.base) : defaultPanel(tpl).map((j) => ({ ...j, added: false })))) }
 function load(k) {
   panel.splice(0, panel.length, ...copyPanel(k.panel))
   hist.value = false
-  toast(`${k.name ? `'${k.name}'(${k.from})` : k.from} 구성을 적용했습니다.`)
+  toast(`${k.from} 구성을 적용했습니다.`)
 }
 const saving = ref(false)
 async function ok() {
-  if (saving.value) return
-  if (start && sameQuestionPanel(start, panel)) {
+  if (saving.value || blocked.value) return
+  // 추가한 위원이 지운 기본 위원과 완전히 같으면 그 위원의 서버 정보를 이어 붙임 (서버가 그 위원 몫 질문을 다시 쓸 수 있게)
+  const gone = origin.filter((o) => !panel.some((j) => j.id === o.id))
+  const out = panel.map(({ added, ...j }) => {
+    const o = added && j.personaId == null && gone.find((x) => x.personaId != null && sameJudge(x, j, genderOf))
+    if (o) gone.splice(gone.indexOf(o), 1)
+    return o ? { ...j, personaId: o.personaId } : j
+  })
+  if (start && sameQuestionPanel(start, out)) {
     saving.value = true
     try {
-      await savePanelAvatars(props.p, panel, LIVE)
+      await savePanelAvatars(props.p, out, LIVE)
       emit('back')
     } catch (error) {
-      toast(error.message || '아바타를 저장하지 못했습니다.')
+      toast(error.message || '심사위원 프로필을 저장하지 못했습니다.')
     } finally {
       saving.value = false
     }
     return
   }
-  prepare(props.p, panel)
+  prepare(props.p, out)
   emit('done')
-  toast('바뀐 심사위원에 맞춰 질문을 다시 만듭니다. 다 되면 시작할 수 있습니다.')
+  toast('바뀐 심사위원에 맞춰 질문을 다시 만듭니다.')
 }
 </script>
 
 <style scoped>
 .js-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px }
-.js-bar > b { font-size: 14px; color: var(--ink) }
+.js-bar > b { font-size: 14px; color: var(--ink); display: flex; align-items: baseline; gap: 4px }
 .js-bar em { font-style: normal; font-weight: 600; color: var(--ink3); margin-left: 4px }
 .js-tools { display: flex; gap: 6px }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
@@ -149,4 +193,15 @@ async function ok() {
 .js-add { flex: none; margin-top: 10px; width: 100%; height: 40px; border: 1.5px dashed var(--line2); border-radius: 10px; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px }
 .js-add:hover:not(:disabled) { border-color: var(--pri); color: var(--pri) }
 .js-add:disabled { opacity: .5; cursor: default }
+.js-row { position: relative }
+.js-row.dup { border-color: var(--bad); background: var(--badBg) }
+.js-dupm { grid-column: 2 / -1; margin: 0; display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--bad) }
+/* 기본 구성과 추가한 위원 사이 구분선 */
+.js-div { flex: none; display: flex; align-items: center; gap: 10px; margin: 8px 40px 2px 0; font-size: 12px; font-weight: 700; color: var(--ink3) }
+.js-div::before, .js-div::after { content: ''; flex: 1; height: 1px; background: var(--line2) }
+.js-div::before { flex: 0 0 12px }
+/* 모두 지웠을 때 가운데 안내 */
+.js-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--ink3); padding: 30px 0 }
+.js-empty b { font-size: 15px; color: var(--ink) }
+.js-empty p { margin: 0; font-size: 13px; line-height: 1.6 }
 </style>

@@ -11,6 +11,7 @@ import com.ptssam.backendapi.domain.personas.service.PersonaQueryService;
 import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -19,7 +20,13 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.ObjectMapper;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 @RestController
 @RequiredArgsConstructor
@@ -27,12 +34,31 @@ public class PersonaController {
 
     private final PersonaQueryService personaQueryService;
     private final PersonaService personaService;
+    private final ObjectMapper objectMapper;
 
-    // 심사위원 설정 화면에서 재사용할 공통 선택지를 조회한다.
+    // 공통 선택지 내용이 같으면 브라우저가 기존 응답을 재사용한다.
     @GetMapping("/persona-options")
-    public Mono<ResponseEntity<ApiResponse<PersonaOptionsResponse>>> listOptions() {
-        return personaQueryService.listOptions()
-                .map(options -> ApiResponse.respond(HttpStatus.OK, "페르소나 선택지를 조회했습니다.", options));
+    public Mono<ResponseEntity<ApiResponse<PersonaOptionsResponse>>> listOptions(ServerWebExchange exchange) {
+        return personaQueryService.listOptions().flatMap(options -> {
+            var headers = exchange.getResponse().getHeaders();
+            headers.setCacheControl(CacheControl.noCache().cachePrivate());
+            String etag = optionsEtag(options);
+            if (exchange.checkNotModified(etag)) {
+                return Mono.empty();
+            }
+            return Mono.just(ResponseEntity.ok().eTag(etag)
+                    .body(ApiResponse.of(HttpStatus.OK, "페르소나 선택지를 조회했습니다.", options)));
+        });
+    }
+
+    // 선택지 데이터만 해시해서 응답 시각이나 파드 재시작에 영향을 받지 않게 한다.
+    private String optionsEtag(PersonaOptionsResponse options) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(objectMapper.writeValueAsBytes(options));
+            return "W/\"" + HexFormat.of().formatHex(hash) + "\"";
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256을 사용할 수 없습니다.", exception);
+        }
     }
 
     // 이전 회차의 위원을 직접 수정하지 않고, 선택한 한 명만 교체한 구성 ID를 반환한다.
