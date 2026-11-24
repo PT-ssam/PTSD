@@ -20,7 +20,8 @@ const HAIR = {
   pixie: { front: 'M39 51 C35 28 50 20 62 21 C77 22 85 32 80 49 C76 40 70 35 63 34 C57 40 47 42 39 51Z' },
 }
 
-function face({ g, skin, hair, style, suit, bg, glasses, tie, shirt = '#eef0f4', lines = false, lips }) {
+// ex: 표정 = 우호도. friendly 웃음 · neutral 보통 · hostile 정색(눈썹 안쪽이 내려가고 입꼬리가 처짐)
+function face({ g, skin, hair, style, suit, bg, glasses, tie, shirt = '#eef0f4', lines = false, lips }, ex = 'neutral') {
   const k = ++fid
   const h = HAIR[style]
   const back = h.back ? `<path d="${h.back}" fill="${hair}"/>` : ''
@@ -35,9 +36,19 @@ function face({ g, skin, hair, style, suit, bg, glasses, tie, shirt = '#eef0f4',
   const ln = lines ? '<g stroke="#00000022" stroke-width="1.2" fill="none"><path d="M51 38 L69 38"/><path d="M53 41.5 L67 41.5"/></g>' : ''
   const brow = g === '여' ? 1.6 : 2.4
   const browC = lines ? '#6b6670' : '#2b2733'
-  const mouth = g === '여'
-    ? `<path d="M55.5 65 C58 67 62 67 64.5 65" stroke="${lips || '#b4545e'}" stroke-width="2" fill="none" stroke-linecap="round"/>`
-    : '<path d="M55 65.5 L65 65.5" stroke="#5a3f3a" stroke-width="1.8" stroke-linecap="round" opacity=".75"/>'
+  const mc = g === '여' ? lips || '#b4545e' : '#5a3f3a'
+  const MOUTH = {
+    friendly: 'M54.5 64.2 C57.5 68.6 62.5 68.6 65.5 64.2',
+    neutral: 'M55.5 65.6 C58.5 66.2 61.5 66.2 64.5 65.6',
+    hostile: 'M55.5 67 C58 64.9 62 64.9 64.5 67',
+  }
+  const BROW = {
+    friendly: ['M46 45.4 Q50.5 43.4 55 44.8', 'M65 44.8 Q69.5 43.4 74 45.4'],
+    neutral: ['M46 46 L55 45.5', 'M65 45.5 L74 46'],
+    hostile: ['M46 44.3 L55 47.2', 'M65 47.2 L74 44.3'],
+  }
+  const mouth = `<path d="${MOUTH[ex] || MOUTH.neutral}" stroke="${mc}" stroke-width="${g === '여' ? 2 : 1.9}" fill="none" stroke-linecap="round" opacity="${g === '여' ? 1 : .8}"/>`
+  const [bl, br] = BROW[ex] || BROW.neutral
   // 여성: 둥근 목선 블라우스, 남성: V넥 셔츠 + 재킷
   const top = g === '여'
     ? `<path d="M4 124 C8 93 30 81 60 81 C90 81 112 93 116 124Z" fill="${suit}"/><path d="M47 81 C50 92 70 92 73 81Z" fill="${shirt}"/>`
@@ -48,7 +59,7 @@ function face({ g, skin, hair, style, suit, bg, glasses, tie, shirt = '#eef0f4',
 <rect x="52.5" y="64" width="15" height="19" rx="5" fill="${skin}"/>
 <ellipse cx="41" cy="54" rx="4" ry="5.5" fill="${skin}"/><ellipse cx="79" cy="54" rx="4" ry="5.5" fill="${skin}"/>
 <path d="M41 50 C41 33 49 27 60 27 C71 27 79 33 79 50 C79 63 71 73 60 73 C49 73 41 63 41 50Z" fill="${skin}"/>${front}${ln}
-<g stroke="${browC}" stroke-width="${brow}" stroke-linecap="round"><path d="M46 46 L55 45.5"/><path d="M65 45.5 L74 46"/></g>
+<g stroke="${browC}" stroke-width="${brow}" stroke-linecap="round" fill="none"><path d="${bl}"/><path d="${br}"/></g>
 <g fill="#26222e"><ellipse cx="50.5" cy="52.5" rx="2.1" ry="1.7"/><ellipse cx="69.5" cy="52.5" rx="2.1" ry="1.7"/></g>
 <path d="M60 54 L58.5 61 L61.5 61" stroke="#0000002e" stroke-width="1.4" fill="none" stroke-linecap="round"/>
 ${mouth}${gl}</g></svg>`
@@ -74,16 +85,18 @@ const LIST = [
   ['f8', '여', '청년', { skin: '#efcaa8', hair: '#8a5a36', style: 'bob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733' }],
 ]
 
-export const FACE = {}
+export const FACE = {} // 보통 표정 (프로필 고르기 · 파일로 꺼낼 때)
+export const FACE_EX = {} // 표정별: FACE_EX[id].friendly · neutral · hostile
 export const FACE_META = {}
 for (const [id, genderLabel, age, options] of LIST) {
-  FACE[id] = face({ g: genderLabel, ...options })
+  FACE_EX[id] = Object.fromEntries(['friendly', 'neutral', 'hostile'].map((ex) => [ex, face({ g: genderLabel, ...options }, ex)]))
+  FACE[id] = FACE_EX[id].neutral
   FACE_META[id] = { genderLabel, age }
 }
 export const FACE_IDS = LIST.map((x) => x[0])
 // 예전 기록에 남은 얼굴 이름(분야 이름)도 그릴 수 있게
 const OLD = { 재무: 'm2', 기술: 'm1', 보안: 'f1', 도메인: 'f2', 운영: 'm4', 인프라: 'm6', 사업관리: 'm8' }
-for (const [o, n] of Object.entries(OLD)) FACE[o] = FACE[n]
+for (const [o, n] of Object.entries(OLD)) { FACE[o] = FACE[n]; FACE_EX[o] = FACE_EX[n] }
 
 export const neutralFace = '<svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#e5e7eb"/><circle cx="24" cy="18" r="8" fill="#8792a2"/><ellipse cx="24" cy="45" rx="17" ry="15" fill="#8792a2"/></svg>'
 export const legacyAvatarId = id => Object.hasOwn(OLD, id) ? OLD[id] : id

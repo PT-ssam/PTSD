@@ -18,7 +18,12 @@ export function trimmed(scores) {
   return { value: Math.round(mid.reduce((a, b) => a + b, 0) / mid.length), hi, lo }
 }
 
-const avg = (xs) => Math.round(xs.reduce((a, b) => a + b, 0) / xs.length)
+// 점수가 없는 칸(null) = '해당 없음'(N/A). 평가표: 정확성은 답변에 사실 주장이 전혀 없을 때만 N/A
+export const nn = (xs) => xs.filter((v) => v != null)
+export const meanOf = (xs) => { const v = nn(xs); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null }
+export const minScore = (xs) => Math.min(...nn(xs))
+export const minIdx = (xs) => xs.indexOf(minScore(xs))
+const avg = (xs) => { const m = meanOf(xs); return m == null ? null : Math.round(m) }
 
 function rng(seed) {
   let h = 1779033703
@@ -65,6 +70,7 @@ export function sessionResult(p, no) {
       base.map((b) => Math.max(1, Math.min(MAX, b + trend + noise() - (q.focus ? 1 : 0) + scoreShift(q.judge)))),
     )
     const per = METRICS.map((_, m) => trimmed(judges.map((js) => js[m])))
+    if (q.noFact) per[0] = { value: null, hi: -1, lo: -1 } // 사실 주장이 없는 답변: 정확성 N/A
     // 끼어들기는 이번 회차에 앉은 위원만 할 수 있음 (연습에서 고른 분야 밖 위원은 끼어들지 않음)
     const intr = q.intr && (!setup.cats.length || setup.cats.includes(q.intr.judge)) ? q.intr : undefined
     return { ...q, intr, no: qi + 1, asker: askerIndex(setup.panel, q.judge), judges, scores: per.map((x) => x.value), drop: per.map((x) => [x.hi, x.lo]) }
@@ -84,14 +90,14 @@ export function sessionResult(p, no) {
   return res
 }
 
-const sum = (xs) => xs.reduce((a, b) => a + b, 0)
+const sum = (xs) => nn(xs).reduce((a, b) => a + b, 0) / Math.max(1, nn(xs).length) // 질문끼리 비교용(빈 칸 빼고 평균)
 
 export function weakest(res) {
   let best = null
   for (const it of res.items) {
     if (!it.scores) continue
     it.scores.forEach((v, m) => {
-      if (!best || v < best.v) best = { item: it.name, m, v }
+      if (v != null && (!best || v < best.v)) best = { item: it.name, m, v }
     })
   }
   return best
@@ -115,12 +121,11 @@ export function rfpScore(res) {
   const xs = res.items.filter((i) => i.scores)
   const total = xs.reduce((a, i) => a + i.pts, 0)
   if (!total) return null
-  const got = xs.reduce((a, i) => a + (i.pts * i.scores.reduce((x, y) => x + y, 0)) / i.scores.length / 10, 0)
+  const got = xs.reduce((a, i) => a + (i.pts * meanOf(i.scores)) / 10, 0)
   return Math.round((got / total) * 1000) / 10
 }
 
 // 점수 = 지표 4개(정확성 · 논리성 · 설득력 · 대응태도) 평균, 10점 만점 (2026-11-19: 100점 환산 · 85점 기준은 쓰지 않기로)
 export function avgScore(res) {
-  const m = res.metrics
-  return Math.round((m.reduce((a, b) => a + b, 0) / m.length) * 10) / 10
+  return Math.round(meanOf(res.metrics) * 10) / 10
 }

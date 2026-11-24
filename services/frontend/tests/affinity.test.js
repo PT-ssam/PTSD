@@ -31,5 +31,5 @@ test('한글 기록과 이름이 바뀐 동일 코드의 모의 점수가 같고
     { no: 1, setup: { cats: [], panel: [{ key: '기술', ...seat }] } },
   ] }, 1).questions.flatMap(q => q.scores)
   assert.deepEqual(scores({ stance: '우호' }), scores({ affinityCode: 'FRIENDLY', stance: '새 이름' }))
-  assert.ok(scores({ affinityCode: 'NEW' }).every(Number.isFinite))
+  assert.ok(scores({ affinityCode: 'NEW' }).every(v => v === null || Number.isFinite(v))) // null = 정확성 해당 없음(N/A)
 })

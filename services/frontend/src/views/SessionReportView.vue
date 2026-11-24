@@ -48,7 +48,7 @@
           </div>
           <div class="rp-box bad">
             <b>고칠 점</b>
-            <ol><li v-for="q in bad" :key="q.no">{{ q.title }} <small>· {{ lowMetric(q) }} {{ Math.min(...q.scores) }}점</small></li></ol>
+            <ol><li v-for="q in bad" :key="q.no">{{ q.title }} <small>· {{ lowMetric(q) }} {{ minScore(q.scores) }}점</small></li></ol>
           </div>
         </div>
       </section>
@@ -62,7 +62,7 @@
             <tr v-for="it in items" :key="it.name">
               <td class="b">{{ it.name }}</td><td class="n">{{ it.pts }}점</td><td class="n">{{ it.count }}개</td>
               <template v-if="it.scores">
-                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v }}</td>
+                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '–' }}</td>
                 <td class="n b" :class="heatCls(avgOf(it.scores))">{{ avgOf(it.scores) }}</td>
               </template>
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
@@ -95,7 +95,7 @@
           <div class="rp-kpis">
             <div class="rp-kpi"><span>전체 시간</span><b class="t">{{ fmtDur(s.dur) }}</b></div>
             <div class="rp-kpi"><span>질문당 평균</span><b class="t">{{ fmtDur(Math.round(s.dur / Math.max(1, res.counts.q))) }}</b></div>
-            <div class="rp-kpi"><span>꼬리 질문 받음</span><b class="t">{{ res.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
+            <div class="rp-kpi"><span>꼬리질문 받음</span><b class="t">{{ res.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
             <div class="rp-kpi"><span>끼어들기 받음</span><b class="t">{{ res.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
           </div>
         </section>
@@ -108,12 +108,12 @@
               
               <b>{{ q.title }}</b>
               <span class="who">{{ judgeOf(tpl, q.judge).name }} · {{ q.item }}</span>
-              <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v < LOW }">{{ METRICS[i] }} {{ v }}</i></span>
+              <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '해당 없음' }}</i></span>
             </div>
             <dl>
               <dt>질문</dt><dd>{{ q.text }}</dd>
               <dt>내 답변</dt><dd>{{ q.answer }}</dd>
-              <template v-if="q.tail"><dt>꼬리 질문</dt><dd>{{ q.tail.text }}<br><span class="mut">답변: </span>{{ q.tail.answer }}</dd></template>
+              <template v-if="q.tail"><dt>꼬리질문</dt><dd>{{ q.tail.text }}<br><span class="mut">답변: </span>{{ q.tail.answer }}</dd></template>
               <template v-if="q.intr"><dt>끼어들기</dt><dd>{{ q.intr.text }} <span class="mut">({{ q.intr.why }})</span><br><span class="mut">답변: </span>{{ q.intr.answer }}</dd></template>
               <dt>피드백</dt><dd>{{ q.fb }}</dd>
               <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
@@ -139,7 +139,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMD, fmtMDHM, fmtDur } from '../lib/store'
 import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
-import { sessionResult, weakest, avgScore, LOW } from '../lib/scoring'
+import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
 
 const route = useRoute()
@@ -152,11 +152,11 @@ const dd = computed(() => dday(p.value.date))
 const res = computed(() => s.value && s.value.report >= 100 && sessionResult(p.value, s.value.no))
 
 const round1 = (x) => Math.round(x * 10) / 10
-const avgOf = (xs) => round1(xs.reduce((a, b) => a + b, 0) / xs.length)
+const avgOf = (xs) => round1(meanOf(xs))
 const signed = (x) => (round1(x) === 0 ? '±0' : (x > 0 ? '+' : '') + round1(x))
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'dn' : '')
-const heatCls = (v) => (v < LOW ? 'lo' : v >= 8 ? 'hi' : '')
-const lowMetric = (q) => METRICS[q.scores.indexOf(Math.min(...q.scores))]
+const heatCls = (v) => (v == null ? 'na' : v < LOW ? 'lo' : v >= 8 ? 'hi' : '')
+const lowMetric = (q) => METRICS[minIdx(q.scores)]
 
 const total = computed(() => avgScore(res.value))
 const prevS = computed(() => p.value.sessions.filter((x) => x.mode === s.value.mode && x.no < s.value.no && x.report >= 100).at(-1))
@@ -171,11 +171,11 @@ const judges = computed(() => {
   const panel = res.value.setup.panel
   return panel.map((j) => {
     const qs = res.value.questions.filter((q) => q.judge === j.key)
-    const all = qs.flatMap((q) => q.scores)
+    const all = nn(qs.flatMap((q) => q.scores))
     return {
       ...j, name: seatName(panel, j), stKey: affinityOf(j).key, qs,
       avg: all.length ? avgOf(all) : null,
-      hard: [...qs].sort((a, b) => a.scores.reduce((x, y) => x + y) - b.scores.reduce((x, y) => x + y))[0],
+      hard: [...qs].sort((a, b) => meanOf(a.scores) - meanOf(b.scores))[0],
     }
   })
 })
@@ -184,7 +184,7 @@ const todo = computed(() => {
   const w = weakest(res.value)
   const out = []
   if (w) out.push({ h: `${w.item} ${METRICS[w.m]} 보완`, d: `가장 낮음(${w.v}점) · 근거 자료와 숫자 미리 준비` })
-  for (const q of bad.value.slice(0, 2)) out.push({ h: `'${q.title}' 답변 다시 정리`, d: `${lowMetric(q)} ${Math.min(...q.scores)}점` })
+  for (const q of bad.value.slice(0, 2)) out.push({ h: `'${q.title}' 답변 다시 정리`, d: `${lowMetric(q)} ${minScore(q.scores)}점` })
   const weakJ = [...judges.value].filter((j) => j.avg != null).sort((a, b) => a.avg - b.avg)[0]
   if (weakJ) out.push({ h: `${weakJ.name}을 '공격'으로 두고 다시 연습`, d: `받은 평균 ${weakJ.avg}점으로 가장 낮음` })
   return out
