@@ -13,6 +13,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.util.Assert;
+import org.springframework.util.unit.DataSize;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import reactor.core.publisher.Flux;
@@ -44,7 +45,8 @@ public class PersonaDispatcher {
     public PersonaDispatcher(PersonaDispatchRepository jobs, PersonaResultService results, @Value("${app.ws.ai-url}") URI url,
                              @Value("${app.document-jobs.dispatch.token}") String token,
                              @Value("${app.document-jobs.dispatch.uncertain-grace}") Duration grace,
-                             @Value("${app.document-jobs.dispatch.reconcile-interval}") Duration interval) {
+                             @Value("${app.document-jobs.dispatch.reconcile-interval}") Duration interval,
+                             @Value("${spring.http.codecs.max-in-memory-size}") String responseBufferSize) {
         Assert.isTrue(grace.compareTo(LEASE) >= 0, "마지막 전송 대기 시간은 선점 시간 이상이어야 합니다.");
         Assert.isTrue(interval.compareTo(TIMEOUT) > 0, "복구 주기는 AI 조회 제한보다 길어야 합니다.");
         this.results = results;
@@ -52,7 +54,8 @@ public class PersonaDispatcher {
         this.interval = interval;
         Assert.hasText(token, "페르소나 생성 전송 토큰이 필요합니다.");
         this.jobs = jobs;
-        this.ai = DocumentJobDispatcher.createAiClient(url, token);
+        // GET 복구에도 콜백과 같은 HTTP 코덱 한도를 적용한다.
+        this.ai = DocumentJobDispatcher.createAiClient(url, token, DataSize.parse(responseBufferSize));
     }
 
     // 선점 쿼리가 끝난 후 AI에 보낸다. HTTP 대기 중에는 DB 잠금을 유지하지 않는다.

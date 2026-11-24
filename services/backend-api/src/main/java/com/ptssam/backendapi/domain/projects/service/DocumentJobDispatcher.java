@@ -13,6 +13,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.util.unit.DataSize;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -77,11 +78,20 @@ public class DocumentJobDispatcher {
     }
 
     public static WebClient createAiClient(URI aiWebSocketUrl, String token) {
+        return aiClientBuilder(aiWebSocketUrl, token).build();
+    }
+
+    public static WebClient createAiClient(URI aiWebSocketUrl, String token, DataSize responseBufferSize) {
+        return aiClientBuilder(aiWebSocketUrl, token)
+                .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(Math.toIntExact(responseBufferSize.toBytes())))
+                .build();
+    }
+
+    private static WebClient.Builder aiClientBuilder(URI aiWebSocketUrl, String token) {
         // HTTP 클라이언트의 자체 재전송을 끄고 모든 시도를 DB에서 관리한다.
         return WebClient.builder().baseUrl(toHttpBaseUrl(aiWebSocketUrl))
                 .clientConnector(new ReactorClientHttpConnector(HttpClient.create().disableRetry(true)))
-                .defaultHeaders(headers -> headers.setBearerAuth(token))
-                .build();
+                .defaultHeaders(headers -> headers.setBearerAuth(token));
     }
 
     // WebSocket 주소에서 호스트와 포트를 가져와 문서 분석 HTTP 요청에 사용한다.
