@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-server
+  labels: { app: ai-server }
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # SQLite(/data, ReadWriteOnce)를 한 파드만 쓰도록. 교체 중 쿼터 여유도 필요 없다
+  selector:
+    matchLabels: { app: ai-server }
+  template:
+    metadata:
+      labels: { app: ai-server }
+    spec:
+      serviceAccountName: s3-access # 파서 산출물(doc.json)을 S3에서 읽는다. 팀 S3는 이 SA로 파드 안에서만 접근 가능
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001 # Dockerfile 의 app 사용자
+        runAsGroup: 10001
+        fsGroup: 10001 # /data(PVC) 쓰기 권한
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ai-server
+          image: ai-server # 실제 경로·태그는 배포 workflow 가 ECR 이미지로 지정
+          ports:
+            - name: http
+              containerPort: 8000 # Dockerfile PTSSAM_PORT. 클러스터 안에서는 Service ai-api:5001 로 연다
+          envFrom:
+            - configMapRef:
+                name: ai-server-config # overlays/dev/ai-server.env 로 생성
+            - secretRef:
+                name: document-job-tokens # backend-api 와 같은 Secret (DOCUMENT_JOB_DISPATCH_TOKEN · CALLBACK_TOKEN)
+            - secretRef:
+                name: ai-api-secrets # Git 에 없음. OPENAI_API_KEY, FILE_EMBEDDING_URL/TOKEN, PTSSAM_INFERENCE_URL/TOKEN (deploy/README.md)
+          env:
+            - name: PTSSAM_S3_BUCKET
+              valueFrom:
+                configMapKeyRef: { name: s3-config, key: S3_BUCKET } # 강사 제공 ConfigMap
+            - name: PTSSAM_S3_REGION
+              valueFrom:
+                configMapKeyRef: { name: s3-config, key: AWS_REGION }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 36 # 최대 3분
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources: # overlays/dev/patches/resources.yaml 에서 환경별로 조정
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { cpu: 400m, memory: 1536Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /data } # AI 작업 상태 · 위원/질문 매핑 · 벡터 (SQLite)
+            - { name: tmp, mountPath: /tmp }
+            - { name: cache, mountPath: /home/app/.cache }
+            - { name: models, mountPath: /models } # HF_HOME. 로컬 모델은 쓰지 않음(임베딩은 원격)
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: ai-server-data }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+        - name: cache
+          emptyDir: { sizeLimit: 256Mi }
+        - name: models
+          emptyDir: { sizeLimit: 256Mi }

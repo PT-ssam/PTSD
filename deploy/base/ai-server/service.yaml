@@ -1,0 +1,11 @@
+# backend-api 가 찾는 이름·포트: WS_AI_URL=ws://ai-api:5001/... (문서·페르소나 HTTP 요청도 같은 호스트·포트)
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-api
+spec:
+  selector: { app: ai-server }
+  ports:
+    - name: http
+      port: 5001
+      targetPort: http

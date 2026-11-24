@@ -1,0 +1,30 @@
+# ai-server: main 에 push 되면 빌드·ECR push → EKS 배포
+name: Deploy ai-server
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/ai-server/**"
+      - "deploy/**"
+      - ".github/workflows/deploy-ai-server.yaml"
+      - ".github/workflows/_deploy.yaml"
+
+concurrency: # 배포는 한 번에 하나씩. 진행 중인 배포를 취소하지 않는다
+  group: deploy-ai-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/_deploy.yaml
+    with:
+      service: ai-server
+      health-path: "" # 클러스터 내부 전용(Ingress 없음). rollout 의 readiness(/health)로 확인
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }} # 필요한 Secret 하나만 넘김 (inherit 대신)
+    permissions:
+      id-token: write # GitHub OIDC 로 AWS Role 받기
+      contents: read

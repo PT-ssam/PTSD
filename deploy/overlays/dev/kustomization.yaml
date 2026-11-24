@@ -12,17 +12,24 @@ labels:
 resources:
   - ../../base/redis
   - ../../base/backend-api
+  - ../../base/ai-server
   - ingress.yaml
 
 patches:
   - path: patches/resources.yaml
     target: { kind: Deployment, name: backend-api }
+  - path: patches/ai-server-resources.yaml
+    target: { kind: Deployment, name: ai-server }
 
 configMapGenerator:
   - name: backend-api-config
     envs: [backend-api.env]
     options:
       disableNameSuffixHash: true # 배포 권한으로는 삭제가 안 돼서, 해시 이름이면 예전 ConfigMap 이 계속 쌓인다
+  - name: ai-server-config
+    envs: [ai-server.env]
+    options:
+      disableNameSuffixHash: true
 
 # 이미지는 ECR 저장소 하나(teams/u1-6/app), 태그는 <서비스>-<커밋> (덮어쓰기 불가)
 # 배포 workflow 가 ECR 레지스트리 주소(ECR_REGISTRY 자리)와 빌드한 태그를 채워 적용한다. 손으로 고치지 않는다.
@@ -30,3 +37,6 @@ images:
   - name: backend-api
     newName: ECR_REGISTRY/teams/u1-6/app
     newTag: "backend-api-set-by-ci"
+  - name: ai-server
+    newName: ECR_REGISTRY/teams/u1-6/app
+    newTag: "ai-server-set-by-ci"
