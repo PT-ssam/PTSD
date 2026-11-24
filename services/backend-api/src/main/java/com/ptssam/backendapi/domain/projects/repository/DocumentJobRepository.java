@@ -29,9 +29,11 @@ public class DocumentJobRepository {
         return claimDispatches(limit, maxAttempts, lease, grace, "j.files->0->>'fileId' IS NULL");
     }
 
-    // 최초 전송은 제출 파일 전부의 임베딩 성공을 기다린다.
-    // 접수 응답이 유실된 작업은 현재 임베딩 상태와 무관하게 저장된 본문으로 재시도한다.
-    public Flux<DocumentJobDispatch> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
+    // 최초 전송은 제출 파일 전부의 임베딩을 기다린다. 청크 적재를 쓰는 환경에서는 적재 완료도 확인한다.
+    // 접수 응답이 유실된 작업은 저장한 본문으로 재시도한다.
+    public Flux<DocumentJobDispatch> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace,
+                                                       boolean requireIndex) {
+        String indexCondition = requireIndex ? "AND e.index_status = 'SUCCEEDED'" : "";
         return claimDispatches(limit, maxAttempts, lease, grace, """
                 j.files->0->>'fileId' IS NOT NULL AND (
                     j.initial_draft_request IS NOT NULL OR NOT EXISTS (
@@ -39,10 +41,37 @@ public class DocumentJobRepository {
                         WHERE NOT EXISTS (
                             SELECT 1 FROM project_file_embedding_jobs e
                             WHERE e.file_id = (submitted->>'fileId')::bigint AND e.status = 'SUCCEEDED'
+                              %s
                         )
                     )
                 )
-                """);
+                """.formatted(indexCondition));
+    }
+
+    // 최초 전송 전에 적재가 최종 실패하면 프로젝트도 실패로 표시한다. 프로젝트 행부터 잠근다.
+    public Mono<Void> failPendingDraftsWithFailedIndex(int limit) {
+        return database.sql("""
+                WITH blocked AS (
+                    SELECT j.job_id FROM project_document_jobs j
+                    JOIN projects p ON p.id = j.project_id AND p.status = 'PROCESSING' AND p.deleted_at IS NULL
+                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    WHERE j.status = 'PENDING' AND j.initial_draft_request IS NULL
+                      AND j.files->0->>'fileId' IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1 FROM jsonb_array_elements(j.files) submitted
+                          JOIN project_file_embedding_jobs e ON e.file_id = (submitted->>'fileId')::bigint
+                          WHERE e.index_status = 'FAILED'
+                      )
+                    ORDER BY j.job_id LIMIT :limit FOR NO KEY UPDATE OF p SKIP LOCKED
+                ), failed AS (
+                    UPDATE project_document_jobs j SET status = 'FAILED', error_code = 'DOCUMENT_INDEX_FAILED'
+                    FROM blocked
+                    WHERE j.job_id = blocked.job_id AND j.status = 'PENDING' AND j.initial_draft_request IS NULL
+                    RETURNING j.project_id
+                )
+                UPDATE projects p SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
+                FROM failed WHERE p.id = failed.project_id AND p.status = 'PROCESSING'
+                """).bind("limit", limit).fetch().rowsUpdated().then();
     }
 
     private Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease,

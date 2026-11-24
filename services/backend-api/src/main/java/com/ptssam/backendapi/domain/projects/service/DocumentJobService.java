@@ -13,6 +13,7 @@ import com.ptssam.backendapi.domain.projects.repository.DocumentJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository.EmbeddingDispatch;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
+import com.ptssam.backendapi.global.config.FileEmbeddingIndexConfiguration;
 import com.ptssam.backendapi.global.db.JobLockTimeout;
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +47,8 @@ public class DocumentJobService {
     private final JobLockTimeout lockTimeout;
     private final ObjectMapper mapper;
 
+    private final FileEmbeddingIndexConfiguration embeddingIndex;
+
     // 선점 정보를 커밋한 뒤에 스케줄러가 AI에 요청할 수 있도록 작업 목록을 모아서 반환한다.
     @Transactional
     public Mono<List<DocumentJobDispatch>> claimDispatches(int limit, int maxAttempts, Duration lease, Duration grace) {
@@ -54,7 +57,11 @@ public class DocumentJobService {
 
     @Transactional
     public Mono<List<InitialDraftDispatch>> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
-        return withLockTimeout(repository.claimInitialDrafts(limit, maxAttempts, lease, grace)
+        boolean requireEmbeddingIndex = embeddingIndex.enabled();
+        Mono<Void> failures = requireEmbeddingIndex
+                ? repository.failPendingDraftsWithFailedIndex(limit) : Mono.empty();
+        return withLockTimeout(failures
+                .thenMany(repository.claimInitialDrafts(limit, maxAttempts, lease, grace, requireEmbeddingIndex))
                 .concatMap(job -> draftRequestBody(job)
                         .map(body -> new InitialDraftDispatch(job.claim(), body)))
                 .collectList());
