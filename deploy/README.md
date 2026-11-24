@@ -33,6 +33,7 @@ deploy/
 | `harbor-cred`           | 레지스트리 인증                                              | 이미지 pull (default ServiceAccount 에 연결됨)             | 강사 제공 (만들지 않음) |
 | `backend-api-secrets`   | `JWT_SECRET`, `JWT_REFRESH_SECRET`                           | backend-api 토큰 서명                                      | 인프라 담당             |
 | `document-job-tokens`   | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당             |
+| `ai-api-secrets`        | `OPENAI_API_KEY`, `FILE_EMBEDDING_URL`, `FILE_EMBEDDING_TOKEN` (+선택 `PTSSAM_INFERENCE_URL`, `PTSSAM_INFERENCE_TOKEN`) | ai-server: 분석·질문 생성(OpenAI), 원격 BGE-M3 임베딩 | AI 담당 |
 | `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION`                                    | backend-api S3 업로드                                      | 강사 제공 (만들지 않음) |
 
 ```bash
@@ -48,8 +49,10 @@ kubectl create secret generic document-job-tokens -n u1-6 \
 
 # 이미 있는 키(예: 외부 API 키)는 화면·기록에 남지 않게 입력받는다
 read -s OPENAI_API_KEY; echo
-kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY"
-unset OPENAI_API_KEY
+read -s FILE_EMBEDDING_TOKEN; echo
+kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY" \
+  --from-literal=FILE_EMBEDDING_URL="https://<원격 BGE-M3 주소>" --from-literal=FILE_EMBEDDING_TOKEN="$FILE_EMBEDDING_TOKEN"
+unset OPENAI_API_KEY FILE_EMBEDDING_TOKEN
 
 kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 보인다
 ```
@@ -64,7 +67,14 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 | **합계**                             | 300m / 608Mi          | **1000m / 약 1.2Gi** |
 | 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi        | +700m / +1Gi         |
 
-ai-api 가 추가되면 남은 limits(CPU 약 0.3 · 메모리 약 1.8Gi, 배포 여유 제외)에 맞춰 다시 나눈다.
+ai-server(Service 이름 `ai-api:5001`)는 남은 limits 에 맞춰 **400m / 1536Mi**(requests 100m / 512Mi)로 둔다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
+로컬 BGE-M3(약 3.2Gi)는 쿼터에 들어가지 않으므로 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다.
+외부 터널(Tailscale·cloudflared·ngrok) 파드는 새로 만들 수 없으니, 원격 임베딩은 파드가 밖으로 호출하는 HTTPS 주소여야 한다.
+
+### ai-server 처음 켤 때
+1. `ai-api-secrets` 생성(위 명령). `document-job-tokens` 는 backend-api 와 같은 것을 쓴다
+2. develop → main 병합 시 `Deploy ai-server` workflow 가 빌드·배포 (`services/ai-server/VERSION`)
+3. 확인: `kubectl -n u1-6 get pod -l app=ai-server`, `kubectl -n u1-6 exec deploy/ai-server -- curl -s localhost:8000/health/ready`
 
 ## 배포 · 롤백
 
