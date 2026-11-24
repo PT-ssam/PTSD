@@ -400,7 +400,8 @@ def _cleanup_retired_evidence(project_id: str, keep_namespaces: list[str], previ
                 manifest.unlink(missing_ok=True)
                 shutil.rmtree(manifest.with_name(f'{file_id}.images'), ignore_errors=True)
                 try:
-                    from . import doc_store
+                    from .interfaces import open_doc_store
+                    doc_store = open_doc_store()
                     doc_store.delete_file_rows(project_id, file_id)
                 except Exception:
                     logger.warning('could not drop raw rows of retired file %s', file_id, exc_info=True)
@@ -804,7 +805,9 @@ def _nearby_text(units, image) -> str:
 
 def _summarize_file_images(file_row: dict, path: Path, kind: str) -> list[EvidenceExcerpt]:
     """Extract → summarise (vision) → store each image; returns excerpts for the useful ones. Never raises."""
-    from . import agents, doc_store, media
+    from . import agents, media
+    from .interfaces import open_doc_store
+    doc_store = open_doc_store()
     project_id = file_row.get('project_id') or ''
     try:
         images = media.extract_images(path)
@@ -882,7 +885,8 @@ def parse_file(file_row: dict, images: bool | None = None) -> tuple[ParsedDocume
 
 def store_raw_units(project_id: str, file_row: dict) -> int:
     """원문 DB 저장: the file's text units (page / slide / paragraph) into lab_document_units. Never raises."""
-    from . import doc_store
+    from .interfaces import open_doc_store
+    doc_store = open_doc_store()
     try:
         path = Path(file_row['stored_path'])
         units, _ = _units_cached(str(path), path.stat().st_mtime_ns, path.stat().st_size)
@@ -1549,7 +1553,9 @@ def _search_fn(run: '_AnalysisRun'):
 
 def _node_doc_summaries(state: AnalysisState) -> dict:
     """RFP 요약 · 제안서 요약 (일반 API 호출 2회, 병렬) → lab_document_summaries. Never fatal."""
-    from . import agents, doc_store
+    from . import agents
+    from .interfaces import open_doc_store
+    doc_store = open_doc_store()
     run = _run_for(state)
     started = time.perf_counter()
     gateway = configured_gateway()
@@ -2004,7 +2010,8 @@ def purge_proposal(project_id: str) -> bool:
             shutil.rmtree(lab_store.data_root() / 'audio' / session_id, ignore_errors=True)
     _cleanup_deleted_vectors(project_id, session_ids)
     try:
-        from . import doc_store
+        from .interfaces import open_doc_store
+        doc_store = open_doc_store()
         doc_store.purge_project(project_id)   # 원문 · 이미지 · 요약 · 질문 세트 지표 · 현장 질문
     except Exception:
         logger.exception('agent-pipeline rows cleanup failed for %s', project_id)
@@ -2153,7 +2160,8 @@ def documents_view(project_id: str):
     row = _owned(project_id)
     if row is None:
         return _not_found()
-    from . import doc_store
+    from .interfaces import open_doc_store
+    doc_store = open_doc_store()
     analysis = _analysis(row)
     units = doc_store.list_units(project_id)
     counts: dict[str, int] = {}
@@ -2185,7 +2193,8 @@ def evidence(project_id: str, file_id: str, locator: str, quote: str = ''):
         return JSONResponse({'error': '근거 파일을 읽지 못했습니다.'}, status_code=422)
     base, part = _split_locator(locator)
     if ':image:' in base or base.startswith('image:'):
-        from . import doc_store
+        from .interfaces import open_doc_store
+        doc_store = open_doc_store()
         image = next((row for row in doc_store.list_images(project_id)
                       if row['file_id'] == file_id and row['locator'] == base), None)
         if image is None:

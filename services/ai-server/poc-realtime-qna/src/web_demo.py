@@ -73,15 +73,19 @@ from .ai_eval.round_reports import router as round_reports_router
 from .ai_eval.round_aggregates import router as round_aggregates_router
 from .ai_eval.schedules import router as schedules_router
 from .ai_eval.judge_panels import router as judge_panels_router
+from .ai_eval.judge_presets import router as judge_presets_router
 from .ai_eval.account import router as account_router
+from .ai_eval.question_feedback import router as question_feedback_router
 from .ai_eval.be_jobs import router as be_jobs_router
 from .ai_eval.be_initial_drafts import router as be_initial_drafts_router
+from .ai_eval.ws_sessions import router as ws_sessions_router
 from .ai_eval.evaluation_jobs import router as evaluation_jobs_router
 
 app = FastAPI(title="PT쌤 실시간 QnA 웹 데모 (Pipeline A vs B 비교)")
 app.middleware('http')(auth_middleware)
 app.add_middleware(FlowTraceMiddleware)
 app.include_router(lab_router)
+app.include_router(ws_sessions_router)   # 임시 텍스트 모드 /internal/ws/sessions (BE 결합 시험)
 app.include_router(lab_reports_router)
 app.include_router(lab_auth_router)
 app.include_router(lab_admin_router)
@@ -93,7 +97,9 @@ app.include_router(round_reports_router)
 app.include_router(round_aggregates_router)   # 11.16 시안: 누적 보고서
 app.include_router(schedules_router)          # 일정
 app.include_router(judge_panels_router)       # 심사위원 구성
+app.include_router(judge_presets_router)      # 구성 저장 · 불러오기(내 구성 · 공유 구성, 11.24 시안)
 app.include_router(account_router)            # 계정 정보
+app.include_router(question_feedback_router)  # v5 시안: 질문 평가 · 북마크
 app.include_router(be_jobs_router)            # BE 연동: /internal/persona-generation-jobs, /internal/document-jobs (P-05)
 app.include_router(evaluation_jobs_router)    # BE 연동: /internal/evaluation-jobs (P-07, 조직 BE에는 아직 없음)
 app.include_router(be_initial_drafts_router)  # BE 연동: /internal/initial-persona-draft-jobs (조직 develop PR #39)

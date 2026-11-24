@@ -149,13 +149,18 @@ class TurnLogic:
     # ------------------------------------------------------------ rounds (sync, in threads)
 
     def _start(self, ctx: SessionContext):
-        if ctx.project_id:
-            resolved = be_registry.project_for(ctx.project_id)
-            project_id = resolved[0] if resolved else ctx.project_id
+        resolved = be_registry.project_for(ctx.project_id) if ctx.project_id else None
+        if resolved:
+            project_id = resolved[0]
+        elif ctx.project_id and rounds.get_project(ctx.project_id, self.owner) is not None:
+            project_id = ctx.project_id                      # PoC 화면/테스트: PoC 프로젝트 id를 그대로 받은 경우
         else:
+            # develop 7668b74: session.start에 BE projectId·참여 위원이 오지만 매핑이 없을 수 있다(파드 재시작 등).
+            # 44bcbb9: {sessionId}만. 두 경우 모두 BE 세션 질문 API의 metadata.questionRef로 프로젝트를 찾는다.
             # 조직 BE(develop 44bcbb9): session.start = {sessionId}만. 질문 목록은 BE 내부 API에서 가져온다.
             project_id, persona_ids = be_session_context(ctx.session_id)
-            ctx.participant_persona_ids = persona_ids
+            if not ctx.participant_persona_ids:
+                ctx.participant_persona_ids = persona_ids
         project = rounds.get_project(project_id, self.owner) if project_id else None
         if project is None:
             raise SessionError('CONTEXT_LOAD_FAILED', f'project not found for BE project {ctx.project_id!r}')

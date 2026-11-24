@@ -2,18 +2,21 @@
 // 심사위원 설정(모달)은 시작 모달의 '심사위원 설정'으로 연다. 심사위원 = 분석이 만든 위원(J1~Jn) 중 이번에 앉힐 위원.
 // 위원마다 얼굴(남/여 · 청년/중년/장년 → 목소리 성별) · 세부 분야 · 직책 · 우호도를 고르고, 뺀 위원은 질문하지 않는다.
 // 서버에는 start_round의 personas({J1:{role, attitude, gender, specialty}})와 judge_keys(앉힌 위원)로 넘긴다.
-// 현재 구성과 '구성 기록'은 서버(/api/judge-panels, 사용자·제안별)에 저장한다. 예전 localStorage 기록은 처음 불러올 때 한 번 서버로 옮긴다.
+// 현재 구성과 회차 기록은 서버(/api/judge-panels, 사용자·제안별), v6 시안의 '구성 저장'(내 구성 · 공유 구성)은 /api/judge-panels/presets. 예전 localStorage 기록은 처음 불러올 때 한 번 서버로 옮긴다.
 import { h, judgeShort } from '../dom.js';
 import { icon } from '../components/icons.js';
 import { openModal, modalHeader, toast } from '../components/modal.js';
 import { judgeAvatar, presetFor, faceKey, fieldOf, genderOf, FACES, FACE_INFO, GENDERS } from '../components/avatar.js';
 import { selectBox } from '../components/select.js';
-import { get, post, put, patch, del, enc } from '../api.js';
+import { get, post, put, del, enc } from '../api.js';
 import { store, emit, loadProposals } from '../state.js';
 import { loadRecords, counts as modeCounts, MODE } from '../records.js';
 
-export const ROLES = ['대학 교수', '발주기관 담당자', '업계 전문가', '연구기관 연구원'];
-const ROLE_BY_FIELD = { 기술: '업계 전문가', 인프라: '업계 전문가', 보안: '연구기관 연구원', 재무: '발주기관 담당자', 사업관리: '발주기관 담당자', 운영: '발주기관 담당자', 도메인: '대학 교수' };
+// v6 시안(11.24): 직책 실무진 · 팀장 · 임원 · 대학교수(조직 BE 시드와 같음). 옛 직책은 불러올 때 바꿔 준다.
+export const ROLES = ['실무진', '팀장', '임원', '대학교수'];
+const ROLE_BY_FIELD = { 기술: '실무진', 인프라: '실무진', 보안: '팀장', 재무: '임원', 사업관리: '팀장', 운영: '실무진', 도메인: '대학교수' };
+const LEGACY_ROLE = { 'C-level': '임원', '대학 교수': '대학교수', '발주기관 담당자': '팀장', '업계 전문가': '실무진', '연구기관 연구원': '대학교수', 팀장급: '팀장' };
+const roleOf = (r) => (ROLES.includes(r) ? r : LEGACY_ROLE[r] || null);
 // 세부 분야(11.18 시안): 분야마다 고를 수 있는 전문 영역. 서버 modes.SPECIALTIES와 같은 목록이어야 한다.
 export const SUBS = {
   기술: ['아키텍처', '데이터', 'AI · 분석', '소프트웨어 개발', '품질 · 테스트'],
@@ -25,12 +28,12 @@ export const SUBS = {
   도메인: ['정책 · 제도', '업무 프로세스', '현장 적용'],
 };
 export const subsOf = (name) => SUBS[fieldOf(name)] || ['일반'];
-// 우호도는 말투(질문 앞 한마디·음성)와 꼬리 질문 수를 바꾼다(서버 modes.FOLLOWUP_POLICY: 불완전한 답변 뒤 꼬리 질문
+// 우호도는 말투(질문 앞 한마디·음성)와 꼬리질문 수를 바꾼다(서버 modes.FOLLOWUP_POLICY: 불완전한 답변 뒤 꼬리질문
 // 우호 1개·질문당 1개, 중립 2개·2개, 공격 3개·4개). 끼어들기 빈도는 우호도와 무관하다(실시간 끼어들기는 바꾸지 않음).
 export const STANCES = [
-  { key: 'friendly', label: '우호', desc: '격려하는 말투로 묻고, 꼬리 질문이 적음' },
+  { key: 'friendly', label: '우호', desc: '확인 위주로 묻고, 꼬리질문이 적음' },
   { key: 'neutral', label: '중립', desc: '평가 기준대로 묻는 기본값' },
-  { key: 'hostile', label: '공격', desc: '약점을 파고들고, 꼬리 질문이 많음' },
+  { key: 'hostile', label: '공격', desc: '약점을 파고들고, 꼬리질문이 많음' },
 ];
 const STANCE_LABEL = Object.fromEntries(STANCES.map((s) => [s.key, s.label]));
 
@@ -109,18 +112,14 @@ export async function consumePrep(pid, kind, from, panel) {
     setSlot(pid, await get(`/api/proposals/${enc(pid)}/judge-panels`));
   } catch (e) { console.warn('구성 기록 저장 실패', e); }
 }
-async function renameHistory(pid, id, name) {
-  try {
-    const entry = await patch(`/api/judge-panels/history/${enc(id)}`, { name });
-    setSlot(pid, { ...slot(pid), history: historyOf(pid).map((y) => (y.id === id ? entry : y)) });
-  } catch (e) { toast(`이름을 바꾸지 못했습니다. ${e.message}`, { iconName: 'warn' }); }
+// ── 구성 라이브러리(v6 시안: 구성 저장 · 내 구성 · 공유 구성, 서버 /api/judge-panels/presets) ──
+let library = { mine: [], shared: [] };
+async function loadLibrary() {
+  try { library = await get('/api/judge-panels/presets'); } catch (e) { console.warn('구성 목록을 불러오지 못했습니다', e); }
+  return library;
 }
-async function removeHistory(pid, id) {
-  try {
-    await del(`/api/judge-panels/history/${enc(id)}`);
-    setSlot(pid, { ...slot(pid), history: historyOf(pid).filter((y) => y.id !== id) });
-  } catch (e) { toast(`지우지 못했습니다. ${e.message}`, { iconName: 'warn' }); }
-}
+const seatSig = (panel) => JSON.stringify((panel || []).map((x) => [x.key, x.role || '', x.stance || '', x.face || '', x.sub || '']).sort());
+function savedAs(panel) { const sig = seatSig(panel); return (library.mine || []).find((x) => seatSig(x.panel) === sig) || null; }
 
 // ── 구성 ↔ 서버 옵션 ──
 function judgeList(d) { return (Array.isArray(d?.judges) ? d.judges : []).filter((j) => j && j.key); }
@@ -133,7 +132,7 @@ function distinctFace(want, used) {
 }
 function seatFor(d, j, used = []) {
   const face = distinctFace(presetFor(j.name), used);
-  return { key: j.key, sub: subsOf(j.name)[0], role: ROLE_BY_FIELD[fieldOf(j.name)] || '발주기관 담당자', stance: 'neutral', face };
+  return { key: j.key, sub: subsOf(j.name)[0], role: ROLE_BY_FIELD[fieldOf(j.name)] || '실무진', stance: 'neutral', face };
 }
 export function defaultPanel(d) {
   const used = [];
@@ -151,7 +150,7 @@ export function normalizePanel(d, panel) {
     if (!j || seen.has(j.key)) continue;
     seen.add(j.key);
     const def = seatFor(d, j);
-    out.push({ key: j.key, sub: subsOf(j.name).includes(x.sub) ? x.sub : def.sub, role: ROLES.includes(x.role) ? x.role : def.role,
+    out.push({ key: j.key, sub: subsOf(j.name).includes(x.sub) ? x.sub : def.sub, role: roleOf(x.role) || def.role,
       stance: STANCE_LABEL[x.stance] ? x.stance : 'neutral', face: faceKey(x.face, j.name) });
   }
   // 분석 순서(J1, J2…)대로
@@ -164,7 +163,7 @@ export function personasOf(d, panel) {
   for (const x of panel || []) {
     if (!names[x.key]) continue;
     const p = {};
-    if (ROLES.includes(x.role)) p.role = x.role;
+    if (roleOf(x.role)) p.role = roleOf(x.role);
     if (STANCE_LABEL[x.stance]) p.attitude = x.stance;
     if (x.sub && subsOf(names[x.key]).includes(x.sub)) p.specialty = x.sub;
     // 기본 얼굴과 성별이 다를 때만 목소리 성별을 지정(같으면 분석 때 정한 목소리 유지)
@@ -205,7 +204,10 @@ export async function openJudgeSetup(dOrId, { onDone, onBack } = {}) {
   const total = judgeList(d).length;
   const list = h('div', { class: 'js-list' });
   const count = h('em');
-  const histBtn = h('button', { type: 'button', class: 'btn sm' });
+  const loadBtn = h('button', { type: 'button', class: 'btn sm' }, icon('history', 14), '구성 불러오기');
+  const saveBtn = h('button', { type: 'button', class: 'btn sm' }, icon('bookmark', 14), '구성 저장');
+  const saveWrap = h('div', { class: 'js-savew', onclick: (e) => e.stopPropagation() }, saveBtn);
+  let saveForm = null;
   const addBtn = h('button', { type: 'button', class: 'js-add' });
 
   function row(x) {
@@ -230,10 +232,7 @@ export async function openJudgeSetup(dOrId, { onDone, onBack } = {}) {
   }
   function draw() {
     count.textContent = `${panel.length}/${total}명`;
-    const n = historyOf(d.id).length;
-    histBtn.className = `btn sm${n ? '' : ' off'}`;
-    histBtn.disabled = !n;
-    histBtn.replaceChildren(icon('history', 14), '구성 기록', n ? h('em', { class: 'cntp', text: String(n) }) : '');
+    if (saveForm) saveForm.refresh();
     // 뺀 위원만 다시 넣을 수 있다(위원은 자료 분석이 만든 분야별 위원)
     const missing = judgeList(d).filter((j) => !panel.some((x) => x.key === j.key));
     addBtn.disabled = !missing.length;
@@ -246,11 +245,45 @@ export async function openJudgeSetup(dOrId, { onDone, onBack } = {}) {
     panel = normalizePanel(d, [...panel, seatFor(d, j, panel.map((x) => x.face))]);
     draw();
   });
-  histBtn.addEventListener('click', () => openHistory(d, (entry) => {
+  loadBtn.addEventListener('click', () => openLibrary(d, (entry) => {
     panel = normalizePanel(d, entry.panel);
     draw();
-    toast(`${entry.name ? `'${entry.name}'(${entry.from})` : entry.from || '이전'} 구성을 적용했습니다.`);
+    toast(`'${entry.mode ? entry.from || '이전 회차' : entry.name}' 구성을 불러왔습니다.`);
   }));
+  // 구성 저장: 버튼 아래 작은 입력 칸. 같은 구성이 내 구성에 이미 있으면 저장하지 않는다.
+  function closeSave() { if (saveForm) { saveForm.el.remove(); saveForm = null; saveBtn.classList.remove('on'); } }
+  saveBtn.addEventListener('click', async () => {
+    if (saveForm) { closeSave(); return; }
+    await loadLibrary();
+    const inp = h('input', { maxlength: '30', placeholder: '예: 공공 SI 기술 중심', 'aria-label': '구성 이름' });
+    const dupl = h('p', { class: 'js-dupl' });
+    const ok = h('button', { type: 'submit', class: 'btn sm pri' }, '저장');
+    const el = h('form', { class: 'js-save' }, h('label', { class: 'js-sl' }, '구성 이름', inp), dupl,
+      h('div', { class: 'js-sb' }, h('button', { type: 'button', class: 'btn sm', onclick: closeSave }, '취소'), ok));
+    const refresh = () => {
+      const same = savedAs(panel);
+      dupl.textContent = same ? `이미 내 구성에 '${same.name}'(으)로 저장되어 있습니다.` : '';
+      dupl.hidden = !same;
+      ok.disabled = !inp.value.trim() || !!same;
+    };
+    inp.addEventListener('input', refresh);
+    el.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (ok.disabled) return;
+      ok.disabled = true;
+      try {
+        const saved = await post('/api/judge-panels/presets', { name: inp.value.trim(), projectName: d.title || '', panel: panel.map((x) => ({ ...x })) });
+        library = { ...library, mine: [saved, ...(library.mine || [])] };
+        closeSave();
+        toast(`'${saved.name}' 구성을 저장했습니다.`, { iconName: 'check' });
+      } catch (err) { refresh(); toast(`구성을 저장하지 못했습니다. ${err.message}`, { iconName: 'warn' }); }
+    });
+    saveForm = { el, refresh };
+    saveBtn.classList.add('on');
+    saveWrap.append(el);
+    refresh();
+    requestAnimationFrame(() => inp.focus());
+  });
 
   const ok = h('button', { type: 'button', class: 'btn pri' }, '확인');
   const back = () => { m.close(); if (onBack) onBack(d); };
@@ -258,9 +291,9 @@ export async function openJudgeSetup(dOrId, { onDone, onBack } = {}) {
     width: 980, label: '심사위원 설정',
     content: (mm) => [
       modalHeader('심사위원 설정', d.title, 'users', () => mm.close()),
-      h('div', { class: 'mbd', onclick: () => { if (openFace) { openFace = null; draw(); } } },
+      h('div', { class: 'mbd', onclick: () => { closeSave(); if (openFace) { openFace = null; draw(); } } },
         h('div', { class: 'js-bar' }, h('b', null, '심사위원 ', count),
-          h('div', { class: 'js-tools' }, histBtn, h('button', { type: 'button', class: 'btn sm', onclick: () => { panel = defaultPanel(d); draw(); } }, '기본값'))),
+          h('div', { class: 'js-tools' }, loadBtn, saveWrap, h('button', { type: 'button', class: 'btn sm', onclick: () => { panel = defaultPanel(d); draw(); } }, '기본값'))),
         h('div', { class: 'js-line js-headl' }, h('div', { class: 'js-head' }, h('span'), h('span', { text: '분야' }), h('span', { text: '세부 분야' }), h('span', { text: '직책' }), h('span', { text: '우호도' })), h('span')),
         list, addBtn,
         h('p', { class: 'js-note', text: '분야는 자료 분석이 만든 심사위원입니다. 얼굴의 성별에 맞춰 목소리가 바뀌고, 뺀 위원은 질문하지 않습니다.' })),
@@ -282,40 +315,82 @@ export async function openJudgeSetup(dOrId, { onDone, onBack } = {}) {
   return m;
 }
 
-// ── 구성 기록 ──
-function openHistory(d, onLoad) {
-  let tab = historyOf(d.id)[0]?.mode || 'practice';
-  let editing = null;
-  const seg = h('div', { class: 'ph-seg', role: 'tablist' });
-  const listEl = h('div', { class: 'ph-list' });
+// ── 심사위원 구성 불러오기(v6 시안): 기록(이 제안의 회차) · 내 구성 · 공유 구성 ──
+const LIB_TABS = [['history', '기록'], ['mine', '내 구성'], ['shared', '공유 구성']];
+const LIB_EMPTY = { history: '아직 이 제안의 회차 기록이 없습니다.', mine: '저장한 구성이 없습니다.', shared: '공유된 구성이 없습니다.' };
+const LIB_SORTS = [['recent', '최근 순'], ['name', '제안 이름 순'], ['size', '인원 많은 순']];
+const shortDate = (ms) => new Date(ms).toLocaleDateString('ko-KR', { year: '2-digit', month: '2-digit', day: '2-digit' });
+async function openLibrary(d, onLoad) {
+  await loadLibrary();
+  let tab = historyOf(d.id).length ? 'history' : 'shared';
+  let q = '';
+  let sort = 'recent';
+  let confirmId = null;
+  const tabsEl = h('div', { class: 'pl-tabs', role: 'tablist' });
+  const qIn = h('input', { 'aria-label': '구성 검색' });
+  const qWrap = h('label', { class: 'pl-q' }, icon('search', 14), qIn);
+  const sortSel = selectBox(LIB_SORTS, { value: sort, label: '정렬', onChange: (v) => { sort = v; draw(); } });
+  const listEl = h('div', { class: 'pl-list' });
+  qIn.addEventListener('input', () => { q = qIn.value.trim(); draw(); });
+  const rowsOf = (t) => (t === 'history'
+    ? historyOf(d.id).filter((x) => (x.panel || []).length).map((x) => ({ ...x, mode: x.mode || 'practice' }))
+    : (library[t] || []));
+  const label = (x) => (x.mode ? x.from || '' : x.projectName || x.name || '');
+  const SORT = {
+    recent: (a, b) => b.at - a.at,
+    name: (a, b) => label(a).localeCompare(label(b), 'ko'),
+    size: (a, b) => (b.panel || []).length - (a.panel || []).length || b.at - a.at,
+  };
+  async function remove(x) {
+    try {
+      await del(`/api/judge-panels/presets/${enc(x.id)}`);
+      library = { ...library, mine: (library.mine || []).filter((y) => y.id !== x.id) };
+      confirmId = null;
+      toast(`'${x.name}' 구성을 지웠습니다.`);
+      draw();
+    } catch (e) { toast(`지우지 못했습니다. ${e.message}`, { iconName: 'warn' }); }
+  }
+  function seats(x) {
+    return h('ul', { class: 'pl-js' }, ...(x.panel || []).map((y) => {
+      const nm = nameOf(d, y.key);
+      return h('li', { title: [y.sub, roleOf(y.role) || y.role, STANCE_LABEL[y.stance]].filter(Boolean).join(' · ') },
+        h('span', { class: 'pl-fs' }, judgeAvatar(nm, { cls: 'pl-f', face: y.face })),
+        h('span', { class: 'pl-t' }, h('b', { text: judgeShort(nm) })),
+        h('span', { class: 'pl-dots' }, h('i', { class: y.stance || 'neutral' })));
+    }));
+  }
   function draw() {
-    const all = historyOf(d.id);
-    seg.replaceChildren(...['practice', 'real'].map((k) => h('button', { type: 'button', role: 'tab', class: tab === k ? 'on' : '', 'aria-selected': String(tab === k), onclick: () => { tab = k; draw(); } },
-      MODE[k].label, h('em', { text: String(all.filter((x) => x.mode === k).length) }))));
-    const rows = all.filter((x) => x.mode === tab);
+    tabsEl.replaceChildren(...LIB_TABS.map(([k, t]) => h('button', {
+      type: 'button', role: 'tab', class: tab === k ? 'on' : '', 'aria-selected': String(tab === k),
+      onclick: () => { tab = k; confirmId = null; draw(); },
+    }, h('span', { text: t }), h('em', { text: String(rowsOf(k).length) }))));
+    qWrap.hidden = tab === 'history';
+    qIn.placeholder = tab === 'mine' ? '제안 이름 검색' : '제안 이름 또는 만든 사람 검색';
+    const query = tab === 'history' ? '' : q;
+    const rows = rowsOf(tab).filter((x) => !query || [x.projectName, x.name, tab === 'shared' ? x.ownerName : null]
+      .filter(Boolean).some((v) => v.includes(query))).sort(SORT[sort]);
     listEl.replaceChildren(...(rows.length ? rows.map((x) => {
-      let top;
-      if (editing === x.id) {
-        const inp = h('input', { class: 'ph-in', maxlength: '20', placeholder: '구성 이름', value: x.name || '' });
-        const saveName = async () => { const name = inp.value.trim(); editing = null; await renameHistory(d.id, x.id, name); draw(); };
-        inp.addEventListener('keyup', (e) => { if (e.key === 'Enter') saveName(); if (e.key === 'Escape') { editing = null; draw(); } });
-        top = h('div', { class: 'ph-top' }, inp, h('button', { type: 'button', class: 'btn sm pri', onclick: saveName }, '저장'));
-        requestAnimationFrame(() => inp.focus());
-      } else {
-        top = h('div', { class: 'ph-top' }, h('b', { text: x.name || x.from || '구성' }),
-          h('button', { type: 'button', class: 'ph-ib', title: '이름 바꾸기', 'aria-label': '이름 바꾸기', onclick: () => { editing = x.id; draw(); } }, icon('edit', 13)),
-          h('small', { text: `${x.name ? `${x.from} · ` : ''}${new Date(x.at).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}` }));
-      }
-      return h('div', { class: 'ph-row' }, top,
-        h('ul', { class: 'ph-js' }, ...(x.panel || []).map((y) => h('li', null, h('b', { text: nameOf(d, y.key) }), h('span', { text: [y.sub, y.role].filter(Boolean).join(' · ') }), h('i', { class: y.stance, text: STANCE_LABEL[y.stance] || '' })))),
-        h('div', { class: 'ph-act' },
-          h('button', { type: 'button', class: 'ph-del', onclick: async () => { await removeHistory(d.id, x.id); draw(); } }, '지우기'),
+      const own = !x.mode && x.mine;
+      const top = h('div', { class: 'pl-top' },
+        x.mode ? h('span', { class: `pl-badge ${x.mode}`, text: MODE[x.mode]?.label || '' }) : null,
+        h('b', { text: x.mode ? (x.from || '').replace(/^(연습|실전) /, '') || '회차' : x.name }),
+        h('small', { text: `${tab === 'shared' ? `${x.ownerName} · ` : ''}${shortDate(x.at)} · ${(x.panel || []).length}명${!x.mode && x.projectName ? ` · ${x.projectName}` : ''}` }),
+        h('span', { class: 'pl-act' },
+          own ? h('button', { type: 'button', class: 'pl-del', 'aria-label': `${x.name} 지우기`, onclick: () => { confirmId = confirmId === x.id ? null : x.id; draw(); } }, icon('x', 15)) : null,
           h('button', { type: 'button', class: 'btn sm pri', onclick: () => { m.close(); onLoad(x); } }, '불러오기')));
-    }) : [h('p', { class: 'mut', style: 'padding:30px;text-align:center', text: `${MODE[tab].label} 기록이 없습니다.` })]));
+      const warn = confirmId === x.id ? h('div', { class: 'pl-warn' },
+        h('span', { text: `'${x.name}'을(를) 지울까요? 다른 사람들도 더 이상 불러올 수 없습니다.` }),
+        h('button', { type: 'button', class: 'btn sm', onclick: () => { confirmId = null; draw(); } }, '취소'),
+        h('button', { type: 'button', class: 'btn sm redf', onclick: () => remove(x) }, '지우기')) : null;
+      return h('div', { class: 'pl-row' }, top, warn, seats(x));
+    }) : [h('div', { class: 'pl-none' }, h('b', { text: query ? `'${query}'에 맞는 구성이 없습니다.` : LIB_EMPTY[tab] }),
+      !query && tab === 'mine' ? h('p', { text: "심사위원 설정에서 '구성 저장'을 누르면 여기에 모입니다." }) : null)]));
   }
   const m = openModal({
-    width: 620, label: '심사위원 구성 기록',
-    content: (mm) => [modalHeader('심사위원 구성 기록', d.title, 'users', () => mm.close()), h('div', { class: 'mbd' }, seg, listEl)],
+    width: 980, label: '심사위원 구성 불러오기',
+    content: (mm) => [modalHeader('심사위원 구성 불러오기', d.title, 'users', () => mm.close()),
+      h('div', { class: 'mbd' }, h('div', { class: 'pl-bar' }, tabsEl, qWrap, h('div', { class: 'pl-sort' }, sortSel)), listEl),
+      h('div', { class: 'mft' }, h('button', { type: 'button', class: 'btn', style: 'margin-left:auto', onclick: () => mm.close() }, '이전'))],
   });
   draw();
 }
@@ -338,7 +413,9 @@ export async function openStartModal(dOrId, { mode = null } = {}) {
   const pickEl = h('div', { class: 'sm-pick' });
   const sumEl = h('dl', { class: 'sm-sum' });
   const go = h('button', { type: 'button', class: 'btn pri' }, '장치 점검 후 시작', icon('right', 15));
-  const DESC = { practice: '원하는 위원만 골라 연습', real: 'RFP 평가 항목 배점에 맞춰 출제' };
+  const DESC = { practice: '원하는 위원만 골라 연습', real: '모든 위원이 참여하는 실전형 질의응답' }; // v5 시안
+  let fbSummary = ''; // v5 시안: 회차 결과의 질문 평가(빼기 · 포함 · 바꿔 묻기 …) 요약
+  get(`/api/proposals/${enc(d.id)}/question-feedback`).then((fb) => { fbSummary = fb.summary || ''; if (!m.closed) draw(); }).catch(() => {});
 
   const isPartial = () => kind === 'practice' && picked.length > 0;
   function chosen() { return isPartial() ? panel.filter((x) => picked.includes(x.key)) : panel; }
@@ -348,7 +425,7 @@ export async function openStartModal(dOrId, { mode = null } = {}) {
       h('div', null, h('b', null, MODE[k].long, h('em', { text: `${cnt[k] + 1}회차` })), h('p', { text: DESC[k] })))));
     const practice = kind === 'practice';
     pickEl.replaceChildren(
-      h('b', { class: 'sm-lab' }, '심사위원 정보', h('em', { text: practice ? '연습할 위원만 고를 수 있습니다.' : '모든 위원이 참여합니다.' })),
+      h('b', { class: 'sm-lab' }, '심사위원 정보', h('em', { text: practice ? '연습할 위원을 골라 주세요.' : '모든 위원이 참여합니다.' })),
       h('div', { class: `sm-js${practice ? '' : ' ro'}` }, ...panel.map((x) => {
         const on = !practice || picked.includes(x.key);
         return h('button', { type: 'button', class: on ? 'on' : '', 'aria-pressed': practice ? String(on) : null, 'aria-disabled': practice ? null : 'true', tabindex: practice ? '0' : '-1',
@@ -360,7 +437,8 @@ export async function openStartModal(dOrId, { mode = null } = {}) {
     const sel = chosen();
     sumEl.replaceChildren(
       h('div', null, h('dt', { text: '질문 분야' }), h('dd', { text: isPartial() ? sel.map((x) => judgeShort(nameOf(d, x.key))).join(' · ') : 'RFP 배점 기준' })),
-      h('div', null, h('dt', { text: '심사위원' }), h('dd', { text: `${sel.length}명 · ${stanceSummary(sel)}` })));
+      h('div', null, h('dt', { text: '심사위원' }), h('dd', { text: `${sel.length}명 · ${stanceSummary(sel)}` })),
+      fbSummary ? h('div', null, h('dt', { text: '질문 평가 반영' }), h('dd', { text: fbSummary })) : null);
   }
 
   const m = openModal({

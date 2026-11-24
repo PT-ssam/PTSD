@@ -83,7 +83,7 @@
       </div>
     </template>
     <template #overlay>
-      <PanelHistory v-if="hist" :p="p" @close="hist = false" @load="load" />
+      <PanelLibrary v-if="hist" :p="p" @close="hist = false" @load="load" />
       <MicCheckModal v-if="check" @close="check = false" @done="check = false; confirm = true" />
       <Confirm v-if="confirm" :title="`${MODES[mode].label} ${nextSeq(p, mode)}회차를 시작할까요?`" icon="mic" ok="시작" cancel="취소" @ok="go" @cancel="confirm = false">
         <p>시작하면 녹음이 켜집니다.</p>
@@ -102,7 +102,7 @@ import { usePersonaOptions } from '../lib/personaOptions'
 import AvatarPicker from '../components/AvatarPicker.vue'
 import AppShell from '../components/AppShell.vue'
 import MicCheckModal from '../components/MicCheckModal.vue'
-import PanelHistory from '../components/PanelHistory.vue'
+import PanelLibrary from '../components/PanelLibrary.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 

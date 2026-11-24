@@ -60,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--out', default=str(ROOT / 'results'))
     parser.add_argument('--end', action='store_true',
                         help='회차를 종료한다 — 종료하면 보고서 생성(위원 채점 약 30회 terra 호출)이 자동으로 돈다. 기본은 종료 안 함')
+    parser.add_argument('--rfp', help='RFP 파일 경로(기본: docs/MBTA 축약 md)')
+    parser.add_argument('--proposal', help='제안서 파일 경로(PDF면 그림 요약이 붙는다 — PTSSAM_IMAGE_MAX_PER_FILE)')
+    parser.add_argument('--expected-qa', help='예상 Q&A 파일 경로')
     parser.add_argument('--project', help='이미 올린 프로젝트로 이어서 진행(재업로드 없음, 같은 PTSSAM_LAB_DB_PATH 필요)')
     args = parser.parse_args(argv)
     base = args.base.rstrip('/')
@@ -79,9 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.project:
         pid = args.project
     else:
-        handles = {field: (DOCS / name).open('rb') for field, name in FILES.items()}
+        chosen = {field: Path(getattr(args, field) or DOCS / name) for field, name in FILES.items()}
+        handles = {field: path.open('rb') for field, path in chosen.items()}
+        kinds = {'.pdf': 'application/pdf', '.md': 'text/markdown', '.txt': 'text/plain'}
         try:
-            files = {field: (FILES[field], fh, 'text/markdown') for field, fh in handles.items()}
+            files = {field: (chosen[field].name, fh, kinds.get(chosen[field].suffix.lower(), 'application/octet-stream'))
+                     for field, fh in handles.items()}
             project = _check(s.post(f'{base}/api/proposals', data={'title': args.title}, files=files))
         finally:
             for fh in handles.values():

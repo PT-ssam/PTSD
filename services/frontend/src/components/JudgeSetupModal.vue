@@ -5,11 +5,20 @@
      분야 · 세부 분야 · 직책 · 우호도 중 하나라도 바꾸고 확인하면 질문을 다시 만듭니다(메인에 '질문 생성 중 N%'). 최대 10명.
      연습 · 실전 모두 이 구성을 씁니다(실전은 5명 이상일 때 시작). -->
 <template>
-  <Modal v-if="!hist" title="심사위원 설정" :sub="p.name" icon="users" :width="980" body-class="jfix" :inert="saving" @close="!saving && emit('close')">
+  <Modal :hidden="hist" title="심사위원 설정" :sub="p.name" icon="users" :width="980" body-class="jfix" :inert="saving" @close="!saving && emit('close')">
     <div class="js-bar">
       <b>심사위원 <em>{{ panel.length }}/{{ MAX_JUDGES }}명</em></b>
       <div class="js-tools">
-        <button class="btn sm" :class="{ off: !p.panels.length }" :disabled="!p.panels.length" @click="hist = true"><Icon n="history" :s="14" />구성 기록<em v-if="p.panels.length" class="cntp">{{ p.panels.length }}</em></button>
+        <button class="btn sm" @click="hist = true"><Icon n="history" :s="14" />구성 불러오기</button>
+        <!-- 지금 구성을 라이브러리에 저장(회사 안 공유). 목업 시안 -->
+        <div v-if="!LIVE" class="js-savew" @click.stop>
+          <button class="btn sm" :class="{ on: saveOpen }" :disabled="!!blocked" @click="openSave"><Icon n="bookmark" :s="14" />구성 저장</button>
+          <form v-if="saveOpen" class="js-save" @submit.prevent="saveLib">
+            <label class="js-sl">구성 이름<input ref="saveName" v-model="sv.name" maxlength="30" placeholder="예: 공공 SI 기술 중심" /></label>
+            <p v-if="savedTwin" class="js-dupl">이미 내 구성에 '{{ savedTwin.name }}'(으)로 저장되어 있습니다.</p>
+            <div class="js-sb"><button type="button" class="btn sm" @click="saveOpen = false">취소</button><button class="btn sm pri" :class="{ off: !sv.name.trim() || savedTwin }" :disabled="!sv.name.trim() || !!savedTwin">저장</button></div>
+          </form>
+        </div>
         <button class="btn sm" @click="reset">기본값</button>
       </div>
     </div>
@@ -34,7 +43,7 @@
             </div>
             <p v-if="dupIds.has(j.id)" class="js-dupm"><Icon n="alert" :s="13" />같은 심사위원이 이미 있습니다.</p>
           </div>
-          <button class="js-x" aria-label="이 위원 빼기" @click="panel.splice(panel.indexOf(j), 1)"><Icon n="x" :s="16" /></button>
+          <button class="js-x" aria-label="이 위원 빼기" @click="removeSeat(j)"><Icon n="x" :s="16" /></button>
         </div>
       </template>
       <div v-if="!panel.length" class="js-empty">
@@ -50,12 +59,13 @@
       <button class="btn pri" :class="{ off: blocked }" :disabled="!!blocked" @click="ok">확인</button>
     </template>
   </Modal>
-  <PanelHistory v-else :p="p" @close="hist = false" @load="load" />
+  <!-- 불러오기 창은 설정 창을 숨긴 채 위에 띄움 (설정 창을 지웠다 다시 그리지 않아 버벅임 · 깜빡임이 없음) -->
+  <PanelLibrary v-if="hist" :p="p" @close="hist = false" @load="load" />
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { prepare, toast, MAX_JUDGES } from '../lib/store'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { prepare, toast, MAX_JUDGES, saveToLibrary, libraryFor } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
@@ -65,7 +75,7 @@ import { FACE_META } from '../lib/faces'
 import { usePersonaOptions, refreshPersonaOptions } from '../lib/personaOptions'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
-import PanelHistory from './PanelHistory.vue'
+import PanelLibrary from './PanelLibrary.vue'
 import Icon from './Icon.vue'
 
 const props = defineProps({ p: Object })
@@ -75,7 +85,28 @@ const { addPanelSeat, fields, ranks, stances, groups: avatarGroups, failed, relo
 const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name} 위원` })))
 const hist = ref(false)
 const facePick = ref(null)
-const closePick = () => (facePick.value = null)
+const closePick = () => { facePick.value = null; saveOpen.value = false }
+// 구성 저장 창
+const saveOpen = ref(false)
+const saveName = ref(null)
+const sv = reactive({ name: '' })
+function openSave() {
+  saveOpen.value = !saveOpen.value
+  if (saveOpen.value) sv.name = ''
+  nextTick(() => saveName.value?.focus())
+}
+// 내 구성에 똑같은 구성(위원 구성이 순서와 상관없이 모두 같음)이 이미 있으면 저장하지 않음. 남이 저장한 공유 구성과는 겹쳐도 됨
+const sameSet = (a, b) => a.length === b.length && (() => {
+  const left = [...b]
+  return a.every((x) => { const i = left.findIndex((y) => sameJudge(x, y, genderOf)); if (i < 0) return false; left.splice(i, 1); return true })
+})()
+const savedTwin = computed(() => saveOpen.value ? libraryFor('mine').find((k) => sameSet(k.panel, panel)) : null)
+function saveLib() {
+  if (!sv.name.trim() || blocked.value || savedTwin.value) return
+  const k = saveToLibrary({ name: sv.name, panel, projectName: props.p.name })
+  saveOpen.value = false
+  toast(`'${k.name}' 구성을 저장했습니다.`)
+}
 onMounted(() => { document.addEventListener('click', closePick); refreshPersonaOptions() }) // 열 때마다 서버 선택지를 최신으로
 onBeforeUnmount(() => document.removeEventListener('click', closePick))
 
@@ -107,6 +138,13 @@ const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) =
 const dupIds = computed(() => new Set(panel.filter((j, i) => panel.slice(0, i).some((x) => sameJudge(x, j, genderOf))).map((j) => j.id)))
 const blocked = computed(() => !panel.length ? '심사위원을 한 명 이상 넣어 주세요.' : dupIds.value.size ? '같은 심사위원이 겹쳐 있습니다.' : '')
 
+// 빼기: 기본 위원과 완전히 같은 '추가한 위원'이 있으면, 기본 위원 대신 그 추가한 위원을 뺌
+//   (기본 자리는 그대로 남고, 겹치던 추가 위원만 정리됨)
+function removeSeat(j) {
+  const twin = !j.added && panel.find((x) => x.added && sameJudge(x, j, genderOf))
+  const target = twin || j
+  panel.splice(panel.indexOf(target), 1)
+}
 function add() {
   if (panel.length >= MAX_JUDGES) return
   const seat = { ...addPanelSeat(panel.map((j) => j.avatarId)), added: true }
@@ -121,7 +159,7 @@ function reset() { panel.splice(0, panel.length, ...(props.p.base ? copyPanel(pr
 function load(k) {
   panel.splice(0, panel.length, ...copyPanel(k.panel))
   hist.value = false
-  toast(`${k.from} 구성을 적용했습니다.`)
+  toast(`'${k.mode ? k.from : k.name}' 구성을 불러왔습니다.`)
 }
 const saving = ref(false)
 async function ok() {
@@ -157,7 +195,6 @@ async function ok() {
 .js-bar em { font-style: normal; font-weight: 600; color: var(--ink3); margin-left: 4px }
 .js-tools { display: flex; gap: 6px }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
-.cntp { font-style: normal; font-size: 11px; font-weight: 700; background: var(--chip); color: var(--chipT); border-radius: 10px; padding: 1px 7px }
 
 /* 한 줄: [얼굴 | 분야 | 세부 분야 | 직책 | 우호도] 상자 + 상자 밖 빼기 버튼 */
 .js-line { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; gap: 8px }
@@ -204,4 +241,13 @@ async function ok() {
 .js-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--ink3); padding: 30px 0 }
 .js-empty b { font-size: 15px; color: var(--ink) }
 .js-empty p { margin: 0; font-size: 13px; line-height: 1.6 }
+.js-savew { position: relative }
+.js-tools .btn.on { border-color: var(--pri); color: var(--pri) }
+.js-save { position: absolute; z-index: 5; top: calc(100% + 8px); right: 0; width: 320px; padding: 16px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4); display: flex; flex-direction: column; gap: 14px; animation: dropIn .2s cubic-bezier(.2, .7, .2, 1) both }
+.js-sl { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; color: var(--ink2) }
+.js-sl small { font-weight: 500; color: var(--ink3) }
+.js-sl input { height: 36px; padding: 0 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; outline: 0 }
+.js-sl input:focus { border-color: var(--pri) }
+.js-dupl { margin: -6px 0 0; font-size: 12px; font-weight: 600; color: var(--bad) }
+.js-sb { display: flex; justify-content: flex-end; gap: 6px }
 </style>

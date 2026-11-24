@@ -135,7 +135,7 @@ select option { background: var(--panel); color: var(--ink) }
 .pc > .pcw { justify-self: stretch }
 
 /* 모드 뱃지 (연습 · 실전) - 2026-11-16 */
-.mdb { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-right: 6px; border-radius: 6px; font-size: 11px; font-weight: 700; vertical-align: 1px }
+.mdb { display: inline-flex; align-items: center; justify-content: center; line-height: 1; height: 20px; padding: 0 8px; margin-right: 6px; border-radius: 6px; font-size: 11px; font-weight: 700; vertical-align: 1px }
 .mdb.practice { background: var(--chip); color: var(--chipT) }
 .mdb.real { background: var(--ink); color: var(--card) }
 .optl { font-style: normal; font-size: 11px; font-weight: 600; color: var(--ink3); background: var(--seg); border-radius: 5px; padding: 1px 6px; margin-left: 6px }
@@ -152,8 +152,9 @@ select option { background: var(--panel); color: var(--ink) }
 .dim { animation: dimIn .2s ease both }
 .modal { animation: popIn .2s ease-out both } /* 크기 변화 없이 살짝 떠오르며 흐릿하게 나타남 (튀는 느낌 없이) */
 .dim.swap { animation: none } /* 모달 → 모달로 넘어갈 때는 배경을 다시 깜빡이지 않음 */
-.modal.swap { animation: swapIn .15s ease-out both }
-@keyframes swapIn { from { opacity: 0 } }
+.modal.swap { animation: none } /* 모달 → 모달: 창(틀)은 그 자리에 그대로 = 뒤가 비치지도, 움직이지도 않음 */
+.modal.swap > .mbd, .modal.swap > .mft { animation: swapC .18s ease-out both } /* 보라 머리줄은 그대로, 본문 · 아래 버튼 줄만 살짝 밝아지며 바뀜 */
+@keyframes swapC { from { opacity: .35 } }
 .sb-list, .ts-list, .dp-pop, .cl-cp, .cl-warn, .sm-wp, .kmenu, .js-fp { animation: dropIn .2s cubic-bezier(.2, .7, .2, 1) both; transform-origin: top center }
 .toast { animation: toastIn .28s cubic-bezier(.2, .7, .2, 1) both }
 @keyframes dimIn { from { opacity: 0 } }
@@ -169,3 +170,10 @@ select option { background: var(--panel); color: var(--ink) }
 :root { --page-w: 1440px; --gut: clamp(24px, 5.5vw, 96px) }
 .main { padding-left: var(--gut); padding-right: var(--gut) }
 .page { max-width: var(--page-w); margin-inline: auto }
+
+/* 작은 배지 · 칩 글자 세로 가운데 보정 (2026-11-24)
+   Pretendard 는 한글 · 숫자가 줄 상자 가운데보다 0.3~0.5px 위에 그려져서, 작은 상자에선 글자가 떠 보임 → 위쪽 여백을 0.5px 더 줌(전체 높이는 그대로) */
+.mdb { padding-top: 1px }
+.bdg { padding: 3.5px 8px 2.5px }
+.chip { padding: 5.5px 10px 4.5px }
+.stb2 { padding: 3.5px 10px 2.5px }
