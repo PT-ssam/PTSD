@@ -1,0 +1,31 @@
+# ai-server 전용 overlay. 이 서비스의 Deployment·Service·PVC·ConfigMap 만 들어 있다.
+# 배포 workflow 는 공통(../common) 다음에 이 폴더만 적용하므로, 다른 서비스 이미지를 덮지 않는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: u1-6
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ptsd
+    includeSelectors: false
+
+resources:
+  - ../../../base/ai-server
+
+patches:
+  - path: resources.yaml
+    target: { kind: Deployment, name: ai-server }
+
+configMapGenerator:
+  - name: ai-server-config
+    envs: [ai-server.env]
+    options:
+      disableNameSuffixHash: true # 배포 권한으로는 삭제가 안 돼서, 해시 이름이면 예전 ConfigMap 이 계속 쌓인다
+
+# 이미지는 ECR 저장소 하나(teams/u1-6/app), 태그는 <서비스>-<커밋> (덮어쓰기 불가)
+# 배포 workflow 가 ECR 레지스트리 주소(ECR_REGISTRY 자리)와 빌드한 태그를 채워 적용한다. 손으로 고치지 않는다.
+images:
+  - name: ai-server
+    newName: ECR_REGISTRY/teams/u1-6/app
+    newTag: "ai-server-set-by-ci"

@@ -104,10 +104,12 @@ jobs:
         run: |
           set -euo pipefail
           # 러너 작업 폴더의 kustomization 에만 레지스트리 주소와 태그를 넣는다 (저장소에 커밋하지 않음)
-          f="$OVERLAY/kustomization.yaml"
+          # 공통(Ingress·Redis) → 자기 서비스 overlay 만 적용. 다른 서비스 Deployment 는 건드리지 않는다
+          f="$OVERLAY/$SERVICE/kustomization.yaml"
           sed "s#ECR_REGISTRY/#${REGISTRY}/#" "$f" > "$f.tmp" && mv "$f.tmp" "$f"   # 맥(BSD)·리눅스 모두 동작
-          ci/scripts/bump-image-tag.sh "$OVERLAY" "$SERVICE" "$TAG"
-          out=$(kubectl apply -k "$OVERLAY")
+          ci/scripts/bump-image-tag.sh "$OVERLAY/$SERVICE" "$SERVICE" "$TAG"
+          kubectl apply -k "$OVERLAY/common"
+          out=$(kubectl apply -k "$OVERLAY/$SERVICE")
           echo "$out"
           # 같은 커밋을 다시 배포하면서 설정(ConfigMap)만 바뀐 경우, 재시작해야 새 설정을 읽는다
           if grep -q "configmap/${SERVICE}-config configured" <<<"$out" \
@@ -115,6 +117,7 @@ jobs:
             kubectl -n "$NAMESPACE" rollout restart "deployment/$SERVICE"
           fi
           kubectl -n "$NAMESPACE" rollout status "deployment/$SERVICE" --timeout=10m
+          kubectl -n "$NAMESPACE" rollout status deployment/redis --timeout=3m   # 공통 리소스도 확인
 
       - name: 접속 확인
         if: inputs.health-path != ''
