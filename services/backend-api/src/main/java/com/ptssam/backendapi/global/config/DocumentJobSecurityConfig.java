@@ -45,7 +45,8 @@ public class DocumentJobSecurityConfig {
                 "/internal/document-jobs/{jobId}/result",
                 "/internal/file-parsing-jobs/{jobId}/result",
                 "/internal/file-embedding-jobs/{jobId}/result",
-                "/internal/persona-generation-jobs/{jobId}/result");
+                "/internal/persona-generation-jobs/{jobId}/result",
+                "/internal/evaluation-jobs/{jobId}/result");
         String questionsPath = "/internal/sessions/{sessionId}/questions";
         var matcher = ServerWebExchangeMatchers.matchers(
                 resultMatcher,

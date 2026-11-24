@@ -6,9 +6,11 @@ import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.RegisterInitialPersonaSetRequest;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
+import com.ptssam.backendapi.domain.sessions.service.EvaluationJobResultService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import com.ptssam.backendapi.domain.personas.service.PersonaResultService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -28,6 +30,7 @@ public class InternalController {
 
     private final PersonaResultService personaResults;
     private final SessionService sessionService;
+    private final EvaluationJobResultService evaluationResults;
     private final ObjectMapper objectMapper;
 
     // AI가 WebSocket에서 받은 회차 ID로 시작 질문 후보를 가져간다.
@@ -75,5 +78,11 @@ public class InternalController {
     public Mono<ResponseEntity<Void>> result(@PathVariable("jobId") UUID jobId,
                                              @RequestBody DocumentJobResult request) {
         return documentJobService.applyResult(jobId, request).thenReturn(ResponseEntity.noContent().build());
+    }
+
+    // AI 워커가 완료한 평가를 저장한다. 같은 시도의 동일 결과를 다시 보내도 204를 반환한다.
+    @PostMapping(path = "/evaluation-jobs/{jobId}/result", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public Mono<ResponseEntity<Void>> evaluationResult(@PathVariable("jobId") UUID jobId, @RequestBody byte[] request) {
+        return evaluationResults.apply(jobId, request).thenReturn(ResponseEntity.noContent().build());
     }
 }
