@@ -63,7 +63,6 @@
           <p><mark>{{ src.quote }}</mark></p>
           <p>{{ src.source.after }}</p>
         </div>
-        <div style="display:flex;gap:6px;margin-top:12px"><span class="chip">RFP · {{ srcQ.item }} ({{ itemPts(srcQ.item) }}점)</span><span class="bdg">Q{{ srcQ.no }} 근거</span></div>
       </Modal>
     </template>
   </AppShell>

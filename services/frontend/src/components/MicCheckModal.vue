@@ -1,5 +1,5 @@
 <template>
-  <Modal title="마이크 · 스피커 점검" sub="시작 전에 소리가 잘 들어오고 나가는지 확인합니다." icon="mic" :width="560" @close="emit('close')">
+  <Modal title="마이크 · 스피커 점검" sub="소리가 잘 들어오고 나가는지 확인합니다." icon="mic" :width="560" @close="emit('close')">
     <template v-if="state === 'denied'">
       <div class="badbar"><Icon n="micoff" :s="16" />브라우저에서 마이크 사용이 차단되어 있습니다.</div>
       <ol class="howto"><li><b>1</b>주소창 왼쪽의 자물쇠 아이콘을 누릅니다.</li><li><b>2</b>마이크를 <em>허용</em>으로 바꿉니다.</li><li><b>3</b>아래 <em>다시 확인</em>을 누릅니다.</li></ol>
