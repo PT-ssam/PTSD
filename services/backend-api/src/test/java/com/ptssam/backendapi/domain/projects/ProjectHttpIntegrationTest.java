@@ -36,6 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
@@ -56,7 +57,7 @@ import static org.mockito.Mockito.when;
 })
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("[API] 프로젝트 · 생성·파일 업로드·조회·등록 완료")
+@DisplayName("[API] 프로젝트 · 생성·삭제·파일 업로드·조회·등록 완료")
 class ProjectHttpIntegrationTest {
 
     private static final String PROJECT = "/api/project";
@@ -184,6 +185,184 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].presentationAt").isEqualTo(null)
                     .jsonPath("$.data[1].presentationAt").isEqualTo("2027-01-01T03:00:00Z")
                     .jsonPath("$.data[2].presentationAt").isEqualTo("2026-12-31T03:00:00Z");
+        }
+    }
+
+    @Nested
+    @DisplayName("DELETE /api/project/{projectId} · 프로젝트 소프트 삭제")
+    class ProjectDeletion {
+
+        @Test
+        @DisplayName("삭제 후 목록과 상세에서 숨기고 파일·파싱 작업·세션은 보존한다")
+        void hidesProjectAndPreservesRecords() {
+            String projectId = create(Map.of("title", "삭제할 프로젝트"));
+            long id = Long.parseLong(projectId);
+            String key = ProjectFileFixtures.insertPdf(database, id, "RFP", "source.pdf", "UPLOADED");
+            insertParsingJob(key, "PENDING", null);
+            database.sql("""
+                    INSERT INTO sessions (project_id, user_id, status)
+                    VALUES (:id, :user, 'READY')
+                    """).bind("id", id).bind("user", owner).then().block(TIMEOUT);
+
+            mutate(HttpMethod.DELETE, PROJECT + "/" + projectId)
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.message").isEqualTo("프로젝트를 삭제했습니다.");
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+            client.get().uri(PROJECT + "/{id}", projectId).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isNotFound();
+            files(projectId, owner).expectStatus().isNotFound();
+            client.get().uri(PROJECT + "/{id}/sessions", projectId)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isNotFound();
+
+            assertThat(database.sql("""
+                    SELECT p.deleted_at, p.status::text, f.storage_key
+                    FROM projects p
+                    JOIN project_files f ON f.project_id = p.id AND f.deleted_at IS NULL
+                    JOIN project_file_parsing_jobs j ON j.file_id = f.id
+                    JOIN sessions s ON s.project_id = p.id
+                    WHERE p.id = :id AND j.status = 'PENDING' AND s.status = 'READY'
+                    """).bind("id", id).fetch().one().block(TIMEOUT))
+                    .containsEntry("storage_key", key)
+                    .containsEntry("status", "UPLOADING")
+                    .hasEntrySatisfying("deleted_at", value -> assertThat(value).isNotNull());
+            verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+        }
+
+        @Test
+        @DisplayName("미인증은 401, 타인 소유·없는 ID·이미 삭제된 프로젝트는 404를 반환한다")
+        void rejectsUnavailableProjects() {
+            String ownId = create(Map.of("title", "내 프로젝트"));
+            long otherId = projects.create(createUser(), "타인 프로젝트", null).block(TIMEOUT);
+
+            mutate(HttpMethod.DELETE, PROJECT + "/" + ownId).headers(h -> h.remove("Authorization"))
+                    .exchange().expectStatus().isUnauthorized();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + otherId).exchange().expectStatus().isNotFound();
+            mutate(HttpMethod.DELETE, PROJECT + "/9223372036854775807").exchange().expectStatus().isNotFound();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + ownId).exchange().expectStatus().isOk();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + ownId).exchange().expectStatus().isNotFound();
+
+            assertThat(database.sql("SELECT deleted_at IS NULL FROM projects WHERE id = :id")
+                    .bind("id", otherId).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+        }
+    }
+
+    @Nested
+    @DisplayName("프로젝트 휴지통 · 삭제 목록과 복구")
+    class ProjectTrash {
+
+        @Test
+        @DisplayName("내 삭제 프로젝트만 최신순으로 반환하고 삭제 시각이 같으면 ID로 페이지를 나눈다")
+        void listsOwnedTrashInStableOrder() {
+            long older = projects.create(owner, "이전에 삭제", null).block(TIMEOUT);
+            long first = projects.create(owner, "같은 시각 첫 번째", null).block(TIMEOUT);
+            long second = projects.create(owner, "같은 시각 두 번째", null).block(TIMEOUT);
+            long other = projects.create(createUser(), "타인 프로젝트", null).block(TIMEOUT);
+            projects.create(owner, "활성 프로젝트", null).block(TIMEOUT);
+
+            database.sql("""
+                    UPDATE projects SET deleted_at = CASE WHEN id = :older THEN :olderTime ELSE :newerTime END
+                    WHERE id IN (:older, :first, :second, :other)
+                    """).bind("older", older).bind("first", first).bind("second", second).bind("other", other)
+                    .bind("olderTime", OffsetDateTime.parse("2026-11-22T10:05:00Z"))
+                    .bind("newerTime", OffsetDateTime.parse("2026-11-23T10:05:00Z"))
+                    .then().block(TIMEOUT);
+
+            trash("?size=2").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(2)
+                    .jsonPath("$.data[0].projectId").isEqualTo(Long.toString(second))
+                    .jsonPath("$.data[0].title").isEqualTo("같은 시각 두 번째")
+                    .jsonPath("$.data[0].deletedAt").isEqualTo("2026-11-23T10:05:00Z")
+                    .jsonPath("$.data[1].projectId").isEqualTo(Long.toString(first));
+            trash("?page=1&size=2").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].projectId").isEqualTo(Long.toString(older));
+            trash("?page=2&size=2").expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+        }
+
+        @Test
+        @DisplayName("복구와 재요청은 기존 상태·파일·회차를 보존하고 프로젝트를 다시 노출한다")
+        void restoresOriginalProjectAndAllowsRetry() {
+            String projectId = create(Map.of("title", "복구할 프로젝트"));
+            long id = Long.parseLong(projectId);
+            String key = ProjectFileFixtures.insertPdf(database, id, "RFP", "source.pdf", "UPLOADED");
+            database.sql("UPDATE projects SET status = 'READY' WHERE id = :id")
+                    .bind("id", id).then().block(TIMEOUT);
+            database.sql("""
+                    INSERT INTO sessions (project_id, user_id, status, started_at, ended_at)
+                    VALUES (:id, :user, 'EVALUATED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    """).bind("id", id).bind("user", owner).then().block(TIMEOUT);
+            mutate(HttpMethod.DELETE, PROJECT + "/" + projectId).exchange().expectStatus().isOk();
+
+            for (int request = 0; request < 2; request++) {
+                mutate(HttpMethod.POST, restorePath(projectId)).exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.projectId").isEqualTo(projectId)
+                        .jsonPath("$.data.status").isEqualTo("READY");
+            }
+
+            trash("").expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(projectId)
+                    .jsonPath("$.data[0].sessionCount").isEqualTo(1);
+            files(projectId, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(1);
+            assertThat(database.sql("SELECT storage_key FROM project_files WHERE project_id = :id")
+                    .bind("id", id).mapValue(String.class).one().block(TIMEOUT)).isEqualTo(key);
+        }
+
+        @Test
+        @DisplayName("인증·CSRF·소유권과 페이지 입력을 확인한다")
+        void enforcesAccessAndPagination() {
+            long other = projects.create(createUser(), "타인 프로젝트", null).block(TIMEOUT);
+            database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
+                    .bind("id", other).then().block(TIMEOUT);
+
+            client.get().uri("/api/projects/trash").exchange().expectStatus().isUnauthorized();
+            trash("?page=-1").expectStatus().isBadRequest();
+            trash("?size=0").expectStatus().isBadRequest();
+            trash("?size=101").expectStatus().isBadRequest();
+            client.post().uri(restorePath(Long.toString(other)))
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isForbidden();
+            mutate(HttpMethod.POST, restorePath(Long.toString(other))).exchange().expectStatus().isNotFound();
+            mutate(HttpMethod.POST, restorePath(Long.toString(Long.MAX_VALUE))).exchange().expectStatus().isNotFound();
+            assertThat(database.sql("SELECT deleted_at IS NOT NULL FROM projects WHERE id = :id")
+                    .bind("id", other).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+        }
+
+        @Test
+        @DisplayName("삭제 트랜잭션이 프로젝트 행을 잡고 있으면 복구가 기다렸다가 적용된다")
+        void serializesWithProjectDeletion() throws Exception {
+            String projectId = create(Map.of("title", "삭제와 복구가 겹치는 프로젝트"));
+            var held = Sinks.<Integer>one();
+            var release = Sinks.<Void>one();
+            var deleting = TransactionalOperator.create(transactionManager).transactional(
+                    database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id RETURNING pg_backend_pid()")
+                            .bind("id", Long.parseLong(projectId)).mapValue(Integer.class).one()
+                            .doOnNext(held::tryEmitValue).then(release.asMono())).toFuture();
+            CompletableFuture<WebTestClient.ResponseSpec> restoring;
+            try {
+                int holder = held.asMono().block(TIMEOUT);
+                restoring = CompletableFuture.supplyAsync(() ->
+                        mutate(HttpMethod.POST, restorePath(projectId)).exchange());
+                awaitBlockedConnection(holder);
+            } finally {
+                release.tryEmitEmpty();
+                deleting.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            }
+            restoring.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).expectStatus().isOk();
+            trash("").expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+        }
+
+        private WebTestClient.ResponseSpec trash(String query) {
+            return client.get().uri("/api/projects/trash" + query)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0))).exchange();
+        }
+
+        private String restorePath(String projectId) {
+            return PROJECT + "/" + projectId + "/restore";
         }
     }
 
@@ -621,14 +800,6 @@ class ProjectHttpIntegrationTest {
                     AND NOT EXISTS (SELECT 1 FROM project_document_jobs j WHERE j.project_id = p.id)
                     """).bind("id", Long.parseLong(projectId)).mapValue(String.class).one().block(TIMEOUT))
                     .isEqualTo("UPLOADING");
-        }
-
-        private int awaitBlockedConnection(int blocker) {
-            return database.sql("""
-                    SELECT pid FROM pg_stat_activity WHERE datname = current_database()
-                    AND wait_event_type = 'Lock' AND :pid = ANY(pg_blocking_pids(pid))
-                    """).bind("pid", blocker).mapValue(Integer.class).one()
-                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))).block(TIMEOUT);
         }
 
         private String filePath(String project, String file) {
@@ -1345,6 +1516,14 @@ class ProjectHttpIntegrationTest {
     private Map<String, Object> parsingJob(long fileId) {
         return database.sql("SELECT job_id, status FROM project_file_parsing_jobs WHERE file_id = :id")
                 .bind("id", fileId).fetch().one().block(TIMEOUT);
+    }
+
+    private int awaitBlockedConnection(int blocker) {
+        return database.sql("""
+                SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+                AND wait_event_type = 'Lock' AND :pid = ANY(pg_blocking_pids(pid))
+                """).bind("pid", blocker).mapValue(Integer.class).one()
+                .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))).block(TIMEOUT);
     }
 
     private String expectedFileKey(String projectId, String fileId, String extension) {

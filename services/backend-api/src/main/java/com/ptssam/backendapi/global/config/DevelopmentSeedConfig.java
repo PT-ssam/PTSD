@@ -77,22 +77,10 @@ public class DevelopmentSeedConfig {
     }
 
     private Mono<Void> seedInitialSet(long projectId) {
-        // 신규 프로젝트 경로에서만 개발용 선택지를 확보한다. 기존 선택지는 덮어쓰지 않는다.
+        // 개발 계정도 공통 직책·성별·우호도 선택지를 사용한다.
         return database.sql("""
-                        INSERT INTO persona_positions (code, name) VALUES ('DEV_SEED', '심사위원')
-                        ON CONFLICT (code) DO NOTHING
-                        """).then()
-                .then(database.sql("""
-                        INSERT INTO persona_genders (code, name) VALUES ('DEV_SEED', '미지정')
-                        ON CONFLICT (code) DO NOTHING
-                        """).then())
-                .then(database.sql("""
-                        INSERT INTO persona_affinities (code, name) VALUES ('DEV_SEED', '중립')
-                        ON CONFLICT (code) DO NOTHING
-                        """).then())
-                .then(database.sql("""
-                        INSERT INTO persona_sets (project_id) VALUES (:project) RETURNING persona_set_id
-                        """).bind("project", projectId).mapValue(Long.class).one())
+                INSERT INTO persona_sets (project_id) VALUES (:project) RETURNING persona_set_id
+                """).bind("project", projectId).mapValue(Long.class).one()
                 .flatMap(setId -> populateInitialSet(projectId, setId));
     }
 
@@ -106,9 +94,9 @@ public class DevelopmentSeedConfig {
                            g.persona_gender_id, a.persona_affinity_id,
                            f.name || ' 분야 심사위원으로서 발표자가 제시한 근거와 실행 가능성을 평가하세요.'
                     FROM persona_fields f
-                    JOIN persona_positions p ON p.code = 'DEV_SEED' AND p.is_active
-                    JOIN persona_genders g ON g.code = 'DEV_SEED' AND g.is_active
-                    JOIN persona_affinities a ON a.code = 'DEV_SEED' AND a.is_active
+                    JOIN persona_positions p ON p.code = 'PRACTITIONER' AND p.is_active
+                    JOIN persona_genders g ON g.code = 'MALE' AND g.is_active
+                    JOIN persona_affinities a ON a.code = 'NEUTRAL' AND a.is_active
                     WHERE f.required_for_initial AND f.is_active
                     RETURNING persona_id, persona_field_id, name
                 ), members AS (

@@ -15,6 +15,10 @@ const mockAvatars = FACE_IDS.map(avatarId => ({
   avatarId, genderCode: FACE_META[avatarId].genderLabel, ageGroup: FACE_META[avatarId].age,
 }))
 
+// 로그인 직후(전환 화면) 미리 받아 두기 · 심사위원 설정을 열 때 최신으로 다시 받기
+export function prefetchPersonaOptions() { if (LIVE && account.value) return cache.load() }
+export function refreshPersonaOptions() { if (LIVE && account.value) return cache.refresh() }
+
 export function usePersonaOptions(mockFields = () => []) {
   function reload() {
     if (LIVE && account.value) return cache.load()

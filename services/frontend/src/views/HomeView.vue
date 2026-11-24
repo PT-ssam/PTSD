@@ -56,17 +56,16 @@
             </td>
             <td class="hm-act" @click.stop>
               <button v-if="r.p.run" class="btn pri sm hm-wide" @click="resuming = r.p">이어서 하기</button>
-              <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 올리기</button>
+              <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide off" @click="openProposal(router, r.p)">분석 실패</button>
-              <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료 분석이 끝나면 시작할 수 있습니다.')"><span>분석 중 {{ r.p.progress }}%</span></button>
+              <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span>분석 중 {{ r.p.progress }}%</span></button>
               <button v-else-if="r.gen" class="btn sm hm-gen hm-wide" :title="`${sessLabel(r.gen)} 결과 분석 중`" @click="router.push(`/proposals/${r.p.id}/report`)">결과 분석 중</button>
-              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 다 만들면 시작할 수 있습니다.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
+              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
               <button v-else class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
               <button class="hm-ib" aria-label="수정" @click="editing = r.p"><Icon n="edit" :s="15" /></button>
-              <!-- 프로젝트 삭제 API가 없어 백엔드 연결 모드에서는 숨김 -->
-              <button v-if="!LIVE" class="hm-ib r" aria-label="삭제" @click="removing = r.p"><Icon n="x" :s="16" /></button>
+              <button class="hm-ib r" aria-label="삭제" @click="removing = r.p"><Icon n="x" :s="16" /></button>
             </td>
           </tr>
         </tbody>
@@ -105,7 +104,7 @@
     <template #overlay>
       <EditProposalModal v-if="editing" :p="editing" @close="editing = null" />
       <Confirm v-if="removing" title="제안을 삭제할까요?" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
-        <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<br>계정 정보의 삭제 내역에서 되돌릴 수 있습니다.</p>
+        <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<template v-if="!LIVE"><br>계정 정보의 삭제 내역에서 되돌릴 수 있습니다.</template></p>
       </Confirm>
       <Confirm v-if="resuming?.run" :title="`${resuming.run.label || resuming.run.no + '회차'}를 이어서 할까요?`" icon="play" ok="이어서 시작" cancel="취소" @ok="doResume" @cancel="resuming = null">
         <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ resuming.run.q + 1 }}</b></div><div><span>남은 시간</span><b>{{ fmtDur(Math.max(0, resuming.run.left)) }}</b></div></div>
@@ -118,7 +117,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, sorted, SORTS, openAdd, openProposal, deleteProposal, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
+import { store, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { LIVE } from '../lib/mode'
 import { loadProjects } from '../lib/store'
@@ -162,7 +161,7 @@ const rows = computed(() => sorted().filter(hit).map((p) => {
   return {
     p, icon, kind: p.status === 'ready' ? (p.sessions.length ? 'has' : 'new') : 'wait',
     dd: dday(p.date), gen: generating(p),
-    files: p.status === 'nofiles' ? '자료를 올려야 시작할 수 있습니다.' : KINDS.filter(([k]) => p.files[k]?.length).map(([k, t]) => `${t} ${p.files[k].length}`).join(' · '),
+    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.' : KINDS.filter(([k]) => p.files[k]?.length).map(([k, t]) => `${t} ${p.files[k].length}`).join(' · '),
     counts: [['practice', '연습'], ['real', '실전']].map(([k, l]) => ({ k, l, n: modeSessions(p, k).length })).filter((c) => c.n),
     // 최근 점수 = 지표 4개 평균(10점 만점). 연습은 위원을 골라 할 수 있어 점수가 들쭉날쭉하므로 실전 기준, 실전이 없으면 연습
     base: done.some((s) => s.mode === 'real') ? 'real' : 'practice',
@@ -182,7 +181,7 @@ const soon = computed(() => {
     const date = e.start < from ? from : e.start
     const name = getProposal(e.pid)?.name
     // 기간 일정은 날짜 상자에 '11.23~25'처럼 시작~끝을 함께 (아래 줄에는 넣지 않음)
-    out.push({ id: e.id, kind: 'ev', done: e.done, color: catOf(e.cat).color, date, end: e.start !== e.end ? e.end : null, title: e.title, sub: [e.allDay ? '하루 종일' : e.t1, name].filter(Boolean).join(' · ') })
+    out.push({ id: e.id, kind: 'ev', done: e.done, color: catOf(e.cat).color, date, end: e.start !== e.end ? e.end : null, title: e.title, sub: [e.allDay ? '하루 종일' : [e.t1, e.t2].filter(Boolean).join('~'), name].filter(Boolean).join(' · ') })
   }
   return out.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5).map((e) => {
     const d = new Date(e.date + 'T00:00:00')
@@ -213,11 +212,11 @@ const resumeJudge = computed(() => {
   const tpl = TEMPLATES[p.template]
   return judgeOf(tpl, tpl.questions[p.run.q].judge).name
 })
-function doRemove() {
-  const n = removing.value.name
-  deleteProposal(removing.value.id)
+async function doRemove() {
+  const { id, name: n } = removing.value
   removing.value = null
-  toast(`${n} 제안을 삭제했습니다.`)
+  const err = await deleteProject(id)
+  toast(err || `${n} 제안을 삭제했습니다.`)
 }
 function doResume() {
   const id = resuming.value.id

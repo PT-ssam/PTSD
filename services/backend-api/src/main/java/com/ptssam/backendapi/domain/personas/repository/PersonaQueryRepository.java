@@ -40,12 +40,13 @@ public class PersonaQueryRepository {
 
     public Flux<PersonaAvatarResponse> findAvatars() {
         return database.sql("""
-                SELECT avatar_id, gender_code, age_group, voice_pack_id
+                SELECT avatar_id, gender_code, age_group, voice_pack_id, image_url
                 FROM persona_avatars
                 ORDER BY avatar_id
                 """).map((row, meta) -> new PersonaAvatarResponse(row.get("avatar_id", String.class),
                 row.get("gender_code", String.class),
-                row.get("age_group", String.class), row.get("voice_pack_id", String.class))).all();
+                row.get("age_group", String.class), row.get("voice_pack_id", String.class),
+                row.get("image_url", String.class))).all();
     }
 
     private static final String MEMBER_COLUMNS = """

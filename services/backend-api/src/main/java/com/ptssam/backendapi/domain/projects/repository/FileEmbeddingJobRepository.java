@@ -41,13 +41,18 @@ public class FileEmbeddingJobRepository {
             AND j.dispatch_attempts = :attempt AND j.next_dispatch_at = :deadline
             """;
 
+    // 휴지통에서도 파싱 결과를 받으면 작업을 기록한다. 선점은 복구된 프로젝트에서만 가능하다.
     public Mono<Void> enqueueForParsingJob(UUID parsingJobId) {
         return database.sql("""
                 INSERT INTO project_file_embedding_jobs (file_id)
-                SELECT j.file_id FROM project_file_parsing_jobs j, %s
-                WHERE %s AND j.job_id = :job AND j.status = 'SUCCEEDED'
+                SELECT j.file_id
+                FROM project_file_parsing_jobs j
+                JOIN project_files f ON %s
+                JOIN projects p ON p.id = f.project_id
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                WHERE j.job_id = :job AND j.status = 'SUCCEEDED'
                 ON CONFLICT (file_id) DO NOTHING
-                """.formatted(FILES, ACTIVE_FILE))
+                """.formatted(ACTIVE_FILE))
                 .bind("job", parsingJobId).fetch().rowsUpdated().then();
     }
 

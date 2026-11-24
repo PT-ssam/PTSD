@@ -9,6 +9,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
@@ -52,6 +53,22 @@ public class ProjectController {
                 .map(project -> ApiResponse.respond(HttpStatus.OK, "프로젝트 정보를 수정했습니다.", project));
     }
 
+    // 내 프로젝트를 목록에서 숨기고 휴지통 복구에 필요한 기록은 보존한다.
+    @DeleteMapping("/project/{projectId}")
+    public Mono<ResponseEntity<ApiResponse<Void>>> delete(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
+        return projectService.delete(userId, projectId)
+                .thenReturn(ApiResponse.respond(HttpStatus.OK, "프로젝트를 삭제했습니다.", null));
+    }
+
+    // 휴지통에서 선택한 내 프로젝트를 기존 상태로 복구한다.
+    @PostMapping("/project/{projectId}/restore")
+    public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> restore(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
+        return projectService.restore(userId, projectId)
+                .map(project -> ApiResponse.respond(HttpStatus.OK, "프로젝트를 복구했습니다.", project));
+    }
+
     // 파일 업로드가 끝나면 문서 분석 작업을 등록하고 프로젝트 상태를 반환한다.
     @PostMapping("/project/{projectId}/complete")
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> completeUploads(
@@ -71,6 +88,16 @@ public class ProjectController {
         return projectService.list(userId)
                 .map(projects -> ApiResponse.respond(
                         HttpStatus.OK, "프로젝트 목록을 조회했습니다.", projects));
+    }
+
+    // 로그인한 사용자의 삭제 프로젝트를 최근 삭제순으로 반환한다.
+    @GetMapping("/projects/trash")
+    public Mono<ResponseEntity<ApiResponse<List<TrashedProjectResponse>>>> listTrash(
+            @AuthenticationPrincipal Long userId,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", defaultValue = "20") int size) {
+        return projectService.listTrash(userId, page, size)
+                .map(projects -> ApiResponse.respond(HttpStatus.OK, "휴지통을 조회했습니다.", projects));
     }
 
     // 연습·실전 기록 탭에 표시할 평가 완료 회차를 최신순으로 반환한다.

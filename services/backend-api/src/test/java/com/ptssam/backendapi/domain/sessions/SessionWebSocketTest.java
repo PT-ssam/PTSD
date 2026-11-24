@@ -46,8 +46,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties =
-        "spring.sql.init.data-locations=classpath:db/local/session-seed.sql,classpath:fixtures/session-personas.sql")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.sql.init.data-locations=classpath:db/local/session-seed.sql,classpath:fixtures/session-personas.sql",
+        "app.document-jobs.callback-token=test-ai-service"
+})
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
 @DisplayName("[API] 세션 웹소켓 · 접속 인증·AI 중계")
@@ -121,6 +123,55 @@ class SessionWebSocketTest {
     class Relay {
 
         @Test
+        @DisplayName("AI 내부 조회는 진행 중인 회차에서 참여자의 우선순위 0이 아닌 질문만 반환한다")
+        void exposesEligibleQuestionsThroughInternalApi() {
+            var participants = database.sql("""
+                    SELECT m.persona_id FROM projects p
+                    JOIN persona_set_members m ON m.persona_set_id=p.initial_persona_set_id
+                    WHERE p.id=1 ORDER BY m.display_order LIMIT 2
+                    """).mapValue(Long.class).all().collectList().block(TIMEOUT);
+            long selected = participants.getFirst();
+            database.sql("""
+                    INSERT INTO questions(persona_id, question_text, priority, metadata) VALUES
+                    (:selected, '선택한 위원 질문', 2,
+                        jsonb_build_object('evidence', jsonb_build_array(jsonb_build_object('page', 4)),
+                                           'sourceDoc', repeat('x', 20_000))),
+                    (:selected, '제외된 질문', 0, '{}'::jsonb),
+                    (:other, '미참여 위원 질문', 2, '{}'::jsonb)
+                    """).bind("selected", selected).bind("other", participants.getLast()).then().block(TIMEOUT);
+
+            long sessionId = createSession(Map.of("projectId", 1, "participantPersonaIds", List.of(selected)));
+            var path = "/api/internal/sessions/" + sessionId + "/questions";
+            http.get().uri(path).headers(h -> h.setBearerAuth("test-ai-service"))
+                    .exchange().expectStatus().isNotFound();
+            var owner = ownerId();
+            assertThat(sessionService.start(sessionId, owner, 0).block(TIMEOUT)).isTrue();
+            String userToken = jwtService.createAccessToken(owner, 0);
+            http.get().uri(path).exchange().expectStatus().isUnauthorized();
+            http.get().uri(path).headers(h -> h.setBearerAuth(userToken))
+                    .exchange().expectStatus().isUnauthorized();
+            http.head().uri(path).exchange().expectStatus().isUnauthorized();
+            http.head().uri(path).headers(h -> h.setBearerAuth(userToken))
+                    .exchange().expectStatus().isUnauthorized();
+            http.head().uri(path).headers(h -> h.setBearerAuth("test-ai-service"))
+                    .exchange().expectStatus().isOk().expectBody().isEmpty();
+            var response = http.get().uri(path).headers(h -> h.setBearerAuth("test-ai-service"))
+                    .exchange().expectStatus().isOk().expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                    .expectBody().returnResult();
+            var questions = mapper.readTree(response.getResponseBody()).path("data");
+            assertThat(questions).hasSize(1);
+            var question = questions.get(0);
+            assertThat(question.path("text").asString()).isEqualTo("선택한 위원 질문");
+            assertThat(question.path("personaId").asString()).isEqualTo(Long.toString(selected));
+            assertThat(question.path("priority").asInt()).isEqualTo(2);
+            assertThat(question.path("metadata").path("evidence").get(0).path("page").asInt()).isEqualTo(4);
+            assertThat(question.path("metadata").path("sourceDoc").asString()).hasSize(20_000);
+            sessionService.end(sessionId).block(TIMEOUT);
+            http.get().uri(path).headers(h -> h.setBearerAuth("test-ai-service"))
+                    .exchange().expectStatus().isNotFound();
+        }
+
+        @Test
         @DisplayName("텍스트와 PCM을 양방향 중계하고 같은 티켓의 재접속을 거부한다")
         void relaysFramesAndRejectsReplay() {
             long sessionId = createSession();
@@ -157,6 +208,7 @@ class SessionWebSocketTest {
             var start = mapper.readTree(AI_TEXT.remove());
             assertThat(start.path("type").asString()).isEqualTo("session.start");
             assertThat(start.path("data").path("sessionId").asString()).isEqualTo(Long.toString(sessionId));
+            assertThat(start.path("data").size()).isEqualTo(1);
             assertThat(AI_TEXT).containsExactly(FE_EVENT);
             assertThat(AI_AUDIO).hasSize(1);
             assertThat(AI_AUDIO.element()).containsExactly(pcm);
@@ -257,8 +309,12 @@ class SessionWebSocketTest {
     }
 
     private long createSession() {
+        return createSession(Map.of("projectId", 1));
+    }
+
+    private long createSession(Map<String, ?> request) {
         var response = authenticatedPost("/api/sessions")
-                .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("projectId", 1))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(request)
                 .exchange().expectStatus().isCreated().expectBody().returnResult();
         return Long.parseLong(mapper.readTree(response.getResponseBody()).path("data")
                 .path("sessionId").asString());
