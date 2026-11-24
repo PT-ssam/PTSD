@@ -5,6 +5,8 @@ DROP TABLE IF EXISTS project_document_jobs;
 DROP TABLE IF EXISTS project_file_embedding_jobs;
 DROP TABLE IF EXISTS project_file_parsing_jobs;
 DROP TABLE IF EXISTS project_files;
+DROP TABLE IF EXISTS session_reports;
+DROP TABLE IF EXISTS evaluation_jobs;
 DROP TABLE IF EXISTS session_personas;
 DROP TABLE IF EXISTS sessions;
 -- projects와 persona_sets가 서로 참조하므로 최초 구성 FK부터 해제한다.
@@ -31,6 +33,7 @@ DROP FUNCTION IF EXISTS create_department_unassigned_position();
 DROP FUNCTION IF EXISTS seed_new_project_persona_specialties();
 
 DROP TYPE IF EXISTS persona_generation_job_status;
+DROP TYPE IF EXISTS evaluation_job_status;
 DROP TYPE IF EXISTS session_mode;
 DROP TYPE IF EXISTS session_status;
 DROP TYPE IF EXISTS project_status;
@@ -39,7 +42,8 @@ DROP TYPE IF EXISTS user_role;
 
 CREATE TYPE project_status AS ENUM ('UPLOADING', 'PROCESSING', 'READY', 'FAILED');
 CREATE TYPE session_mode AS ENUM ('PRACTICE', 'REAL');
-CREATE TYPE session_status AS ENUM ('READY', 'IN_PROGRESS', 'ENDED', 'EVALUATING', 'EVALUATED');
+CREATE TYPE session_status AS ENUM ('READY', 'IN_PROGRESS', 'ENDED', 'EVALUATING', 'EVALUATED', 'EVALUATION_FAILED');
+CREATE TYPE evaluation_job_status AS ENUM ('PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED');
 CREATE TYPE project_file_type AS ENUM ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL');
 CREATE TYPE user_role AS ENUM ('USER', 'ADMIN');
 
@@ -326,6 +330,36 @@ CREATE TABLE session_personas (
     session_id BIGINT NOT NULL REFERENCES sessions (id),
     persona_id BIGINT NOT NULL REFERENCES personas (persona_id),
     PRIMARY KEY (session_id, persona_id)
+);
+
+CREATE TABLE evaluation_jobs (
+    job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id BIGINT NOT NULL UNIQUE REFERENCES sessions (id),
+    status evaluation_job_status NOT NULL DEFAULT 'PENDING',
+    attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no >= 1),
+    dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
+    next_dispatch_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_heartbeat_at TIMESTAMPTZ,
+    error_code VARCHAR(64),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMPTZ,
+    CHECK ((status IN ('SUCCEEDED', 'FAILED')) = (completed_at IS NOT NULL)),
+    CHECK ((status = 'FAILED') = (error_code IS NOT NULL)),
+    CHECK (error_code IS NULL OR error_code ~ '^[A-Z][A-Z0-9_]{0,63}$'),
+    CHECK (completed_at >= created_at)
+);
+
+-- 전송과 결과 조회를 기다리는 작업만 선점한다.
+CREATE INDEX evaluation_jobs_active_idx
+    ON evaluation_jobs (next_dispatch_at, job_id)
+    WHERE status IN ('PENDING', 'DISPATCHED');
+
+-- 회차당 작업이 하나이므로 작업 테이블의 session_id로 보고서를 연결한다.
+CREATE TABLE session_reports (
+    session_id BIGINT PRIMARY KEY REFERENCES evaluation_jobs (session_id),
+    report_version VARCHAR(32) NOT NULL CHECK (report_version ~ '[^[:space:]]'),
+    report JSONB NOT NULL CHECK (jsonb_typeof(report) = 'object'),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE project_files (
