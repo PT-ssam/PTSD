@@ -4,6 +4,8 @@ kind: Ingress
 metadata:
   name: web
   annotations:
+    # 클러스터 정책: 값 그대로 필수. 서비스는 캠퍼스 네트워크에서만 열린다
+    nginx.ingress.kubernetes.io/whitelist-source-range: "110.10.153.80/28,175.114.173.160/28"
     # WebSocket(/api/ws/...) 연결이 60초 만에 끊기지 않도록 시간 제한을 늘린다
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"

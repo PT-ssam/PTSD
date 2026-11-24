@@ -1,0 +1,144 @@
+# 공통 배포 workflow (서비스별 workflow 가 호출). 캠퍼스 self-hosted runner 에서 실행한다.
+#   1) GitHub OIDC 로 AWS Role(Secret AWS_ROLE_ARN) 을 받는다. 키를 저장하지 않으며 main push 에서만 허용된다
+#   2) services/<service> 를 linux/amd64 로 빌드해 ECR(teams/u1-6/app:<service>-<커밋>) 에 push
+#   3) deploy/overlays/dev 를 그 태그로 적용하고 rollout 완료와 접속을 확인한다
+name: deploy (공통)
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: "services/ 아래 폴더 이름 = Deployment·컨테이너 이름"
+        required: true
+        type: string
+      health-path:
+        description: "배포 후 200 응답을 확인할 경로 (비우면 생략)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      AWS_ROLE_ARN:
+        description: "배포용 AWS Role ARN (OIDC). 키가 아니라 Role 주소"
+        required: true
+
+env:
+  AWS_REGION: ap-northeast-2
+  CLUSTER: skala-us
+  NAMESPACE: u1-6
+  ECR_REPO: teams/u1-6/app
+  OVERLAY: deploy/overlays/dev
+  SITE: https://u1-6.skala-us.com
+
+jobs:
+  deploy:
+    name: 빌드 · push · 배포
+    runs-on: [self-hosted, u1-6-deploy] # 캠퍼스 러너만 (ECR push·AWS 인증이 캠퍼스 IP 에서만 됨)
+    timeout-minutes: 40
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SERVICE: ${{ inputs.service }}
+    steps:
+      - name: main push 에서만 실행
+        if: github.ref != 'refs/heads/main' || github.event_name != 'push'
+        run: |
+          echo "::error::배포는 main push 에서만 실행합니다"; exit 1
+
+      - name: 이 job 전용 kubeconfig 경로 지정 (러너 PC 사용자의 ~/.kube/config 를 건드리지 않음)
+        run: echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # 러너 PC 에 GitHub 토큰을 남기지 않음
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-${{ inputs.service }}-${{ github.run_id }}
+          mask-aws-account-id: true # 로그에 계정 ID 가 나오면 *** 로 가림
+
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+        id: ecr # job 이 끝나면 자동으로 로그아웃 (러너 PC 에 로그인 정보가 남지 않음)
+
+      # 버전 규칙: <큰 버전>.<두 자리 번호>. 태그는 안내문 규칙대로 <서비스>-<커밋>, 버전은 이미지 라벨로 남긴다
+      - name: 이미지 이름 정하기
+        id: img
+        run: |
+          set -euo pipefail
+          f="services/$SERVICE/VERSION"
+          [ -f "$f" ] || { echo "::error file=$f::VERSION 파일이 없습니다"; exit 1; }
+          v=$(tr -d '[:space:]' < "$f")
+          [[ "$v" =~ ^[1-9][0-9]*\.[0-9]{2}$ ]] || { echo "::error file=$f::버전 형식이 아닙니다 (예: 1.01, 현재: '$v')"; exit 1; }
+          tag="${SERVICE}-${GITHUB_SHA::7}"
+          {
+            echo "version=$v"
+            echo "tag=$tag"
+            echo "image=${{ steps.ecr.outputs.registry }}/${ECR_REPO}:${tag}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 빌드 · ECR push (같은 태그가 이미 있으면 건너뜀. ECR 태그는 덮어쓰기 불가)
+        env:
+          IMAGE: ${{ steps.img.outputs.image }}
+          VERSION: ${{ steps.img.outputs.version }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "이미 있는 이미지 → 빌드 생략: $IMAGE"; exit 0
+          fi
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE" --push "services/$SERVICE"
+
+      - name: 클러스터 접속 (이 job 전용 kubeconfig)
+        run: aws eks update-kubeconfig --name "$CLUSTER" --region "$AWS_REGION" --kubeconfig "$KUBECONFIG"
+
+      - name: 배포 (apply → rollout 확인)
+        env:
+          TAG: ${{ steps.img.outputs.tag }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          # 러너 작업 폴더의 kustomization 에만 레지스트리 주소와 태그를 넣는다 (저장소에 커밋하지 않음)
+          f="$OVERLAY/kustomization.yaml"
+          sed "s#ECR_REGISTRY/#${REGISTRY}/#" "$f" > "$f.tmp" && mv "$f.tmp" "$f"   # 맥(BSD)·리눅스 모두 동작
+          ci/scripts/bump-image-tag.sh "$OVERLAY" "$SERVICE" "$TAG"
+          out=$(kubectl apply -k "$OVERLAY")
+          echo "$out"
+          # 같은 커밋을 다시 배포하면서 설정(ConfigMap)만 바뀐 경우, 재시작해야 새 설정을 읽는다
+          if grep -q "configmap/${SERVICE}-config configured" <<<"$out" \
+             && grep -q "deployment.apps/${SERVICE} unchanged" <<<"$out"; then
+            kubectl -n "$NAMESPACE" rollout restart "deployment/$SERVICE"
+          fi
+          kubectl -n "$NAMESPACE" rollout status "deployment/$SERVICE" --timeout=10m
+
+      - name: 접속 확인
+        if: inputs.health-path != ''
+        env:
+          URL: ${{ env.SITE }}${{ inputs.health-path }}
+        run: |
+          code=000
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL" || echo 000)
+            [ "$code" = 200 ] && { echo "OK $URL ($code)"; exit 0; }
+            sleep 5
+          done
+          echo "::error::$URL 응답 $code"; exit 1
+
+      - name: 결과 남기기
+        if: success()
+        run: |
+          {
+            echo "### ${SERVICE} 배포 완료"
+            echo "- 이미지: \`${{ steps.img.outputs.image }}\`"
+            echo "- 버전: \`${{ steps.img.outputs.version }}\`, 커밋: \`${GITHUB_SHA::7}\`"
+            echo "- 되돌리기: 이전 커밋으로 실행된 이 workflow 를 Re-run, 또는 문제 커밋을 revert 해서 main 에 반영"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 러너 PC 정리 (빌드한 이미지 삭제)
+        if: always()
+        run: docker image rm "${{ steps.img.outputs.image }}" >/dev/null 2>&1 || true

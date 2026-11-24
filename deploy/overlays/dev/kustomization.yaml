@@ -1,4 +1,4 @@
-# Argo CD Application 의 Path. (Repo: PT-ssam/PTSD, Revision: master)
+# 배포: main push → GitHub Actions(캠퍼스 self-hosted runner) 가 이 폴더를 적용한다.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -21,10 +21,12 @@ patches:
 configMapGenerator:
   - name: backend-api-config
     envs: [backend-api.env]
+    options:
+      disableNameSuffixHash: true # 배포 권한으로는 삭제가 안 돼서, 해시 이름이면 예전 ConfigMap 이 계속 쌓인다
 
-# 이미지 태그는 CI 만 수정한다 (ci/scripts/bump-image-tag.sh). 손으로 고치지 않는다.
-# 이미지는 샘플로 넣어둠
+# 이미지는 ECR 저장소 하나(teams/u1-6/app), 태그는 <서비스>-<커밋> (덮어쓰기 불가)
+# 배포 workflow 가 ECR 레지스트리 주소(ECR_REGISTRY 자리)와 빌드한 태그를 채워 적용한다. 손으로 고치지 않는다.
 images:
   - name: backend-api
-    newName: harbor.skala-us.com/u1-6/backend-api
-    newTag: "1.01-074690d"
+    newName: ECR_REGISTRY/teams/u1-6/app
+    newTag: "backend-api-set-by-ci"

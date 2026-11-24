@@ -3,4 +3,4 @@ kind: Kustomization
 resources:
   - deployment.yaml
   - service.yaml
-  - networkpolicy.yaml
+  # networkpolicy.yaml: 배포 Role 권한 밖이라 제외. 이미 클러스터에 적용돼 있음 (변경 필요 시 포털 신청)
