@@ -1,0 +1,38 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	evaluation_items(evaluation_items)
+	rfp_requirements(rfp_requirements)
+	rfp_alignment(rfp_alignment)
+	expected_qa_generation(expected_qa_generation)
+	judge_composition(judge_composition)
+	initial_questions(initial_questions)
+	gap_questions(gap_questions)
+	question_index(question_index)
+	finalize(finalize)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> ingest\3adocument_parse;
+	evaluation_items --> rfp_alignment;
+	expected_qa_generation --> judge_composition;
+	gap_questions --> question_index;
+	ingest\3aevidence_index --> evaluation_items;
+	ingest\3aevidence_index --> rfp_requirements;
+	initial_questions --> question_index;
+	judge_composition -.-> gap_questions;
+	judge_composition -.-> initial_questions;
+	question_index --> finalize;
+	rfp_alignment --> expected_qa_generation;
+	rfp_requirements --> rfp_alignment;
+	finalize --> __end__;
+	subgraph ingest
+	ingest\3adocument_parse(document_parse)
+	ingest\3aevidence_index(evidence_index)
+	ingest\3adocument_parse --> ingest\3aevidence_index;
+	end
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

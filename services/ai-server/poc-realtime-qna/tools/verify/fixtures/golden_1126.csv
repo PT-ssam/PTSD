@@ -1,0 +1,7 @@
+round_id,answer_seq,clip_id,set,q_no,quality,expected_status,expected_status_b,expected_grade,missing_points,expected_purpose
+# 작성 규칙: 목요일 회차가 끝나면 round_id를 채운다. answer_seq = 그 회차에서 답한 순서(꼬리질문 답 포함, 1부터). '#'로 시작하는 행은 무시된다.
+# 아래는 S1 MBTA 대본(docs/test-reading-script-mbta.md) 기준 예시 행이다. 음성 파일은 커밋하지 않고 clip_id로만 연결한다.
+#ROUND_ID,1,lsh_mbta_q1_good,S1,1,good,complete,,BLUE,,
+#ROUND_ID,2,lsh_mbta_q2_partial,S1,2,partial,incomplete,,YELLOW,조립 장소를 구분한 이유,되짚기
+#ROUND_ID,3,lsh_mbta_q3_bad,S1,3,bad,incomplete,,RED,허용 기준 수치;근거 문서,근거 요구
+#ROUND_ID,4,lsh_mbta_q9_bad,S1,9,bad,incomplete,,RED,자료에 없는 수치,사실 확인

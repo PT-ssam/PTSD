@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
 from src.evaluation import aggregate_indicator_scores
-from src.ai_eval import lab_store, question_store, round_reports, rounds
+from src.ai_eval import lab_store, question_store, round_reports, rounds, term_dictionary
 from src.ai_eval.bedrock_gateway import StructuredModelResult, bedrock_schema_subset, validate_bedrock_strict_shape
 from src.ai_eval.lab_auth import auth_middleware, router as auth_router
 from src.ai_eval.local_vector_store import LocalVectorStore
@@ -571,6 +571,62 @@ class RoundApiTest(unittest.TestCase):
             state = rounds.get_round(rid, self.owner)['state']
             self.assertEqual(state['turns'][0]['answer']['live_transcript'], '라이브 전사')
             self.assertEqual(state['turns'][0]['judgment']['status'], 'complete')
+
+    def test_term_dictionary_hotwords_correction_and_judge_context(self):
+        # 용어 사전: 최종 STT에 힌트로 넘기고, 전사를 교정해 채점하며(원문은 남김), 판정 입력에 사전을 넣는다.
+        term_dictionary.save_auto_terms(self.project_id, [
+            {'term': 'SER-004', 'kind': 'id', 'freq': 3, 'score': 9.0},
+            {'term': '레이크하우스', 'kind': 'noun', 'freq': 5, 'score': 5.0}], ['레이크하우스', '요구를'])
+        seen = {}
+        raw = '레이크 하우스는 에스이알 공공사 요구를 충족합니다.'
+
+        def final(data, hotwords=None):
+            seen['hotwords'] = hotwords
+            return raw
+        with patch.dict(os.environ, {'PTSSAM_FINAL_STT_MODEL': 'faster-whisper', 'PTSSAM_STT_HOTWORDS': 'on'}), \
+             patch.object(rounds, '_final_transcript', final):
+            started = self.start()
+            rid = started['round_id']
+            self.answer(rid, started['turn']['turn_id'], text='라이브 전사', audio=b'webm')
+            self.settle()
+            self.assertEqual(seen['hotwords'], ['SER-004', '레이크하우스'])
+            answer = rounds.get_round(rid, self.owner)['state']['turns'][0]['answer']
+            self.assertEqual(answer['transcript'], '레이크하우스는 SER-004 요구를 충족합니다.')
+            self.assertEqual(answer['raw_transcript'], raw)
+            self.assertEqual([c['kind'] for c in answer['stt_corrections']], ['spacing', 'spelled'])
+            self.assertEqual(answer['live_transcript'], '라이브 전사')
+            judged = [(prompt, p) for name, prompt, p in FakeGateway.requests if name == 'ptssam_answer_judgment']
+            self.assertEqual(judged[0][1]['answer_transcript'], '레이크하우스는 SER-004 요구를 충족합니다.')
+            self.assertEqual(judged[0][1]['term_dictionary'], ['SER-004', '레이크하우스'])
+            self.assertIn('term_dictionary', judged[0][0])
+            snap = self.a.get(f'/api/rounds/{rid}').json()['turns'][0]['answer']
+            self.assertEqual(snap['raw_transcript'], raw)
+            self.a.post(f'/api/rounds/{rid}/end', json={'reason': 'user'})
+            report = self.a.get(f'/api/rounds/{rid}/report').json()
+        entry = next(e for e in report['questions'][0]['thread'] if e['kind'] == 'ANSWER')
+        self.assertEqual((entry['text'], entry['raw_text']), ('레이크하우스는 SER-004 요구를 충족합니다.', raw))
+        # 힌트는 기본으로 꺼져 있다(교정은 켜짐): 사전이 있어도 한 인자로 호출한다.
+        with patch.dict(os.environ, {'PTSSAM_FINAL_STT_MODEL': 'faster-whisper'}), \
+             patch.object(rounds, '_final_transcript', lambda data: raw):
+            started = self.start()
+            self.answer(started['round_id'], started['turn']['turn_id'], text='라이브', audio=b'webm')
+            self.settle()
+            answer = rounds.get_round(started['round_id'], self.owner)['state']['turns'][0]['answer']
+        self.assertEqual(answer['transcript'], '레이크하우스는 SER-004 요구를 충족합니다.')
+        # 사전이 없는 제안은 예전처럼 힌트 없이 한 인자로 호출하고, 판정 입력에도 사전 필드가 없다.
+        other = self.make_project(make_analysis())
+        self.project_id = other
+        FakeGateway.requests = []
+        with patch.dict(os.environ, {'PTSSAM_FINAL_STT_MODEL': 'faster-whisper'}), \
+             patch.object(rounds, '_final_transcript', lambda data: '그대로 둡니다'):
+            started = self.start()
+            self.answer(started['round_id'], started['turn']['turn_id'], text='라이브', audio=b'webm')
+            self.settle()
+            answer = rounds.get_round(started['round_id'], self.owner)['state']['turns'][0]['answer']
+        self.assertEqual(answer['transcript'], '그대로 둡니다')
+        self.assertNotIn('raw_transcript', answer)
+        judged = [p for name, _, p in FakeGateway.requests if name == 'ptssam_answer_judgment']
+        self.assertNotIn('term_dictionary', judged[0])
 
     def test_report_waits_for_pending_judgments(self):
         FakeGateway.judge_gate = threading.Event()

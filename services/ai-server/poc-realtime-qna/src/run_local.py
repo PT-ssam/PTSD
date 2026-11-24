@@ -7,17 +7,24 @@ from dotenv import load_dotenv
 def main():
     load_dotenv(Path(__file__).resolve().parents[1] / '.env')
     from .service_profile import profile
-    if profile() != 'legacy':
+    if profile() != 'legacy':   # org file-jobs profile (local/dev/prod): run the internal service app
         from .run_service import main as run_service
         return run_service()
-    from .ai_eval.embeddings import configured_embedding_provider
-    import uvicorn
-    started = time.perf_counter()
-    provider = configured_embedding_provider()
-    vectors = provider.embed(['발표 연습을 준비합니다.'])
-    print(f'Embedding ready: {len(vectors[0].vector)} dimensions, {time.perf_counter()-started:.2f}s', flush=True)
-    _warm_final_stt()
     import os
+    from .ai_eval import jobs
+    if jobs.role() == 'worker':   # same image, different role: no web server, consume jobs only
+        from .run_worker import main as worker_main
+        return worker_main()
+    jobs.queue_kind()  # fail fast on an invalid PTSSAM_ROLE / PTSSAM_JOB_QUEUE combination
+    import uvicorn
+    if jobs.role() == 'all':
+        # role web skips warm-up: analysis runs on workers; round models load lazily on first use.
+        from .ai_eval.embeddings import configured_embedding_provider
+        started = time.perf_counter()
+        provider = configured_embedding_provider()
+        vectors = provider.embed(['발표 연습을 준비합니다.'])
+        print(f'Embedding ready: {len(vectors[0].vector)} dimensions, {time.perf_counter()-started:.2f}s', flush=True)
+        _warm_final_stt()
     # Local default stays 127.0.0.1:8000. In a container, set PTSSAM_HOST=0.0.0.0 and put it behind an HTTPS proxy
     # (the browser only allows the microphone on HTTPS); PTSSAM_FORWARDED_ALLOW_IPS lets the proxy's X-Forwarded-Proto through.
     uvicorn.run('src.web_demo:app', host=os.environ.get('PTSSAM_HOST', '127.0.0.1'),

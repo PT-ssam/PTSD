@@ -15,12 +15,16 @@ import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import io.r2dbc.spi.ConnectionFactory;
 import io.r2dbc.spi.Result;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -44,6 +48,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -58,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("최초 페르소나 구성 등록·공개 조회")
 class InitialPersonaIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final int PERSONA_CODEC_LIMIT_BYTES = 2 * 1024 * 1024;
     private static final String PATH = "/api/project/{projectId}/personas/initial";
     private static final String OPTIONS = "/api/persona-options";
     private static final String PROJECT_DETAIL = "/api/project/{projectId}";
@@ -76,6 +82,7 @@ class InitialPersonaIntegrationTest {
     @Autowired PersonaResultService personaResults;
     @Autowired JwtService jwt;
     @Autowired ObjectMapper mapper;
+    @Value("${spring.http.codecs.max-in-memory-size}") String responseBufferSize;
 
     private WebTestClient client;
     private long owner, project, position, gender, affinity, specialty;
@@ -470,7 +477,7 @@ class InitialPersonaIntegrationTest {
             });
         }).bindNow(TIMEOUT);
         try {
-            var dispatcher = new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + server.port()), "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1));
+            var dispatcher = personaDispatcher(server.port());
             dispatcher.runDueJobs().block(TIMEOUT);
             assertThat(received).isEmpty();
             db.sql("""
@@ -540,8 +547,7 @@ class InitialPersonaIntegrationTest {
             return res.header("Content-Type", "application/json").sendString(Mono.just(response));
         }).bindNow(TIMEOUT);
         try {
-            var dispatcher = new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + server.port()),
-                    "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1));
+            var dispatcher = personaDispatcher(server.port());
             dispatcher.runDueJobs().block(TIMEOUT);
             dispatcher.runDueJobs().block(TIMEOUT);
             assertThat(posts.get()).isOne();
@@ -620,8 +626,7 @@ class InitialPersonaIntegrationTest {
             });
         }).bindNow(TIMEOUT);
         try {
-            var dispatcher = new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + server.port()),
-                    "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1));
+            var dispatcher = personaDispatcher(server.port());
             dispatcher.runDueJobs().block(TIMEOUT);
             forceLookup(set);
             dispatcher.runDueJobs().block(TIMEOUT);
@@ -757,6 +762,141 @@ class InitialPersonaIntegrationTest {
     private WebTestClient.ResponseSpec callback(UUID job, PersonaGenerationResult result, String token) {
         return client.post().uri("/api/internal/persona-generation-jobs/{id}/result", job)
                 .headers(h -> h.setBearerAuth(token)).bodyValue(result).exchange();
+    }
+
+    @Test
+    @DisplayName("256KB를 넘는 페르소나 콜백의 질문과 근거를 빠짐없이 저장한다")
+    void acceptsLargePersonaCallback() {
+        long set = registerInitialSet();
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET dispatch_attempts=1 WHERE persona_set_id=:s
+                RETURNING persona_generation_job_id
+                """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var result = largePersonaResult(set, 210);
+        byte[] payload = mapper.writeValueAsBytes(result);
+        assertLargePersonaPayload(payload);
+
+        client.post().uri("/api/internal/persona-generation-jobs/{id}/result", job)
+                .headers(headers -> headers.setBearerAuth("test-persona-worker"))
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(payload)
+                .exchange().expectStatus().isNoContent();
+
+        assertStoredLargePersonaResult(set, result);
+    }
+
+    @Test
+    @DisplayName("콜백이 유실되면 256KB를 넘는 GET 결과에서 질문과 근거를 모두 복구한다")
+    void recoversLargePersonaResultWithoutCallback() {
+        long set = registerInitialSet();
+        UUID job = schedulePersonaLookup(set);
+        var result = largePersonaResult(set, 210);
+        byte[] payload = personaLookupPayload(job, result);
+        assertLargePersonaPayload(payload);
+
+        recoverPersonaResult(job, payload);
+
+        assertStoredLargePersonaResult(set, result);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("2MiB를 넘는 GET 결과는 거절하고 질문을 저장하지 않는다")
+    void rejectsOversizedPersonaLookup(CapturedOutput output) {
+        long set = registerInitialSet();
+        UUID job = schedulePersonaLookup(set);
+        byte[] payload = personaLookupPayload(job, largePersonaResult(set, 1_460));
+        assertThat(payload.length).isGreaterThan(PERSONA_CODEC_LIMIT_BYTES);
+
+        recoverPersonaResult(job, payload);
+
+        assertThat(output.getAll()).contains("jobId=" + job + " attemptNo=1 error=DataBufferLimitException");
+        assertThat(db.sql("""
+                SELECT count(*) FROM questions q
+                JOIN persona_set_members m ON m.persona_id=q.persona_id
+                WHERE m.persona_set_id=:set
+                """).bind("set", set).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+        assertThat(jobStatus(set)).isEqualTo("DISPATCHED");
+        assertUnpublished();
+    }
+
+    private UUID schedulePersonaLookup(long set) {
+        return db.sql("""
+                UPDATE persona_generation_jobs SET status='DISPATCHED', dispatch_attempts=1, next_dispatch_at=now()
+                WHERE persona_set_id=:set RETURNING persona_generation_job_id
+                """).bind("set", set).mapValue(UUID.class).one().block(TIMEOUT);
+    }
+
+    private byte[] personaLookupPayload(UUID job, PersonaGenerationResult result) {
+        ObjectNode response = mapper.valueToTree(result);
+        response.put("jobId", job.toString());
+        return mapper.writeValueAsBytes(response);
+    }
+
+    private void recoverPersonaResult(UUID job, byte[] payload) {
+        var requests = new CopyOnWriteArrayList<String>();
+        String path = "/internal/persona-generation-jobs/" + job + "?attemptNo=1";
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((request, reply) -> {
+            if (!path.equals(request.uri())) {
+                return reply.status(404).send();
+            }
+            requests.add(request.method().name() + " " + request.uri());
+            if (!"Bearer persona-test".equals(request.requestHeaders().get("Authorization"))) {
+                return reply.status(403).send();
+            }
+            if (!"GET".equals(request.method().name())) {
+                return reply.status(404).send();
+            }
+            return reply.header("Content-Type", MediaType.APPLICATION_JSON_VALUE).sendByteArray(Mono.just(payload));
+        }).bindNow(TIMEOUT);
+        try {
+            assertUnpublished();
+            var dispatcher = personaDispatcher(server.port());
+            dispatcher.runDueJobs().block(TIMEOUT);
+
+            assertThat(requests).containsExactly("GET " + path);
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private PersonaDispatcher personaDispatcher(int port) {
+        return new PersonaDispatcher(dispatchJobs, personaResults, URI.create("ws://127.0.0.1:" + port),
+                "persona-test", Duration.ofMinutes(2), Duration.ofMinutes(1), responseBufferSize);
+    }
+
+    private PersonaGenerationResult largePersonaResult(long set, int quoteRepetitions) {
+        String quote = "제안서 문서 근거 ".repeat(quoteRepetitions);
+        int questionsPerMember = 12;
+        var members = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s ORDER BY persona_id")
+                .bind("s", set).mapValue(Long.class).all()
+                .map(id -> new Member(id, "프롬프트 " + id, IntStream.rangeClosed(1, questionsPerMember)
+                        .mapToObj(index -> {
+                            var metadata = mapper.createObjectNode();
+                            metadata.putArray("evidence").addObject().put("quote", quote + index);
+                            return new GeneratedQuestion("문서 검토 질문 " + index, 1, metadata);
+                        }).toList()))
+                .collectList().block(TIMEOUT);
+        return new PersonaGenerationResult(1, "SUCCEEDED", "v1", members, null);
+    }
+
+    private static void assertLargePersonaPayload(byte[] payload) {
+        assertThat(payload.length).isGreaterThan(256 * 1024).isLessThan(PERSONA_CODEC_LIMIT_BYTES);
+    }
+
+    private void assertStoredLargePersonaResult(long set, PersonaGenerationResult result) {
+        var saved = db.sql("""
+                SELECT q.question_text, q.priority, q.metadata::text AS metadata FROM questions q
+                JOIN persona_set_members m ON m.persona_id = q.persona_id
+                WHERE m.persona_set_id = :set
+                ORDER BY m.persona_id, q.id
+                """).bind("set", set)
+                .map((row, columns) -> new GeneratedQuestion(row.get("question_text", String.class),
+                        row.get("priority", Integer.class), (ObjectNode) mapper.readTree(row.get("metadata", String.class))))
+                .all().collectList().block(TIMEOUT);
+        assertThat(saved).hasSize(60).containsExactlyElementsOf(result.personas().stream()
+                .flatMap(member -> member.questions().stream())
+                .toList());
+        assertThat(jobStatus(set)).isEqualTo("SUCCEEDED");
     }
 
     @Test

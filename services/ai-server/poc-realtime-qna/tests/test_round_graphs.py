@@ -21,29 +21,66 @@ class JudgeRoutingTest(unittest.TestCase):
         self.assertEqual(G.route_after_judgment({**base, 'status': 'unclassified'}), 'tts_prefetch')
         self.assertEqual(G.route_after_judgment({**base, 'status': 'complete', 'has_transcript': False}), 'tts_prefetch')
 
-    def run_path(self, outcome):
-        calls = []
+    def run_path(self, outcome, transcript='답변입니다'):
+        calls, args = [], {}
+        nominated = [{'id': 'q9', 'score': 0.9}]
+
+        def record(name, result):
+            def step(*a):
+                calls.append(name)
+                args[name] = a
+                return result
+            return step
         steps = {
-            'judge_step_final_stt': lambda *a: calls.append('final_stt'),
-            'judge_step_judgment': lambda *a: calls.append('answer_judgment') or outcome,
-            'judge_step_propagation': lambda *a: calls.append('similarity_propagation') or 0,
-            'judge_step_followups': lambda *a: calls.append('followup_generation') or 2,
-            'judge_step_prefetch': lambda *a: calls.append('tts_prefetch'),
+            'judge_step_final_stt': lambda *a: self.fail('the judge graph must not run the final STT'),
+            'judge_step_judgment': record('answer_judgment', outcome),
+            'judge_step_similar_candidates': record('similarity_candidates', nominated),
+            'judge_step_propagation': record('similarity_propagation', 0),
+            'judge_step_followups': record('followup_generation', 2),
+            'judge_step_prefetch': record('tts_prefetch', None),
         }
         with patch.multiple(R, **steps), patch.object(R, '_next_select_enabled', lambda: True), \
              patch.object(G, 'run_next_question_graph', lambda *a: calls.append('next_question_select') or {'status': 'selected'}):
-            result = G.run_judge_graph('r', None, 't1', None, None, True)
-        return calls, result
+            result = G.run_judge_graph('r', None, 't1', transcript, True)
+        return calls, result, args
 
     def test_judge_graph_paths(self):
         common = {'has_transcript': True, 'judgment': {'missing_points': ['x']}}
-        calls, _ = self.run_path({**common, 'status': 'complete', 'blocked': False})
-        self.assertEqual(calls, ['final_stt', 'answer_judgment', 'similarity_propagation', 'tts_prefetch'])
-        calls, result = self.run_path({**common, 'status': 'incomplete', 'blocked': False})
-        self.assertEqual(calls, ['final_stt', 'answer_judgment', 'followup_generation', 'next_question_select', 'tts_prefetch'])
+        # answer_judgment and similarity_candidates run in the same superstep (order between them is free).
+        calls, _, args = self.run_path({**common, 'status': 'complete', 'blocked': False})
+        self.assertEqual(set(calls[:2]), {'answer_judgment', 'similarity_candidates'})
+        self.assertEqual(calls[2:], ['similarity_propagation', 'tts_prefetch'])
+        self.assertEqual(args['answer_judgment'], ('r', None, 't1', '답변입니다'))      # transcript is the input
+        self.assertEqual(args['similarity_propagation'], ('r', None, 't1', '답변입니다', [{'id': 'q9', 'score': 0.9}]))
+        calls, result, args = self.run_path({**common, 'status': 'incomplete', 'blocked': False})
+        self.assertEqual(calls[2:], ['followup_generation', 'next_question_select', 'tts_prefetch'])
+        self.assertEqual(args['followup_generation'][-1], '답변입니다')
         self.assertEqual(result['followups_added'], 2)
-        calls, _ = self.run_path({**common, 'status': 'incomplete', 'blocked': True})
-        self.assertEqual(calls, ['final_stt', 'answer_judgment', 'tts_prefetch'])
+        calls, _, _ = self.run_path({**common, 'status': 'incomplete', 'blocked': True})
+        self.assertEqual(calls[2:], ['tts_prefetch'])
+        # No transcript: nothing to nominate (an empty answer can never be complete).
+        calls, _, _ = self.run_path({'has_transcript': False, 'judgment': {}, 'status': 'incomplete'}, transcript='')
+        self.assertEqual(calls, ['answer_judgment', 'tts_prefetch'])
+
+    def test_judgment_waits_for_parallel_nomination(self):
+        """Routing happens only after both parallel nodes finished, so propagation sees the nominated list."""
+        import threading
+        import time
+        release, seen = threading.Event(), {}
+
+        def slow_nomination(*a):
+            release.wait(2)
+            time.sleep(0.05)
+            return [{'id': 'q2', 'score': 0.95}]
+
+        def judgment(*a):
+            release.set()
+            return {'status': 'complete', 'has_transcript': True, 'judgment': {}, 'blocked': False}
+        with patch.multiple(R, judge_step_judgment=judgment, judge_step_similar_candidates=slow_nomination,
+                            judge_step_propagation=lambda *a: seen.setdefault('nominated', a[4]) and 0,
+                            judge_step_prefetch=lambda *a: None):
+            G.run_judge_graph('r', None, 't1', '답변', True)
+        self.assertEqual(seen['nominated'], [{'id': 'q2', 'score': 0.95}])
 
 
 class QuestionGraphTest(unittest.TestCase):
@@ -116,7 +153,8 @@ class MermaidTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             paths = G.write_mermaid(directory)
             judge, report, nxt = (paths[key].read_text(encoding='utf-8') for key in ('judge', 'report', 'next_question'))
-        for node in ('final_stt', 'answer_judgment', 'similarity_propagation', 'followup_generation',
+        self.assertNotIn('final_stt', judge)   # final STT runs before the graph
+        for node in ('answer_judgment', 'similarity_candidates', 'similarity_propagation', 'followup_generation',
                      'next_question_select', 'tts_prefetch'):
             self.assertIn(node, judge)
         for node in ('collect_candidates', 'luna_select', 'store_next'):

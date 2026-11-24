@@ -42,21 +42,26 @@ class SessionDecisionWorkflow:
         question_text: str,
         answer_transcript: str,
         evidence: list[dict[str, str]],
+        term_dictionary: list[str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if not evidence:
             raise DecisionWorkflowError("Answer judgment requires source evidence")
+        payload = {
+            "question_id": question_id,
+            "criterion_key": criterion_key,
+            "question_text": question_text,
+            "answer_transcript": answer_transcript,
+            "source_evidence": evidence,
+        }
+        if term_dictionary:
+            # 제안 용어 사전(호출한 쪽에서 개수 · 길이 제한). 프롬프트 규칙 5가 이 필드를 쓴다.
+            payload["term_dictionary"] = list(term_dictionary)
         result = self._gateway.generate_json(
             task="session_updates",
             schema_name="ptssam_answer_judgment",
             schema=named_contract("answerJudgment"),
             system_prompt=ANSWER_JUDGMENT_PROMPT,
-            payload={
-                "question_id": question_id,
-                "criterion_key": criterion_key,
-                "question_text": question_text,
-                "answer_transcript": answer_transcript,
-                "source_evidence": evidence,
-            },
+            payload=payload,
         )
         if result.data["criterion_key"] != criterion_key:
             raise DecisionWorkflowError("Answer judgment returned a different criterion_key")
