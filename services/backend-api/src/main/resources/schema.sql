@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS project_file_parsing_jobs;
 DROP TABLE IF EXISTS project_files;
 DROP TABLE IF EXISTS session_reports;
 DROP TABLE IF EXISTS evaluation_jobs;
+DROP TABLE IF EXISTS session_checkpoints;
 DROP TABLE IF EXISTS session_personas;
 DROP TABLE IF EXISTS sessions;
 -- projects와 persona_sets가 서로 참조하므로 최초 구성 FK부터 해제한다.
@@ -42,7 +43,7 @@ DROP TYPE IF EXISTS user_role;
 
 CREATE TYPE project_status AS ENUM ('UPLOADING', 'PROCESSING', 'READY', 'FAILED');
 CREATE TYPE session_mode AS ENUM ('PRACTICE', 'REAL');
-CREATE TYPE session_status AS ENUM ('READY', 'IN_PROGRESS', 'ENDED', 'EVALUATING', 'EVALUATED', 'EVALUATION_FAILED');
+CREATE TYPE session_status AS ENUM ('READY', 'IN_PROGRESS', 'ENDED', 'EVALUATING', 'EVALUATED', 'EVALUATION_FAILED', 'PAUSED');
 CREATE TYPE evaluation_job_status AS ENUM ('PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED');
 CREATE TYPE project_file_type AS ENUM ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL');
 CREATE TYPE user_role AS ENUM ('USER', 'ADMIN');
@@ -330,6 +331,17 @@ CREATE TABLE session_personas (
     session_id BIGINT NOT NULL REFERENCES sessions (id),
     persona_id BIGINT NOT NULL REFERENCES personas (persona_id),
     PRIMARY KEY (session_id, persona_id)
+);
+
+CREATE TABLE session_checkpoints (
+    session_id BIGINT PRIMARY KEY REFERENCES sessions (id),
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot) = 'object'),
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    resume_token UUID,
+    resume_until TIMESTAMPTZ,
+    CHECK ((resume_token IS NULL) = (resume_until IS NULL))
 );
 
 CREATE TABLE evaluation_jobs (
