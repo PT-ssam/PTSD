@@ -2,15 +2,19 @@ package com.ptssam.backendapi.domain.sessions.repository;
 
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
+import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import lombok.RequiredArgsConstructor;
+import io.r2dbc.spi.Row;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.time.OffsetDateTime;
 
 @Repository
 @RequiredArgsConstructor
@@ -132,7 +136,7 @@ public class SessionRepository {
         // READY를 획득한 요청에만 저장된 회차 정보와 실제 참여자를 구성 순서대로 반환한다.
         // 사용자 잠금을 획득한 뒤 실행한 UPDATE 시각으로 회차 순서를 정한다.
         return databaseClient.sql("""
-                WITH started AS (
+                WITH selected AS (
                     UPDATE sessions s
                     SET status = 'IN_PROGRESS', started_at = statement_timestamp()
                     FROM projects p, users u
@@ -140,17 +144,58 @@ public class SessionRepository {
                       AND s.persona_set_id IS NOT NULL
                       AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
                       AND u.id = :userId AND u.auth_version = :authVersion
+                      AND NOT EXISTS (SELECT 1 FROM sessions paused
+                                      JOIN projects active ON active.id = paused.project_id AND active.deleted_at IS NULL
+                                      WHERE paused.user_id = s.user_id AND paused.status = 'PAUSED')
                     RETURNING s.id, s.project_id, s.user_id, s.mode, s.persona_set_id, s.started_at
                 )
-                SELECT s.id::text AS session_id, s.project_id::text AS project_id, s.mode::text AS mode,
-                       s.persona_set_id::text AS persona_set_id, roster.participant_ids, roster.valid,
+                """ + CONNECTION_DATA)
+                .bind("sessionId", sessionId)
+                .bind("userId", userId)
+                .bind("authVersion", authVersion)
+                .map((row, metadata) -> startData(row)).one();
+    }
+
+    // 일시정지 회차는 AI 확인 전까지 PAUSED로 유지하고 한 연결만 복원을 시도한다.
+    public Mono<SessionResumeData> claimResume(long sessionId, long userId, int authVersion, long leaseMillis) {
+        return databaseClient.sql("""
+                WITH claimed AS (
+                    UPDATE session_checkpoints c
+                    SET resume_token = gen_random_uuid(),
+                        resume_until = statement_timestamp() + :leaseMillis * interval '1 millisecond'
+                    FROM sessions s, projects p, users u
+                    WHERE c.session_id = s.id AND s.id = :sessionId
+                      AND s.user_id = :userId AND s.status = 'PAUSED'
+                      AND (c.resume_until IS NULL OR c.resume_until <= statement_timestamp())
+                      AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
+                      AND u.id = :userId AND u.auth_version = :authVersion
+                    RETURNING c.*
+                ), selected AS (
+                    SELECT s.*, c.resume_token, c.resume_until, c.schema_version, c.revision,
+                           c.snapshot::text AS snapshot_json
+                    FROM sessions s JOIN claimed c ON c.session_id = s.id
+                )
+                """ + CONNECTION_DATA)
+                .bind("sessionId", sessionId)
+                .bind("userId", userId)
+                .bind("authVersion", authVersion)
+                .bind("leaseMillis", leaseMillis)
+                .map((row, metadata) -> new SessionResumeData(startData(row), row.get("resume_token", UUID.class),
+                        row.get("schema_version", Integer.class), row.get("revision", Long.class),
+                        row.get("snapshot_json", String.class), row.get("resume_until", OffsetDateTime.class))).one();
+    }
+
+    // 최초 접속과 재접속은 기존 회차 번호 및 참여자 순서를 같은 방식으로 계산한다.
+    private static final String CONNECTION_DATA = """
+                SELECT s.*, s.id::text AS session_id, s.project_id::text AS project_ref, s.mode::text AS mode_code,
+                       s.persona_set_id::text AS persona_set_ref, roster.participant_ids, roster.valid,
                        1 + (
                            SELECT count(*) FROM sessions prior
                            WHERE prior.project_id = s.project_id AND prior.user_id = s.user_id AND prior.mode = s.mode
                              AND prior.started_at IS NOT NULL
                              AND (prior.started_at, prior.id) < (s.started_at, s.id)
                        ) AS round_no
-                FROM started s
+                FROM selected s
                 CROSS JOIN LATERAL (
                     SELECT array_agg(sp.persona_id::text ORDER BY m.display_order) AS participant_ids,
                            bool_and(m.persona_id IS NOT NULL) AS valid
@@ -159,21 +204,59 @@ public class SessionRepository {
                                                    AND m.persona_id = sp.persona_id
                     WHERE sp.session_id = s.id
                 ) roster
-                """)
-                .bind("sessionId", sessionId)
-                .bind("userId", userId)
-                .bind("authVersion", authVersion)
-                .map((row, metadata) -> {
-                    // 명단이 깨진 회차는 잘못된 위원으로 시작하지 않도록 롤백한다.
-                    if (!Boolean.TRUE.equals(row.get("valid", Boolean.class))) {
-                        throw new IllegalStateException("회차 참여 명단이 구성과 일치하지 않습니다.");
-                    }
-                    return new SessionStartData(row.get("session_id", String.class),
-                            row.get("project_id", String.class), SessionMode.valueOf(row.get("mode", String.class)),
-                            row.get("round_no", Long.class),
-                            row.get("persona_set_id", String.class),
-                            List.of(row.get("participant_ids", String[].class)));
-                }).one();
+                """;
+
+    private static SessionStartData startData(Row row) {
+        if (!Boolean.TRUE.equals(row.get("valid", Boolean.class))) {
+            throw new IllegalStateException("회차 참여 명단이 구성과 일치하지 않습니다.");
+        }
+        return new SessionStartData(row.get("session_id", String.class), row.get("project_ref", String.class),
+                SessionMode.valueOf(row.get("mode_code", String.class)), row.get("round_no", Long.class),
+                row.get("persona_set_ref", String.class), List.of(row.get("participant_ids", String[].class)));
+    }
+
+    // 회차 상태와 체크포인트를 함께 저장해 둘 중 하나만 반영되는 일을 막는다.
+    public Mono<Boolean> pause(long sessionId, int schemaVersion, String snapshotJson) {
+        return databaseClient.sql("""
+                WITH paused AS (
+                    UPDATE sessions SET status = 'PAUSED'
+                    WHERE id = :sessionId AND status = 'IN_PROGRESS'
+                    RETURNING id
+                )
+                INSERT INTO session_checkpoints (session_id, schema_version, revision, snapshot)
+                SELECT id, :schemaVersion, 1, CAST(:snapshot AS jsonb) FROM paused
+                ON CONFLICT (session_id) DO UPDATE
+                SET schema_version = EXCLUDED.schema_version, revision = session_checkpoints.revision + 1,
+                    snapshot = EXCLUDED.snapshot, saved_at = CURRENT_TIMESTAMP, resume_token = NULL, resume_until = NULL
+                """).bind("sessionId", sessionId).bind("schemaVersion", schemaVersion).bind("snapshot", snapshotJson)
+                .fetch().rowsUpdated().map(count -> count == 1);
+    }
+
+    public Mono<Boolean> confirmResume(long sessionId, long userId, int authVersion, UUID token) {
+        return databaseClient.sql("""
+                UPDATE sessions s SET status = 'IN_PROGRESS'
+                FROM session_checkpoints c, users u, projects p
+                WHERE s.id = :sessionId AND s.status = 'PAUSED' AND c.session_id = s.id
+                  AND c.resume_token = :token AND c.resume_until > statement_timestamp()
+                  AND s.user_id = :userId AND u.id = :userId AND u.auth_version = :authVersion
+                  AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
+                """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
+                .bind("token", token).fetch().rowsUpdated().map(count -> count == 1);
+    }
+
+    // 복원 실패나 재접속 뒤 연결 유실은 기존 저장본으로 다시 이어 갈 수 있게 한다.
+    public Mono<Void> releaseResume(long sessionId, UUID token) {
+        return databaseClient.sql("""
+                WITH released AS (
+                    UPDATE sessions s SET status = 'PAUSED'
+                    FROM session_checkpoints c
+                    WHERE s.id = :sessionId AND s.status IN ('PAUSED', 'IN_PROGRESS')
+                      AND c.session_id = s.id AND c.resume_token = :token
+                    RETURNING s.id
+                )
+                UPDATE session_checkpoints c SET resume_token = NULL, resume_until = NULL
+                FROM released r WHERE c.session_id = r.id AND c.resume_token = :token
+                """).bind("sessionId", sessionId).bind("token", token).fetch().rowsUpdated().then();
     }
 
     // 진행 중인 회차의 실제 참여 위원 질문만 AI 초기화에 사용한다.
@@ -195,6 +278,24 @@ public class SessionRepository {
                 WHERE s.id = :sessionId AND s.status = 'IN_PROGRESS'
                 GROUP BY s.id
                 """).bind("sessionId", sessionId).mapValue(String.class).one();
+    }
+
+    // 정상 종료를 반영한 회차만 평가 큐에 넣는다. 상태 전환과 작업 등록은 같은 SQL에서 끝낸다.
+    public Mono<Void> endAndQueueEvaluation(long sessionId) {
+        return databaseClient.sql("""
+                WITH ended AS (
+                    UPDATE sessions
+                    SET status = 'EVALUATING', ended_at = CURRENT_TIMESTAMP
+                    WHERE id = :sessionId AND status = 'IN_PROGRESS'
+                    RETURNING id
+                )
+                INSERT INTO evaluation_jobs (session_id)
+                SELECT id FROM ended
+                ON CONFLICT (session_id) DO NOTHING
+                """)
+                .bind("sessionId", sessionId)
+                .fetch().rowsUpdated()
+                .then();
     }
 
     public Mono<Void> end(long sessionId) {

@@ -3,11 +3,13 @@ package com.ptssam.backendapi.domain.sessions.service;
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
+import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -22,6 +24,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +35,9 @@ public class SessionService {
     private final SessionRepository sessionRepository;
     private final UserRepository userRepository;
     private final ReactiveStringRedisTemplate redis;
+
+    @Value("${app.ws.resume-timeout}")
+    private Duration resumeTimeout;
 
     /** 최초 구성의 전원이 참여하는 세션을 생성한다. */
     @Transactional
@@ -126,7 +132,7 @@ public class SessionService {
         return sessionRepository.findOwnedSessionStatus(sessionId, userId, authVersion)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
-                .filter(SessionStatus.READY::equals)
+                .filter(SessionStatus::connectable)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "접속할 수 없는 세션 상태입니다.")))
                 // UUID 난수 초기화가 이벤트 루프를 막을 수 있어 별도 스케줄러에서 실행한다.
@@ -160,7 +166,7 @@ public class SessionService {
                     return new TicketOwner(Long.parseLong(fields[0]), authVersion);
                 })
                 .flatMap(owner -> sessionRepository.findOwnedSessionStatus(sessionId, owner.userId(), owner.authVersion())
-                        .filter(SessionStatus.READY::equals)
+                        .filter(SessionStatus::connectable)
                         .map(status -> owner));
     }
 
@@ -171,12 +177,41 @@ public class SessionService {
                 .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion));
     }
 
+    @Transactional
+    public Mono<SessionResumeData> claimResume(long sessionId, long userId, int authVersion) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(locked -> sessionRepository.claimResume(sessionId, locked, authVersion, resumeTimeout.toMillis()));
+    }
+
+    @Transactional
+    public Mono<Boolean> pause(long sessionId, long userId, int schemaVersion, String snapshotJson) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(locked -> sessionRepository.pause(sessionId, schemaVersion, snapshotJson));
+    }
+
+    @Transactional
+    public Mono<Boolean> confirmResume(long sessionId, long userId, int authVersion, UUID token) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(locked -> sessionRepository.confirmResume(sessionId, locked, authVersion, token));
+    }
+
+    @Transactional
+    public Mono<Void> releaseResume(long sessionId, long userId, UUID token) {
+        return userRepository.lockActiveUser(userId).flatMap(locked -> sessionRepository.releaseResume(sessionId, token));
+    }
+
     public Mono<String> findStartQuestions(long sessionId) {
         return sessionRepository.findStartQuestions(sessionId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
     }
 
+    // AI가 사용자 종료를 확인한 회차를 평가 대기로 바꾸고 평가 작업을 등록한다.
+    public Mono<Void> endAndQueueEvaluation(long sessionId) {
+        return sessionRepository.endAndQueueEvaluation(sessionId);
+    }
+
+    // 종료 확인 전에 중계가 끝나면 회차 종료 시각만 기록한다.
     public Mono<Void> end(long sessionId) {
         return sessionRepository.end(sessionId);
     }
