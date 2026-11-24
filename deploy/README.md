@@ -33,7 +33,7 @@ deploy/
 | `harbor-cred`           | 레지스트리 인증                                              | 이미지 pull (default ServiceAccount 에 연결됨)             | 강사 제공 (만들지 않음) |
 | `backend-api-secrets`   | `JWT_SECRET`, `JWT_REFRESH_SECRET`                           | backend-api 토큰 서명                                      | 인프라 담당             |
 | `document-job-tokens`   | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당             |
-| `ai-api-secrets`        | `OPENAI_API_KEY`, `FILE_EMBEDDING_URL`, `FILE_EMBEDDING_TOKEN` (+선택 `PTSSAM_INFERENCE_URL`, `PTSSAM_INFERENCE_TOKEN`) | ai-server: 분석·질문 생성(OpenAI), 원격 BGE-M3 임베딩 | AI 담당 |
+| `ai-api-secrets`        | `OPENAI_API_KEY` | ai-server: 분석·질문 생성(OpenAI) | AI 담당 |
 | `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION`                                    | backend-api S3 업로드                                      | 강사 제공 (만들지 않음) |
 
 ```bash
@@ -49,15 +49,13 @@ kubectl create secret generic document-job-tokens -n u1-6 \
 
 # 이미 있는 키(예: 외부 API 키)는 화면·기록에 남지 않게 입력받는다
 read -s OPENAI_API_KEY; echo
-read -s FILE_EMBEDDING_TOKEN; echo
-kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY" \
-  --from-literal=FILE_EMBEDDING_URL="https://<원격 BGE-M3 주소>" --from-literal=FILE_EMBEDDING_TOKEN="$FILE_EMBEDDING_TOKEN"
-unset OPENAI_API_KEY FILE_EMBEDDING_TOKEN
+kubectl create secret generic ai-api-secrets -n u1-6 --from-literal=OPENAI_API_KEY="$OPENAI_API_KEY"
+unset OPENAI_API_KEY
 
 kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 보인다
 ```
 
-## 자원 배분 (팀 쿼터 CPU 2 · 메모리 4Gi)
+## 자원 배분 (팀 쿼터 limits CPU 8 · 메모리 30Gi, requests 동일 — 11/24 `kubectl describe quota` 확인)
 
 | 서비스                               | requests CPU / 메모리 | limits CPU / 메모리  |
 | ------------------------------------ | --------------------- | -------------------- |
@@ -67,9 +65,8 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 | **합계**                             | 300m / 608Mi          | **1000m / 약 1.2Gi** |
 | 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi        | +700m / +1Gi         |
 
-ai-server(Service 이름 `ai-api:5001`)는 남은 limits 에 맞춰 **400m / 1536Mi**(requests 100m / 512Mi)로 둔다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
-로컬 BGE-M3(약 3.2Gi)는 쿼터에 들어가지 않으므로 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다.
-외부 터널(Tailscale·cloudflared·ngrok) 파드는 새로 만들 수 없으니, 원격 임베딩은 파드가 밖으로 호출하는 HTTPS 주소여야 한다.
+ai-server(Service 이름 `ai-api:5001`)는 **requests 500m / 3Gi, limits 2 / 5Gi**. BGE-M3 를 파드 안에서 돌리고(기동 후 약 3.2Gi), 가중치는 `shared-efs` 의 `ptssam/hf-cache` 를 붙여 다시 받지 않는다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
+외부 터널(Tailscale·cloudflared·ngrok) 파드·사이드카는 만들 수 없다.
 
 ### ai-server 처음 켤 때
 1. `ai-api-secrets` 생성(위 명령). `document-job-tokens` 는 backend-api 와 같은 것을 쓴다

@@ -1,5 +1,5 @@
-# ai-server dev 자원. 팀 쿼터(limits CPU 2 · 메모리 4Gi) 안: backend-api 700m/1Gi(+교체 중 700m/1Gi) · redis 200m/128Mi 를 빼고 남는 만큼.
-# 로컬 BGE-M3(약 3.2Gi)는 들어가지 않으므로 임베딩은 원격(FILE_EMBEDDING_URL · PTSSAM_INFERENCE_URL)만 쓴다.
+# ai-server dev 자원. 팀 쿼터(team-quota)는 limits CPU 8 · 메모리 30Gi (kubectl -n u1-6 describe quota, 11/24 확인).
+# BGE-M3 를 파드 안에서 돌린다(기동 후 약 3.2Gi). 가중치는 shared-efs 의 ptssam/hf-cache.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,5 +10,5 @@ spec:
       containers:
         - name: ai-server
           resources:
-            requests: { cpu: 100m, memory: 512Mi }
-            limits: { cpu: 400m, memory: 1536Mi }
+            requests: { cpu: 500m, memory: 3Gi }
+            limits: { cpu: "2", memory: 5Gi }
