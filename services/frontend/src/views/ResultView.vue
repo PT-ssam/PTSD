@@ -40,7 +40,7 @@
         <div v-if="weakItem" class="wkb"><Icon n="alert" :s="15" /><span><b>{{ weakItem.name }}</b> 항목의 {{ weakText }}{{ ro(weakText) }} 이번 회차에서 가장 약합니다.</span></div>
       </div>
 
-      <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리 질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
+      <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
       <!-- 낮은 점수 순 · 질문 순 모두 닫힌 목록으로 시작 -->
       <div class="card">
         <template v-for="q in list" :key="q.no">

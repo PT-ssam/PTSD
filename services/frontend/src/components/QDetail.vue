@@ -1,4 +1,4 @@
-<!-- 질문 하나의 흐름: 질문 → 답변 → (끼어들기 · 꼬리 질문) → 피드백 · 모범 답안 → (판단 근거는 눌러서 열기) → 이 질문 평가 -->
+<!-- 질문 하나의 흐름: 질문 → 답변 → (끼어들기 · 꼬리질문) → 피드백 · 모범 답안 → (판단 근거는 눌러서 열기) → 이 질문 평가 -->
 <template>
   <div class="sts">
     <div class="st q"><span class="stn">{{ n(1) }}</span><div class="stb"><div class="sth"><b>질문 · {{ jname(q.judge) }}</b></div><p>{{ q.text }}</p></div></div>
@@ -10,7 +10,7 @@
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="6" /></div><p>{{ q.intr.answer }}</p></div></div>
     </template>
     <template v-if="q.tail">
-      <div class="st q"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리 질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
+      <div class="st q"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="9" /></div><p>{{ q.tail.answer }}</p></div></div>
     </template>
     <div class="st f"><span class="stn">{{ n(base + 1) }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p>

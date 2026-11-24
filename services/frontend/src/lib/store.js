@@ -618,7 +618,7 @@ export const isMarked = (p, title) => !!p.marks?.some((m) => m.title === title)
 //   다음 회차 반영은 '좋아요 · 별로예요'가 아니라 고른 이유로 정합니다. (이유가 없으면 기록만)
 //   skip: 회차를 시작할 때 setup.skip 으로 넘겨 그 질문을 뺌 (시안에서 바로 동작)
 //   include · more · deeper · easier · harder · reword: 질문 생성(서버)에 넘김
-//   너무 쉬워요(harder): 이 질문을 어려운 질문으로 바꿈 / 더 깊게(deeper): 이 질문은 두고 꼬리 질문을 깊게
+//   너무 쉬워요(harder): 이 질문을 어려운 질문으로 바꿈 / 더 깊게(deeper): 이 질문은 두고 꼬리질문을 깊게
 export const QRATE = {
   up: [
     { r: '실전에 나올 법해요.', act: 'more', say: '이 질문과 관련된 질문을 더 냅니다.' },

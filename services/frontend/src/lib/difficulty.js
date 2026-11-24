@@ -1,8 +1,8 @@
-// 질문 난이도 (절대 기준): 답이 제안서에 얼마나 잘 나와 있나 + 꼬리 질문이 붙나
+// 질문 난이도 (절대 기준): 답이 제안서에 얼마나 잘 나와 있나 + 꼬리질문이 붙나
 //   쉬움   = 제안서에 답이 그대로 있음
 //   보통   = 제안서 여러 곳을 모아야 답이 됨
 //   어려움 = 제안서에 답이 없거나 약점을 찌름
-//   꼬리 질문이 붙으면 한 단계 올림 (어려움이 최고)
+//   꼬리질문이 붙으면 한 단계 올림 (어려움이 최고)
 //
 // ※ 지금은 가상 데이터입니다. 실제로는 'RFP 대비 제안서 점검' 결과(충족 · 부분 충족 · 누락/불일치)로 evid 를 채웁니다.
 
@@ -26,5 +26,5 @@ function fakeEvid(q) {
 export function difficulty(q) {
   const evid = q.evid || fakeEvid(q)
   const lv = Math.min(2, EVID_LV[evid] + (q.tail ? 1 : 0))
-  return { ...LEVELS[lv], lv, evid, why: EVID_TEXT[evid] + (q.tail ? ' + 꼬리 질문' : '') }
+  return { ...LEVELS[lv], lv, evid, why: EVID_TEXT[evid] + (q.tail ? ' + 꼬리질문' : '') }
 }

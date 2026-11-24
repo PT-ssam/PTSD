@@ -95,7 +95,7 @@
           <div class="rp-kpis">
             <div class="rp-kpi"><span>전체 시간</span><b class="t">{{ fmtDur(s.dur) }}</b></div>
             <div class="rp-kpi"><span>질문당 평균</span><b class="t">{{ fmtDur(Math.round(s.dur / Math.max(1, res.counts.q))) }}</b></div>
-            <div class="rp-kpi"><span>꼬리 질문 받음</span><b class="t">{{ res.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
+            <div class="rp-kpi"><span>꼬리질문 받음</span><b class="t">{{ res.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
             <div class="rp-kpi"><span>끼어들기 받음</span><b class="t">{{ res.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
           </div>
         </section>
@@ -113,7 +113,7 @@
             <dl>
               <dt>질문</dt><dd>{{ q.text }}</dd>
               <dt>내 답변</dt><dd>{{ q.answer }}</dd>
-              <template v-if="q.tail"><dt>꼬리 질문</dt><dd>{{ q.tail.text }}<br><span class="mut">답변: </span>{{ q.tail.answer }}</dd></template>
+              <template v-if="q.tail"><dt>꼬리질문</dt><dd>{{ q.tail.text }}<br><span class="mut">답변: </span>{{ q.tail.answer }}</dd></template>
               <template v-if="q.intr"><dt>끼어들기</dt><dd>{{ q.intr.text }} <span class="mut">({{ q.intr.why }})</span><br><span class="mut">답변: </span>{{ q.intr.answer }}</dd></template>
               <dt>피드백</dt><dd>{{ q.fb }}</dd>
               <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
