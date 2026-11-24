@@ -6,12 +6,15 @@ on:
     branches: [main]
     paths:
       - "services/ai-server/**"
-      - "deploy/**"
+      - "deploy/base/ai-server/**"
+      - "deploy/base/redis/**"
+      - "deploy/overlays/dev/common/**"
+      - "deploy/overlays/dev/ai-server/**"
       - ".github/workflows/deploy-ai-server.yaml"
       - ".github/workflows/_deploy.yaml"
 
-concurrency: # 배포는 한 번에 하나씩. 진행 중인 배포를 취소하지 않는다
-  group: deploy-ai-server
+concurrency: # 모든 서비스 배포를 한 줄로 세운다 (공통 리소스를 동시에 적용하지 않게). 진행 중인 배포는 취소하지 않는다
+  group: deploy-u1-6
   cancel-in-progress: false
 
 permissions:
