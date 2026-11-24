@@ -2,7 +2,7 @@
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
 import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
-import { legacyAvatarId, FACE_IDS } from './faces.js'
+import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
 import { LIVE } from './mode.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
@@ -117,6 +117,7 @@ function seed() {
     events: seedEvents(),
     cats: seedCats(),
     presCat: seedPres(),
+    library: seedLibrary(), libSeeded: true, // 심사위원 구성 라이브러리(목업 예시)
     proposals: [
       {
         id: 'p1', name: '○○공단 차세대 데이터 플랫폼', date: plusDays(2), dOff: 2, template: 'A', status: 'ready', progress: 100,
@@ -213,6 +214,12 @@ function migrate(st) {
   if (!st.events.some((e) => e.cat === 'etc')) st.cats = st.cats.filter((c) => c.id !== 'etc')
   for (const e of st.events) e.cat ||= 'ev'
   st.trash ||= []
+  // 심사위원 구성 라이브러리(목업 예시). 예시 구성은 한 번만 넣고, 사용자가 저장한 구성은 그대로 둠
+  if (!st.libSeeded) { st.library = [...seedLibrary(), ...(st.library || [])]; st.libSeeded = true }
+  { const names = Object.fromEntries(seedLibrary().map((k) => [k.id, k.projectName])); for (const k of st.library || []) { delete k.official; if (!k.projectName && names[k.id]) k.projectName = names[k.id] } } // 예전 저장분: '공식' 없앰 · 제안 이름 채움
+  // 같은 사람이 똑같은 구성을 두 번 저장한 것(중복 막기 전에 생긴 것)은 최근 것 하나만 남김
+  { const seen = new Set(); const sig = (k) => k.ownerEmail + '|' + k.panel.map((j) => [j.key, j.sub, j.rank, j.affinityCode || j.stance, FACE_META[j.avatarId]?.genderLabel || ''].join('/')).sort().join(',')
+    st.library = [...(st.library || [])].sort((a, b) => b.at - a.at).filter((k) => !seen.has(sig(k)) && seen.add(sig(k))) }
   delete st.site
   st.skin = 'basic' // 시트형 · 토스풍은 쓰지 않기로 함 (토스풍 시안은 _보관/2026-11-18_토스풍)
   // 목업 계정 목록에 없는 사용자(예전에 저장된 실제 로그인 정보)는 로그아웃 상태로
@@ -692,6 +699,43 @@ export function savePanel(p, setup, from, mode = 'practice') {
   const i = p.panels.findIndex((x) => x.mode === mode && sameSetup(x, clean))
   const prev = i >= 0 ? p.panels.splice(i, 1)[0] : null
   p.panels.unshift({ id: prev?.id || 'k' + Date.now().toString(36), mode, name: prev?.name, at: Date.now(), from, ...clean })
+}
+
+// ───────── 심사위원 구성 라이브러리 (회사 안 공유, 목업 시안)
+//   구성 하나 = 심사위원 세트(분야 · 세부 분야 · 직책 · 우호도 · 얼굴). 저장하면 회사 사람들이 '공유 구성'에서 불러올 수 있음(공개 범위 없음)
+//   불러오면 내 제안에 복사됨(원본은 그대로). 원본을 지울 수 있는 사람은 만든 사람뿐. 저장할 때 그 제안 이름(projectName)도 함께 남김
+// function 으로 선언: 모듈을 읽는 중(load → migrate)에 불려도 쓸 수 있게
+function seat(key, sub, rank, stance, avatarId) { return { key, sub, rank, stance, affinityCode: affinityCodeOf({ stance }), avatarId } }
+function seedLibrary() {
+  const day = (n) => Date.now() - n * DAY
+  return [
+    { id: 'L1', name: '조달청 표준 평가위원 5인', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'admin1@ptsd.demo', ownerName: '김한솔', at: day(20),
+      panel: [seat('재무', '사업비 산정', '임원', '중립', 'm2'), seat('기술', '아키텍처', '대학교수', '중립', 'm1'), seat('보안', '정보보호 관리', '팀장', '공격', 'f1'), seat('도메인', '정책 · 제도', '대학교수', '중립', 'f2'), seat('운영', '유지보수', '실무진', '우호', 'm4')] },
+    { id: 'L2', name: '금융권 보안 깐깐 구성', projectName: '◎◎은행 차세대 뱅킹', ownerEmail: 'user2@ptsd.demo', ownerName: '박준형', at: day(9),
+      panel: [seat('보안', '개인정보', '임원', '공격', 'f3'), seat('보안', '인증 · 접근통제', '팀장', '공격', 'm5'), seat('기술', '데이터', '실무진', '중립', 'm3'), seat('재무', '원가 · 예산', '팀장', '중립', 'f4'), seat('운영', '장애 대응', '실무진', '중립', 'm6')] },
+    { id: 'L3', name: '공공 SI 기술 중심', projectName: '△△시 스마트시티 통합관제', ownerEmail: 'user1@ptsd.demo', ownerName: '이성환', at: day(5),
+      panel: [seat('기술', '아키텍처', '실무진', '공격', 'm7'), seat('기술', '소프트웨어 개발', '팀장', '중립', 'f5'), seat('보안', '네트워크 보안', '실무진', '중립', 'm8'), seat('도메인', '업무 프로세스', '대학교수', '우호', 'f6'), seat('운영', '교육 · 이관', '팀장', '중립', 'f7')] },
+    { id: 'L4', name: '공공 예산 심사 대비', projectName: '◇◇원 클라우드 전환', ownerEmail: 'admin1@ptsd.demo', ownerName: '김한솔', at: day(3),
+      panel: [seat('재무', '사업비 산정', '임원', '공격', 'm2'), seat('재무', '투자 효과', '팀장', '중립', 'f8'), seat('도메인', '현장 적용', '실무진', '우호', 'f2'), seat('기술', 'AI · 분석', '대학교수', '중립', 'm1'), seat('운영', '서비스 운영', '실무진', '중립', 'm4')] },
+    { id: 'L5', name: '내 리허설용 (공격 위주)', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'user1@ptsd.demo', ownerName: '이성환', at: day(1),
+      panel: [seat('기술', '품질 · 테스트', '팀장', '공격', 'm3'), seat('보안', '개인정보', '실무진', '공격', 'f1'), seat('재무', '원가 · 예산', '임원', '공격', 'm6'), seat('도메인', '정책 · 제도', '대학교수', '공격', 'f4'), seat('운영', '장애 대응', '팀장', '공격', 'm8')] },
+  ]
+}
+// 내 구성(내가 저장한 것) · 공유 구성(회사 다른 사람이 저장한 것)
+export function libraryFor(tab) {
+  const me = store.user
+  if (!me) return []
+  return (store.library || []).filter((k) => (tab === 'mine' ? k.ownerEmail === me.email : k.ownerEmail !== me.email))
+}
+export function saveToLibrary({ name, panel, projectName = '' }) {
+  const me = store.user
+  const k = { id: 'L' + Date.now().toString(36), name: name.trim(), projectName, ownerEmail: me.email, ownerName: me.name, at: Date.now(),
+    panel: JSON.parse(JSON.stringify(panel.map(({ id, added, personaId, ...j }) => j))) }
+  store.library = [k, ...(store.library || [])]
+  return k
+}
+export function deleteFromLibrary(id) {
+  store.library = (store.library || []).filter((k) => !(k.id === id && k.ownerEmail === store.user?.email))
 }
 
 // ───────── 회차 준비
