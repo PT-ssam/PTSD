@@ -5,5 +5,11 @@ public enum SessionStatus {
     IN_PROGRESS,
     ENDED,
     EVALUATING,
-    EVALUATED
+    EVALUATED,
+    EVALUATION_FAILED,
+    PAUSED;
+
+    public boolean connectable() {
+        return this == READY || this == PAUSED;
+    }
 }
