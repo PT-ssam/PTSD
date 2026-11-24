@@ -33,6 +33,7 @@ import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.UUID;
 
@@ -41,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("[PTSD-183] 프로젝트 정보 수정과 회원 탈퇴 경합")
+@DisplayName("[API] 프로젝트 수정·복구와 회원 탈퇴 경합")
 class ProjectPatchWithdrawalIntegrationTest {
     private static final Duration WAIT = Duration.ofSeconds(10);
     private static final String PASSWORD = "Test1234!";
@@ -101,6 +102,23 @@ class ProjectPatchWithdrawalIntegrationTest {
         assertWithdrawnWithTitle(CHANGED);
     }
 
+    @Test
+    @DisplayName("탈퇴가 먼저 커밋되면 이미 인증된 복구 요청은 404이고 프로젝트 삭제 시각이 유지된다")
+    void withdrawalCommitsBeforeRestore() {
+        OffsetDateTime deletedAt = OffsetDateTime.parse("2026-11-23T10:05:00Z");
+        db.sql("UPDATE projects SET deleted_at = :at WHERE id = :id")
+                .bind("id", project).bind("at", deletedAt).then().block(WAIT);
+
+        var withdrawal = accounts.withdrawMe(owner, new WithdrawAccountRequest(PASSWORD));
+        var restore = request(HttpMethod.POST, "/api/project/" + project + "/restore", null);
+        assertOrdering(withdrawal.map(ResponseEntity::getStatusCode), restore,
+                HttpStatus.NO_CONTENT, HttpStatus.NOT_FOUND);
+
+        assertThat(users.findById(owner).block(WAIT).getDeletedAt()).isNotNull();
+        assertThat(db.sql("SELECT deleted_at FROM projects WHERE id = :id")
+                .bind("id", project).mapValue(OffsetDateTime.class).one().block(WAIT)).isEqualTo(deletedAt);
+    }
+
     private void assertOrdering(Mono<HttpStatusCode> first, Mono<HttpStatusCode> second,
                                 HttpStatus firstStatus, HttpStatus secondStatus) {
         var holder = Sinks.<Integer>one();
@@ -134,9 +152,9 @@ class ProjectPatchWithdrawalIntegrationTest {
         var request = http.method(method).uri(path)
                 .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner, 0)))
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
-                .header(data.path("headerName").asString(), data.path("token").asString())
-                .contentType(MediaType.APPLICATION_JSON).bodyValue(body);
-        return Mono.fromCallable(() -> request.exchange().expectBody().returnResult().getStatus())
+                .header(data.path("headerName").asString(), data.path("token").asString());
+        var prepared = body == null ? request : request.contentType(MediaType.APPLICATION_JSON).bodyValue(body);
+        return Mono.fromCallable(() -> prepared.exchange().expectBody().returnResult().getStatus())
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
