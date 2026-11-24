@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
+import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler.SessionPrincipal;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler;
@@ -29,7 +31,7 @@ class SessionWebSocketCancellationTest {
         var principal = UsernamePasswordAuthenticationToken.authenticated(new SessionPrincipal(3L, 7L, 2), null, List.of());
         when(browser.getHandshakeInfo()).thenReturn(handshake);
         when(handshake.getPrincipal()).thenReturn(Mono.just(principal));
-        var startResult = Sinks.<Boolean>one();
+        var startResult = Sinks.<SessionStartData>one();
         when(sessions.start(3L, 7L, 2)).thenReturn(startResult.asMono());
         when(sessions.end(3L)).thenReturn(Mono.empty());
         var handler = new SessionWebSocketHandler(sessions, new ObjectMapper(), URI.create("ws://127.0.0.1:1"));
@@ -39,7 +41,7 @@ class SessionWebSocketCancellationTest {
         subscription.dispose();
         verify(sessions, never()).end(3L);
 
-        startResult.tryEmitValue(true);
+        startResult.tryEmitValue(new SessionStartData("3", "5", SessionMode.PRACTICE, "8", List.of("11")));
         verify(sessions).end(3L);
         verifyNoMoreInteractions(sessions);
     }

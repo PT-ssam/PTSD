@@ -25,11 +25,14 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.web.reactive.socket.CloseStatus;
 import org.springframework.web.reactive.socket.WebSocketMessage;
 import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +45,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,6 +68,7 @@ class SessionWebSocketTest {
     private static final String AI_ACK = "{\"v\":1,\"type\":\"answer.ack\",\"data\":{}}";
     private static final Queue<String> AI_TEXT = new ConcurrentLinkedQueue<>();
     private static final Queue<byte[]> AI_AUDIO = new ConcurrentLinkedQueue<>();
+    private static final AtomicInteger AI_CONNECTIONS = new AtomicInteger();
     private static final AtomicBoolean REJECT_AI = new AtomicBoolean();
     private static DisposableServer ai;
 
@@ -72,6 +77,7 @@ class SessionWebSocketTest {
     @Autowired JwtService jwtService;
     @Autowired SessionService sessionService;
     @Autowired ObjectMapper mapper;
+    @Autowired ReactiveTransactionManager transactionManager;
     @LocalServerPort int port;
 
     private final List<String> keys = new ArrayList<>();
@@ -84,8 +90,9 @@ class SessionWebSocketTest {
                 .route(routes -> routes
                         .route(request -> REJECT_AI.get() && AI_PATH.equals(request.uri()),
                                 (request, response) -> response.status(503).send())
-                        .ws(AI_PATH, (in, out) ->
-                                out.sendObject(in.receiveFrames().handle((frame, sink) -> {
+                        .ws(AI_PATH, (in, out) -> {
+                            AI_CONNECTIONS.incrementAndGet();
+                            return out.sendObject(in.receiveFrames().handle((frame, sink) -> {
                                     if (frame instanceof TextWebSocketFrame text) {
                                         AI_TEXT.add(text.text());
                                         sink.next(new TextWebSocketFrame(AI_TEXT.size() == 1 ? AI_READY : AI_ACK));
@@ -94,7 +101,8 @@ class SessionWebSocketTest {
                                         AI_AUDIO.add(pcm);
                                         sink.next(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(pcm)));
                                     }
-                                }))))
+                            }));
+                        }))
                 .bindNow(TIMEOUT);
         registry.add("app.ws.ai-url", () -> "ws://127.0.0.1:" + ai.port() + AI_PATH);
         registry.add("app.ws.allowed-origin", () -> ORIGIN);
@@ -109,6 +117,7 @@ class SessionWebSocketTest {
     void setUp() {
         AI_TEXT.clear();
         AI_AUDIO.clear();
+        AI_CONNECTIONS.set(0);
         REJECT_AI.set(false);
         http = TestHttp.client(port, TIMEOUT);
     }
@@ -145,7 +154,7 @@ class SessionWebSocketTest {
             http.get().uri(path).headers(h -> h.setBearerAuth("test-ai-service"))
                     .exchange().expectStatus().isNotFound();
             var owner = ownerId();
-            assertThat(sessionService.start(sessionId, owner, 0).block(TIMEOUT)).isTrue();
+            assertThat(sessionService.start(sessionId, owner, 0).block(TIMEOUT)).isNotNull();
             String userToken = jwtService.createAccessToken(owner, 0);
             http.get().uri(path).exchange().expectStatus().isUnauthorized();
             http.get().uri(path).headers(h -> h.setBearerAuth(userToken))
@@ -208,7 +217,7 @@ class SessionWebSocketTest {
             var start = mapper.readTree(AI_TEXT.remove());
             assertThat(start.path("type").asString()).isEqualTo("session.start");
             assertThat(start.path("data").path("sessionId").asString()).isEqualTo(Long.toString(sessionId));
-            assertThat(start.path("data").size()).isEqualTo(1);
+            assertThat(start.path("data").path("mode").asString()).isEqualTo("PRACTICE");
             assertThat(AI_TEXT).containsExactly(FE_EVENT);
             assertThat(AI_AUDIO).hasSize(1);
             assertThat(AI_AUDIO.element()).containsExactly(pcm);
@@ -219,6 +228,28 @@ class SessionWebSocketTest {
             assertEnded(sessionId);
             assertThat(redis.hasKey(ticketKey(sessionId, ticket)).block(TIMEOUT)).isFalse();
             upgrade(sessionId, ticket, ORIGIN).expectStatus().isUnauthorized();
+        }
+
+        @Test
+        @DisplayName("연습 회차 첫 프레임에는 실제로 선택한 위원만 구성 순서대로 담긴다")
+        void sendsOnlySelectedPracticeParticipants() {
+            var roster = roster(false);
+            var selected = List.of(roster.get(1), roster.get(3));
+            assertStartFrame(Map.of("projectId", 1, "mode", "PRACTICE",
+                            "participantPersonaIds", selected.reversed().stream().map(RosterMember::personaId).toList()),
+                    roster.getFirst().setId(), "PRACTICE", selected);
+        }
+
+        @Test
+        @DisplayName("실전 회차 첫 프레임에는 해당 회차의 별도 구성과 참여 위원 전원이 담긴다")
+        void sendsRealRoundWithItsSavedSet() {
+            var original = roster(true);
+            long setId = original.getFirst().setId();
+            // ID 오름차순을 써도 통과하지 않도록 테스트 구성의 표시 순서를 뒤집는다.
+            database.sql("UPDATE persona_set_members SET display_order = 100 - display_order WHERE persona_set_id = :id")
+                    .bind("id", setId).fetch().rowsUpdated().block(TIMEOUT);
+            assertStartFrame(Map.of("projectId", 1, "mode", "REAL", "personaSetId", setId),
+                    setId, "REAL", original.reversed());
         }
     }
 
@@ -235,7 +266,8 @@ class SessionWebSocketTest {
             var claims = Flux.merge(sessionService.start(sessionId, userId, 0),
                     sessionService.start(sessionId, userId, 0)).collectList().block(TIMEOUT);
 
-            assertThat(claims).containsExactlyInAnyOrder(true, false);
+            assertThat(claims).hasSize(1);
+            assertThat(claims.getFirst().sessionId()).isEqualTo(Long.toString(sessionId));
             assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
             sessionService.end(sessionId).block(TIMEOUT);
         }
@@ -257,6 +289,39 @@ class SessionWebSocketTest {
 
             assertThat(close.get()).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
             assertEnded(sessionId);
+        }
+
+        @Test
+        @DisplayName("티켓 승인 후 DB 시작이 거절되면 AI 소켓을 열지 않는다")
+        void doesNotConnectToAiWhenDatabaseRejectsStart() {
+            long sessionId = createSession();
+            String ticket = issueTicket(sessionId);
+            var browserOpened = Sinks.<Void>one();
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+            long userId = ownerId();
+            var client = new ReactorNettyWebSocketClient();
+            var observedClose = new AtomicReference<CloseStatus>();
+            Mono<Void> browser = client.execute(URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)),
+                    headers, socket -> {
+                        browserOpened.tryEmitEmpty();
+                        return socket.receive().then(socket.closeStatus()).doOnNext(observedClose::set).then();
+                    });
+            // 티켓 검증은 정상 완료시키고, 시작이 사용하는 사용자 잠금만 잡아 DB 거절을 재현한다.
+            var userLocked = Sinks.<Void>one();
+            var rejectStart = TransactionalOperator.create(transactionManager).transactional(database
+                    .sql("SELECT id FROM users WHERE id = :userId FOR UPDATE").bind("userId", userId)
+                    .mapValue(Long.class).one()
+                    .doOnNext(id -> userLocked.tryEmitEmpty())
+                    .then(browserOpened.asMono())
+                    .then(database.sql("UPDATE sessions SET status = 'ENDED' WHERE id = :sessionId")
+                            .bind("sessionId", sessionId).fetch().rowsUpdated()).then());
+
+            Mono.when(rejectStart, userLocked.asMono().then(browser)).block(TIMEOUT);
+            assertThat(observedClose.get()).isEqualTo(CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"));
+            assertThat(AI_CONNECTIONS.get()).isZero();
+            assertThat(AI_TEXT).isEmpty();
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("ENDED");
         }
     }
 
@@ -310,6 +375,44 @@ class SessionWebSocketTest {
 
     private long createSession() {
         return createSession(Map.of("projectId", 1));
+    }
+
+    private record RosterMember(long setId, long personaId) {}
+
+    private List<RosterMember> roster(boolean useAlternateSet) {
+        return database.sql("""
+                SELECT m.persona_set_id, m.persona_id FROM projects p
+                JOIN persona_sets s ON s.project_id = p.id
+                JOIN persona_set_members m ON m.persona_set_id = s.persona_set_id
+                WHERE p.id = 1 AND (s.persona_set_id <> p.initial_persona_set_id) = :alternate
+                ORDER BY m.display_order
+                """).bind("alternate", useAlternateSet)
+                .map((row, metadata) -> new RosterMember(row.get("persona_set_id", Long.class),
+                        row.get("persona_id", Long.class))).all().collectList().block(TIMEOUT);
+    }
+
+    private void assertStartFrame(Map<String, ?> request, long setId, String mode, List<RosterMember> roster) {
+        long sessionId = createSession(request);
+        String ticket = issueTicket(sessionId);
+        var headers = new HttpHeaders();
+        headers.setOrigin(ORIGIN);
+        new ReactorNettyWebSocketClient().execute(URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)),
+                headers, socket -> socket.receive().next()
+                        .doOnNext(frame -> assertThat(frame.getPayloadAsText()).isEqualTo(AI_READY))
+                        .then(status(sessionId).doOnNext(value -> assertThat(value).isEqualTo("IN_PROGRESS")))
+                        .then(Mono.defer(() -> socket.close(CloseStatus.NORMAL))))
+                .block(TIMEOUT);
+
+        assertThat(AI_CONNECTIONS.get()).isEqualTo(1);
+        assertThat(AI_TEXT).hasSize(1);
+        String captured = AI_TEXT.element();
+        assertThat(mapper.readTree(captured)).isEqualTo(mapper.valueToTree(Map.of(
+                "v", 1, "type", "session.start", "data", Map.of(
+                        "sessionId", Long.toString(sessionId), "projectId", "1", "mode", mode,
+                        "personaSetId", Long.toString(setId), "participantPersonaIds",
+                        roster.stream().map(member -> Long.toString(member.personaId())).toList()))));
+        System.out.println("모의 AI 첫 수신 " + mode + " " + captured);
+        assertEnded(sessionId);
     }
 
     private long createSession(Map<String, ?> request) {

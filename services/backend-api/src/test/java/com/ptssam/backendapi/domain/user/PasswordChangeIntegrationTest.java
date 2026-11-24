@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.user;
 
 import com.ptssam.backendapi.support.TestHttp;
+import com.ptssam.backendapi.support.SessionFixtures;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.user.dto.ChangePasswordRequest;
 import com.ptssam.backendapi.domain.user.entity.User;
@@ -85,7 +86,7 @@ class PasswordChangeIntegrationTest {
             refreshTokens.delete(id, user.getId()).block(TIMEOUT);
         }
         if (sessionId != null) {
-            database.sql("DELETE FROM sessions WHERE id = :id").bind("id", sessionId).then().block(TIMEOUT);
+            SessionFixtures.removeReadySessionFixture(database, sessionId, projectId).block(TIMEOUT);
         }
         if (projectId != null) {
             database.sql("DELETE FROM projects WHERE id = :id").bind("id", projectId).then().block(TIMEOUT);
@@ -155,7 +156,7 @@ class PasswordChangeIntegrationTest {
         @DisplayName("세션 진행 중에는 변경을 거절하고 세션이 끝나면 변경할 수 있다")
         void refusesWhileSessionIsInProgress() {
             createReadySession();
-            assertThat(sessions.start(sessionId, user.getId(), 0).block(TIMEOUT)).isTrue();
+            assertThat(sessions.start(sessionId, user.getId(), 0).block(TIMEOUT)).isNotNull();
             String access = jwt.createAccessToken(user.getId(), 0);
 
             change(access, PASSWORD, NEW_PASSWORD).expectStatus().isEqualTo(409);
@@ -232,8 +233,8 @@ class PasswordChangeIntegrationTest {
             var owner = sessions.consumeTicket(sessionId, ticket(access)).block(TIMEOUT);
 
             change(access, PASSWORD, NEW_PASSWORD).expectStatus().isNoContent();
-            assertThat(sessions.start(sessionId, owner.userId(), owner.authVersion()).block(TIMEOUT)).isFalse();
-            assertThat(sessions.start(sessionId, user.getId(), 1).block(TIMEOUT)).isTrue();
+            assertThat(sessions.start(sessionId, owner.userId(), owner.authVersion()).block(TIMEOUT)).isNull();
+            assertThat(sessions.start(sessionId, user.getId(), 1).block(TIMEOUT)).isNotNull();
         }
     }
 
@@ -248,8 +249,7 @@ class PasswordChangeIntegrationTest {
         projectId = database.sql("INSERT INTO projects (user_id, title, status) VALUES (:id, '테스트', 'READY') RETURNING id")
                 .bind("id", user.getId()).mapValue(Long.class).one().block(TIMEOUT);
         // 기존 READY 세션을 준비해 인증 변경·탈퇴와 세션 시작의 경합을 검증한다.
-        sessionId = database.sql("INSERT INTO sessions (project_id, user_id) VALUES (:project, :owner) RETURNING id")
-                .bind("project", projectId).bind("owner", user.getId()).mapValue(Long.class).one().block(TIMEOUT);
+        sessionId = SessionFixtures.readySession(database, projectId, user.getId()).block(TIMEOUT);
     }
 
     private String ticket(String access) {
