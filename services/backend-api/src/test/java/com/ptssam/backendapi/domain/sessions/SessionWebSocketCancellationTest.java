@@ -34,7 +34,7 @@ class SessionWebSocketCancellationTest {
         var startResult = Sinks.<SessionStartData>one();
         when(sessions.start(3L, 7L, 2)).thenReturn(startResult.asMono());
         when(sessions.end(3L)).thenReturn(Mono.empty());
-        var handler = new SessionWebSocketHandler(sessions, new ObjectMapper(), URI.create("ws://127.0.0.1:1"));
+        var handler = new SessionWebSocketHandler(sessions, new ObjectMapper(), URI.create("ws://127.0.0.1:1"), "");
 
         var subscription = handler.handle(browser).subscribe();
         verify(sessions).start(3L, 7L, 2);

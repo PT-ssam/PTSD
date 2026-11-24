@@ -2,6 +2,8 @@ package com.ptssam.backendapi.domain.sessions;
 
 import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
+import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler;
+import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler.SessionPrincipal;
 import com.ptssam.backendapi.global.security.JwtService;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
@@ -20,6 +22,7 @@ import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -28,7 +31,9 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.transaction.ReactiveTransactionManager;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.web.reactive.socket.CloseStatus;
+import org.springframework.web.reactive.socket.HandshakeInfo;
 import org.springframework.web.reactive.socket.WebSocketMessage;
+import org.springframework.web.reactive.socket.WebSocketSession;
 import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -51,6 +56,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.sql.init.data-locations=classpath:db/local/session-seed.sql,classpath:fixtures/session-personas.sql",
@@ -65,6 +73,7 @@ class SessionWebSocketTest {
     private static final String ORIGIN = "http://localhost:5173";
     private static final String PATH = "/api/ws/sessions/";
     private static final String AI_PATH = "/internal/ws/sessions";
+    private static final String DISPATCH_TOKEN = "test-ai-dispatch";
     private static final String FE_EVENT = "{\"v\":1,\"type\":\"answer.finish\",\"data\":{}}";
     private static final String AI_READY = "{\"v\":1,\"type\":\"stream.ready\",\"data\":{}}";
     private static final String AI_ACK = "{\"v\":1,\"type\":\"answer.ack\",\"data\":{}}";
@@ -72,6 +81,9 @@ class SessionWebSocketTest {
     private static final Queue<byte[]> AI_AUDIO = new ConcurrentLinkedQueue<>();
     private static final AtomicInteger AI_CONNECTIONS = new AtomicInteger();
     private static final AtomicBoolean REJECT_AI = new AtomicBoolean();
+    private static final AtomicReference<String> EXPECTED_AI_AUTH = new AtomicReference<>();
+    private static final AtomicReference<String> REJECTED_AI_AUTH = new AtomicReference<>();
+    private static final AtomicInteger AI_AUTH_REJECTIONS = new AtomicInteger();
     private static DisposableServer ai;
 
     @Autowired DatabaseClient database;
@@ -90,6 +102,13 @@ class SessionWebSocketTest {
         // 실제 소켓으로 받은 프레임을 기록하고, 텍스트 응답과 PCM을 돌려준다.
         ai = HttpServer.create().host("127.0.0.1").port(0)
                 .route(routes -> routes
+                        .route(request -> AI_PATH.equals(request.uri()) && !EXPECTED_AI_AUTH.get().equals(
+                                        request.requestHeaders().get(HttpHeaders.AUTHORIZATION)),
+                                (request, response) -> {
+                                    REJECTED_AI_AUTH.set(request.requestHeaders().get(HttpHeaders.AUTHORIZATION));
+                                    AI_AUTH_REJECTIONS.incrementAndGet();
+                                    return response.status(401).send();
+                                })
                         .route(request -> REJECT_AI.get() && AI_PATH.equals(request.uri()),
                                 (request, response) -> response.status(503).send())
                         .ws(AI_PATH, (in, out) -> {
@@ -108,6 +127,7 @@ class SessionWebSocketTest {
                 .bindNow(TIMEOUT);
         registry.add("app.ws.ai-url", () -> "ws://127.0.0.1:" + ai.port() + AI_PATH);
         registry.add("app.ws.allowed-origin", () -> ORIGIN);
+        registry.add("app.document-jobs.dispatch.token", () -> DISPATCH_TOKEN);
     }
 
     @AfterAll
@@ -121,6 +141,9 @@ class SessionWebSocketTest {
         AI_AUDIO.clear();
         AI_CONNECTIONS.set(0);
         REJECT_AI.set(false);
+        EXPECTED_AI_AUTH.set("Bearer " + DISPATCH_TOKEN);
+        REJECTED_AI_AUTH.set(null);
+        AI_AUTH_REJECTIONS.set(0);
         http = TestHttp.client(port, TIMEOUT);
     }
 
@@ -355,6 +378,52 @@ class SessionWebSocketTest {
         void endsSessionWhenAiRejectsConnection() {
             REJECT_AI.set(true);
             long sessionId = createSession();
+
+            assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
+            assertEnded(sessionId);
+        }
+
+        @Test
+        @DisplayName("AI가 잘못된 전송 토큰을 거절하면 시작 프레임 없이 중계와 회차를 종료한다")
+        void rejectsAnIncorrectAiDispatchToken() {
+            EXPECTED_AI_AUTH.set("Bearer different-test-token");
+            long sessionId = createSession();
+
+            assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
+            assertThat(AI_AUTH_REJECTIONS.get()).isEqualTo(1);
+            assertThat(REJECTED_AI_AUTH.get()).isEqualTo("Bearer " + DISPATCH_TOKEN);
+            assertThat(AI_CONNECTIONS.get()).isZero();
+            assertThat(AI_TEXT).isEmpty();
+            assertEnded(sessionId);
+        }
+
+        @Test
+        @DisplayName("전송 토큰이 없으면 빈 Bearer 헤더를 보내지 않고 AI 인증 거절 시 회차를 종료한다")
+        void rejectsAnAbsentAiDispatchToken() {
+            long sessionId = createSession();
+            var browser = mock(WebSocketSession.class);
+            var handshake = mock(HandshakeInfo.class);
+            var principal = UsernamePasswordAuthenticationToken.authenticated(
+                    new SessionPrincipal(sessionId, ownerId(), 0), null, List.of());
+            CloseStatus expectedClose = CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED");
+            when(browser.getHandshakeInfo()).thenReturn(handshake);
+            when(handshake.getPrincipal()).thenReturn(Mono.just(principal));
+            when(browser.isOpen()).thenReturn(true);
+            when(browser.close(expectedClose)).thenReturn(Mono.empty());
+            var handler = new SessionWebSocketHandler(sessionService, mapper,
+                    URI.create("ws://127.0.0.1:" + ai.port() + AI_PATH), "");
+
+            handler.handle(browser).block(TIMEOUT);
+
+            verify(browser).close(expectedClose);
+            assertThat(AI_AUTH_REJECTIONS.get()).isEqualTo(1);
+            assertThat(REJECTED_AI_AUTH.get()).isNull();
+            assertThat(AI_CONNECTIONS.get()).isZero();
+            assertThat(AI_TEXT).isEmpty();
+            assertEnded(sessionId);
+        }
+
+        private CloseStatus serverCloseStatus(long sessionId) {
             String ticket = issueTicket(sessionId);
             var headers = new HttpHeaders();
             headers.setOrigin(ORIGIN);
@@ -365,8 +434,7 @@ class SessionWebSocketTest {
                     socket -> socket.receive().then(socket.closeStatus()).doOnNext(close::set).then())
                     .block(TIMEOUT);
 
-            assertThat(close.get()).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
-            assertEnded(sessionId);
+            return close.get();
         }
 
         @Test
