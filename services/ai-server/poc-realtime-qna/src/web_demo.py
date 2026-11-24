@@ -76,12 +76,14 @@ from .ai_eval.judge_panels import router as judge_panels_router
 from .ai_eval.account import router as account_router
 from .ai_eval.be_jobs import router as be_jobs_router
 from .ai_eval.be_initial_drafts import router as be_initial_drafts_router
+from .ai_eval.ws_sessions import router as ws_sessions_router
 from .ai_eval.evaluation_jobs import router as evaluation_jobs_router
 
 app = FastAPI(title="PT쌤 실시간 QnA 웹 데모 (Pipeline A vs B 비교)")
 app.middleware('http')(auth_middleware)
 app.add_middleware(FlowTraceMiddleware)
 app.include_router(lab_router)
+app.include_router(ws_sessions_router)   # 임시 텍스트 모드 /internal/ws/sessions (BE 결합 시험)
 app.include_router(lab_reports_router)
 app.include_router(lab_auth_router)
 app.include_router(lab_admin_router)
