@@ -3,6 +3,7 @@ package com.ptssam.backendapi.domain.sessions.repository;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
+import com.ptssam.backendapi.domain.sessions.dto.SessionReportRow;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import lombok.RequiredArgsConstructor;
@@ -129,6 +130,24 @@ public class SessionRepository {
                 """)
                 .bind("userId", userId)
                 .mapValue(Boolean.class)
+                .one();
+    }
+
+    // 활성 소유자의 회차 상태와 최신 평가 결과를 같은 DB 스냅샷에서 읽는다.
+    public Mono<SessionReportRow> findOwnedReport(long sessionId, long userId, int authVersion) {
+        return databaseClient.sql("""
+                SELECT s.status::text AS session_status, j.status::text AS job_status,
+                       r.report_version, r.report::text AS report_json, j.error_code
+                FROM sessions s
+                JOIN projects p ON p.id = s.project_id AND p.user_id = s.user_id AND p.deleted_at IS NULL
+                JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
+                LEFT JOIN evaluation_jobs j ON j.session_id = s.id
+                LEFT JOIN session_reports r ON r.session_id = s.id AND s.status = 'EVALUATED' AND j.status = 'SUCCEEDED'
+                WHERE s.id = :sessionId AND s.user_id = :userId
+                """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
+                .map((row, metadata) -> new SessionReportRow(SessionStatus.valueOf(row.get("session_status", String.class)),
+                        row.get("job_status", String.class), row.get("report_version", String.class),
+                        row.get("report_json", String.class), row.get("error_code", String.class)))
                 .one();
     }
 

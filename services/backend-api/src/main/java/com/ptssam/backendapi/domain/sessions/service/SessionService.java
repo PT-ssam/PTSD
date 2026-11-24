@@ -4,6 +4,8 @@ import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
+import com.ptssam.backendapi.domain.sessions.dto.SessionReportResponse;
+import com.ptssam.backendapi.domain.sessions.dto.SessionReportRow;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
@@ -18,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -35,6 +38,7 @@ public class SessionService {
     private final SessionRepository sessionRepository;
     private final UserRepository userRepository;
     private final ReactiveStringRedisTemplate redis;
+    private final ObjectMapper objectMapper;
 
     @Value("${app.ws.resume-timeout}")
     private Duration resumeTimeout;
@@ -204,6 +208,37 @@ public class SessionService {
         return sessionRepository.findStartQuestions(sessionId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
+    }
+
+    // 평가 중에는 상태만, 완료 또는 실패 시에는 해당 결과도 함께 내려준다.
+    public Mono<SessionReportResponse> findReport(long sessionId, long userId, int authVersion) {
+        return sessionRepository.findOwnedReport(sessionId, userId, authVersion)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
+                .map(row -> toReportResponse(sessionId, row));
+    }
+
+    private SessionReportResponse toReportResponse(long sessionId, SessionReportRow row) {
+        String id = Long.toString(sessionId);
+        switch (row.status()) {
+            case EVALUATING -> {
+                if ("PENDING".equals(row.jobStatus()) || "DISPATCHED".equals(row.jobStatus())) {
+                    return new SessionReportResponse(id, row.status(), null, null, null);
+                }
+            }
+            case EVALUATED -> {
+                if (row.reportJson() != null && row.reportVersion() != null) {
+                    return new SessionReportResponse(id, row.status(), row.reportVersion(),
+                            objectMapper.readTree(row.reportJson()), null);
+                }
+            }
+            case EVALUATION_FAILED -> {
+                if ("FAILED".equals(row.jobStatus()) && row.errorCode() != null) {
+                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode());
+                }
+            }
+            default -> { }
+        }
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "평가 결과를 조회할 수 없는 세션 상태입니다.");
     }
 
     // AI가 사용자 종료를 확인한 회차를 평가 대기로 바꾸고 평가 작업을 등록한다.
