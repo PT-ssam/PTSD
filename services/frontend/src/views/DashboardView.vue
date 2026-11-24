@@ -122,7 +122,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, openStart } from '../lib/store'
+import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, openStart } from '../lib/store'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
 import { MODES, stanceCount, affinityOf, seatName } from '../lib/panel'
@@ -214,7 +214,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close))
 const removing = ref(null)
 function doRemove() { deleteSession(p.value.id, removing.value.no); removing.value = null; toast('기록을 삭제했습니다.') }
 function startNext() {
-  if (p.value.run) return router.push({ path: '/', query: { resume: p.value.id } })
+  if (p.value.run) return (ui.resume = p.value.id) // 이어서 하기 확인 창을 이 화면 위에
   if (gen.value) return toast('결과를 분석하는 중입니다. 잠시만 기다려 주세요.')
   openStart(p.value)
 }

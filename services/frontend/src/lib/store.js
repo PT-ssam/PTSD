@@ -256,7 +256,7 @@ function load() {
 }
 
 export const store = reactive(load())
-export const ui = reactive({ toast: null, add: null, start: null, notice: null, welcome: false }) // notice: 로그인 화면에 한 번 보여 줄 안내 · welcome: 로그인 직후 전환 화면
+export const ui = reactive({ toast: null, add: null, start: null, notice: null, welcome: false, resume: null }) // resume: 이어서 하기 확인 창을 띄울 제안 id // notice: 로그인 화면에 한 번 보여 줄 안내 · welcome: 로그인 직후 전환 화면
 
 watch(store, (v) => {
   // 백엔드 연결 모드의 로그인 정보는 저장하지 않음 (목업 모드가 같은 저장소를 읽어 실제 계정으로 시작하지 않게)
@@ -827,7 +827,7 @@ export function openProposal(router, p) {
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)
   if (g) return router.push(`/proposals/${p.id}/report`)
-  if (p.run) return router.push({ path: '/', query: { resume: p.id } })
+  if (p.run) return (ui.resume = p.id) // 이어서 하기 확인 창을 지금 화면 위에
   if (p.sessions.length) return router.push(`/proposals/${p.id}/dashboard`)
   return openStart(p)
 }

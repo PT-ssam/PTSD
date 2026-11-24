@@ -18,7 +18,7 @@
 
       <div v-if="!store.proposals.length" class="hm-empty">
         <span class="hm-ei"><Icon n="file" :s="26" :w="1.6" /></span>
-        <b>제안을 추가해 주세요</b>
+        <b>제안을 추가해 주세요.</b>
         <p>RFP와 제안서를 올리면 AI 심사위원이 질문을 준비합니다.</p>
       </div>
 
@@ -33,7 +33,7 @@
             <td>
               <div class="hm-name">
                 <span class="hm-ic" :class="r.kind"><Icon :n="r.icon" :s="16" /></span>
-                <div><b>{{ r.p.name }}</b><small>{{ r.files }}</small></div>
+                <div><b>{{ r.p.name }}</b><small v-if="r.files">{{ r.files }}</small></div>
               </div>
             </td>
             <td>
@@ -55,7 +55,7 @@
               <span v-else class="mut">-</span>
             </td>
             <td class="hm-act" @click.stop>
-              <button v-if="r.p.run" class="btn pri sm hm-wide" @click="resuming = r.p">이어서 하기</button>
+              <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide off" @click="openProposal(router, r.p)">분석 실패</button>
               <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span>분석 중 {{ r.p.progress }}%</span></button>
@@ -78,10 +78,10 @@
     <!-- 오른쪽: 다가오는 일정 · 최근 기록. 각 최대 5줄, 두 상자는 늘 같은 크기(일정 화면 달력 높이와 맞춤) -->
     <aside class="hm-side">
       <div class="hm-card">
-        <div class="hm-ch"><b>다가오는 일정</b><button class="hm-more" @click="router.push('/calendar')">일정 보기<Icon n="right" :s="13" /></button></div>
+        <div class="hm-ch"><b>다가오는 일정</b><button v-if="soon.length" class="hm-more" @click="router.push('/calendar')">일정 보기<Icon n="right" :s="13" /></button></div>
         <ul v-if="soon.length" class="hm-soon">
           <li v-for="e in soon" :key="e.id" :class="[e.kind, { done: e.done }]" :style="{ '--k': e.color }" @click="router.push('/calendar')">
-            <span class="hm-day"><b>{{ e.d }}</b><small>{{ e.w }}</small></span>
+            <span class="hm-day"><b :class="{ lg: e.d.length > 6 }">{{ e.d }}</b><small>{{ e.w }}</small></span>
             <div><b>{{ e.title }}</b><small>{{ e.sub }}</small></div>
           </li>
         </ul>
@@ -106,23 +106,18 @@
       <Confirm v-if="removing" title="제안을 삭제할까요?" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
         <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<template v-if="!LIVE"><br>계정 정보의 삭제 내역에서 되돌릴 수 있습니다.</template></p>
       </Confirm>
-      <Confirm v-if="resuming?.run" :title="`${resuming.run.label || resuming.run.no + '회차'}를 이어서 할까요?`" icon="play" ok="이어서 시작" cancel="취소" @ok="doResume" @cancel="resuming = null">
-        <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ resuming.run.q + 1 }}</b></div><div><span>남은 시간</span><b>{{ fmtDur(Math.max(0, resuming.run.left)) }}</b></div></div>
-        <p class="note2">시작하면 녹음이 다시 켜지고<br>{{ resumeJudge }}이 질문 {{ resuming.run.q + 1 }}을 다시 말합니다.</p>
-      </Confirm>
     </template>
   </AppShell>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { LIVE } from '../lib/mode'
 import { loadProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
-import { TEMPLATES, judgeOf } from '../lib/templates'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
 import EditProposalModal from '../components/EditProposalModal.vue'
@@ -144,9 +139,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => clearInterval(poll))
 const removing = ref(null)
-const resuming = ref(null)
 
-const KINDS = [['rfp', 'RFP'], ['proposal', '제안서'], ['qa', '예상 Q&A'], ['deck', '참고자료']]
 const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length
 // 제안 검색: 이름 · 올린 파일 이름으로 찾기
 const q = ref('')
@@ -161,7 +154,7 @@ const rows = computed(() => sorted().filter(hit).map((p) => {
   return {
     p, icon, kind: p.status === 'ready' ? (p.sessions.length ? 'has' : 'new') : 'wait',
     dd: dday(p.date), gen: generating(p),
-    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.' : KINDS.filter(([k]) => p.files[k]?.length).map(([k, t]) => `${t} ${p.files[k].length}`).join(' · '),
+    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.' : '', // 올린 자료 목록은 수정(연필)에서 봄
     counts: [['practice', '연습'], ['real', '실전']].map(([k, l]) => ({ k, l, n: modeSessions(p, k).length })).filter((c) => c.n),
     // 최근 점수 = 지표 4개 평균(10점 만점). 연습은 위원을 골라 할 수 있어 점수가 들쭉날쭉하므로 실전 기준, 실전이 없으면 연습
     base: done.some((s) => s.mode === 'real') ? 'real' : 'practice',
@@ -203,25 +196,11 @@ function spark(vs) {
   return vs.map((v, i) => `${(i * 62) / (vs.length - 1) + 1},${20 - ((v - lo) / (hi - lo)) * 18}`).join(' ')
 }
 
-watchEffect(() => {
-  if (route.query.resume) resuming.value = getProposal(route.query.resume) || null
-})
-const resumeJudge = computed(() => {
-  const p = resuming.value
-  if (!p?.run) return ''
-  const tpl = TEMPLATES[p.template]
-  return judgeOf(tpl, tpl.questions[p.run.q].judge).name
-})
 async function doRemove() {
   const { id, name: n } = removing.value
   removing.value = null
   const err = await deleteProject(id)
   toast(err || `${n} 제안을 삭제했습니다.`)
-}
-function doResume() {
-  const id = resuming.value.id
-  resuming.value = null
-  router.push(`/proposals/${id}/sim`)
 }
 </script>
 
@@ -258,8 +237,9 @@ function doResume() {
 .hm-soon li > div small, .hm-rec li > div small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .hm-soon li:hover b, .hm-rec li:hover b { color: var(--pri) }
 .hm-soon li.done > div b { text-decoration: line-through; color: var(--ink3) } /* 완료한 일정 */
-.hm-day { width: 74px; flex: none; text-align: center; border-radius: 8px; padding: 5px 0; background: var(--soft); border-left: 3px solid var(--k, #3b82f6) } /* 분류 색 */
-.hm-day b { display: block; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums }
+.hm-day { width: 86px; flex: none; text-align: center; border-radius: 8px; padding: 5px 0; background: var(--chip); border-left: 3px solid var(--k, #3b82f6) } /* 분류 색 */
+.hm-day b { display: block; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap }
+.hm-day b.lg { font-size: 12.5px; letter-spacing: -.02em } /* 달을 넘기는 기간(11.29~12.1)도 한 줄 안에 */
 .hm-day small { display: block; font-size: 11px; color: var(--ink3) }
 .hm-rec em { font-style: normal; font-size: 16px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums }
 .hm-hd { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px 16px }
@@ -312,7 +292,7 @@ function doResume() {
   .hm-ch { margin-bottom: 6px }
   .hm-soon li > div b, .hm-rec li > div b { font-size: 13px }
   .hm-soon li > div small, .hm-rec li > div small { font-size: 11px; margin-top: 1px }
-  .hm-day { width: 68px; padding: 2px 0 }
+  .hm-day { width: 80px; padding: 2px 0 }
   .hm-day b { font-size: 13px }
   .hm-rec em { font-size: 15px }
   .hm-t td { padding-top: 14px; padding-bottom: 14px }
@@ -358,4 +338,7 @@ function doResume() {
 .hm-empty b { font-size: 16px; color: var(--ink) }
 .hm-empty p { font-size: 13px; color: var(--ink3) }
 .hm-ei { width: 56px; height: 56px; border-radius: 50%; background: var(--chip); color: var(--chipT); display: flex; align-items: center; justify-content: center; margin-bottom: 6px }
+/* 이어서 하기: 연보라로 채워 '심사 시작'(진한 보라)과 구별 */
+.hm-resume { background: var(--chip); border-color: color-mix(in srgb, var(--pri) 35%, transparent); color: var(--chipT); font-weight: 700 }
+.hm-resume:hover { border-color: var(--pri) }
 </style>
