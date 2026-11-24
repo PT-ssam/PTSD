@@ -4,8 +4,10 @@ import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.socket.CloseStatus;
 import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketMessage;
@@ -26,16 +28,19 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private final SessionService sessionService;
     private final ObjectMapper objectMapper;
     private final URI aiUrl;
+    private final String aiDispatchToken;
     private final ReactorNettyWebSocketClient aiClient = new ReactorNettyWebSocketClient();
 
     public SessionWebSocketHandler(
             SessionService sessionService,
             ObjectMapper objectMapper,
-            @Value("${app.ws.ai-url}") URI aiUrl
+            @Value("${app.ws.ai-url}") URI aiUrl,
+            @Value("${app.document-jobs.dispatch.token}") String aiDispatchToken
     ) {
         this.sessionService = sessionService;
         this.objectMapper = objectMapper;
         this.aiUrl = aiUrl;
+        this.aiDispatchToken = aiDispatchToken;
     }
 
     // FE ↔ BE 웹소켓이 열리면 티켓 인증에서 만든 세션·회원 정보를 꺼내 중계를 시작한다.
@@ -76,7 +81,12 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 "type", "session.start",
                 "data", data));
 
-        return aiClient.execute(aiUrl, ai -> relay(browser, ai, start))
+        var headers = new HttpHeaders();
+        // AI 전송 토큰은 서버 간 핸드셰이크에만 쓰고, 토큰이 없는 로컬 설정은 그대로 지원한다.
+        if (StringUtils.hasText(aiDispatchToken)) {
+            headers.setBearerAuth(aiDispatchToken);
+        }
+        return aiClient.execute(aiUrl, headers, ai -> relay(browser, ai, start))
                 .then(Mono.defer(() -> closeIfOpen(browser, CloseStatus.NORMAL)));
     }
 
