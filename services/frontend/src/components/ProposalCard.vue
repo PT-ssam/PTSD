@@ -52,9 +52,9 @@
     <template v-else>
       <div class="m4h">{{ last.no }}회차 지표 <span class="mut" style="font-weight:500">· 10점 만점</span></div>
       <div class="m4s">
-        <div v-for="(v, i) in res.metrics" :key="i" :class="{ lo: v < LOW }">
-          <small>{{ METRICS[i] }}</small><b>{{ v }}</b>
-          <template v-if="prev"><em v-if="v - prev.metrics[i] > 0" class="up">▲ {{ v - prev.metrics[i] }}</em><em v-else-if="v - prev.metrics[i] < 0" style="color:var(--bad)">▼ {{ prev.metrics[i] - v }}</em><em v-else class="mut">-</em></template>
+        <div v-for="(v, i) in res.metrics" :key="i" :class="{ lo: v != null && v < LOW }">
+          <small>{{ METRICS[i] }}</small><b>{{ v ?? '–' }}</b>
+          <template v-if="prev && v != null && prev.metrics[i] != null"><em v-if="v - prev.metrics[i] > 0" class="up">▲ {{ v - prev.metrics[i] }}</em><em v-else-if="v - prev.metrics[i] < 0" style="color:var(--bad)">▼ {{ prev.metrics[i] - v }}</em><em v-else class="mut">-</em></template>
         </div>
       </div>
       <div v-if="p.sessions.length > 1 && weak" class="pcw"><Icon n="alert" :s="14" />{{ weak.item }} 항목 질문의 {{ iga(METRICS[weak.m]) }} 가장 낮습니다.</div>

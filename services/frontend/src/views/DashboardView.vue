@@ -51,7 +51,7 @@
           <div class="db-sh"><b>{{ sessLabel(lastR) }} 점수</b><span>10점 만점</span></div>
           <ul class="db-ms">
             <!-- 평균은 맨 위 한 줄(굵게)만, 따로 색칠하지 않음 -->
-            <li class="avg"><span>평균</span><b>{{ lastAvg }}</b><em v-if="results.length > 1" :class="cls(lastAvg - firstAvg)">{{ chg(lastAvg - firstAvg) }}</em></li>
+            <li class="avg"><span>평균</span><b>{{ lastAvg ?? '–' }}</b><em v-if="results.length > 1 && lastAvg != null && firstAvg != null" :class="cls(lastAvg - firstAvg)">{{ chg(lastAvg - firstAvg) }}</em></li>
             <li v-for="(m, i) in METRICS" :key="m"><span><i :style="{ background: COLORS[i] }" />{{ m }}</span><b :class="{ lo: lastR.metrics[i] < LOW }">{{ lastR.metrics[i] }}</b><em v-if="results.length > 1" :class="cls(delta(i))">{{ chg(delta(i)) }}</em></li>
           </ul>
           <p v-if="results.length > 1" class="db-cap">▲▼ 직전 회차와 비교</p>
@@ -124,7 +124,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, openStart } from '../lib/store'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
-import { sessionResult, LOW } from '../lib/scoring'
+import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
 import { MODES, stanceCount, affinityOf, seatName } from '../lib/panel'
 import AppShell from '../components/AppShell.vue'
 import TrendChart from '../components/TrendChart.vue'
@@ -153,8 +153,8 @@ const setMode = (m) => router.replace({ query: { mode: m } })
 const allRes = computed(() => modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) })))
 const results = allRes
 const lastR = computed(() => allRes.value.at(-1))
-// 평균 점수(지표 4개, 10점 만점)
-const avg4 = (r) => Math.round((r.metrics.reduce((a, b) => a + b, 0) / 4) * 10) / 10
+// 평균 점수(지표 4개, 10점 만점). 정확성 '해당 없음'(null)은 빼고 평균
+const avg4 = (r) => { const m = meanOf(r.metrics); return m == null ? null : Math.round(m * 10) / 10 }
 const lastAvg = computed(() => avg4(lastR.value))
 // 비교 기준 = 직전 회차 (같은 모드)
 const prevR = computed(() => results.value.at(-2))
@@ -163,7 +163,8 @@ const firstAvg = computed(() => avg4(prevR.value))
 const chg = (x) => { const v = Math.round(x * 10) / 10; return v === 0 ? '-' : `${v > 0 ? '▲' : '▼'} ${Math.abs(v)}` }
 const signedN = (x) => { const v = Math.round(x * 10) / 10; return v === 0 ? '±0' : (v > 0 ? '+' : '') + v }
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'dn' : '')
-const delta = (i) => lastR.value.metrics[i] - prevR.value.metrics[i]
+// 둘 중 하나라도 '해당 없음'이면 비교하지 않음(0으로 표시)
+const delta = (i) => { const a = lastR.value.metrics[i], b = prevR.value.metrics[i]; return a == null || b == null ? 0 : a - b }
 
 const series = computed(() => METRICS.map((m, i) => ({ label: m, color: COLORS[i], values: results.value.map((r) => r.metrics[i]) })))
 const xs = computed(() => results.value.map((r) => ({
@@ -171,6 +172,7 @@ const xs = computed(() => results.value.map((r) => ({
   sub: r.setup.cats.length ? `분야 ${r.setup.cats.join('·')}` : '',
 })))
 function spark(vs) {
+  vs = nn(vs); if (!vs.length) return ''
   if (vs.length === 1) vs = [vs[0], vs[0]]
   const lo = Math.min(...vs) - 0.5, hi = Math.max(...vs) + 0.5
   return vs.map((v, i) => `${(i * 120) / (vs.length - 1)},${28 - ((v - lo) / (hi - lo)) * 26}`).join(' ')
@@ -189,7 +191,7 @@ const fields = computed(() => {
       k, q: qs.length,
       st: stanceCount(seats),
       ranks: Object.entries(rc).sort((a, b) => b[1] - a[1]).map(([r, n]) => (Object.keys(rc).length > 1 ? `${r} ${n}` : r)).join(' · ') || '-',
-      avg: avg1(qs.map((q) => q.scores.reduce((a, b) => a + b, 0) / q.scores.length)),
+      avg: avg1(qs.map((q) => meanOf(q.scores))),
     }
   }).filter((r) => r.q || r.st.length)
 })
@@ -199,8 +201,8 @@ const repeat = computed(() => {
   if (allRes.value.length < 2) return []
   return tpl.value.questions.map((q) => {
     const asked = allRes.value.map((r) => r.questions.find((x) => x.title === q.title)).filter(Boolean)
-    const lows = asked.map((x) => x.scores).filter((sc) => Math.min(...sc) < LOW)
-    const low = METRICS.filter((_, m) => lows.filter((sc) => sc[m] < LOW).length * 2 >= lows.length)
+    const lows = asked.map((x) => x.scores).filter((sc) => minScore(sc) < LOW)
+    const low = METRICS.filter((_, m) => lows.filter((sc) => sc[m] != null && sc[m] < LOW).length * 2 >= lows.length)
     return { title: q.title, who: `${judgeOf(tpl.value, q.judge).name} · ${q.item}`, asked: asked.length, cnt: lows.length, low: low.join(' · ') }
   }).filter((r) => r.cnt >= 2).sort((a, b) => b.cnt - a.cnt).slice(0, 4)
 })

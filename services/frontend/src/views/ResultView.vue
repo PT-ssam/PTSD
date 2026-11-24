@@ -18,8 +18,8 @@
         <div class="rs-mets">
           <div v-for="(v, i) in res.metrics" :key="i" class="rs-m" :class="{ lo: i === lowIdx }">
             <span>{{ METRICS[i] }}</span>
-            <b>{{ v }}</b>
-            <em v-if="prev">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
+            <b>{{ v ?? '–' }}</b>
+            <em v-if="prev && v != null && prev.metrics[i] != null">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
           </div>
         </div>
         <table class="rs-it">
@@ -31,7 +31,7 @@
                 <td>{{ it.count }}개</td>
                 <template v-if="it.scores">
                   <td><b class="sc" :class="heat(itemAvg(it))">{{ itemAvg(it) }}</b></td>
-                  <td :class="{ bad: Math.min(...it.scores) < LOW }">{{ Math.min(...it.scores) }} ({{ METRICS[it.scores.indexOf(Math.min(...it.scores))] }})</td>
+                  <td :class="{ bad: minScore(it.scores) < LOW }">{{ minScore(it.scores) }} ({{ METRICS[minIdx(it.scores)] }})</td>
                 </template>
                 <td v-else colspan="2" class="mut">질문 없음</td>
               </tr>
@@ -74,7 +74,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { getProposal, dday, nextSeq, openAdd, prepStep, openStart, isMarked, toggleMark, qRate } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
-import { sessionResult, heat, LOW } from '../lib/scoring'
+import { sessionResult, heat, LOW, meanOf, minScore, minIdx } from '../lib/scoring'
 import { fmtFull, durText } from '../lib/format'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
@@ -98,7 +98,7 @@ const res = computed(() => s.value && s.value.report >= 100 && sessionResult(p.v
 const prevS = computed(() => p.value.sessions.filter((x) => x.mode === s.value.mode && x.no < s.value.no && x.report >= 100).at(-1))
 const prevNo = computed(() => prevS.value?.seq)
 const prev = computed(() => prevS.value && sessionResult(p.value, prevS.value.no))
-const lowIdx = computed(() => res.value.metrics.indexOf(Math.min(...res.value.metrics)))
+const lowIdx = computed(() => minIdx(res.value.metrics))
 // 질문 정렬 (홈의 정렬 상자와 같은 모양)
 const qSorts = [{ v: 'low', t: '낮은 점수 순' }, { v: 'no', t: '질문 순' }]
 const qSort = ref('low')
@@ -112,14 +112,14 @@ const itemPts = (name) => tpl.value.items.find((i) => i.name === name)?.pts
 
 const weakItem = computed(() => {
   const xs = res.value.items.filter((i) => i.scores)
-  return xs.sort((a, b) => a.scores.reduce((x, y) => x + y) - b.scores.reduce((x, y) => x + y))[0]
+  return xs.sort((a, b) => meanOf(a.scores) - meanOf(b.scores))[0]
 })
 const weakText = computed(() => {
   const sc = weakItem.value.scores
-  const idx = [0, 1, 2, 3].sort((a, b) => sc[a] - sc[b]).slice(0, 2).sort((a, b) => a - b)
+  const idx = [0, 1, 2, 3].filter((i) => sc[i] != null).sort((a, b) => sc[a] - sc[b]).slice(0, 2).sort((a, b) => a - b)
   return idx.map((i) => `${METRICS[i]} ${sc[i]}`).join(', ')
 })
-const itemAvg = (it) => Math.round((it.scores.reduce((a, b) => a + b, 0) / it.scores.length) * 10) / 10
+const itemAvg = (it) => Math.round(meanOf(it.scores) * 10) / 10
 const hhmm = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}/pdf`)
 // 숫자 뒤 조사: 3·6·10은 '으로', 나머지는 '로'
