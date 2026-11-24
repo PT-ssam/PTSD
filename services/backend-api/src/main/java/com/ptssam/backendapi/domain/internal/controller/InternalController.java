@@ -1,7 +1,10 @@
 package com.ptssam.backendapi.domain.internal.controller;
 
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
+import com.ptssam.backendapi.domain.projects.dto.FileChunkSearchRequest;
+import com.ptssam.backendapi.domain.projects.dto.FileChunkSearchResponse;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
+import com.ptssam.backendapi.domain.projects.service.FileChunkSearchService;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.RegisterInitialPersonaSetRequest;
@@ -25,10 +28,20 @@ import java.util.UUID;
 public class InternalController {
 
     private final DocumentJobService documentJobService;
+    private final FileChunkSearchService fileChunkSearch;
 
     private final PersonaResultService personaResults;
     private final SessionService sessionService;
     private final ObjectMapper objectMapper;
+
+    // AI가 질문과 답변의 근거를 찾을 때 프로젝트 자료에 한정해 검색한다.
+    @PostMapping("/project/{projectId}/chunks/search")
+    public Mono<ResponseEntity<ApiResponse<FileChunkSearchResponse>>> searchChunks(
+            @PathVariable("projectId") long projectId, @RequestBody FileChunkSearchRequest request) {
+        return fileChunkSearch.search(projectId, request)
+                .map(result -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .body(ApiResponse.of(HttpStatus.OK, "문서 청크를 검색했습니다.", result)));
+    }
 
     // AI가 WebSocket에서 받은 회차 ID로 시작 질문 후보를 가져간다.
     @GetMapping("/sessions/{sessionId}/questions")
