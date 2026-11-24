@@ -17,6 +17,7 @@ dependencies = [
     "numpy>=2.5.4",
     "openai>=3.42.1",
     "pdfplumber>=0.11.10",
+    "psycopg[binary]>=3.2",
     "pymysql>=1.2.4",
     "pypdf>=6.21.4",
     "python-dotenv>=1.2.4",

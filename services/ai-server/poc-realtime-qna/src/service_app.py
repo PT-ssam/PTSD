@@ -65,6 +65,10 @@ if os.environ.get('PTSSAM_AI_JOBS', 'on').strip().lower() not in {'off', '0', 'f
         app.include_router(evaluation_jobs_router)
         ai_jobs_enabled = True
 
+# WS 오디오 계층(J-03): BE SessionWebSocketHandler가 중계하는 /internal/ws/sessions. 음성 모델은 연결될 때 올린다.
+from .ai_eval.session_audio import router as session_audio_router  # noqa: E402
+app.include_router(session_audio_router)
+
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
