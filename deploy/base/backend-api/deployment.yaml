@@ -39,6 +39,15 @@ spec:
                 name: document-job-tokens # Git 에 없음. backend-api 와 AI(문서 처리)가 함께 쓰는 토큰
                 optional: true
           env:
+            # DB 주소·이름은 강사 제공 Secret 에서 읽고, 아래 DB_URL 에서 $(변수) 로 조립한다 (순서: 참조할 변수가 먼저)
+            - name: PGHOST
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGHOST }
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGDATABASE }
+            - name: DB_URL
+              value: "r2dbc:postgresql://$(PGHOST):5432/$(PGDATABASE)?sslMode=require"
             - name: DB_USERNAME
               valueFrom:
                 secretKeyRef: { name: rds-credentials, key: PGUSER } # 강사 제공 Secret

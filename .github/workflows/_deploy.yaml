@@ -1,5 +1,5 @@
 # 공통 배포 workflow (서비스별 workflow 가 호출). 캠퍼스 self-hosted runner 에서 실행한다.
-#   1) GitHub OIDC 로 AWS Role(gha-u1-6) 을 받는다. 키를 저장하지 않으며 main push 에서만 허용된다
+#   1) GitHub OIDC 로 AWS Role(Secret AWS_ROLE_ARN) 을 받는다. 키를 저장하지 않으며 main push 에서만 허용된다
 #   2) services/<service> 를 linux/amd64 로 빌드해 ECR(teams/u1-6/app:<service>-<커밋>) 에 push
 #   3) deploy/overlays/dev 를 그 태그로 적용하고 rollout 완료와 접속을 확인한다
 name: deploy (공통)
@@ -16,10 +16,13 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      AWS_ROLE_ARN:
+        description: "배포용 AWS Role ARN (OIDC). 키가 아니라 Role 주소"
+        required: true
 
 env:
   AWS_REGION: ap-northeast-2
-  ROLE_ARN: arn:aws:iam::430986759212:role/gha-u1-6
   CLUSTER: skala-us
   NAMESPACE: u1-6
   ECR_REPO: teams/u1-6/app
@@ -51,9 +54,10 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ env.ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-${{ inputs.service }}-${{ github.run_id }}
+          mask-aws-account-id: true # 로그에 계정 ID 가 나오면 *** 로 가림
 
       - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
         id: ecr # job 이 끝나면 자동으로 로그아웃 (러너 PC 에 로그인 정보가 남지 않음)
@@ -96,9 +100,12 @@ jobs:
       - name: 배포 (apply → rollout 확인)
         env:
           TAG: ${{ steps.img.outputs.tag }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           set -euo pipefail
-          # 러너 작업 폴더의 kustomization 에만 태그를 넣는다 (저장소에 커밋하지 않음)
+          # 러너 작업 폴더의 kustomization 에만 레지스트리 주소와 태그를 넣는다 (저장소에 커밋하지 않음)
+          f="$OVERLAY/kustomization.yaml"
+          sed "s#ECR_REGISTRY/#${REGISTRY}/#" "$f" > "$f.tmp" && mv "$f.tmp" "$f"   # 맥(BSD)·리눅스 모두 동작
           ci/scripts/bump-image-tag.sh "$OVERLAY" "$SERVICE" "$TAG"
           out=$(kubectl apply -k "$OVERLAY")
           echo "$out"

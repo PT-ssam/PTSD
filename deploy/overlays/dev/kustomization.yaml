@@ -25,8 +25,8 @@ configMapGenerator:
       disableNameSuffixHash: true # 배포 권한으로는 삭제가 안 돼서, 해시 이름이면 예전 ConfigMap 이 계속 쌓인다
 
 # 이미지는 ECR 저장소 하나(teams/u1-6/app), 태그는 <서비스>-<커밋> (덮어쓰기 불가)
-# 배포 workflow 가 빌드한 태그로 바꿔 적용한다. 손으로 고치지 않는다.
+# 배포 workflow 가 ECR 레지스트리 주소(ECR_REGISTRY 자리)와 빌드한 태그를 채워 적용한다. 손으로 고치지 않는다.
 images:
   - name: backend-api
-    newName: 430986759212.dkr.ecr.ap-northeast-2.amazonaws.com/teams/u1-6/app
+    newName: ECR_REGISTRY/teams/u1-6/app
     newTag: "backend-api-set-by-ci"
