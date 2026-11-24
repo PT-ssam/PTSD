@@ -130,19 +130,26 @@ public class SessionRepository {
 
     public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
         // READY를 획득한 요청에만 저장된 회차 정보와 실제 참여자를 구성 순서대로 반환한다.
+        // 사용자 잠금을 획득한 뒤 실행한 UPDATE 시각으로 회차 순서를 정한다.
         return databaseClient.sql("""
                 WITH started AS (
                     UPDATE sessions s
-                    SET status = 'IN_PROGRESS', started_at = CURRENT_TIMESTAMP
+                    SET status = 'IN_PROGRESS', started_at = statement_timestamp()
                     FROM projects p, users u
                     WHERE s.id = :sessionId AND s.user_id = :userId AND s.status = 'READY'
                       AND s.persona_set_id IS NOT NULL
                       AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
                       AND u.id = :userId AND u.auth_version = :authVersion
-                    RETURNING s.id, s.project_id, s.mode, s.persona_set_id
+                    RETURNING s.id, s.project_id, s.user_id, s.mode, s.persona_set_id, s.started_at
                 )
                 SELECT s.id::text AS session_id, s.project_id::text AS project_id, s.mode::text AS mode,
-                       s.persona_set_id::text AS persona_set_id, roster.participant_ids, roster.valid
+                       s.persona_set_id::text AS persona_set_id, roster.participant_ids, roster.valid,
+                       1 + (
+                           SELECT count(*) FROM sessions prior
+                           WHERE prior.project_id = s.project_id AND prior.user_id = s.user_id AND prior.mode = s.mode
+                             AND prior.started_at IS NOT NULL
+                             AND (prior.started_at, prior.id) < (s.started_at, s.id)
+                       ) AS round_no
                 FROM started s
                 CROSS JOIN LATERAL (
                     SELECT array_agg(sp.persona_id::text ORDER BY m.display_order) AS participant_ids,
@@ -163,6 +170,7 @@ public class SessionRepository {
                     }
                     return new SessionStartData(row.get("session_id", String.class),
                             row.get("project_id", String.class), SessionMode.valueOf(row.get("mode", String.class)),
+                            row.get("round_no", Long.class),
                             row.get("persona_set_id", String.class),
                             List.of(row.get("participant_ids", String[].class)));
                 }).one();
