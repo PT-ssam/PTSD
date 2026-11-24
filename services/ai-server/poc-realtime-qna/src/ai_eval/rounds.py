@@ -1077,7 +1077,8 @@ def _record_question_stats(state: dict, current: dict, status: str, has_transcri
     if state.get('pipeline') != 'agents' or current.get('origin') == 'DYNAMIC' or not state.get('project_id'):
         return
     try:
-        from . import doc_store
+        from .interfaces import open_doc_store
+        doc_store = open_doc_store()
         doc_store.record_judgment(state['project_id'], current['id'], current.get('question_text', ''),
                                   status if has_transcript else 'incomplete', state.get('round_id'))
     except Exception:
