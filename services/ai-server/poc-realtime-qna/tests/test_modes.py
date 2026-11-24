@@ -186,7 +186,7 @@ class SectionFilterTest(unittest.TestCase):
         real = modes.prepare_round(analysis, {'mode': 'real', 'personas': {'J1': {'attitude': 'hostile'}}})
         self.assertEqual(modes.persona_for(real, 'J1')['attitude'], 'hostile')
         self.assertEqual(modes.persona_for(modes.prepare_round(analysis, {'mode': 'real'}), 'J1'), {})
-        self.assertIn('대학 교수', modes.options_catalog()['roles'])
+        self.assertEqual(modes.options_catalog()['roles'], ['실무진', '팀장', '임원', '대학교수'])   # v6 시안 직책(옛 직책은 계속 받음)
 
     def test_custom_key_is_labelled_practice_and_hidden_from_catalog(self):
         self.assertEqual(modes.public_mode({'mode': 'custom', 'judges': []})['mode_label'], '연습 모드')

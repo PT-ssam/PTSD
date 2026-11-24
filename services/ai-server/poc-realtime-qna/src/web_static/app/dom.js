@@ -105,10 +105,11 @@ export function fileSize(bytes) {
 export const ext = (name) => (String(name || '').split('.').pop() || '').toUpperCase();
 
 export const INDICATORS = [
-  ['accuracy', '정확성', '정확'],
-  ['logic', '논리성', '논리'],
-  ['persuasion', '설득력', '설득'],
-  ['attitude', '대응 태도', '태도'],
+  // v5 시안: 칩에도 지표 이름 전체("정확성 3"), '대응태도'는 붙여 쓴다
+  ['accuracy', '정확성', '정확성'],
+  ['logic', '논리성', '논리성'],
+  ['persuasion', '설득력', '설득력'],
+  ['attitude', '대응태도', '대응태도'],
 ];
 export const IND_NAME = Object.fromEntries(INDICATORS.map(([k, n]) => [k, n]));
 export const IND_SHORT = Object.fromEntries(INDICATORS.map(([k, , s]) => [k, s]));
@@ -138,7 +139,7 @@ export function locatorLabel(loc) {
   return raw;
 }
 
-// 지표 중 최저값이면서 6 미만(10점 척도)이면 강조. 동점이면 정확성→논리성→설득력→대응 태도 순서의 첫 지표 하나만.
+// 지표 중 최저값이면서 6 미만(10점 척도)이면 강조. 동점이면 정확성→논리성→설득력→대응태도 순서의 첫 지표 하나만.
 export function lowKeys(values, threshold = LOW_SCORE) {
   const k = lowestKey(values);
   return k !== null && Math.round(Number(values[k])) < threshold ? new Set([k]) : new Set();

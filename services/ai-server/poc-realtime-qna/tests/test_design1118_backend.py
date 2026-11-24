@@ -121,14 +121,16 @@ class SummaryTest(_Base):
                          [('연1', 'practice', 1, 56.5), ('실1', 'real', 1, 90.0), ('연2', 'practice', 2, 67.5)])
         self.assertEqual(body['period'], {'start': '2026-11-11T09:00:00+00:00', 'end': '2026-11-13T09:00:00+00:00'})
         self.assertEqual(body['latest'], {'round_id': body['rounds'][1]['round_id'], 'kind': 'real', 'no': 1, 'rfp_score': 90.0,
-                                          'first_rfp_score': None, 'delta': None})
-        self.assertEqual(body['counts'], {'real': 1, 'practice': 2, 'real_best': 90.0, 'practice_duration_sec': 1204})
+                                          'first_rfp_score': None, 'delta': None, 'avg': 9.0, 'first_avg': None,
+                                          'avg_delta': None})
+        self.assertEqual(body['counts'], {'real': 1, 'practice': 2, 'real_best': 90.0, 'real_best_avg': 9.0,
+                                          'practice_duration_sec': 1204})
         self.assertEqual([(i['name'], i['expected'], i['ready'], i['delta']) for i in body['items']], [('정보보호', 18.0, True, None)])
         self.assertEqual(body['weak'], {'count': 0, 'total': 1, 'points': 0})
-        self.assertEqual(body['headline'], '최근 실전 90점으로 협상적격 기준(85점)을 넘었습니다. 모든 항목이 기준 이상입니다.')
+        self.assertEqual(body['headline'], '최근 실전 평균 9점(10점 만점)입니다.')   # v5 시안: 10점 만점 평균
         self.assertEqual([(r['title'], r['count'], r['low_indicators']) for r in body['repeated']],
                          [('a', 2, ['accuracy', 'logic', 'persuasion', 'attitude'])])   # 연습 두 회차 모두 낮음
-        self.assertEqual(body['todo'], [{'title': "'a' 답변 다시 정리", 'detail': '2번 막힘 · 정확성 · 논리성 · 설득력 · 대응 태도 낮음'}])
+        self.assertEqual(body['todo'], [{'title': "'a' 답변 다시 정리", 'detail': '2번 막힘 · 정확성 · 논리성 · 설득력 · 대응태도 낮음'}])
         self.assertEqual(body['author']['name'], 'a')
         # 발표 7일 이내 + 실전 기록 있음 → 마지막 점검
         soon = self.get(self.pid, today='2026-11-25')
@@ -146,7 +148,7 @@ class SummaryTest(_Base):
         body = self.get(pid, today='2026-11-16')
         self.assertEqual((body['basis'], body['latest']['rfp_score'], body['latest']['first_rfp_score'], body['latest']['delta']),
                          ('practice', 62.0, 48.0, 14.0))
-        self.assertEqual(body['headline'], "최근 연습 62점으로 협상적격 기준(85점)까지 23점 남았습니다. "
+        self.assertEqual(body['headline'], "최근 연습 평균 6점(10점 만점)입니다. 첫 연습보다 ±0점. "
                                            "배점이 가장 큰 보완 항목은 '데이터 아키텍처'(30점, 설득력 4)입니다. 아직 실전 모드 기록이 없습니다.")
         items = {i['name']: i for i in body['items']}
         self.assertEqual([i['name'] for i in body['items']], ['데이터 아키텍처', '정보보호'])     # 배점 순

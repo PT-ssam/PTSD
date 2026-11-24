@@ -46,7 +46,8 @@ class EmbedRequest(BaseModel):
 
 
 def create_app(*, gateway_factory: Callable = lambda: configured_gateway(force_local=True), embedding_factory: Callable = BGEM3Provider) -> FastAPI:
-    app = FastAPI(title='PT쌤 internal inference', version='1.0')
+    # No /docs, /redoc, /openapi.json: only /health/live answers without the token.
+    app = FastAPI(title='PT쌤 internal inference', version='1.0', docs_url=None, redoc_url=None, openapi_url=None)
     embedder = None
     embedding_ready = False
     embed_lock = threading.Lock()
@@ -108,6 +109,23 @@ def create_app(*, gateway_factory: Callable = lambda: configured_gateway(force_l
             return {'data': [asdict(item) for item in items]}
         except Exception as exc:
             raise HTTPException(503, 'Embedding model unavailable') from exc
+
+    @app.on_event('startup')
+    def warm_embedding() -> None:
+        # PTSSAM_BGE_WARM=1 loads BGE-M3 at startup so the first request and /health/ready reflect the model.
+        if os.environ.get('PTSSAM_BGE_WARM', '0') != '1':
+            return
+        def load() -> None:
+            nonlocal embedder, embedding_ready
+            try:
+                with embed_lock:
+                    if embedder is None:
+                        embedder = embedding_factory()
+                    embedder.embed(['발표 연습을 준비합니다.'])
+                    embedding_ready = True
+            except Exception as exc:
+                print(f'BGE-M3 warm-up failed: {type(exc).__name__}: {exc}', flush=True)
+        threading.Thread(target=load, daemon=True, name='bge-warm').start()
 
     return app
 

@@ -401,7 +401,8 @@ async function confirmStart(d, options = null) {
     const body = options ? Object.fromEntries(Object.entries(options).filter(([k]) => ['mode', 'personas', 'section_key', 'judge_keys'].includes(k))) : {};
     const res = await post(`/api/proposals/${enc(d.id)}/rounds`, body);
     try { sessionStorage.setItem(`ptssam_round_${res.round_id}`, JSON.stringify({ ...res, proposal_title: d.title })); } catch { /* 저장소 없음: 회차 화면이 서버 상태로 복원 */ }
-    setActiveRound(d.id, { round_id: res.round_id, round_no: res.round_no });
+    // v5 시안: 사이드 목록 '연습 5회차 진행 중 · 질문 1에서 멈춤'용 라벨
+    setActiveRound(d.id, { round_id: res.round_id, round_no: res.round_no, kind: options?.mode === 'real' ? 'real' : 'practice' });
     try { options?.onStarted?.(res); } catch { /* 기록 저장 실패는 무시 */ }
     invalidateRecords(d.id);
     navigate(`#/p/${enc(d.id)}/round/${enc(res.round_id)}`);

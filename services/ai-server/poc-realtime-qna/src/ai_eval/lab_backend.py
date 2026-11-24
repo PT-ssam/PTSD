@@ -160,8 +160,15 @@ def lab_status():
         except Exception:
             ai_available = False
             embedding_available = False
+    embed_remote = bool(os.environ.get('PTSSAM_EMBED_URL', '').strip())
+    if embed_remote:
+        try:
+            from .embeddings import configured_embedding_provider
+            embedding_available = bool(configured_embedding_provider().readiness().get('embedding_loaded'))
+        except Exception:
+            embedding_available = False
     return {'provider': provider, 'ai_available': ai_available, 'bedrock_available': bedrock_available,
-            'inference_remote': remote,
+            'inference_remote': remote, 'embedding_remote': embed_remote,
             'tts_available': bool(os.environ.get('OPENAI_API_KEY', '').strip()),
             'stt_models': stt,
             'embedding': 'BAAI/bge-m3',

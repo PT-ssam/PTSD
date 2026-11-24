@@ -23,7 +23,11 @@ TITLE_MAX = 40          # design: input maxlength 40
 MEMO_MAX = 500
 _DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _TIME = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
-_COLUMNS = ('id,owner_id,project_id,title,start_date,end_date,all_day,start_time,end_time,memo,created_at,updated_at')
+_COLUMNS = ('id,owner_id,project_id,title,start_date,end_date,all_day,start_time,end_time,memo,category_id,done,'
+            'created_at,updated_at')
+_COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
+CATEGORY_MAX = 10      # v5 시안: 일정 항목 이름 maxlength 10
+DEFAULT_COLOR = '#9ca3af'
 
 
 def _db():
@@ -35,6 +39,17 @@ def _db():
         memo TEXT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
     db.execute('CREATE INDEX IF NOT EXISTS lab_schedules_owner ON lab_schedules(owner_id, start_date)')
+    columns = {row['name'] for row in db.execute('PRAGMA table_info(lab_schedules)')}
+    for name, ddl in (('category_id', 'TEXT NULL'), ('done', 'INTEGER NOT NULL DEFAULT 0')):
+        if name not in columns:
+            try:
+                db.execute(f'ALTER TABLE lab_schedules ADD COLUMN {name} {ddl}')
+            except Exception as exc:  # another connection added it first
+                if 'duplicate column' not in str(exc).lower(): raise
+    # v5 시안: 일정 항목(이름 · 색). 항목을 지우면 그 항목의 일정도 함께 지운다.
+    db.execute('''CREATE TABLE IF NOT EXISTS lab_schedule_categories (
+        id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
     return db
 
 
@@ -82,14 +97,23 @@ def validate(data: dict, owner: str) -> dict:
     project_id = str(data.get('project_id') or '').strip() or None
     if project_id and lab_store.get_proposal(project_id, owner) is None:
         raise ValueError('연결할 제안을 찾을 수 없습니다.')
+    category_id = str(data.get('category_id') or '').strip() or None
+    if category_id and get_category(owner, category_id) is None:
+        raise ValueError('일정 항목을 찾을 수 없습니다.')
     return {'title': title, 'start_date': start, 'end_date': end, 'all_day': int(all_day), 'start_time': start_time,
-            'end_time': end_time, 'memo': memo, 'project_id': project_id}
+            'end_time': end_time, 'memo': memo, 'project_id': project_id, 'category_id': category_id,
+            'done': int(bool(data.get('done')))}
 
 
-def _public(row, titles: dict[str, str]) -> dict:
+def _public(row, titles: dict[str, str], cats: dict[str, dict] | None = None) -> dict:
     item = dict(row)
     item.pop('owner_id', None)
     item['all_day'] = bool(item['all_day'])
+    item['done'] = bool(item.get('done'))
+    cat = (cats or {}).get(item.get('category_id') or '')
+    item['category_id'] = cat['id'] if cat else None
+    item['category_name'] = cat['name'] if cat else None
+    item['color'] = cat['color'] if cat else DEFAULT_COLOR
     # a link to a proposal that was deleted (or never owned) is shown as no link
     if item.get('project_id') not in titles:
         item['project_id'] = None
@@ -114,14 +138,73 @@ def list_events(owner: str, start: str | None = None, end: str | None = None) ->
     sql += " ORDER BY start_date, all_day DESC, COALESCE(start_time,''), created_at, id"
     with _db() as db:
         rows = db.execute(sql, params).fetchall()
-    titles = _titles(owner)
-    return [_public(row, titles) for row in rows]
+    titles, cats = _titles(owner), {c['id']: c for c in list_categories(owner)}
+    return [_public(row, titles, cats) for row in rows]
 
 
 def get_event(owner: str, event_id: str) -> dict | None:
     with _db() as db:
         row = db.execute(f'SELECT {_COLUMNS} FROM lab_schedules WHERE id=? AND owner_id=?', (event_id, owner)).fetchone()
-    return _public(row, _titles(owner)) if row else None
+    return _public(row, _titles(owner), {c['id']: c for c in list_categories(owner)}) if row else None
+
+
+# ---------------------------------------------------------------- categories (v5 시안: 일정 항목 관리)
+
+def _valid_category(data: dict) -> dict:
+    name = str(data.get('name') or '').strip()
+    if not name or len(name) > CATEGORY_MAX:
+        raise ValueError(f'일정 항목 이름은 1~{CATEGORY_MAX}자여야 합니다.')
+    color = str(data.get('color') or DEFAULT_COLOR).strip()
+    if not _COLOR.match(color):
+        raise ValueError('색은 #RRGGBB 형식이어야 합니다.')
+    return {'name': name, 'color': color.lower()}
+
+
+def list_categories(owner: str) -> list[dict]:
+    with _db() as db:
+        rows = db.execute('SELECT c.id,c.name,c.color,c.created_at,(SELECT COUNT(*) FROM lab_schedules s '
+                          'WHERE s.owner_id=c.owner_id AND s.category_id=c.id) AS event_count '
+                          'FROM lab_schedule_categories c WHERE c.owner_id=? ORDER BY c.created_at, c.id',
+                          (owner,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_category(owner: str, category_id: str) -> dict | None:
+    return next((c for c in list_categories(owner) if c['id'] == category_id), None)
+
+
+def create_category(owner: str, data: dict) -> dict:
+    fields = _valid_category(data)
+    if any(c['name'] == fields['name'] for c in list_categories(owner)):
+        raise ValueError(f"'{fields['name']}'은(는) 이미 있습니다.")
+    category_id = str(uuid.uuid4())
+    with _db() as db:
+        db.execute('INSERT INTO lab_schedule_categories(id,owner_id,name,color) VALUES (?,?,?,?)',
+                   (category_id, owner, fields['name'], fields['color']))
+    return get_category(owner, category_id)
+
+
+def update_category(owner: str, category_id: str, changes: dict) -> dict:
+    current = get_category(owner, category_id)
+    if current is None:
+        raise KeyError(category_id)
+    fields = _valid_category({**current, **{k: v for k, v in changes.items() if v is not None}})
+    if any(c['name'] == fields['name'] and c['id'] != category_id for c in list_categories(owner)):
+        raise ValueError(f"'{fields['name']}'은(는) 이미 있습니다.")
+    with _db() as db:
+        db.execute('UPDATE lab_schedule_categories SET name=?, color=? WHERE id=? AND owner_id=?',
+                   (fields['name'], fields['color'], category_id, owner))
+    return get_category(owner, category_id)
+
+
+def delete_category(owner: str, category_id: str) -> int:
+    """Deletes the category and its events; returns how many events were removed."""
+    with _db() as db:
+        if not db.execute('SELECT 1 FROM lab_schedule_categories WHERE id=? AND owner_id=?', (category_id, owner)).fetchone():
+            raise KeyError(category_id)
+        removed = db.execute('DELETE FROM lab_schedules WHERE owner_id=? AND category_id=?', (owner, category_id)).rowcount
+        db.execute('DELETE FROM lab_schedule_categories WHERE id=? AND owner_id=?', (category_id, owner))
+    return removed
 
 
 def create_event(owner: str, data: dict) -> dict:
@@ -129,9 +212,10 @@ def create_event(owner: str, data: dict) -> dict:
     event_id = str(uuid.uuid4())
     with _db() as db:
         db.execute('INSERT INTO lab_schedules(id,owner_id,project_id,title,start_date,end_date,all_day,start_time,'
-                   'end_time,memo) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   'end_time,memo,category_id,done) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                    (event_id, owner, fields['project_id'], fields['title'], fields['start_date'], fields['end_date'],
-                    fields['all_day'], fields['start_time'], fields['end_time'], fields['memo']))
+                    fields['all_day'], fields['start_time'], fields['end_time'], fields['memo'], fields['category_id'],
+                    fields['done']))
     return get_event(owner, event_id)
 
 
@@ -144,9 +228,10 @@ def update_event(owner: str, event_id: str, changes: dict) -> dict:
     fields = validate(merged, owner)
     with _db() as db:
         db.execute('UPDATE lab_schedules SET project_id=?,title=?,start_date=?,end_date=?,all_day=?,start_time=?,'
-                   'end_time=?,memo=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?',
+                   'end_time=?,memo=?,category_id=?,done=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?',
                    (fields['project_id'], fields['title'], fields['start_date'], fields['end_date'], fields['all_day'],
-                    fields['start_time'], fields['end_time'], fields['memo'], event_id, owner))
+                    fields['start_time'], fields['end_time'], fields['memo'], fields['category_id'], fields['done'],
+                    event_id, owner))
     return get_event(owner, event_id)
 
 
@@ -177,7 +262,9 @@ def upcoming(owner: str, today: str, limit: int = 5) -> list[dict]:
         items.append({'kind': 'event', 'date': max(event['start_date'], today), 'title': event['title'],
                       'id': event['id'], 'project_id': event['project_id'], 'project_title': event['project_title'],
                       'start_date': event['start_date'], 'end_date': event['end_date'], 'all_day': event['all_day'],
-                      'start_time': event['start_time'], 'end_time': event['end_time']})
+                      'start_time': event['start_time'], 'end_time': event['end_time'],
+                      'category_id': event['category_id'], 'category_name': event['category_name'],
+                      'color': event['color'], 'done': event['done']})
     items.sort(key=lambda item: (item['date'], item['kind'] != 'presentation', item.get('start_time') or '', item['title']))
     return items[:max(1, min(int(limit), 50))]
 
@@ -194,6 +281,8 @@ class EventBody(BaseModel):
     end_time: str | None = Field(None, max_length=5)
     project_id: str | None = Field(None, max_length=64)
     memo: str | None = Field(None, max_length=2000)
+    category_id: str | None = Field(None, max_length=64)
+    done: bool = False
 
 
 class EventPatch(BaseModel):
@@ -206,6 +295,20 @@ class EventPatch(BaseModel):
     end_time: str | None = Field(None, max_length=5)
     project_id: str | None = Field(None, max_length=64)
     memo: str | None = Field(None, max_length=2000)
+    category_id: str | None = Field(None, max_length=64)
+    done: bool | None = None
+
+
+class CategoryBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(max_length=100)
+    color: str | None = Field(None, max_length=7)
+
+
+class CategoryPatch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str | None = Field(None, max_length=100)
+    color: str | None = Field(None, max_length=7)
 
 
 def _unauthorized():
@@ -225,7 +328,8 @@ def list_endpoint(start: str | None = Query(None, max_length=10), end: str | Non
     if owner is None:
         return _unauthorized()
     try:
-        return {'events': list_events(owner, start, end), 'presentations': presentations(owner, start, end)}
+        return {'events': list_events(owner, start, end), 'presentations': presentations(owner, start, end),
+                'categories': list_categories(owner)}
     except ValueError as exc:
         return _bad(exc)
 
@@ -240,6 +344,49 @@ def upcoming_endpoint(today: str | None = Query(None, max_length=10), limit: int
     except ValueError as exc:
         return _bad(exc)
     return {'today': day, 'items': upcoming(owner, day, limit)}
+
+
+@router.get('/api/schedules/categories')
+def categories_endpoint():
+    owner = _owner()
+    if owner is None:
+        return _unauthorized()
+    return {'categories': list_categories(owner)}
+
+
+@router.post('/api/schedules/categories', status_code=201)
+def create_category_endpoint(body: CategoryBody):
+    owner = _owner()
+    if owner is None:
+        return _unauthorized()
+    try:
+        return create_category(owner, body.model_dump())
+    except ValueError as exc:
+        return _bad(exc)
+
+
+@router.patch('/api/schedules/categories/{category_id}')
+def update_category_endpoint(category_id: str, body: CategoryPatch):
+    owner = _owner()
+    if owner is None:
+        return _unauthorized()
+    try:
+        return update_category(owner, category_id, body.model_dump(exclude_unset=True))
+    except KeyError:
+        return JSONResponse({'error': '일정 항목을 찾을 수 없습니다.'}, status_code=404)
+    except ValueError as exc:
+        return _bad(exc)
+
+
+@router.delete('/api/schedules/categories/{category_id}')
+def delete_category_endpoint(category_id: str):
+    owner = _owner()
+    if owner is None:
+        return _unauthorized()
+    try:
+        return {'ok': True, 'removed_events': delete_category(owner, category_id)}
+    except KeyError:
+        return JSONResponse({'error': '일정 항목을 찾을 수 없습니다.'}, status_code=404)
 
 
 @router.post('/api/schedules', status_code=201)

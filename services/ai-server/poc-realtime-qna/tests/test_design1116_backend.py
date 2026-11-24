@@ -78,7 +78,7 @@ class ScheduleTest(_Base):
         self.assertEqual((upd.json()['title'], upd.json()['end_time'], upd.json()['start_time']), ('최종 리허설', None, '10:00'))
         self.assertEqual(self.client.patch(f"/api/schedules/{event['id']}", json={'start_time': '25:00'}).status_code, 422)
         # another user can neither see, change nor delete it, nor link to my proposal
-        self.assertEqual(self.other.get('/api/schedules').json(), {'events': [], 'presentations': []})
+        self.assertEqual(self.other.get('/api/schedules').json(), {'events': [], 'presentations': [], 'categories': []})
         self.assertEqual(self.other.patch(f"/api/schedules/{event['id']}", json={'title': 'x'}).status_code, 404)
         self.assertEqual(self.other.delete(f"/api/schedules/{event['id']}").status_code, 404)
         self.assertEqual(self.other.post('/api/schedules', json={'title': 'x', 'start_date': '2026-11-20', 'all_day': True,

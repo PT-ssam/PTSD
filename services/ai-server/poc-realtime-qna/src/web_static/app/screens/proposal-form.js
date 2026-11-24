@@ -223,7 +223,9 @@ async function openEdit(id) {
   let detail;
   try { detail = await get(`/api/proposals/${enc(id)}`); }
   catch (ex) { toast(`제안서를 불러오지 못했습니다. ${ex.message}`, { iconName: 'warn' }); return; }
-  const locked = Number(detail.round_count) > 0;
+  // v5 시안: 한 번 등록한 자료는 바꾸지 않는다(이름 · 발표 예정일만). 자료가 없을 때만 올릴 수 있다.
+  const registered = (detail.files || []).length > 0;
+  const locked = registered || Number(detail.round_count) > 0;
   const state = { files: {}, errors: {}, general: '', busy: false };
   const titleInput = h('input', { id: 'pe_title', type: 'text', maxlength: '120', value: detail.title || '', 'data-autofocus': '' });
   const date = dateField(detail.presentation_date || '', 'pe_date');
@@ -249,8 +251,8 @@ async function openEdit(id) {
     }));
     const errs = Object.values(state.errors);
     const nodes = [];
-    if (locked) nodes.push(h('div', { class: 'infobar', style: 'margin-top:14px' }, icon('info', 16), '연습 기록이 있어 이름과 발표 예정일만 바꿀 수 있습니다.'));
-    else nodes.push(h('div', { class: 'infobar', style: 'margin-top:14px' }, icon('info', 16), Object.keys(state.files).length ? '저장하면 바뀐 자료로 다시 분석합니다.' : '자료를 바꾸면 저장할 때 다시 분석합니다.'));
+    if (locked) nodes.push(h('div', { class: 'infobar', style: 'margin-top:14px' }, icon('info', 16), registered ? '등록한 자료는 바꿀 수 없습니다. 이름과 발표 예정일만 바꿀 수 있습니다.' : '연습 기록이 있어 이름과 발표 예정일만 바꿀 수 있습니다.'));
+    else nodes.push(h('div', { class: 'infobar', style: 'margin-top:14px' }, icon('info', 16), 'RFP와 제안서를 올리고 저장하면 자료 등록이 끝나고 분석을 시작합니다.'));
     for (const e of errs) nodes.push(h('div', { class: 'badbar', style: 'margin-top:10px', role: 'alert' }, icon('warn', 16), h('span', { text: e })));
     if (state.general) nodes.push(h('div', { class: 'badbar', style: 'margin-top:10px', role: 'alert' }, icon('warn', 16), h('span', { text: state.general })));
     msg.replaceChildren(...nodes);
