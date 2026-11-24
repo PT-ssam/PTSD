@@ -41,7 +41,7 @@ class SessionWebSocketCancellationTest {
         subscription.dispose();
         verify(sessions, never()).end(3L);
 
-        startResult.tryEmitValue(new SessionStartData("3", "5", SessionMode.PRACTICE, "8", List.of("11")));
+        startResult.tryEmitValue(new SessionStartData("3", "5", SessionMode.PRACTICE, 1, "8", List.of("11")));
         verify(sessions).end(3L);
         verifyNoMoreInteractions(sessions);
     }

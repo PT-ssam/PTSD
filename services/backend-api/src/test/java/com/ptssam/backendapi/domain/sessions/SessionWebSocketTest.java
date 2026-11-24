@@ -35,11 +35,13 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -251,11 +253,87 @@ class SessionWebSocketTest {
             assertStartFrame(Map.of("projectId", 1, "mode", "REAL", "personaSetId", setId),
                     setId, "REAL", original.reversed());
         }
+
+        @Test
+        @DisplayName("평가 전 종료 회차도 모드별 번호에 포함하고 AI와 FE 이력 번호를 일치시킨다")
+        void sendsRoundNumbersMatchingProjectHistory() {
+            long projectId = 2;
+            long owner = ownerId(projectId);
+            createSession(Map.of("projectId", projectId, "mode", "PRACTICE"), owner);
+            database.sql("""
+                    INSERT INTO sessions (project_id, user_id, mode, status, started_at)
+                    SELECT id, user_id, 'PRACTICE', 'ENDED', now() - interval '1 day' FROM projects WHERE id=1
+                    """).then().block(TIMEOUT);
+
+            var sentRoundNumbers = new HashMap<String, Long>();
+            var sentRounds = new ArrayList<Long>();
+            for (String mode : List.of("PRACTICE", "REAL", "PRACTICE")) {
+                long sessionId = createSession(Map.of("projectId", projectId, "mode", mode), owner);
+                JsonNode data = captureStartFrame(sessionId, owner).path("data");
+                assertThat(data.path("mode").asString()).isEqualTo(mode);
+                assertThat(data.path("roundNo").isIntegralNumber()).isTrue();
+                sentRounds.add(data.path("roundNo").asLong());
+                sentRoundNumbers.put(Long.toString(sessionId), data.path("roundNo").asLong());
+            }
+            assertThat(sentRounds).containsExactly(1L, 1L, 2L);
+            // 다음 회차가 시작될 때까지 ENDED를 유지한 뒤, 이력 조회용 평가 완료 상태로 바꾼다.
+            for (String sessionId : sentRoundNumbers.keySet()) {
+                assertThat(database.sql("UPDATE sessions SET status='EVALUATED' WHERE id=:id AND status='ENDED'")
+                        .bind("id", Long.parseLong(sessionId)).fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1);
+            }
+
+            var result = http.get().uri("/api/project/{id}/sessions", projectId)
+                    .headers(headers -> headers.setBearerAuth(jwtService.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().returnResult();
+            var history = mapper.readTree(result.getResponseBody()).path("data");
+            var historyRoundNumbers = new HashMap<String, Long>();
+            assertThat(history).hasSize(3);
+            for (JsonNode row : history) {
+                historyRoundNumbers.put(row.path("sessionId").asString(), row.path("roundNumber").asLong());
+            }
+            assertThat(historyRoundNumbers).containsExactlyInAnyOrderEntriesOf(sentRoundNumbers);
+        }
     }
 
     @Nested
     @DisplayName("세션 시작·종료 · 동시 접속·AI 연결 실패")
     class Lifecycle {
+
+        @Test
+        @DisplayName("같은 모드의 두 시작이 경합하면 세션 ID 순서와 무관하게 번호가 겹치지 않는다")
+        void concurrentStartsAssignConsecutiveRoundNumbers() {
+            long lowerId = createSession();
+            long higherId = createSession();
+            long userId = ownerId();
+            assertThat(higherId).isGreaterThan(lowerId);
+
+            var userLocked = Sinks.<Void>one();
+            var allowStart = Sinks.<Void>one();
+            var startsFirst = TransactionalOperator.create(transactionManager).transactional(database
+                    .sql("SELECT id FROM users WHERE id=:id FOR UPDATE").bind("id", userId)
+                    .mapValue(Long.class).one()
+                    .doOnNext(id -> userLocked.tryEmitEmpty())
+                    .then(allowStart.asMono())
+                    .then(sessionService.start(higherId, userId, 0)));
+            var startsSecond = userLocked.asMono().then(sessionService.start(lowerId, userId, 0));
+
+            // 낮은 ID의 시작도 DB 행 잠금을 실제로 기다린 다음 높은 ID 회차를 먼저 시작한다.
+            var releaseAfterContention = userLocked.asMono().then(database.sql("""
+                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname=current_database() AND wait_event_type='Lock'
+                          AND query LIKE 'SELECT id FROM users%FOR UPDATE%')
+                    """).mapValue(Boolean.class).one()
+                    .filter(Boolean.TRUE::equals)
+                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))))
+                    .doOnNext(waiting -> allowStart.tryEmitEmpty());
+
+            var starts = Mono.zip(startsFirst, startsSecond, releaseAfterContention).block(TIMEOUT);
+            assertThat(starts).isNotNull();
+            assertThat(starts.getT1().sessionId()).isEqualTo(Long.toString(higherId));
+            assertThat(starts.getT2().sessionId()).isEqualTo(Long.toString(lowerId));
+            assertThat(starts.getT2().roundNo()).isEqualTo(starts.getT1().roundNo() + 1);
+            Mono.when(sessionService.end(higherId), sessionService.end(lowerId)).block(TIMEOUT);
+        }
 
         @Test
         @DisplayName("두 요청이 동시에 세션을 시작하면 하나만 연결을 획득한다")
@@ -393,7 +471,21 @@ class SessionWebSocketTest {
 
     private void assertStartFrame(Map<String, ?> request, long setId, String mode, List<RosterMember> roster) {
         long sessionId = createSession(request);
-        String ticket = issueTicket(sessionId);
+        JsonNode captured = captureStartFrame(sessionId, ownerId());
+        var roundNo = captured.path("data").path("roundNo");
+        assertThat(roundNo.isIntegralNumber()).isTrue();
+        assertThat(roundNo.asLong()).isPositive();
+        assertThat(captured).isEqualTo(mapper.valueToTree(Map.of(
+                "v", 1, "type", "session.start", "data", Map.of(
+                        "sessionId", Long.toString(sessionId), "projectId", "1", "mode", mode,
+                        "roundNo", roundNo, "personaSetId", Long.toString(setId), "participantPersonaIds",
+                        roster.stream().map(member -> Long.toString(member.personaId())).toList()))));
+        System.out.println("모의 AI 첫 수신 " + mode + " " + captured);
+    }
+
+    private JsonNode captureStartFrame(long sessionId, long userId) {
+        String ticket = issueTicket(sessionId, userId);
+        int previousConnections = AI_CONNECTIONS.get();
         var headers = new HttpHeaders();
         headers.setOrigin(ORIGIN);
         new ReactorNettyWebSocketClient().execute(URI.create("ws://127.0.0.1:" + port + path(sessionId, ticket)),
@@ -403,20 +495,19 @@ class SessionWebSocketTest {
                         .then(Mono.defer(() -> socket.close(CloseStatus.NORMAL))))
                 .block(TIMEOUT);
 
-        assertThat(AI_CONNECTIONS.get()).isEqualTo(1);
+        assertThat(AI_CONNECTIONS.get()).isEqualTo(previousConnections + 1);
         assertThat(AI_TEXT).hasSize(1);
-        String captured = AI_TEXT.element();
-        assertThat(mapper.readTree(captured)).isEqualTo(mapper.valueToTree(Map.of(
-                "v", 1, "type", "session.start", "data", Map.of(
-                        "sessionId", Long.toString(sessionId), "projectId", "1", "mode", mode,
-                        "personaSetId", Long.toString(setId), "participantPersonaIds",
-                        roster.stream().map(member -> Long.toString(member.personaId())).toList()))));
-        System.out.println("모의 AI 첫 수신 " + mode + " " + captured);
+        JsonNode captured = mapper.readTree(AI_TEXT.remove());
         assertEnded(sessionId);
+        return captured;
     }
 
     private long createSession(Map<String, ?> request) {
-        var response = authenticatedPost("/api/sessions")
+        return createSession(request, ownerId());
+    }
+
+    private long createSession(Map<String, ?> request, long userId) {
+        var response = authenticatedPost("/api/sessions", userId)
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(request)
                 .exchange().expectStatus().isCreated().expectBody().returnResult();
         return Long.parseLong(mapper.readTree(response.getResponseBody()).path("data")
@@ -429,7 +520,11 @@ class SessionWebSocketTest {
     }
 
     private String issueTicket(long sessionId) {
-        var response = authenticatedPost(PATH + sessionId + "/ticket")
+        return issueTicket(sessionId, ownerId());
+    }
+
+    private String issueTicket(long sessionId, long userId) {
+        var response = authenticatedPost(PATH + sessionId + "/ticket", userId)
                 .exchange().expectStatus().isOk().expectBody().returnResult();
         String ticket = mapper.readTree(response.getResponseBody()).path("data").path("ticket").asString();
         keys.add(ticketKey(sessionId, ticket));
@@ -437,15 +532,19 @@ class SessionWebSocketTest {
     }
 
     private long ownerId() {
-        return database.sql("SELECT user_id FROM projects WHERE id = 1")
-                .mapValue(Long.class).one().block(TIMEOUT);
+        return ownerId(1);
     }
 
-    private WebTestClient.RequestBodySpec authenticatedPost(String path) {
+    private long ownerId(long projectId) {
+        return database.sql("SELECT user_id FROM projects WHERE id = :id")
+                .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private WebTestClient.RequestBodySpec authenticatedPost(String path, long userId) {
         var csrf = http.get().uri("/api/user/csrf").exchange()
                 .expectStatus().isOk().expectBody().returnResult();
         var csrfData = mapper.readTree(csrf.getResponseBody()).path("data");
-        String accessToken = jwtService.createAccessToken(ownerId(), 0);
+        String accessToken = jwtService.createAccessToken(userId, 0);
         return http.post().uri(path)
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
                 .header(csrfData.path("headerName").asString(), csrfData.path("token").asString())
