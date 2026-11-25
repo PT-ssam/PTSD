@@ -64,9 +64,14 @@ public class PersonaResultRepository {
                 WHERE persona_generation_job_id=:id
                 """).bind("id", jobId).bind("version", version).then();
         if (!job.initial()) return complete;
-        // 최초 구성 작업의 성공만 프로젝트 기본 구성을 공개한다.
-        return complete.then(db.sql("UPDATE projects SET initial_persona_set_id=:set WHERE id=:project")
-                .bind("set", job.setId()).bind("project", job.projectId()).then());
+        // 최초 질문 저장이 끝나면 구성을 공개하고, 분석 중인 프로젝트는 세션을 만들 수 있게 한다.
+        return complete.then(db.sql("""
+                UPDATE projects
+                SET initial_persona_set_id = :set,
+                    status = CASE WHEN status = 'PROCESSING' THEN 'READY' ELSE status END,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = :project
+                """).bind("set", job.setId()).bind("project", job.projectId()).then());
     }
 
     public Mono<Void> markFailed(UUID jobId, String errorCode) {
