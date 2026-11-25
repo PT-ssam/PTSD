@@ -24,6 +24,15 @@ deploy/
 - 설정값(`*.env`)을 바꿔 push 하면 ConfigMap 이름이 바뀌어 파드가 자동 재시작된다.
 - push 전에 결과를 확인한다: `kubectl kustomize deploy/overlays/dev`
 
+### dev S3 경로 버전
+
+- BE dev 기본값은 `S3_STORAGE_VERSION=2026.11.25`다. 바꾸려면 dev backend-api 환경 설정에 새 `YYYY.MM.DD` 값을 넣는다.
+- 버전을 바꾸면 dev BE가 재시작하면서 `schema.sql`을 다시 실행한다. 기존 S3 객체는 계속 남는다.
+- 새 원본·AI 산출물은 `dev/<버전>/projects/<projectId>/files/<fileId>/<UUID>/`에 저장한다. 재시도는 처음 저장한 전체 키를 사용한다.
+- 전환 전 새 prefix의 S3 읽기·쓰기 권한을 확인한다. AI API와 파일 워커를 먼저 갱신한 뒤 BE를 갱신한다. 이미 저장한 객체는 따로 옮기거나 삭제해야 할 때만 작업한다.
+- BE가 먼저 올라가도 파일 분석 API가 버전 경로 지원을 응답할 때까지 신규 업로드는 503으로 재시도를 안내한다.
+- dev BE는 `Recreate`로 교체한다. DB 초기화 중 이전 BE가 새 작업을 가져가지 않도록 하고, 교체 동안 잠시 요청을 받지 않는다.
+
 ## Secret 목록 (값은 Git 밖에서 관리)
 
 | Secret                  | 키                                                           | 사용                                                       | 만드는 사람             |
@@ -65,7 +74,6 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 | redis                                | 50m / 64Mi            | 200m / 128Mi         |
 | web                                  | 50m / 32Mi            | 100m / 64Mi          |
 | **합계**                             | 300m / 608Mi          | **1000m / 약 1.2Gi** |
-| 배포 중 잠깐 추가 (backend-api 교체) | +200m / +512Mi        | +700m / +1Gi         |
 
 ai-server(Service 이름 `ai-api:5001`)는 남은 limits 에 맞춰 **400m / 1536Mi**(requests 100m / 512Mi)로 둔다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
 로컬 BGE-M3(약 3.2Gi)는 쿼터에 들어가지 않으므로 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다.
