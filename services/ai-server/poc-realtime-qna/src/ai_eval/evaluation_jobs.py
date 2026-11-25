@@ -26,12 +26,17 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Callable
+from functools import partial
+from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import be_contract, be_registry, lab_store
+from . import be_chunk_search, be_contract, be_registry, lab_store
+from .agent_loop import flag_on
+
+if TYPE_CHECKING:
+    from .round_reports import ClaimRetriever
 
 logger = logging.getLogger('ptssam.evaluation_jobs')
 router = APIRouter()
@@ -229,7 +234,8 @@ def _evidence(refs: list[dict], file_ids: dict[str, str], kinds: dict[str, str])
         if not isinstance(ref, dict) or not ref.get('quote'):
             continue
         source = ref.get('source_type') or kinds.get(str(ref.get('file_id')))
-        out.append(be_contract.evidence_ref({**ref, 'source_type': source}, file_ids))
+        id_map = None if ref.get('be_chunk_id') is not None else file_ids
+        out.append(be_contract.evidence_ref({**ref, 'source_type': source}, id_map))
     return out
 
 
@@ -295,20 +301,29 @@ def _answered_roots(state: dict) -> int:
     return len({turn['question_id'] for turn in state.get('turns', []) if turn['kind'] == 'QUESTION' and turn.get('answer')})
 
 
-def _round_report(round_id: str, deadline: float, progress: Callable[[int, int], None]) -> tuple[dict, dict, str]:
+def _round_report(round_id: str, deadline: float, progress: Callable[[int, int], None], *,
+                  claim_retriever: ClaimRetriever | None = None) -> tuple[dict, dict, str]:
     """(state, report, project_id) using the existing round report pipeline. Ends the round if still open."""
     from . import rounds as R
-    from .round_reports import load_report
+    from .round_reports import generate_report, load_report, run_report_job
     row = R.get_round(round_id, None)
     if row is None:
         raise _Failed('SESSION_RECORD_NOT_FOUND', f'round {round_id} not found')
     owner, state = row['owner_id'], row['state']
     total = _answered_roots(state)
+    report_started_here = threading.Event()
+
+    def run_with_be_evidence(rid: str, report_owner: str | None) -> None:
+        report_started_here.set()
+        run_report_job(rid, report_owner, claim_retriever=claim_retriever)
+
     if state['status'] in ('IN_PROGRESS', 'ENDED', 'REPORT_FAILED'):
         if not total:
             raise _Failed('SESSION_RECORD_NOT_FOUND', 'no answered question in this round')
         try:
-            R.end_round(round_id, owner, duration_sec=None, reason=state.get('end_reason') or 'session_ended')
+            report_runner = run_with_be_evidence if claim_retriever is not None else None
+            R.end_round(round_id, owner, duration_sec=None, reason=state.get('end_reason') or 'session_ended',
+                        report_runner=report_runner)
         except R.RoundConflict as exc:
             raise _Failed('SESSION_RECORD_NOT_FOUND', str(exc)) from exc
     while True:
@@ -321,6 +336,15 @@ def _round_report(round_id: str, deadline: float, progress: Callable[[int, int],
             report = load_report(round_id)
             if report is None:
                 raise _Failed('INTERNAL_ERROR', 'report missing')
+            if (claim_retriever is not None and not report_started_here.is_set()
+                    and report.get('claim_evidence_source') != 'BE'):
+                # 이전 보고서의 BE 조회가 없거나 실패했으면 이번 시도에서 다시 평가한다.
+                def report_progress(percent: int, stage: str) -> None:
+                    if time.monotonic() > deadline:
+                        raise _Failed('TIMEOUT', 'evaluation exceeded the time limit')
+                    progress(int(total * min(99, percent) / 100), total)
+
+                report, _ = generate_report(round_id, owner, report_progress, claim_retriever=claim_retriever)
             progress(total, total)
             return state, report, row['project_id']
         if state['status'] == 'REPORT_FAILED':
@@ -407,8 +431,14 @@ def run_job(job_id: str, attempt_no: int) -> dict | None:
         def progress(done: int, total: int) -> None:
             _update(job_id, attempt_no, progress_done=done, progress_total=total, heartbeat_at=_now())
 
-        state, report, project_id = _round_report(session['round_id'], deadline, progress)
+        report_options = {}
         linked = be_registry.project_for(body.get('projectId') or '')
+        if flag_on('PTSSAM_BE_CHUNK_SEARCH_ENABLED') and not row['self_started']:
+            if linked is None or linked[0] != session['project_id']:
+                raise _Failed('SESSION_RECORD_NOT_FOUND', 'evaluation project does not match the linked round')
+            report_options['claim_retriever'] = partial(
+                be_chunk_search.evaluation_claim_evidence, body['projectId'], body['sessionId'])
+        state, report, project_id = _round_report(session['round_id'], deadline, progress, **report_options)
         file_ids = linked[1] if linked else {}
         report_v1 = to_report_v1(body['sessionId'], body.get('mode') or session.get('mode') or 'PRACTICE',
                                  state, report, project_id, file_ids)

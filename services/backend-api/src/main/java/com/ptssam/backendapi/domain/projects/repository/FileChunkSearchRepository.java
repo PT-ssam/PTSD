@@ -36,7 +36,11 @@ public class FileChunkSearchRepository {
                           OR EXISTS (
                               SELECT 1 FROM sessions s
                               WHERE s.id = :sessionId AND s.project_id = p.id AND s.user_id = p.user_id
-                                AND s.status = 'IN_PROGRESS'
+                                AND (s.status = 'IN_PROGRESS' OR (s.status = 'EVALUATING' AND EXISTS (
+                                    SELECT 1 FROM evaluation_jobs e
+                                    WHERE e.session_id = s.id AND e.dispatch_attempts > 0
+                                      AND e.status IN ('PENDING', 'DISPATCHED')
+                                )))
                           )
                       )
                 ), selected_files AS (

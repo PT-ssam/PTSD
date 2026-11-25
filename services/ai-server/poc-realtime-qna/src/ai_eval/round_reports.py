@@ -39,6 +39,8 @@ IMPROVE_DELTA = 1          # insights: improved by at least this since the first
 DROP_DELTA = 1             # insights: dropped by at least this since the previous round
 MAX_REWRITES = 2
 
+ClaimRetriever = Callable[[list[str]], tuple[list[dict], list[list[int]]]]
+
 # ---------------------------------------------------------------- structured-output contracts (strict shape)
 
 _STR = {'type': 'string'}
@@ -294,10 +296,13 @@ def verify_claims(claims: list[dict], evidence: list[dict]) -> list[dict]:
     return result
 
 
-def check_claims(gateway, thread: dict, doc_namespace: str | list[str] | None) -> list[dict]:
+def check_claims(gateway, thread: dict, doc_namespace: str | list[str] | None, *,
+                 claim_retriever: ClaimRetriever | None = None) -> list[dict]:
     """The claim_check node body: the bounded agent when PTSSAM_AGENT_CLAIM_CHECK is on (falls back to
     check_claims_baseline on any failure), otherwise exactly check_claims_baseline. Never raises."""
     from . import agent_loop
+    if claim_retriever is not None:
+        return check_claims_baseline(gateway, thread, doc_namespace, claim_retriever=claim_retriever)
     if not agent_loop.flag_on('PTSSAM_AGENT_CLAIM_CHECK'):
         return check_claims_baseline(gateway, thread, doc_namespace)
     try:
@@ -326,12 +331,16 @@ def claim_payload(question: str, sentences: list[str], evidence: list[dict], per
                           for i, text in enumerate(sentences)]}
 
 
-def check_claims_baseline(gateway, thread: dict, doc_namespace: str | list[str] | None) -> list[dict]:
+def check_claims_baseline(gateway, thread: dict, doc_namespace: str | list[str] | None, *,
+                          claim_retriever: ClaimRetriever | None = None) -> list[dict]:
     """One neutral fact-check call per question thread. Never raises: a failure means no claim checks."""
     try:
         sentences = claim_sentences(claim_answers(thread))
-        evidence, per_sentence = claim_evidence(doc_namespace, sentences)
-        if not sentences or not evidence:
+        if not sentences:
+            return []
+        evidence, per_sentence = (claim_retriever(sentences) if claim_retriever is not None
+                                  else claim_evidence(doc_namespace, sentences))
+        if not evidence:
             return []
         payload = claim_payload(thread['root']['question_text'], sentences, evidence, per_sentence)
         with log_context(purpose='report_claim_check'):
@@ -556,7 +565,9 @@ def _evidence_out(refs: list[dict], names: dict[str, str], project_id: str | Non
             return ref.get('section') or ''
         from .proposals import evidence_section  # lazy: proposals imports round_reports for list summaries
         return evidence_section(project_id, str(ref['file_id']), str(ref.get('locator') or ''))
-    return [{'file_id': ref.get('file_id'), 'file_name': names.get(str(ref.get('file_id'))) or ref.get('file_name'),
+    # BE 청크의 fileId와 위치는 이미 원본 ID 기준이다.
+    return [dict(ref) if ref.get('be_chunk_id') is not None else
+            {'file_id': ref.get('file_id'), 'file_name': names.get(str(ref.get('file_id'))) or ref.get('file_name'),
              'locator': ref.get('locator'), 'section': section(ref), 'quote': ref.get('quote')}
             for ref in refs]
 
@@ -792,15 +803,16 @@ def gap_overview(questions: list[dict]) -> dict:
             'gap_findings': findings}
 
 
-def generate_report(round_id: str, owner: str | None, progress: Callable[[int, str], None] = lambda p, s: None) -> tuple[dict, dict]:
+def generate_report(round_id: str, owner: str | None, progress: Callable[[int, str], None] = lambda p, s: None,
+                    *, claim_retriever: ClaimRetriever | None = None) -> tuple[dict, dict]:
     """Run the report LangGraph (round_graphs.report_graph) without saving; returns (report, timings)."""
     from .round_graphs import run_report_graph
-    return run_report_graph(round_id, owner, progress=progress, persist=False)
+    return run_report_graph(round_id, owner, progress=progress, persist=False, claim_retriever=claim_retriever)
 
 
-def run_report_job(round_id: str, owner: str | None) -> None:
+def run_report_job(round_id: str, owner: str | None, *, claim_retriever: ClaimRetriever | None = None) -> None:
     with log_context(round_id=round_id, purpose='report'):
-        _run_report_job(round_id, owner)
+        _run_report_job(round_id, owner, claim_retriever=claim_retriever)
 
 
 def finish_report(round_id: str, owner: str | None, report: dict, timings: dict) -> None:
@@ -813,7 +825,7 @@ def finish_report(round_id: str, owner: str | None, report: dict, timings: dict)
     R.update_state(round_id, owner, finish)
 
 
-def _run_report_job(round_id: str, owner: str | None) -> None:
+def _run_report_job(round_id: str, owner: str | None, *, claim_retriever: ClaimRetriever | None = None) -> None:
     def progress(value: int, stage: str):
         def apply(state):
             state['report_progress'] = max(state.get('report_progress') or 0, min(99, value))
@@ -822,7 +834,7 @@ def _run_report_job(round_id: str, owner: str | None) -> None:
 
     try:
         from .round_graphs import run_report_graph
-        run_report_graph(round_id, owner, progress=progress, persist=True)
+        run_report_graph(round_id, owner, progress=progress, persist=True, claim_retriever=claim_retriever)
     except KeyError:
         logger.info('round %s disappeared while its report was generated', round_id)
     except Exception as exc:

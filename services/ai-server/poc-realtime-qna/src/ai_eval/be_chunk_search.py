@@ -6,7 +6,8 @@ import os
 import re
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from itertools import islice, zip_longest
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
 
@@ -30,7 +31,7 @@ def search_project_chunks(project_id: str, query: str, *, job_id: str | None = N
     if not project.isascii() or not project.isdecimal() or int(project) < 1 or not query.strip():
         raise ValueError('유효한 프로젝트 ID와 검색어가 필요합니다.')
     if (job_id is None) == (session_id is None):
-        raise ValueError('작업 ID 또는 진행 중인 세션 ID 중 하나를 지정해야 합니다.')
+        raise ValueError('작업 ID 또는 세션 ID 중 하나를 지정해야 합니다.')
     if attempt_no is not None and (job_id is None or type(attempt_no) is not int or not 1 <= attempt_no <= 2**31 - 1):
         raise ValueError('질문 생성 작업에는 양의 정수 시도 번호가 필요합니다.')
     if job_id is not None:
@@ -49,6 +50,62 @@ def search_project_chunks(project_id: str, query: str, *, job_id: str | None = N
     if file_ids:
         body['fileIds'] = [str(file_id) for file_id in file_ids]
     return _search(url, headers, body, client)
+
+
+_EVALUATION_EVIDENCE_LIMIT = 5
+
+
+def evaluation_claim_evidence(project_id: str, session_id: str, sentences: list[str]
+                              ) -> tuple[list[dict], list[list[int]]]:
+    """답변 문장별로 BE 청크를 조회하고 인용 가능한 원문 구간만 반환한다."""
+    evidence, per_sentence = [], []
+    index = {}
+    with httpx.Client(trust_env=False) as client:
+        for sentence in sentences:
+            result = search_project_chunks(project_id, sentence, session_id=session_id,
+                                           top_k=_EVALUATION_EVIDENCE_LIMIT, client=client)
+            if result['indexStatus'] != 'READY':
+                raise ValueError(f"BE evaluation evidence index: {result['indexStatus']}")
+            picked = []
+            for key, ref in _evaluation_candidates(result['chunks']):
+                if key not in index:
+                    index[key] = len(evidence)
+                    evidence.append(ref)
+                picked.append(index[key])
+            per_sentence.append(picked)
+    return evidence, per_sentence
+
+
+def _evaluation_candidates(chunks: list[dict]) -> list[tuple[tuple[str, str, str], dict]]:
+    # 각 청크의 첫 인용부터 순회한 뒤 RFP·제안서 몫을 먼저 확보한다.
+    ranked = {}
+    for group in zip_longest(*(_evaluation_sources(chunk) for chunk in chunks)):
+        for ref in group:
+            if ref is not None:
+                key = (ref['file_id'], ref['element_id'], ref['quote'])
+                ranked.setdefault(key, ref)
+
+    selected = set()
+    for file_type, limit in (('RFP', 2), ('PROPOSAL', 3)):
+        selected.update(islice((key for key, ref in ranked.items() if ref['source_type'] == file_type), limit))
+    for key in ranked:
+        if len(selected) == _EVALUATION_EVIDENCE_LIMIT:
+            break
+        selected.add(key)
+    return [(key, ref) for key, ref in ranked.items() if key in selected]
+
+
+def _evaluation_sources(chunk: dict) -> Iterator[dict]:
+    text = chunk['text']
+    for ref in chunk['sourceRefs']:
+        span = ref['textRange']
+        start, end = span['start'], span['end']
+        if not 0 <= start < end <= len(text):
+            continue
+        source = _cited_ref(str(chunk['fileId']), chunk['fileType'],
+                            {**ref, 'sectionPath': chunk['sectionPath']}, text[start:end].strip())
+        if source['quote']:
+            yield {**source, 'be_chunk_id': chunk['chunkId']}
 
 
 def citation_chunks(project_id: str, job_id: str, attempt_no: int, file_ids: Sequence[str],
