@@ -5,6 +5,7 @@ import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Choice;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Member;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Specialty;
+import com.ptssam.backendapi.domain.personas.dto.ProjectPersonaSpecialtyRow;
 import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -16,6 +17,23 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class PersonaQueryRepository {
     private final DatabaseClient database;
+
+    // 소유 프로젝트에 선택지가 없을 때도 프로젝트 행을 남겨 404와 구분한다.
+    public Flux<ProjectPersonaSpecialtyRow> findOwnedSpecialties(long projectId, long userId) {
+        return database.sql("""
+                SELECT f.code AS field_code, s.project_persona_specialty_id AS specialty_id, s.name
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN (project_persona_specialties s
+                    JOIN persona_fields f ON f.persona_field_id = s.persona_field_id AND f.is_active)
+                    ON s.project_id = p.id AND s.is_active
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                ORDER BY f.persona_field_id, s.project_persona_specialty_id
+                """).bind("projectId", projectId).bind("userId", userId)
+                .map((row, metadata) -> new ProjectPersonaSpecialtyRow(row.get("field_code", String.class),
+                        row.get("specialty_id", Long.class), row.get("name", String.class)))
+                .all();
+    }
 
     public Flux<Choice> findFields() {
         return activeChoices("SELECT persona_field_id AS id, code, name FROM persona_fields WHERE is_active ORDER BY id");
