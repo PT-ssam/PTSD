@@ -15,5 +15,7 @@ public record ProjectSearchResponse(
         long uploadedFileCount,
         long parsedFileCount,
         long sessionCount,
+        long practiceSessionCount,
+        long realSessionCount,
         String lastSessionStartedAt
 ) {}

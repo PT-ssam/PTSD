@@ -236,7 +236,7 @@ public class ProjectRepository {
         return databaseClient.sql("""
             SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
                    f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed,
-                   s.session_count, s.last_started_at
+                   s.session_count, s.practice_session_count, s.real_session_count, s.last_started_at
             FROM projects p
             JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
             CROSS JOIN LATERAL (
@@ -251,7 +251,10 @@ public class ProjectRepository {
                 WHERE pf.project_id = p.id AND pf.deleted_at IS NULL
             ) f
             CROSS JOIN LATERAL (
-                SELECT COUNT(*) AS session_count, MAX(started_at) AS last_started_at
+                SELECT COUNT(*) AS session_count,
+                       COUNT(*) FILTER (WHERE mode = 'PRACTICE') AS practice_session_count,
+                       COUNT(*) FILTER (WHERE mode = 'REAL') AS real_session_count,
+                       MAX(started_at) AS last_started_at
                 FROM sessions
                 WHERE project_id = p.id AND started_at IS NOT NULL
             ) s
@@ -323,7 +326,8 @@ public class ProjectRepository {
                         ProjectFileType.EXPECTED_QA, row.get("expected_qa", Long.class),
                         ProjectFileType.ADDITIONAL, row.get("additional", Long.class)),
                 row.get("uploaded", Long.class), row.get("parsed", Long.class),
-                row.get("session_count", Long.class), utc(row, "last_started_at"));
+                row.get("session_count", Long.class), row.get("practice_session_count", Long.class),
+                row.get("real_session_count", Long.class), utc(row, "last_started_at"));
     }
 
     private static String createdAt(Row row) {
