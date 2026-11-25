@@ -374,8 +374,102 @@ def _boundary_item(item: dict) -> dict:
     return item
 
 
+def _project_search(project_id: str, analysis: dict):
+    """(query, source_type, limit) → 근거 메타데이터. 분석 때 만든 문서 벡터(analysis.doc_namespace)를 그대로 쓴다."""
+    from . import proposals                      # 분석과 같은 임베딩 공급자(모델·차원이 같아야 함)
+    from .mariadb_vector_store import open_document_store
+    provider = proposals.configured_embedding_provider()
+    store = open_document_store(analysis.get('doc_namespace'), model_id=provider.model_id,
+                                dimensions=provider.dimensions)
+
+    def search(query: str, source_type: str, limit: int) -> list[dict]:
+        vector = provider.embed([query[:2000]])[0].vector
+        return [dict(m['metadata']) for m in store.query(vector=vector, filters={'source_type': source_type}
+                                                          if source_type else {}, limit=limit)
+                if isinstance(m.get('metadata'), dict)]
+    return search
+
+
+def _custom_judge(judge: dict, persona: dict) -> dict:
+    """변경된 위원 설정(세부 분야·직책·이름)을 기본 위원에 덮어쓴 판. 위원 에이전트 입력으로 쓴다."""
+    specialty = str(persona.get('specialty') or '').strip()
+    custom = dict(judge)
+    custom['specialty'] = specialty or judge.get('specialty') or ''
+    if specialty:
+        custom['focus'] = f"{specialty} — {judge.get('focus') or ''}".strip(' —')
+        custom['focus_topics'] = [specialty, *[t for t in judge.get('focus_topics') or [] if t != specialty]][:6]
+    extra = [f"이 위원({persona.get('name') or ''}, {persona.get('position') or ''})은 같은 분야의 다른 위원과 달리"
+             f" 세부 분야 '{custom['specialty']}' 관점에서만 묻는다. 다른 세부 분야 질문을 되풀이하지 않는다."]
+    custom['persona_prompt'] = ' '.join(x for x in (str(judge.get('persona_prompt') or '').strip(), *extra) if x)
+    return custom
+
+
+def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict]) -> bool:
+    """기본 질문 풀을 그대로 줄 수 있는가? 세부 분야가 바뀌었거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
+    specialty = _norm(persona.get('specialty') or '')
+    if specialty and specialty != _norm(judge.get('specialty') or ''):
+        return True
+    for item in pool:
+        linked = be_registry.question_for(be_contract.question_ref(item))
+        if linked and linked.get('be_persona_id') not in (None, str(pid)):
+            return True
+    return False
+
+
+def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona: dict, pid, job_id: str,
+                          pool: list[dict]) -> list[dict]:
+    """위원 설정을 반영한 새 질문(위원 에이전트 1회). 같은 작업으로 이미 만든 게 있으면 그대로 쓴다(재실행·재전송)."""
+    saved = be_registry.persona_questions(job_id, pid)
+    if saved:
+        return saved
+    from . import agents
+    from .interfaces import open_doc_store
+    from .proposals import configured_gateway
+    custom = _custom_judge(judge, persona)
+    try:
+        summaries = open_doc_store().get_summaries(project_id)
+    except Exception:
+        summaries = {}
+    avoid = [{'question': item.get('question_text', ''), 'answer': ''} for item in pool][:20]
+    try:
+        generated, _ = agents.run_judge_agent(
+            configured_gateway(), judge=custom, items=analysis.get('evaluation_items') or [],
+            crosswalk=analysis.get('crosswalk') or [], summaries=summaries, search=_project_search(project_id, analysis),
+            presenter_qas=avoid, flow=f'persona:{project_id}')
+    except Exception as exc:
+        raise JobFailed('QUESTION_GENERATION_FAILED', f'persona {pid}: {type(exc).__name__}: {exc}') from exc
+    known = {_norm(item.get('question_text', '')) for item in pool}
+    out = []
+    for item in generated:
+        key = _norm(item.get('question_text', ''))
+        if not key or key in known:            # 기본 위원 질문과 같은 문장은 버린다
+            continue
+        known.add(key)
+        out.append({**item, 'id': str(uuid.uuid4()), 'origin': 'PERSONA', 'be_persona_id': str(pid),
+                    'category': {**(item.get('category') or {}), 'name': persona.get('name') or ''}})
+    if not out:
+        raise JobFailed('QUESTION_GENERATION_FAILED', f'persona {pid}: no new questions beyond the base pool')
+    be_registry.save_persona_questions(project_id, pid, job_id, out)
+    return out
+
+
+def _free_ref(ref: str, pid, used: set[str]) -> str:
+    """다른 위원이 이미 가진 참조·이번 응답에서 쓴 참조와 겹치지 않는 questionRef."""
+    candidate, n = ref, 0
+    while True:
+        linked = be_registry.question_for(candidate)
+        if candidate not in used and (not linked or linked.get('be_persona_id') in (None, str(pid))):
+            return candidate
+        n += 1
+        candidate = str(uuid.uuid5(uuid.NAMESPACE_URL, f'ptssam:persona:{pid}:{ref}:{n}'))
+
+
 def build_persona_result(request: dict) -> dict:
+    """위원별 질문. 처음 묶이는 기본 위원은 분석 질문 풀을 그대로 쓰고, 세부 분야가 바뀐 위원이나 풀이 이미 다른
+    위원에게 발급된 경우(같은 분야 커스텀 위원)는 위원 설정을 반영해 새로 만든다. 새 질문은 새 questionRef를 받고,
+    기존 참조는 원래 질문·위원을 그대로 가리킨다(be_registry.link_questions 는 다른 위원의 참조를 덮어쓰지 않는다)."""
     attempt_no = int(request['attemptNo'])
+    job_id = str(request['jobId'])
     linked = be_registry.project_for(str(request['projectId']))
     if not linked:
         raise JobFailed('ANALYSIS_NOT_READY', f"BE project {request['projectId']} not linked")
@@ -398,28 +492,32 @@ def build_persona_result(request: dict) -> dict:
         key = judge['key']
         pid = _persona_id(persona['personaId'])
         seen: set[str] = set()
-        questions = []
+        pool = []
         for item in analysis.get('questions') or []:
             asker = item.get('asker') or (item.get('category') or {}).get('key')
             text_key = _norm(item.get('question_text', ''))
             if asker != key or not item.get('evidence_refs') or not text_key or text_key in seen:
                 continue
             seen.add(text_key)
+            pool.append(item)
+        if not pool:
+            raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
+        own = _needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid))
+        source = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, pool) if own else pool
+        questions = []
+        for item in source:
             question = be_contract.generated_question(_boundary_item(item), field, labels, poc_to_be)
-            if question['questionRef'] in used_refs:     # same judge for persona 6–8 → keep refs unique
-                question['questionRef'] = str(uuid.uuid5(uuid.NAMESPACE_URL,
-                                                         f"ptssam:persona:{pid}:{question['questionRef']}"))
+            question['questionRef'] = _free_ref(question['questionRef'], pid, used_refs)
             used_refs.add(question['questionRef'])
             questions.append(question)
             links.append((question['questionRef'], item['id'], str(pid)))
-        if not questions:
-            raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
         voice = _voice(persona.get('gender'), index)
         attitude = persona.get('affinity') if persona.get('affinity') in ATTITUDES else 'NEUTRAL'
         members.append({
-            'personaId': pid, 'prompt': persona_prompt(judge, persona),
+            'personaId': pid, 'prompt': persona_prompt(_custom_judge(judge, persona) if own else judge, persona),
             'attributes': {'fieldCode': field, 'legacyRole': role, 'judgeKey': key,
-                           'focus': str(judge.get('focus') or ''), 'specialty': persona.get('specialty') or judge.get('specialty'),
+                           'focus': str((_custom_judge(judge, persona) if own else judge).get('focus') or ''),
+                           'specialty': persona.get('specialty') or judge.get('specialty'),
                            'itemKeys': list(judge.get('item_keys') or []),
                            'crosswalkIds': list(judge.get('crosswalk_ids') or []),
                            'focusTopics': list(judge.get('focus_topics') or []), 'voice': voice,
