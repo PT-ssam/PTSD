@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS ai_be_sessions (
 CREATE TABLE IF NOT EXISTS ai_be_questions (
     question_ref TEXT PRIMARY KEY, project_id TEXT NOT NULL, question_id TEXT NOT NULL, be_persona_id TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_be_persona_questions (
+    question_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, be_persona_id TEXT NOT NULL, job_id TEXT NOT NULL,
+    question_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_be_persona_questions_job ON ai_be_persona_questions(job_id, be_persona_id);
 '''
 
 
@@ -90,10 +95,41 @@ def session_for(be_session_id) -> dict | None:
 
 
 def link_questions(project_id: str, rows: list[tuple[str, str, str | None]]) -> None:
-    """rows: (questionRef, PoC question id, BE personaId)."""
+    """rows: (questionRef, PoC question id, BE personaId).
+
+    이미 다른 위원에게 발급된 참조는 덮어쓰지 않는다(PR #66 재현: 커스텀 위원 999 생성 때 위원 311 참조가 999로 바뀜).
+    같은 위원·같은 질문의 재등록(재전송)은 그대로 둔다."""
     with _db() as db:
-        db.executemany('INSERT OR REPLACE INTO ai_be_questions VALUES (?,?,?,?)',
-                       [(ref, project_id, qid, str(pid) if pid is not None else None) for ref, qid, pid in rows])
+        db.executemany(
+            'INSERT INTO ai_be_questions VALUES (?,?,?,?) ON CONFLICT(question_ref) DO UPDATE SET '
+            'project_id=excluded.project_id, question_id=excluded.question_id, be_persona_id=excluded.be_persona_id '
+            'WHERE ai_be_questions.be_persona_id IS NULL OR ai_be_questions.be_persona_id = excluded.be_persona_id',
+            [(ref, project_id, qid, str(pid) if pid is not None else None) for ref, qid, pid in rows])
+
+
+def save_persona_questions(project_id: str, be_persona_id, job_id: str, questions: list[dict]) -> None:
+    """위원 설정을 반영해 새로 만든 질문(PoC 질문 형식). questionRef → question_id 로 다시 찾을 수 있게 보관한다."""
+    import json
+    with _db() as db:
+        db.executemany('INSERT OR IGNORE INTO ai_be_persona_questions VALUES (?,?,?,?,?,?)',
+                       [(q['id'], project_id, str(be_persona_id), str(job_id), json.dumps(q, ensure_ascii=False), _now())
+                        for q in questions])
+
+
+def persona_questions(job_id: str, be_persona_id) -> list[dict]:
+    """같은 작업으로 이미 만든 위원 질문(재실행 때 다시 만들지 않는다)."""
+    import json
+    with _db() as db:
+        rows = db.execute('SELECT question_json FROM ai_be_persona_questions WHERE job_id=? AND be_persona_id=? '
+                          'ORDER BY rowid', (str(job_id), str(be_persona_id))).fetchall()
+    return [json.loads(row['question_json']) for row in rows]
+
+
+def persona_question(question_id: str) -> dict | None:
+    import json
+    with _db() as db:
+        row = db.execute('SELECT question_json FROM ai_be_persona_questions WHERE question_id=?', (question_id,)).fetchone()
+    return json.loads(row['question_json']) if row else None
 
 
 def question_for(question_ref: str) -> dict | None:

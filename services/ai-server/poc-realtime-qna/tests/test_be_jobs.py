@@ -45,6 +45,18 @@ def document_request(job='5f0c8f0e-7d1a-4b55-9a7e-2a3f1c9b0d11', project='42', p
     return body
 
 
+class PersonaAwareGateway(AgentFakeGateway):
+    """위원 설정(세부 분야)이 바뀐 위원 에이전트 호출이면 그 세부 분야로 질문을 만든다(기본 위원은 기존 문구 그대로)."""
+
+    def _judge_question_set(self, payload):
+        data = super()._judge_question_set(payload)
+        judge = payload['judge']
+        if '관점에서만 묻는다' in str(judge.get('persona_prompt') or ''):
+            for n, q in enumerate(data['questions'], 1):
+                q['question_text'] = f"{judge['key']} {judge.get('specialty')} 질문 {n}: 이 세부 분야의 검증 계획은 무엇입니까?"
+        return data
+
+
 class BeJobsBase(unittest.TestCase):
     """Shared fixture: temp lab DB, fake gateway/embeddings, fake BE poster (also used by test_be_initial_drafts)."""
 
@@ -59,7 +71,7 @@ class BeJobsBase(unittest.TestCase):
             'DOCUMENT_JOB_DISPATCH_TOKEN': '', 'PTSSAM_INTERNAL_TOKEN': '', 'DOCUMENT_JOB_CALLBACK_TOKEN': '',
             'PTSSAM_BE_CALLBACK_TOKEN': 'cb-token', 'PTSSAM_BE_QUESTIONS_AS_OBJECTS': ''})
         self.env.start()
-        self.gateway = AgentFakeGateway()
+        self.gateway = PersonaAwareGateway()
         self.posts: list[tuple[str, dict, dict]] = []
         self.statuses: list[int] = []
         self.deferred: list[tuple] = []
@@ -293,6 +305,50 @@ class BeJobsTest(BeJobsBase):
         refs = [q['questionRef'] for m in body['personas'] for q in m['questions']]
         self.assertEqual(len(refs), len(set(refs)))
         self.assertEqual(body['personas'][5]['attributes']['questionAttitude'], 'NEUTRAL')
+
+    def test_custom_persona_gets_own_questions_and_refs_keep_original_owner(self):
+        """PR #66 재현(원종현 11/25): 최초 구성 → 새 jobId·personaSetId 로 같은 분야 커스텀 위원 999."""
+        self.analyzed_project()
+        first = persona_request()
+        self.client.post('/internal/persona-generation-jobs', json=first)
+        [(_, body1, _)] = self.callbacks('/result')
+        tech1 = next(m for m in body1['personas'] if m['attributes']['fieldCode'] == 'TECHNOLOGY')
+        tech_pid = str(tech1['personaId'])
+        refs1 = {q['questionRef'] for m in body1['personas'] for q in m['questions']}
+        first_ref = tech1['questions'][0]['questionRef']
+        self.assertEqual(be_registry.question_for(first_ref)['be_persona_id'], tech_pid)
+
+        custom = {'jobId': '9a1b2c3d-0000-4000-8000-000000000999', 'attemptNo': 1, 'projectId': '42',
+                  'personaSetId': '8', 'files': first['files'],
+                  'personas': [{'personaId': '999', 'name': '클라우드 위원', 'position': 'INDUSTRY_EXPERT',
+                                'field': 'TECHNOLOGY', 'specialty': '클라우드', 'gender': 'MALE',
+                                'affinity': 'NEUTRAL'}]}
+        response = self.client.post('/internal/persona-generation-jobs', json=custom)
+        self.assertEqual(response.status_code, 202, response.text)
+        body2 = self.callbacks('/result')[-1][1]
+        self.assertEqual(body2['status'], 'SUCCEEDED', body2)
+        self.assertEqual([str(m['personaId']) for m in body2['personas']], ['999'])          # 새 위원 결과만
+        member = body2['personas'][0]
+        texts1 = {q['text'] for q in tech1['questions']}
+        texts2 = [q['text'] for q in member['questions']]
+        self.assertTrue(texts2 and not set(texts2) & texts1)                                  # 위원 설정 반영
+        self.assertTrue(all('클라우드' in t for t in texts2))
+        refs2 = {q['questionRef'] for q in member['questions']}
+        self.assertFalse(refs2 & refs1)                                                       # 새 참조
+        self.assertEqual(be_registry.question_for(first_ref)['be_persona_id'], tech_pid)     # 기존 참조 유지
+        self.assertTrue(all(be_registry.question_for(r)['be_persona_id'] == '999' for r in refs2))
+        for ref in refs2:
+            qid = be_registry.question_for(ref)['question_id']
+            self.assertEqual(be_registry.persona_question(qid)['be_persona_id'], '999')
+
+        # 같은 작업·시도 재전송: 기존 결과, 콜백·질문 중복 없음
+        calls, saved = len(self.callbacks('/result')), be_registry.persona_questions(custom['jobId'], '999')
+        again = self.client.post('/internal/persona-generation-jobs', json=custom)
+        self.assertEqual((again.status_code, again.json()['status']), (202, 'SUCCEEDED'))
+        self.assertEqual(len(self.callbacks('/result')), calls)
+        self.assertEqual(be_registry.persona_questions(custom['jobId'], '999'), saved)
+        rerun = be_jobs.run_persona_job(custom['jobId'], 1)
+        self.assertEqual({q['questionRef'] for q in rerun['personas'][0]['questions']}, refs2)
 
     def test_bearer_auth(self):
         with patch.dict(os.environ, {'DOCUMENT_JOB_DISPATCH_TOKEN': 'secret-in'}):
