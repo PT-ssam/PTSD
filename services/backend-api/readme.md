@@ -40,7 +40,7 @@ spring.sql.init.mode=always
 # spring.sql.init.schema-locations=classpath:db/local/schema.sql
 ```
 
-`spring.sql.init.mode=always`를 켜면 시작 시 `schema.sql`이 테이블을 삭제하고 다시 만든다. **개인 로컬 또는 초기화를 허용한 dev DB에서만 사용한다.**
+`spring.sql.init.mode=always`를 켜면 시작 시 `schema.sql`이 테이블을 삭제하고 다시 만든다. **개인 로컬 DB에서만 사용한다.**
 
 local·dev에서는 시작 시 없는 개발 계정과 테스트 프로젝트를 생성한다. test·prod에서는 자동 생성하지 않는다.
 
@@ -91,13 +91,13 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 | 프로필 | SQL 초기화 | 설정 파일 |
 | --- | --- | --- |
 | 미지정 | `never` | `application.properties` |
-| `dev` | `always` | 공유 `application-dev.properties` |
+| `dev` | `never` (Flyway) | 공유 `application-dev.properties` |
 | `prod` | `never` | 공유 `application-prod.properties` |
 | `local` | 개인 설정에 따름(공통 기본은 `never`) | 기존 개인 `application-local.properties` 필요 |
 
-**dev는 재시작할 때마다 `schema.sql`로 DB 테이블과 기존 데이터를 삭제하고 다시 만든다.** 폐기 가능한 개발 DB만 연결한다. 초기화 중 같은 DB를 쓰는 BE 파드가 겹치지 않아야 한다. `replicas: 1`만으로는 롤링 업데이트의 파드 중첩을 막지 못한다. 기존 BE 파드를 완전히 종료한 뒤 새 파드를 시작하는 `Recreate` 방식 등으로 중첩을 막는다. dev에는 위 개발 계정을 생성하고 prod에는 자동 생성하지 않는다. prod 스키마 변경은 배포 전에 별도로 적용한다.
+dev는 기존 DB를 보존하고 Flyway로 `db/migration`의 새 변경분을 기동 시 적용한다. 첫 전환 때 기준 버전 36을 등록하고, 신규 SQL은 `V037__변경_내용.sql`부터 추가한다. [dev DB 전환 절차](../../deploy/README.md#dev-db-마이그레이션)를 참고한다. dev에는 위 개발 계정을 생성하고 prod 스키마는 배포 전에 별도로 적용한다.
 
-DB(`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`), JWT(`JWT_SECRET`, `JWT_REFRESH_SECRET`), Redis(`REDIS_HOST`, `REDIS_PORT`) 값을 환경변수로 주입한다. 사용하는 기능의 토큰과 S3 설정도 환경변수로 전달한다. Kubernetes에서는 일반 설정은 ConfigMap, 비밀번호·서명키·토큰은 Secret으로 관리한다. dev/prod 파일만 Git과 Docker 빌드에 포함하고 개인 설정과 `.env`는 제외한다.
+DB(`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, dev의 `DB_JDBC_URL`), JWT(`JWT_SECRET`, `JWT_REFRESH_SECRET`), Redis(`REDIS_HOST`, `REDIS_PORT`) 값을 환경변수로 주입한다. 사용하는 기능의 토큰과 S3 설정도 환경변수로 전달한다. Kubernetes에서는 일반 설정은 ConfigMap, 비밀번호·서명키·토큰은 Secret으로 관리한다. dev/prod 파일만 Git과 Docker 빌드에 포함하고 개인 설정과 `.env`는 제외한다.
 
 로그는 stdout으로 출력한다. 공통 root/Spring Security 레벨은 `INFO`, 시간 표시는 `Asia/Seoul`과 오프셋을 포함한 `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`다. 시스템·JVM·DB 시간대는 바꾸지 않는다. 개인 설정이나 환경변수가 공통 로그 설정을 덮어쓸 수 있다.
 

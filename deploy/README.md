@@ -21,17 +21,22 @@ deploy/
 - **Secret 은 이 폴더에 넣지 않는다.** 아래 명령으로 직접 만든다. (YAML 의 base64 는 암호화가 아니다)
 - Namespace · ResourceQuota · Role · RoleBinding 은 넣지 않는다. 강사 관리 항목이라 Argo CD 동기화가 거부된다.
 - backend-api 는 S3 를 쓰므로 ServiceAccount `s3-access` 로 실행한다. 이 SA 에는 `harbor-cred` 가 없어 `imagePullSecrets` 를 직접 넣었다.
-- 설정값(`*.env`)을 바꿔 push 하면 ConfigMap 이름이 바뀌어 파드가 자동 재시작된다.
-- push 전에 결과를 확인한다: `kubectl kustomize deploy/overlays/dev`
+- 배포 과정에서 ConfigMap을 갱신한다. 컨테이너 환경변수 변경은 파드 재시작 시 적용된다.
+- push 전에 BE 배포 결과는 `kubectl kustomize deploy/overlays/dev/backend-api`로 확인한다.
+
+### dev DB 마이그레이션
+
+- dev BE는 `schema.sql` 자동 실행을 끄고 Flyway로 변경분만 적용한다. 기존 JDBC 자격 증명은 `rds-credentials`에서 가져온다.
+- 처음 전환할 때 개발 DB의 스키마가 036까지 반영됐는지 확인한 뒤, 같은 DB와 스키마에 Flyway `baseline`을 한 번 실행한다. 빈 DB는 먼저 기준 스키마를 준비한다. 기존 DB에 `schema.sql`을 실행하면 데이터가 삭제된다.
+- Flyway CLI를 쓴다면 JDBC URL·사용자·비밀번호는 `FLYWAY_URL`, `FLYWAY_USER`, `FLYWAY_PASSWORD`에 설정하고, 백엔드 디렉토리에서 `flyway -baselineVersion=36 -locations=filesystem:src/main/resources/db/migration baseline`을 실행한다.
+- 신규 변경은 `V037__변경_내용.sql`부터 추가한다. BE는 RollingUpdate 중 이전 파드와 잠깐 겹치므로 두 코드 버전이 모두 쓸 수 있는 변경부터 적용한다. 이전 이미지가 부팅할 때 DB를 초기화하는 상태라면, 첫 전환 때 그 이미지가 재기동해도 초기화하지 않도록 배포 환경에서 `SPRING_SQL_INIT_MODE=never`를 우선 적용한다.
 
 ### dev S3 경로 버전
 
-- BE dev 기본값은 `S3_STORAGE_VERSION=2026.11.25`다. 바꾸려면 dev backend-api 환경 설정에 새 `YYYY.MM.DD` 값을 넣는다.
-- 버전을 바꾸면 dev BE가 재시작하면서 `schema.sql`을 다시 실행한다. 기존 S3 객체는 계속 남는다.
-- 새 원본·AI 산출물은 `dev/<버전>/projects/<projectId>/files/<fileId>/<UUID>/`에 저장한다. 재시도는 처음 저장한 전체 키를 사용한다.
-- 전환 전 새 prefix의 S3 읽기·쓰기 권한을 확인한다. AI API와 파일 워커를 먼저 갱신한 뒤 BE를 갱신한다. 이미 저장한 객체는 따로 옮기거나 삭제해야 할 때만 작업한다.
-- BE가 먼저 올라가도 파일 분석 API가 버전 경로 지원을 응답할 때까지 신규 업로드는 503으로 재시도를 안내한다.
-- dev BE는 `Recreate`로 교체한다. DB 초기화 중 이전 BE가 새 작업을 가져가지 않도록 하고, 교체 동안 잠시 요청을 받지 않는다.
+- 기본값은 `S3_VERSIONED_STORAGE_ENABLED=false`다. 신규 업로드는 기존 `projects/<projectId>/files/<fileId>/` 경로를 쓴다.
+- AI API·파일 워커를 모두 갱신하고 새 prefix 권한을 확인한 뒤 `S3_VERSIONED_STORAGE_ENABLED=true`로 켠다. 버전 기본값은 `S3_STORAGE_VERSION=2026.11.25`다.
+- 켠 뒤 새 원본과 분석 결과는 `dev/<버전>/projects/<projectId>/files/<fileId>/<UUID>/`에 저장한다. 재시도·콜백은 DB에 기록된 원본 키를 기준으로 처리하므로, 이미 버전 경로에 올린 파일은 이후 설정을 꺼도 해당 경로를 유지한다.
+- AI API가 버전 경로 지원을 확인해 주기 전에는 켜진 상태에서 신규 업로드가 503을 반환한다. 구버전 AI가 작업 ID 없이 보낸 최초 심사위원 콜백은 BE가 해당 작업 ID의 AI 상태 조회로 복구한다.
 
 ## Secret 목록 (값은 Git 밖에서 관리)
 
@@ -70,12 +75,13 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 
 | 서비스                               | requests CPU / 메모리 | limits CPU / 메모리  |
 | ------------------------------------ | --------------------- | -------------------- |
-| backend-api                          | 200m / 512Mi          | 700m / 1Gi           |
+| backend-api                          | 200m / 512Mi          | 650m / 1Gi           |
 | redis                                | 50m / 64Mi            | 200m / 128Mi         |
 | web                                  | 50m / 32Mi            | 100m / 64Mi          |
-| **합계**                             | 300m / 608Mi          | **1000m / 약 1.2Gi** |
+| **합계**                             | 300m / 608Mi          | **950m / 약 1.2Gi** |
 
 ai-server(Service 이름 `ai-api:5001`)는 남은 limits 에 맞춰 **400m / 1536Mi**(requests 100m / 512Mi)로 둔다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
+BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 표 기준 limits는 CPU 2000m, 메모리 3776Mi다.
 로컬 BGE-M3(약 3.2Gi)는 쿼터에 들어가지 않으므로 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다.
 외부 터널(Tailscale·cloudflared·ngrok) 파드는 새로 만들 수 없으니, 원격 임베딩은 파드가 밖으로 호출하는 HTTPS 주소여야 한다.
 
