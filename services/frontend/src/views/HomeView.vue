@@ -60,12 +60,16 @@
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide off" @click="openProposal(router, r.p)">분석 실패</button>
-              <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span>분석 중 {{ r.p.progress }}%</span></button>
-              <RouterLink v-else-if="r.scoringTo" class="btn sm hm-gen hm-wide" :to="r.scoringTo">
-                분석 중<template v-if="r.p.scoringSession?.progress != null"> {{ r.p.scoringSession.progress }}%</template>
-              </RouterLink>
+              <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': (r.percent ?? 0) + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span class="hm-progress-label">{{ analysisLabel(r.p, '분석 중') }}</span></button>
+              <template v-else-if="r.scoringTo">
+                <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
+                  {{ r.p.scoringSession?.progress == null ? '분석 중' : `분석 중 ${r.p.scoringSession.progress}%` }}
+                </RouterLink>
+                <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
+              </template>
+              <button v-else-if="r.p.personaQuestionsGenerating" class="btn sm hm-wide off" disabled>질문 생성 중</button>
               <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
-              <button v-else class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
+              <button v-else-if="r.p.live ? r.p.server === 'READY' : r.p.status === 'ready'" class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
               <button class="hm-ib" aria-label="수정" @click="editing = r.p"><Icon n="edit" :s="15" /></button>
@@ -120,7 +124,8 @@ import { useRouter } from 'vue-router'
 import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { LIVE } from '../lib/mode'
-import { loadProjects } from '../lib/store'
+import { documentProgress, fileStageLabel } from '../lib/projectProgress'
+import { analysisLabel, loadProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
 import { reportLocation, scoreDelta } from '../lib/homeReports'
 import AppShell from '../components/AppShell.vue'
@@ -132,16 +137,27 @@ import Icon from '../components/Icon.vue'
 const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
 const router = useRouter()
 const editing = ref(null)
-// 백엔드 연결 모드: 화면을 열 때 서버 목록을 다시 받고, 분석 중인 제안이 있으면 5초마다 새로 받음 (화면을 떠나면 멈춤)
+// 이전 목록 응답이 끝나면 다음 폴링을 예약한다.
 let poll = 0
+let mounted = false
+async function pollProjects() {
+  if (store.proposals.some((p) => p.status === 'analyzing' || p.personaQuestionsGenerating || p.scoringSession)) {
+    await loadProjects()
+  }
+  if (mounted) poll = setTimeout(pollProjects, 5000)
+}
 onMounted(async () => {
   if (!LIVE) return
-  // 타이머를 먼저 걸어 둠: 첫 목록을 받는 사이 화면을 떠나도 onBeforeUnmount 가 멈출 수 있게
-  poll = setInterval(() => { if (store.proposals.some((p) => p.status === 'analyzing' || p.scoringSession)) loadProjects() }, 5000)
+  mounted = true
   const err = await loadProjects()
+  if (!mounted) return
   if (err) toast(err)
+  poll = setTimeout(pollProjects, 5000)
 })
-onBeforeUnmount(() => clearInterval(poll))
+onBeforeUnmount(() => {
+  mounted = false
+  clearTimeout(poll)
+})
 const removing = ref(null)
 
 // 제안 검색: 이름 · 올린 파일 이름으로 찾기
@@ -169,7 +185,9 @@ const rows = computed(() => sorted().filter(hit).map((p) => {
   return {
     p, icon, kind: p.status === 'ready' ? (counts.length ? 'has' : 'new') : 'wait',
     dd: dday(p.date), counts, latest, scoringTo, delta: scoreDelta(latest, previous),
-    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.' : '', // 올린 자료 목록은 수정(연필)에서 봄
+    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.'
+      : p.live && p.status === 'analyzing' ? fileStageLabel(p) : '',
+    percent: p.live ? documentProgress(p).percent : p.progress,
     // 시작 버튼: (심사위원을 바꿨으면) 질문 생성 중 → 시작
     step: prepStep(p),
   }
@@ -339,6 +357,8 @@ async function doRemove() {
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
 .hm-act .btn.sm { gap: 6px }
 .hm-act .btn.hm-wide { width: 120px; min-width: 0; padding: 0; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
+.hm-progress-label { white-space: normal; line-height: 1.15; text-align: center }
+.hm-question-status { display: block; margin-top: 4px; color: var(--ink3); font-size: 12px }
 .hm-gen { color: var(--chipT); background: var(--chip); border-color: transparent; gap: 7px }
 .hm-gen .spin { width: 12px; height: 12px; border-width: 2px }
 .hm-ops { text-align: right; white-space: nowrap }

@@ -4,6 +4,7 @@ import { TEMPLATES } from './templates.js'
 import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
 import { LIVE } from './mode.js'
+import { documentProgress } from './projectProgress.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
@@ -452,14 +453,19 @@ const KIND_OF = Object.fromEntries(Object.entries(FILE_TYPES).map(([k, v]) => [v
 export const toServerDate = (date) => (date ? `${date}T12:00:00+09:00` : null)
 const KST_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' })
 const fromServerDate = (iso) => (iso ? KST_DAY.format(new Date(iso)) : '')
-// 서버 상태 → 화면 상태. 진행률은 올린 파일 중 분석(파싱)이 끝난 비율
+// 서버 상태와 파일별 처리 완료 개수를 홈과 사이드바에서 사용한다.
 const STATUS = { UPLOADING: 'nofiles', PROCESSING: 'analyzing', READY: 'ready', FAILED: 'failed' }
 function fromServer(sp) {
   const counts = sp.fileCounts || {}
   return {
     id: sp.projectId, name: sp.title, date: fromServerDate(sp.presentationAt), server: sp.status,
     status: STATUS[sp.status] || 'nofiles',
-    progress: sp.uploadedFileCount ? Math.min(99, Math.round((sp.parsedFileCount / sp.uploadedFileCount) * 100)) : 0,
+    uploadedFileCount: sp.uploadedFileCount ?? 0,
+    parsedFileCount: sp.parsedFileCount ?? 0,
+    embeddedFileCount: sp.embeddedFileCount ?? 0,
+    indexedFileCount: sp.indexedFileCount ?? 0,
+    fileIndexingEnabled: sp.fileIndexingEnabled,
+    personaQuestionsGenerating: sp.personaQuestionsGenerating ?? false,
     // 목록에는 파일 개수만 옴 (이름은 파일 목록 API로)
     files: Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, Array.from({ length: counts[FILE_TYPES[k]] || 0 }, () => ({ name: '' }))])),
     createdAt: Date.parse(sp.createdAt) || 0, sessionCount: sp.sessionCount || 0,
@@ -548,7 +554,9 @@ export async function removeUploaded(id, fileId) {
 // 고른 파일이 모두 올라간 뒤 등록 완료. 성공하면 null, 실패하면 문구
 export async function completeProject(id) {
   try {
-    await projectApi.complete(id)
+    const { status } = await projectApi.complete(id)
+    const project = getProposal(id)
+    if (project) Object.assign(project, { server: status, status: STATUS[status] })
     await loadProjects()
     return null
   } catch (e) { return e.message }
@@ -783,11 +791,11 @@ export function finishSession(id, { dur, counts, setup }) {
   p.pending = null
   return no
 }
-// 서버 작업 흉내: 자료 분석, 보고서 생성
-setInterval(() => {
+// 시안 전용 분석과 보고서 타이머. 실제 프로젝트 상태는 BE 응답으로만 갱신한다.
+if (!LIVE) setInterval(() => {
   for (const p of store.proposals) {
     if (p.status === 'analyzing') {
-      p.progress = Math.min(100, p.progress + 10) // 시험용: 10초면 끝 (실제 서버 붙이면 서버 진행률로)
+      p.progress = Math.min(100, p.progress + 10)
       if (p.progress >= 100) {
         p.status = 'ready'
         p.template = 'B'
@@ -812,11 +820,18 @@ export function sorted(list = store.proposals) {
   else xs.sort((a, b) => (lastAt(b) || b.createdAt) - (lastAt(a) || a.createdAt))
   return xs
 }
+export function analysisLabel(p, label = '자료 분석 중') {
+  if (!p.live) return `${label} ${p.progress}%`
+  const { percent, complete } = documentProgress(p)
+  if (complete) return '심사위원·질문 생성 중'
+  return percent === null ? label : `${label} ${percent}%`
+}
 export function statusLine(p) {
   const g = generating(p)
-  if (p.status === 'analyzing') return { t: `자료 분석 중 · ${p.progress}%`, hl: true }
+  if (p.status === 'analyzing') return { t: analysisLabel(p), hl: true }
   if (p.status === 'nofiles') return { t: '자료 없음', hl: true }
   if (p.status === 'failed') return { t: '자료 분석 실패', hl: true }
+  if (p.personaQuestionsGenerating) return { t: '질문 생성 중', hl: true }
   if (p.run) return { t: `${p.run.label || p.run.no + '회차'} 진행 중 · 질문 ${p.run.q + 1}에서 멈춤`, hl: true }
   if (g) return { t: `보고서 생성 중 · ${g.report}%`, hl: true }
   if (p.sessions.length) return { t: `${countText(p)} · 최근 ${fmtMD(lastAt(p))}`, hl: false }

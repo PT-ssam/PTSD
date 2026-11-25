@@ -129,6 +129,19 @@ RETURNING id, role;
 
 기존 배포 DB에는 `src/main/resources/db/migrations/011-add-user-auth-version.sql`을 먼저 적용한다. 모든 BE 파드를 새 버전으로 교체한 뒤 프론트에서 비밀번호 변경을 연다. 구버전 파드는 변경으로 무효화된 JWT의 인증 버전을 검사하지 않는다.
 
+## 기존 DB를 유지하는 페르소나 작업 배포
+
+1. `SPRING_SQL_INIT_MODE=never`로 설정한다. 새 BE를 띄우기 전에 [037 스키마 변경](src/main/resources/db/migrations/037-recover-persona-dispatch-rejection.sql)을 한 번 적용한다.
+2. 롤링 교체가 끝나고 구버전의 콜백·전송 처리가 종료되면 [프로젝트 상태 보정 SQL](src/main/resources/db/maintenance/reconcile-initial-persona-project-status.sql)을 실행한다. 교체 중 구버전이 저장한 결과까지 반영하며, 필요하면 이 SQL을 반복 실행한다.
+3. 구버전으로 롤백하기 전에는 신버전에서 거절 작업 처리를 마친다. 휴지통 등에 남은 거절은 신버전의 처리 종료 뒤 아래 SQL로 확정하고, 프로젝트 상태 보정 SQL을 실행한다.
+
+```sql
+UPDATE persona_generation_jobs
+SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP,
+    error_code = 'AI_DISPATCH_REJECTED', dispatch_rejection_retry_at = NULL
+WHERE status = 'PENDING' AND dispatch_rejection_retry_at IS NOT NULL;
+```
+
 ## Session WebSocket
 
 로컬에서는 PostgreSQL과 Redis를 띄우고 `ACTIVE=local`로 백엔드를 실행한다. [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 켜면 시드 계정으로 접속을 확인할 수 있다.

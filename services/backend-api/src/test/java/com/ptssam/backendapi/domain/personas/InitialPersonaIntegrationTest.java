@@ -10,6 +10,7 @@ import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobDispatcher;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
+import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
@@ -34,6 +35,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -42,6 +44,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.net.URI;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import reactor.netty.http.server.HttpServer;
 import reactor.core.scheduler.Schedulers;
 import java.util.ArrayList;
@@ -81,6 +84,7 @@ class InitialPersonaIntegrationTest {
     @Autowired DocumentJobService jobs;
     @Autowired ConnectionFactory connections;
     @Autowired PersonaService service;
+    @Autowired ProjectService projects;
     @Autowired SessionService sessionService;
     @Autowired PersonaDispatchRepository dispatchJobs;
     @Autowired PersonaResultService personaResults;
@@ -96,6 +100,14 @@ class InitialPersonaIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        // 이 클래스는 DB를 공유한다. 이전 테스트의 작업이 새 테스트의 선점 한도를 차지하지 않게 한다.
+        db.sql("""
+                UPDATE persona_generation_jobs
+                SET next_dispatch_at='infinity',
+                    dispatch_rejection_retry_at=CASE WHEN dispatch_rejection_retry_at IS NOT NULL
+                                                    THEN 'infinity'::timestamptz END
+                WHERE status IN ('PENDING', 'DISPATCHED')
+                """).then().block(TIMEOUT);
         client = TestHttp.client(port, TIMEOUT);
         owner = createUser();
         project = createProject(owner);
@@ -593,6 +605,7 @@ class InitialPersonaIntegrationTest {
             dispatcher.runDueJobs().block(TIMEOUT);
             assertThat(jobStatus(set)).isEqualTo(terminal);
             assertGeneration(set, terminal, success ? null : "GENERATION_FAILED");
+            assertProjectStatus(success ? "READY" : "FAILED");
             get(project, owner).expectStatus().isEqualTo(success ? 200 : 409);
             forceLookup(set);
             dispatcher.runDueJobs().block(TIMEOUT);
@@ -634,6 +647,7 @@ class InitialPersonaIntegrationTest {
             if (firstStatus == 422) {
                 assertThat(posts.get()).isOne();
                 assertThat(jobStatus(set)).isEqualTo("FAILED");
+                assertProjectStatus("FAILED");
                 assertThat(db.sql("""
                         SELECT error_code FROM persona_generation_jobs
                         WHERE persona_set_id=:s AND completed_at IS NOT NULL AND dispatch_attempts=1
@@ -641,7 +655,9 @@ class InitialPersonaIntegrationTest {
             } else {
                 assertThat(posts.get()).isEqualTo(2);
                 assertThat(jobStatus(set)).isEqualTo("PENDING");
+                assertProjectStatus("PROCESSING");
                 failure(job, 1, "WORKER_FAILED").expectStatus().isNoContent();
+                assertProjectStatus("FAILED");
                 assertThat(db.sql("""
                         SELECT error_code FROM persona_generation_jobs
                         WHERE persona_set_id=:s AND status='FAILED' AND completed_at IS NOT NULL
@@ -651,6 +667,181 @@ class InitialPersonaIntegrationTest {
         } finally {
             server.disposeNow(TIMEOUT);
         }
+    }
+
+    @ParameterizedTest(name = "{index}. {0}")
+    @ValueSource(strings = {"프로젝트 잠금", "휴지통 이동", "성공 콜백 선반영"})
+    @DisplayName("첫 확정 거절을 저장하고 프로젝트가 처리 가능해지면 재전송 없이 해소한다")
+    void recoversRecordedDispatchRejection(String scenario) {
+        long set = registerInitialSet();
+        UUID job = db.sql("SELECT persona_generation_job_id FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", set).mapValue(UUID.class).one().block(TIMEOUT);
+        db.sql("INSERT INTO project_document_jobs(project_id,status,files) VALUES (:p,'SUCCEEDED','[]')")
+                .bind("p", project).then().block(TIMEOUT);
+
+        var posts = new AtomicInteger();
+        var received = Sinks.<Void>one();
+        var respond = Sinks.<Void>one();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) ->
+                req.receive().aggregate().asString().flatMap(payload -> {
+                    if (!payload.contains(job.toString())) return res.status(503).send().then();
+                    posts.incrementAndGet();
+                    received.tryEmitEmpty();
+                    return respond.asMono().then(res.status(422).send().then());
+                })).bindNow(TIMEOUT);
+
+        boolean trashed = "휴지통 이동".equals(scenario);
+        try {
+            var dispatcher = personaDispatcher(server.port());
+            var dispatch = Mono.fromFuture(dispatcher.runDueJobs().toFuture(), true);
+            assertThat(Mono.firstWithSignal(received.asMono().thenReturn(true), dispatch.thenReturn(false))
+                    .block(TIMEOUT)).as("모의 AI가 현재 작업의 첫 전송을 받는다").isTrue();
+            var holder = Mono.from(connections.create()).block(TIMEOUT);
+            try {
+                if (trashed) {
+                    projects.delete(owner, project).block(TIMEOUT);
+                } else {
+                    Mono.from(holder.beginTransaction()).block(TIMEOUT);
+                    Mono.from(holder.createStatement("SELECT id FROM projects WHERE id=$1 FOR UPDATE")
+                            .bind(0, project).execute()).flatMapMany(Result::getRowsUpdated).then().block(TIMEOUT);
+                }
+                respond.emitEmpty(Sinks.EmitFailureHandler.FAIL_FAST);
+                dispatch.block(TIMEOUT);
+                assertThat(rejectionRecorded(job)).isTrue();
+                assertThat(jobStatus(set)).isEqualTo("PENDING");
+                assertThat(db.sql("""
+                        SELECT NOT (next_dispatch_at <= now())
+                        FROM persona_generation_jobs WHERE persona_generation_job_id=:job
+                        """).bind("job", job).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+                dispatcher.runDueJobs().block(TIMEOUT);
+                assertThat(rejectionRecorded(job)).isTrue();
+                assertThat(posts.get()).isOne();
+            } finally {
+                if (!trashed) Mono.from(holder.rollbackTransaction()).then(Mono.from(holder.close())).block(TIMEOUT);
+                else Mono.from(holder.close()).block(TIMEOUT);
+            }
+
+            if (trashed) projects.restore(owner, project).block(TIMEOUT);
+            boolean callbackFirst = "성공 콜백 선반영".equals(scenario);
+            if (callbackFirst) {
+                var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s")
+                        .bind("s", set).mapValue(Long.class).all()
+                        .map(id -> new Member(id, "위원 프롬프트", questions("예상 질문")))
+                        .collectList().block(TIMEOUT);
+                callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null), "test-persona-worker")
+                        .expectStatus().isNoContent();
+            }
+
+            // 새 디스패처도 DB에 남긴 거절을 처리하고, 여러 파드가 동시에 돌아도 재전송하지 않는다.
+            Mono.when(personaDispatcher(server.port()).runDueJobs(), dispatcher.runDueJobs()).block(TIMEOUT);
+            assertThat(jobStatus(set)).isEqualTo(callbackFirst ? "SUCCEEDED" : "FAILED");
+            assertProjectStatus(callbackFirst ? "READY" : "FAILED");
+            assertThat(rejectionRecorded(job)).isFalse();
+            if (!callbackFirst) assertGeneration(set, "FAILED", "AI_DISPATCH_REJECTED");
+            assertThat(posts.get()).isOne();
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    @ParameterizedTest(name = "{index}. {0}")
+    @ValueSource(strings = {"이전 전송 번호", "이전 생성 시도"})
+    @DisplayName("새 선점 이후 도착한 첫 응답이 현재 대기 작업을 실패로 바꾸지 않는다")
+    void ignoresStaleFirstRejection(String scenario) {
+        long set = registerInitialSet();
+        int attempt = "이전 생성 시도".equals(scenario) ? 2 : 1;
+        int dispatch = "이전 전송 번호".equals(scenario) ? 2 : 1;
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET attempt_no=:attempt, dispatch_attempts=:dispatch
+                WHERE persona_set_id=:set RETURNING persona_generation_job_id
+                """).bind("attempt", attempt).bind("dispatch", dispatch).bind("set", set)
+                .mapValue(UUID.class).one().block(TIMEOUT);
+
+        dispatchJobs.recordRejection(new PersonaDispatchRepository.Claim(job, 1, 1, "{}")).block(TIMEOUT);
+        assertThat(rejectionRecorded(job)).isFalse();
+        assertThat(jobStatus(set)).isEqualTo("PENDING");
+        assertProjectStatus("PROCESSING");
+
+        failure(job, attempt, "WORKER_FAILED").expectStatus().isNoContent();
+        assertGeneration(set, "FAILED", "WORKER_FAILED");
+    }
+
+    @Test
+    @DisplayName("거절 반영 하나가 실패해도 다른 작업을 완료하고 실패 작업은 대기 후 재시도한다")
+    void isolatesRejectedJobs() {
+        long blockedSet = registerInitialSet();
+        UUID blocked = markPersonaJobSent(blockedSet);
+        long healthyProject = createProject(owner);
+        long healthySet = db.sql("INSERT INTO persona_sets(project_id) VALUES (:p) RETURNING persona_set_id")
+                .bind("p", healthyProject).mapValue(Long.class).one().block(TIMEOUT);
+        UUID healthy = db.sql("""
+                INSERT INTO persona_generation_jobs(persona_set_id,dispatch_attempts)
+                VALUES (:set,1) RETURNING persona_generation_job_id
+                """).bind("set", healthySet).mapValue(UUID.class).one().block(TIMEOUT);
+        for (UUID job : List.of(blocked, healthy)) {
+            assertThat(dispatchJobs.recordRejection(new PersonaDispatchRepository.Claim(job, 1, 1, "{}"))
+                    .block(TIMEOUT)).isTrue();
+        }
+
+        String constraint = "test_rejection_block_" + project;
+        db.sql("ALTER TABLE projects ADD CONSTRAINT " + constraint
+                + " CHECK (id <> " + project + " OR status <> 'FAILED')").then().block(TIMEOUT);
+        var dispatcher = personaDispatcher(1);
+        try {
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(jobStatus(healthySet)).isEqualTo("FAILED");
+            assertThat(jobStatus(blockedSet)).isEqualTo("PENDING");
+            assertProjectStatus("PROCESSING");
+            assertThat(db.sql("""
+                    SELECT dispatch_rejection_retry_at > now() FROM persona_generation_jobs
+                    WHERE persona_generation_job_id=:job
+                    """).bind("job", blocked).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+        } finally {
+            db.sql("ALTER TABLE projects DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
+        }
+        dispatcher.runDueJobs().block(TIMEOUT);
+        assertThat(jobStatus(blockedSet)).isEqualTo("PENDING");
+        db.sql("UPDATE persona_generation_jobs SET dispatch_rejection_retry_at=now() WHERE persona_generation_job_id=:job")
+                .bind("job", blocked).then().block(TIMEOUT);
+        dispatcher.runDueJobs().block(TIMEOUT);
+        assertThat(jobStatus(blockedSet)).isEqualTo("FAILED");
+        assertProjectStatus("FAILED");
+    }
+
+    @Test
+    @DisplayName("새 전송 선점이 실패해도 저장된 거절을 처리한다")
+    void recoversRejectionWhenDispatchClaimFails() {
+        long rejectedSet = registerInitialSet();
+        UUID rejected = markPersonaJobSent(rejectedSet);
+        assertThat(dispatchJobs.recordRejection(new PersonaDispatchRepository.Claim(rejected, 1, 1, "{}"))
+                .block(TIMEOUT)).isTrue();
+        long other = createProject(owner);
+        var otherDrafts = drafts.stream()
+                .map(d -> new PersonaDraft(d.name(), d.positionId(), d.fieldId(), null, d.genderId(), d.affinityId()))
+                .toList();
+        long dueSet = service.registerInitialSet(other, otherDrafts).block(TIMEOUT);
+        db.sql("INSERT INTO project_document_jobs(project_id,status,files) VALUES (:p,'SUCCEEDED','[]')")
+                .bind("p", other).then().block(TIMEOUT);
+        String constraint = "test_dispatch_claim_" + dueSet;
+        db.sql("ALTER TABLE persona_generation_jobs ADD CONSTRAINT " + constraint
+                + " CHECK (persona_set_id <> " + dueSet + " OR dispatch_attempts = 0)").then().block(TIMEOUT);
+        try {
+            assertThatThrownBy(() -> personaDispatcher(1).runDueJobs().block(TIMEOUT))
+                    .hasStackTraceContaining(constraint);
+            assertThat(jobStatus(dueSet)).isEqualTo("PENDING");
+            assertThat(jobStatus(rejectedSet)).isEqualTo("FAILED");
+            assertProjectStatus("FAILED");
+        } finally {
+            db.sql("ALTER TABLE persona_generation_jobs DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
+        }
+    }
+
+    private boolean rejectionRecorded(UUID job) {
+        return db.sql("""
+                SELECT dispatch_rejection_retry_at IS NOT NULL FROM persona_generation_jobs
+                WHERE persona_generation_job_id=:job
+                """)
+                .bind("job", job).mapValue(Boolean.class).one().block(TIMEOUT);
     }
 
     private void forceLookup(long set) {
@@ -1109,9 +1300,13 @@ class InitialPersonaIntegrationTest {
                 .expectStatus().isEqualTo(409);
         get(project, owner).expectStatus().isEqualTo(409);
         assertUnpublished();
+        assertProjectStatus("PROCESSING");
         callback(job, success, "test-persona-worker").expectStatus().isNoContent();
         callback(job, success, "test-persona-worker").expectStatus().isNoContent();
         failure(job, 1, "LATE_ERROR").expectStatus().isEqualTo(409);
+        dispatchJobs.recordRejection(new PersonaDispatchRepository.Claim(job, 1, 1, "{}")).block(TIMEOUT);
+        assertThat(rejectionRecorded(job)).isFalse();
+        assertProjectStatus("READY");
         get(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.personaSetId").isEqualTo(Long.toString(set));
         for (var member : people) {
             assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:id ORDER BY id")
@@ -1160,9 +1355,10 @@ class InitialPersonaIntegrationTest {
         }
     }
 
-    @Test
-    @DisplayName("마지막 위원의 질문 저장이 실패하면 앞선 프롬프트와 질문도 롤백하고 재전송을 허용한다")
-    void rollsBackIncompletePublication() {
+    @ParameterizedTest(name = "{index}. 실패 지점: {0}")
+    @ValueSource(strings = {"마지막 질문", "프로젝트 공개"})
+    @DisplayName("질문 저장이나 프로젝트 공개가 실패하면 결과 전체를 롤백하고 재전송을 허용한다")
+    void rollsBackIncompletePublication(String checkpoint) {
         long set = registerInitialSet();
         UUID job = db.sql("""
                 UPDATE persona_generation_jobs SET dispatch_attempts=1, status='DISPATCHED'
@@ -1173,11 +1369,14 @@ class InitialPersonaIntegrationTest {
                 .map(id -> new Member(id, "위원 프롬프트", questions("예상 질문"))).collectList().block(TIMEOUT);
         var result = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
         String constraint = "test_question_write_" + project;
-        db.sql("ALTER TABLE questions ADD CONSTRAINT " + constraint
-                + " CHECK (persona_id <> " + people.getLast().personaId() + ")").then().block(TIMEOUT);
+        String table = "마지막 질문".equals(checkpoint) ? "questions" : "projects";
+        String check = "questions".equals(table) ? "persona_id <> " + people.getLast().personaId()
+                : "id <> " + project + " OR status <> 'READY'";
+        db.sql("ALTER TABLE " + table + " ADD CONSTRAINT " + constraint + " CHECK (" + check + ")").then().block(TIMEOUT);
         try {
             callback(job, result, "test-persona-worker").expectStatus().is5xxServerError();
             assertUnpublished();
+            assertProjectStatus("PROCESSING");
             assertThat(db.sql("""
                     SELECT count(*) FROM personas p LEFT JOIN questions q USING (persona_id)
                     WHERE p.project_id=:p AND (p.prompt IS NOT NULL OR q.id IS NOT NULL)
@@ -1187,9 +1386,10 @@ class InitialPersonaIntegrationTest {
                     FROM persona_generation_jobs WHERE persona_set_id=:s
                     """).bind("s", set).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
         } finally {
-            db.sql("ALTER TABLE questions DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
+            db.sql("ALTER TABLE " + table + " DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
         }
         callback(job, result, "test-persona-worker").expectStatus().isNoContent();
+        assertProjectStatus("READY");
     }
 
     @Test
@@ -1202,6 +1402,7 @@ class InitialPersonaIntegrationTest {
         db.sql("UPDATE persona_generation_jobs SET attempt_no=2, dispatch_attempts=1 WHERE persona_set_id=:s")
                 .bind("s", set).then().block(TIMEOUT);
         failure(job, 1, "MODEL_ERROR").expectStatus().isEqualTo(409);
+        assertProjectStatus("PROCESSING");
         failure(job, 2, "MODEL_ERROR").expectStatus().isNoContent();
         var stored = db.sql("SELECT status::text, error_code, completed_at FROM persona_generation_jobs WHERE persona_set_id=:s")
                 .bind("s", set).fetch().one();
@@ -1211,6 +1412,41 @@ class InitialPersonaIntegrationTest {
         assertThat(stored.block(TIMEOUT)).isEqualTo(first);
         failure(job, 2, "OTHER_ERROR").expectStatus().isEqualTo(409);
         assertUnpublished();
+        assertProjectStatus("FAILED");
+    }
+
+    @ParameterizedTest(name = "{index}. 추가 위원 작업 {0}")
+    @ValueSource(strings = {"성공", "실패"})
+    @DisplayName("후속 위원 작업 결과는 기존 공개 구성과 프로젝트 준비 상태를 유지한다")
+    void customResultKeepsReadyProject(String outcome) {
+        long initial = registerInitialSet();
+        var original = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s ORDER BY display_order")
+                .bind("s", initial).mapValue(Long.class).all()
+                .map(id -> new Member(id, "기존 프롬프트 " + id, questions("기존 질문 " + id)))
+                .collectList().block(TIMEOUT);
+        callback(markPersonaJobSent(initial),
+                new PersonaGenerationResult(1, "SUCCEEDED", "v1", original, null), "test-persona-worker")
+                .expectStatus().isNoContent();
+        var draft = new PersonaDraft("추가 위원", position, field(0), specialty, gender, affinity);
+        long custom = service.addMember(project, owner, initial, draft).block(TIMEOUT).setId();
+        UUID job = markPersonaJobSent(custom);
+
+        if (outcome.equals("성공")) {
+            long target = db.sql("""
+                    SELECT p.persona_id FROM persona_set_members m JOIN personas p USING (persona_id)
+                    WHERE m.persona_set_id=:s AND p.prompt IS NULL
+                    """).bind("s", custom).mapValue(Long.class).one().block(TIMEOUT);
+            var success = new PersonaGenerationResult(1, "SUCCEEDED", "v1",
+                    List.of(new Member(target, "새 위원 프롬프트", questions("추가 위원 질문"))), null);
+            callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+            assertThat(jobStatus(custom)).isEqualTo("SUCCEEDED");
+        } else {
+            failure(job, 1, "MODEL_ERROR").expectStatus().isNoContent();
+            assertThat(jobStatus(custom)).isEqualTo("FAILED");
+        }
+        assertProjectStatus("READY");
+        get(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.personaSetId").isEqualTo(Long.toString(initial));
     }
 
     @Test
@@ -1423,6 +1659,11 @@ class InitialPersonaIntegrationTest {
                 """).bind("p", project).fetch().one().block(TIMEOUT);
         assertThat(counts).isEqualTo(Map.of("people", (long) people, "sets", (long) sets,
                 "members", (long) members, "jobs", (long) jobs));
+    }
+
+    private void assertProjectStatus(String status) {
+        client.get().uri(PROJECT_DETAIL, project).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.status").isEqualTo(status);
     }
 
     private void assertUnpublished() {

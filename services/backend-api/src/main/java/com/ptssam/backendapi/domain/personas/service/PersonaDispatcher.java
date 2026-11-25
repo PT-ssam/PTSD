@@ -36,6 +36,7 @@ public class PersonaDispatcher {
     private static final int MAX_SENDS = DELAYS.size() + 1;
     private static final Duration LEASE = Duration.ofSeconds(15);
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration REJECTION_RETRY = Duration.ofSeconds(15);
     private static final String JOBS_PATH = "/internal/persona-generation-jobs";
     private final WebClient ai;
     private final PersonaResultService results;
@@ -61,7 +62,23 @@ public class PersonaDispatcher {
     // 선점 쿼리가 끝난 후 AI에 보낸다. HTTP 대기 중에는 DB 잠금을 유지하지 않는다.
     @Scheduled(fixedDelay = 1000)
     public Mono<Void> runDueJobs() {
-        return Mono.whenDelayError(dispatchDueJobs(), recoverDueJobs());
+        return Mono.whenDelayError(dispatchDueJobs(), recoverDueJobs(), recoverRejections());
+    }
+
+    // 새 전송이나 AI GET이 실패해도 DB에 저장된 거절은 독립적으로 복구한다.
+    private Mono<Void> recoverRejections() {
+        return Mono.defer(() -> jobs.findDueRejections(BATCH_SIZE).collectList()
+                .flatMapMany(Flux::fromIterable).flatMap(this::finishRejection, BATCH_SIZE).then());
+    }
+
+    private Mono<Void> finishRejection(UUID jobId) {
+        return results.applyDispatchRejection(jobId).onErrorResume(error -> {
+            log.warn("페르소나 접수 거절 반영 실패 jobId={}", jobId, error);
+            return jobs.retryRejectionAfter(jobId, REJECTION_RETRY).onErrorResume(retryError -> {
+                log.warn("페르소나 접수 거절 재시도 예약 실패 jobId={}", jobId, retryError);
+                return Mono.empty();
+            });
+        });
     }
 
     private Mono<Void> dispatchDueJobs() {
@@ -85,7 +102,8 @@ public class PersonaDispatcher {
                             claim.jobId(), claim.attemptNo(), claim.dispatchNo(), status);
                     // 재전송의 거절은 앞선 요청의 접수 여부를 확정하지 못한다.
                     if (claim.dispatchNo() == 1 && status >= 400 && status < 500 && status != 408 && status != 429) {
-                        return jobs.reject(claim);
+                        return jobs.recordRejection(claim).filter(Boolean.TRUE::equals)
+                                .flatMap(recorded -> finishRejection(claim.jobId()));
                     }
                     if (claim.dispatchNo() > DELAYS.size()) return Mono.empty();
                     return jobs.retryAfter(claim, DELAYS.get(claim.dispatchNo() - 1));
