@@ -120,6 +120,30 @@ class BeJobsBase(unittest.TestCase):
 class BeJobsTest(BeJobsBase):
     # ---------------------------------------------------------------- persona-generation-jobs
 
+    def test_persona_job_accepts_ten_targets_and_rejects_eleven(self):
+        """위원 10명의 요청은 완료하고 11명 요청은 접수 단계에서 거절한다."""
+        self.analyzed_project()
+        path = '/internal/persona-generation-jobs'
+        request = persona_request()
+        request['personas'] += [
+            {**persona, 'personaId': str(316 + index), 'name': f'추가 위원 {index}'}
+            for index, persona in enumerate(request['personas'])
+        ]
+
+        accepted = self.client.post(path, json=request)
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        [(_, result, _)] = self.callbacks('/result')
+        self.assertEqual(result['status'], 'SUCCEEDED', result)
+        self.assertEqual([member['personaId'] for member in result['personas']], list(range(311, 321)))
+
+        oversized = persona_request(job='817ea85a-e80d-4503-936e-fddd9bf6bfc2')
+        oversized['personas'] = [*request['personas'], {**request['personas'][0], 'personaId': '321'}]
+        rejected = self.client.post(path, json=oversized)
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertEqual(rejected.json()['error']['code'], 'INVALID_REQUEST')
+        self.assertEqual(self.client.get(f"{path}/{oversized['jobId']}").status_code, 404)
+        self.assertEqual(len(self.callbacks('/result')), 1)
+
     def test_persona_job_success_callback_matches_contract(self):
         pid = self.analyzed_project()
         request = persona_request()

@@ -120,6 +120,14 @@ def _worker(source: Path, result: Path) -> None:
         options = SimpleNamespace(out=result, engine="routed", dpi=150, ocr=False,
                                   workers=0, chunk=25, small_pages=80, progress=False)
         parse_one(source, options)
+        if kind == "pdf" and os.environ.get("FILE_TABLE_VISION", "on").strip().lower() not in {"0", "false", "off", "no"}:
+            # 표 다시 읽기용 표 영역 이미지·글자층. 신뢰할 수 없는 PDF 렌더링이라 격리된 파서 안에서 만든다.
+            # 실패해도 파싱 결과는 그대로 쓴다(표 다시 읽기만 건너뜀).
+            try:
+                from table_crops import render_table_crops
+                render_table_crops(source, result / source.name)
+            except Exception as exc:
+                print(f"table crops skipped: {type(exc).__name__}", file=sys.stderr)
         return
 
     elements = ElementList()

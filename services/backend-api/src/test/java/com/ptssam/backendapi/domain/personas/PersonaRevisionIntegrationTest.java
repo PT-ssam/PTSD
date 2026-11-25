@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.personas;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import io.r2dbc.spi.ConnectionFactory;
@@ -32,12 +33,15 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -716,6 +720,248 @@ class PersonaRevisionIntegrationTest {
             } else {
                 assertThat(copied.get(i)).isEqualTo(original);
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("최종 심사위원 명단 일괄 저장")
+    class BulkSave {
+        @Test
+        @DisplayName("유지·수정·제외·추가를 순서대로 저장하고 기존 질문과 회차를 보존한다")
+        void replacesRosterWithoutChangingHistory() {
+            var originals = members(source);
+            setSourceAvatar(originals.get(0).id(), "m1");
+            setSourceAvatar(originals.get(1).id(), "m2");
+            var before = snapshot();
+
+            ObjectNode body = mapper.valueToTree(new SavePersonaSetRequest(source, changes()));
+            var unchanged = (ObjectNode) body.path("members").get(0);
+            var edited = (ObjectNode) body.path("members").get(1);
+            unchanged.putNull("avatarId");
+            edited.remove("avatarId");
+            long saved = responseSet(save(body), 201);
+
+            var roster = members(saved);
+            assertThat(roster).hasSize(5).extracting(Member::order).containsExactly(0, 1, 2, 3, 4);
+            assertThat(roster).extracting(Member::id).containsExactly(
+                    originals.get(0).id(), roster.get(1).id(), roster.get(2).id(),
+                    originals.get(3).id(), originals.get(4).id());
+            assertThat(roster).extracting(Member::id).doesNotContain(originals.get(1).id(), originals.get(2).id());
+            assertThat(roster.get(1).id()).isNotEqualTo(roster.get(2).id());
+            assertThat(draft(roster.get(1).id())).isEqualTo(changed);
+            assertThat(draft(roster.get(2).id())).isEqualTo(newDraft());
+            assertThat(avatar(saved, roster.get(0).id())).isEqualTo("m1");
+            assertThat(avatar(saved, roster.get(1).id())).isEqualTo("m2");
+            assertThat(avatar(saved, roster.get(2).id())).isEqualTo("f3");
+            assertThat(id("""
+                    SELECT count(*) FROM persona_set_members m JOIN personas p USING (persona_id)
+                    WHERE m.persona_set_id=%d AND p.prompt IS NULL
+                    """.formatted(saved))).isEqualTo(2);
+            assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE status='PENDING' "
+                    + "AND dispatch_attempts=0 AND persona_set_id=" + saved)).isOne();
+            assertThat(members(source)).isEqualTo(originals);
+            var after = snapshot();
+            assertThat(after.get("personas")).containsAll(before.get("personas"));
+            assertThat(after.get("questions")).isEqualTo(before.get("questions"));
+            assertThat(after.get("sessions")).isEqualTo(before.get("sessions"));
+            assertThat(after.get("session_personas")).isEqualTo(before.get("session_personas"));
+            assertThat(after.get("projects")).isEqualTo(before.get("projects"));
+            http.get().uri("/api/project/{project}/persona-sets/{set}/status", PROJECT, saved)
+                    .headers(h -> h.setBearerAuth(ownerToken)).exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.data.generationStatus").isEqualTo("PENDING");
+            send(http.post().uri("/api/sessions"), ownerToken, true, Map.of("projectId", PROJECT, "personaSetId", saved))
+                    .expectStatus().isEqualTo(409);
+        }
+
+        @Test
+        @DisplayName("아바타·순서·제외만 바꾼 구성은 질문을 재사용해 즉시 세션을 생성한다")
+        void reusesReadyQuestions() {
+            long excluded = members(initial).getFirst().id();
+            exec("INSERT INTO persona_set_members(persona_set_id,persona_id,display_order) VALUES ("
+                    + source + "," + excluded + ",8)");
+            var kept = members(source).subList(0, 5).reversed();
+            var requests = new ArrayList<>(kept.stream().map(m -> retain(m.id())).toList());
+            requests.set(0, new SavePersonaSetRequest.Member(kept.getFirst().id(), null, "f3"));
+            var before = snapshot();
+
+            long saved = responseSet(save(source, requests), 201);
+
+            assertThat(members(saved)).extracting(Member::id).containsExactlyElementsOf(kept.stream().map(Member::id).toList());
+            assertThat(id("SELECT generation_source_set_id FROM persona_sets WHERE persona_set_id=" + saved)).isEqualTo(source);
+            assertThat(id("SELECT count(*) FROM persona_set_members WHERE avatar_id='f3' AND persona_set_id=" + saved)).isOne();
+            assertThat(id("SELECT count(*) FROM persona_set_members WHERE avatar_id IS NOT NULL AND persona_set_id=" + source)).isZero();
+            var after = snapshot();
+            assertThat(after.get("persona_generation_jobs")).isEqualTo(before.get("persona_generation_jobs"));
+            assertThat(after.get("personas")).isEqualTo(before.get("personas"));
+            assertThat(after.get("questions")).isEqualTo(before.get("questions"));
+
+            http.get().uri("/api/project/{project}/persona-sets/{set}/status", PROJECT, saved)
+                    .headers(h -> h.setBearerAuth(ownerToken)).exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.data.generationStatus").isEqualTo("SUCCEEDED");
+            var response = send(http.post().uri("/api/sessions"), ownerToken, true,
+                    Map.of("projectId", PROJECT, "personaSetId", saved))
+                    .expectStatus().isCreated().expectBody().returnResult().getResponseBody();
+            long sessionId = Long.parseLong(mapper.readTree(response).path("data").path("sessionId").asString());
+            assertThat(id("SELECT persona_set_id FROM sessions WHERE id=" + sessionId)).isEqualTo(saved);
+            var participants = db.sql("""
+                    SELECT persona_id FROM session_personas
+                    WHERE session_id=:session
+                    """).bind("session", sessionId).mapValue(Long.class).all().collectList().block(WAIT);
+            assertThat(participants).containsExactlyInAnyOrderElementsOf(kept.stream().map(Member::id).toList());
+        }
+
+        @Test
+        @DisplayName("명단과 속성이 같으면 기존 구성 ID를 반환한다")
+        void unchangedRosterReturnsOriginal() {
+            var requests = retained();
+            var first = requests.getFirst().personaId();
+            requests.set(0, new SavePersonaSetRequest.Member(first, draft(first), null));
+            var before = snapshot();
+            assertThat(responseSet(save(source, requests), 200)).isEqualTo(source);
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("기존 선택지가 비활성화되어도 유지 위원의 설정을 명시하거나 생략한 요청은 같은 구성으로 저장한다")
+        void retainsInactiveChoicesInEquivalentRequests() {
+            var retainedOnly = changes();
+            long retainedId = retainedOnly.getFirst().personaId();
+            var original = draft(retainedId);
+            exec("UPDATE persona_positions SET is_active=false WHERE persona_position_id=" + original.positionId());
+            var withDraft = new ArrayList<>(retainedOnly);
+            withDraft.set(0, new SavePersonaSetRequest.Member(retainedId, original, null));
+
+            // 같은 비활성 선택지를 새 구성원 설정에 사용하면 저장할 수 없다.
+            var withInvalidNewDraft = new ArrayList<>(withDraft);
+            withInvalidNewDraft.set(2, new SavePersonaSetRequest.Member(null, original, null));
+            var before = snapshot();
+            assertInvalidOption(save(source, withInvalidNewDraft));
+            assertThat(snapshot()).isEqualTo(before);
+
+            long saved = responseSet(save(source, withDraft), 201);
+            assertThat(members(saved).getFirst().id()).isEqualTo(retainedId);
+            assertThat(draft(retainedId)).isEqualTo(original);
+            var after = snapshot();
+            assertThat(after.get("persona_sets")).hasSize(before.get("persona_sets").size() + 1);
+            assertThat(after.get("persona_generation_jobs")).hasSize(before.get("persona_generation_jobs").size() + 1);
+            assertThat(responseSet(save(source, retainedOnly), 200)).isEqualTo(saved);
+            assertThat(snapshot()).isEqualTo(after);
+        }
+
+        @ParameterizedTest(name = "{0} 요청이 동시에 와도 구성과 생성 작업을 한 건만 저장한다")
+        @ValueSource(strings = {"동일한", "표현만 다른"})
+        void concurrentRequestsCreateOneSet(String variant) {
+            var body = changes();
+            long retainedId = body.getFirst().personaId();
+            setSourceAvatar(retainedId, "m1");
+            var second = new ArrayList<>(body);
+            if (variant.equals("표현만 다른")) {
+                second.set(0, new SavePersonaSetRequest.Member(retainedId, draft(retainedId), "m1"));
+                assertThat(second).isNotEqualTo(body);
+            }
+            var firstRequest = new AtomicBoolean(true);
+            var lock = db.sql("SELECT id FROM projects WHERE id=1 FOR UPDATE").mapValue(Long.class).one().then();
+            var before = snapshot();
+            var results = contend(lock, 2, Mono.empty(), () -> save(source,
+                    firstRequest.getAndSet(false) ? body : second));
+            assertThat(results).extracting(Reply::status).containsExactlyInAnyOrder(200, 201);
+            assertThat(results).extracting(Reply::setId).containsExactly(results.getFirst().setId(), results.getFirst().setId());
+            var after = snapshot();
+            assertThat(after.get("persona_sets")).hasSize(before.get("persona_sets").size() + 1);
+            assertThat(after.get("persona_generation_jobs")).hasSize(before.get("persona_generation_jobs").size() + 1);
+            assertThat(after.get("personas")).hasSize(before.get("personas").size() + 2);
+        }
+
+        @Test
+        @DisplayName("마지막 생성 작업 INSERT에 실패하면 위원·구성·멤버 저장을 전부 롤백한다")
+        void rollsBackAfterWritingRoster() {
+            long maxSet = id("SELECT max(persona_set_id) FROM persona_sets");
+            exec("ALTER TABLE persona_generation_jobs ADD CONSTRAINT reject_new_job CHECK (persona_set_id <= "
+                    + maxSet + ")");
+            var before = snapshot();
+
+            save(source, changes()).expectStatus().is5xxServerError();
+
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("다른 프로젝트의 위원과 세부 분야를 거절하고 기존 데이터를 보존한다")
+        void rejectsForeignReferences() {
+            var before = snapshot();
+            long otherSet = id("SELECT initial_persona_set_id FROM projects WHERE id=2");
+            var requests = retained();
+            requests.set(0, retain(members(otherSet).getFirst().id()));
+            save(source, requests).expectStatus().isNotFound();
+            save(otherSet, retained()).expectStatus().isNotFound();
+
+            long otherSpecialty = id("INSERT INTO project_persona_specialties(project_id,persona_field_id,name) VALUES (2,"
+                    + changed.fieldId() + ",'다른 프로젝트 세부 분야') RETURNING project_persona_specialty_id");
+            assertThat(snapshot().get("persona_sets")).isEqualTo(before.get("persona_sets"));
+            var foreignDraft = new PersonaDraft(changed.name(), changed.positionId(), changed.fieldId(), otherSpecialty,
+                    changed.genderId(), changed.affinityId());
+            requests = retained();
+            requests.set(0, new SavePersonaSetRequest.Member(requests.getFirst().personaId(), foreignDraft, null));
+            before = snapshot();
+            assertInvalidOption(save(source, requests));
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("명단 4명·11명과 중복 위원은 거절하고 10명까지 저장한다")
+        void enforcesRosterSizeAndUniqueExistingIds() {
+            var requests = retained();
+            var before = snapshot();
+            save(source, requests.subList(0, 4)).expectStatus().isBadRequest();
+            requests.set(1, requests.getFirst());
+            save(source, requests).expectStatus().isBadRequest();
+            requests = retained();
+            for (int i = 0; i < 6; i++) {
+                var draft = new PersonaDraft("신규 위원 " + i, changed.positionId(), changed.fieldId(),
+                        changed.specialtyId(), changed.genderId(), changed.affinityId());
+                requests.add(new SavePersonaSetRequest.Member(null, draft, null));
+            }
+            save(source, requests).expectStatus().isBadRequest();
+            assertThat(snapshot()).isEqualTo(before);
+            assertThat(members(responseSet(save(source, requests.subList(0, 10)), 201))).hasSize(10);
+        }
+
+        private ArrayList<SavePersonaSetRequest.Member> retained() {
+            return new ArrayList<>(members(source).stream().map(m -> retain(m.id())).toList());
+        }
+
+        private List<SavePersonaSetRequest.Member> changes() {
+            var requests = retained();
+            requests.set(1, new SavePersonaSetRequest.Member(requests.get(1).personaId(), changed, null));
+            requests.set(2, new SavePersonaSetRequest.Member(null, newDraft(), "f3"));
+            return requests;
+        }
+
+        private PersonaDraft newDraft() {
+            return new PersonaDraft("추가 위원", changed.positionId(), changed.fieldId(), changed.specialtyId(),
+                    changed.genderId(), changed.affinityId());
+        }
+
+        private void setSourceAvatar(long personaId, String avatarId) {
+            db.sql("UPDATE persona_set_members SET avatar_id=:avatar WHERE persona_set_id=:set AND persona_id=:id")
+                    .bind("avatar", avatarId).bind("set", source).bind("id", personaId).then().block(WAIT);
+        }
+
+        private String avatar(long setId, long personaId) {
+            return db.sql("SELECT avatar_id FROM persona_set_members WHERE persona_set_id=:set AND persona_id=:id")
+                    .bind("set", setId).bind("id", personaId).mapValue(String.class).one().block(WAIT);
+        }
+
+        private SavePersonaSetRequest.Member retain(long personaId) {
+            return new SavePersonaSetRequest.Member(personaId, null, null);
+        }
+
+        private WebTestClient.ResponseSpec save(long set, List<SavePersonaSetRequest.Member> roster) {
+            return save(new SavePersonaSetRequest(set, roster));
+        }
+
+        private WebTestClient.ResponseSpec save(Object body) {
+            return send(http.post().uri("/api/project/{project}/persona-sets", PROJECT), ownerToken, true, body);
         }
     }
 
