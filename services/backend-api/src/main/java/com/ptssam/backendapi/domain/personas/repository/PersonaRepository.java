@@ -194,6 +194,15 @@ public class PersonaRepository {
         return bindSpecialty(query, draft.specialtyId()).mapValue(byte[].class).one();
     }
 
+    // 기존 단일 수정 키와 구분하며, JSON 배열의 명단 순서도 재전송 키에 포함한다.
+    public Mono<byte[]> bulkRevisionKey(long setId, String rosterJson) {
+        return database.sql("""
+                SELECT pg_catalog.sha256(convert_to(jsonb_build_array('bulk'::text,
+                    CAST(:set AS bigint), CAST(:members AS jsonb))::text, 'UTF8'))
+                """).bind("set", setId).bind("members", rosterJson)
+                .mapValue(byte[].class).one();
+    }
+
     public Mono<byte[]> avatarRevisionKey(long setId, long personaId, String avatarId) {
         return database.sql("""
                 SELECT pg_catalog.sha256(convert_to(jsonb_build_array('avatar'::text,

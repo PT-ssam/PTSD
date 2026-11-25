@@ -3,6 +3,8 @@ package com.ptssam.backendapi.domain.personas.service;
 import com.ptssam.backendapi.domain.personas.exception.PersonaOptionInvalidException;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.PersonaSetMemberPlan;
+import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.ExistingSet;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.Member;
@@ -14,10 +16,14 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.IntStream;
 import java.util.stream.Collectors;
 
 @Service
@@ -26,6 +32,7 @@ public class PersonaService {
     static final int INITIAL_MEMBER_COUNT = 5;
     private static final int MAX_MEMBER_COUNT = 10;
     private final PersonaRepository repository;
+    private final ObjectMapper objectMapper;
 
     /** AI가 생성한 최초 5명을 등록한다. 최초 구성 공개는 생성 작업 성공을 처리하는 쪽에서 담당한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -43,6 +50,98 @@ public class PersonaService {
     }
 
     public record Revision(long setId, boolean created) {}
+
+    /** 기준 구성과 과거 회차를 보존하면서 최종 명단과 필요한 생성 작업을 함께 저장한다. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<Revision> saveSet(long projectId, long userId, SavePersonaSetRequest request) {
+        return repository.lockOwnedProject(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
+                .flatMap(project -> {
+                    validateRoster(request);
+                    long sourceSetId = request.sourcePersonaSetId();
+                    return readyMembers(projectId, sourceSetId, null)
+                            .flatMap(source -> saveResolvedRoster(projectId, sourceSetId, source, request.members()));
+                });
+    }
+
+    private static void validateRoster(SavePersonaSetRequest request) {
+        if (request.sourcePersonaSetId() == null || request.sourcePersonaSetId() <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "기준 심사위원 구성 ID가 필요합니다.");
+        }
+        var members = request.members();
+        if (members == null || members.size() < INITIAL_MEMBER_COUNT || members.size() > MAX_MEMBER_COUNT) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "심사위원은 5명 이상 10명 이하로 지정하세요.");
+        }
+        var existingIds = new HashSet<Long>();
+        for (var member : members) {
+            if (member == null || (member.personaId() == null && member.draft() == null)
+                    || (member.draft() != null && invalidName(member.draft()))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "심사위원 ID 또는 유효한 위원 설정이 필요합니다.");
+            }
+            if (member.personaId() != null && (member.personaId() <= 0 || !existingIds.add(member.personaId()))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "심사위원 ID는 중복 없이 지정하세요.");
+            }
+            if (member.avatarId() != null && (member.avatarId().isBlank() || member.avatarId().indexOf(0) >= 0)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 아바타 ID가 필요합니다.");
+            }
+        }
+    }
+
+    private Mono<Revision> saveResolvedRoster(long projectId, long sourceSetId, List<Member> source,
+                                              List<SavePersonaSetRequest.Member> requested) {
+        var byId = source.stream().collect(Collectors.toMap(Member::personaId, Function.identity()));
+        var roster = requested.stream().map(member -> planMember(member, byId.get(member.personaId()))).toList();
+        // 생략한 아바타와 동일한 설정까지 보낸 위원도 최종 명단이 같으면 같은 키를 사용한다.
+        return repository.bulkRevisionKey(sourceSetId, objectMapper.writeValueAsString(roster))
+                .flatMap(key -> repository.findRevision(projectId, key)
+                        .map(setId -> new Revision(setId, false))
+                        .switchIfEmpty(Mono.defer(() -> Flux.fromIterable(roster)
+                                .concatMap(member -> validateMemberOptions(projectId, member))
+                                .then(Mono.defer(() -> storeRoster(projectId, sourceSetId, source, roster, key))))));
+    }
+
+    private PersonaSetMemberPlan planMember(SavePersonaSetRequest.Member member, Member previous) {
+        if (member.personaId() != null && previous == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "기준 구성의 심사위원을 찾을 수 없습니다.");
+        }
+        var draft = member.draft();
+        var avatar = member.avatarId();
+        // 아바타를 생략하면 기존 위원의 선택을 계승한다.
+        String selectedAvatar = avatar != null ? avatar : (previous == null ? null : previous.avatarId());
+        boolean changed = previous == null || (draft != null && !draft.equals(previous.draft()));
+        return changed ? new PersonaSetMemberPlan(null, draft, selectedAvatar)
+                : new PersonaSetMemberPlan(previous.personaId(), null, selectedAvatar);
+    }
+
+    // 보존하는 위원의 기존 선택지는 유지하고, 새 위원의 설정만 활성 선택지인지 검사한다.
+    private Mono<Void> validateMemberOptions(long projectId, PersonaSetMemberPlan member) {
+        Mono<Void> options = member.newDraft() == null ? Mono.empty() : validateOptions(projectId, member.newDraft()).then();
+        Mono<Void> avatar = member.avatarId() == null ? Mono.empty() : repository.lockAvatar(member.avatarId())
+                .switchIfEmpty(Mono.error(new PersonaOptionInvalidException("등록되지 않은 아바타입니다."))).then();
+        return options.then(avatar);
+    }
+
+    private Mono<Revision> storeRoster(long projectId, long sourceSetId, List<Member> source,
+                                       List<PersonaSetMemberPlan> roster, byte[] key) {
+        boolean needsGeneration = roster.stream().anyMatch(member -> member.newDraft() != null);
+        if (!needsGeneration && source.size() == roster.size() && IntStream.range(0, roster.size()).allMatch(index ->
+                source.get(index).personaId() == roster.get(index).reusedPersonaId()
+                        && Objects.equals(source.get(index).avatarId(), roster.get(index).avatarId()))) {
+            return Mono.just(new Revision(sourceSetId, false));
+        }
+        // 새 위원이 없으면 이미 성공한 작업을 참조해 즉시 세션에서 사용할 수 있다.
+        Mono<Long> newSet = needsGeneration ? repository.insertSet(projectId, key)
+                : repository.insertAvatarSet(projectId, sourceSetId, key);
+        return newSet.flatMap(setId -> Flux.fromIterable(roster).index().concatMap(entry -> {
+                    var member = entry.getT2();
+                    Mono<Long> persona = member.newDraft() == null ? Mono.just(member.reusedPersonaId())
+                            : repository.insertPersona(projectId, member.newDraft());
+                    return persona.flatMap(id -> repository.insertMember(
+                            setId, id, entry.getT1().intValue(), member.avatarId()));
+                })
+                .then(needsGeneration ? repository.insertPendingJob(setId) : Mono.empty())
+                .thenReturn(new Revision(setId, true)));
+    }
 
     /** 원본을 보존하고 변경된 위원만 새 구성에 교체한다. 변경이 없으면 원본 ID를, 이전 편집을 재요청하면 당시 결과 ID를 반환한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)

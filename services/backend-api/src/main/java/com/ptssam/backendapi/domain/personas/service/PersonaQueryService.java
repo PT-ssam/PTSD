@@ -5,6 +5,9 @@ import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
+import com.ptssam.backendapi.domain.personas.dto.ProjectPersonaSpecialtyResponse;
+import com.ptssam.backendapi.domain.personas.dto.ProjectPersonaSpecialtyResponse.Specialty;
+import com.ptssam.backendapi.domain.personas.dto.ProjectPersonaSpecialtyRow;
 import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.repository.PersonaQueryRepository;
 import com.ptssam.backendapi.domain.personas.repository.PersonaQueryRepository.SessionMemberRow;
@@ -14,6 +17,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -27,6 +32,17 @@ public class PersonaQueryService {
                         repository.findAvatars().collectList())
                 .map(options -> new PersonaOptionsResponse(options.getT1(), options.getT2(),
                         options.getT3(), options.getT4(), options.getT5()));
+    }
+
+    // 소유한 프로젝트의 활성 세부 분야를 분야 코드별로 묶어 반환한다.
+    public Mono<List<ProjectPersonaSpecialtyResponse>> listSpecialties(long projectId, long userId) {
+        return repository.findOwnedSpecialties(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
+                .filter(row -> row.specialtyId() != null)
+                .bufferUntilChanged(ProjectPersonaSpecialtyRow::fieldCode)
+                .map(rows -> new ProjectPersonaSpecialtyResponse(rows.getFirst().fieldCode(),
+                        rows.stream().map(row -> new Specialty(row.specialtyId().toString(), row.name())).toList()))
+                .collectList();
     }
 
     // 소유한 구성에 작업 기록이 없으면 준비 상태를 추정하지 않고 409로 응답한다.
