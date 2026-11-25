@@ -28,6 +28,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -158,8 +159,15 @@ class DocumentJobMultiRfpIntegrationTest {
     @Test
     @DisplayName("최초 위원 초안 접수 응답 유실 뒤 임베딩 상태와 선택지가 바뀌어도 같은 작업 ID와 본문을 재전송한다")
     void retriesFrozenDraftAfterLostResponse() {
-        storeFile("RFP", "rfp.pdf");
+        var versioned = storeFile("RFP", "rfp.pdf");
         storeFile("PROPOSAL", "proposal.pdf");
+        String versionedFileId = database.sql("SELECT id::text AS id FROM project_files WHERE storage_key=:key")
+                .bind("key", versioned.get("storageKey")).mapValue(String.class).one().block(TIMEOUT);
+        String versionedRoot = "dev/2026.11.25/projects/%d/files/%s/11111111-1111-4111-8111-111111111111"
+                .formatted(project, versionedFileId);
+        database.sql("UPDATE project_files SET storage_key=:key WHERE storage_key=:original")
+                .bind("key", versionedRoot + "/source.pdf").bind("original", versioned.get("storageKey"))
+                .then().block(TIMEOUT);
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
         client.post().uri("/api/project/{id}/complete", project)
                 .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner, 0)))
@@ -178,9 +186,16 @@ class DocumentJobMultiRfpIntegrationTest {
                 SELECT f.id::text, f.file_type::text, e.job_id::text
                 FROM project_files f JOIN project_file_embedding_jobs e ON e.file_id = f.id
                 WHERE f.project_id = :id ORDER BY f.file_type, f.id
-                """).bind("id", project).map((row, meta) -> Map.of(
-                        "fileId", row.get("id", String.class), "fileType", row.get("file_type", String.class),
-                        "embeddingJobId", row.get("job_id", String.class))).all().collectList().block(TIMEOUT);
+                """).bind("id", project).map((row, meta) -> {
+                    String id = row.get("id", String.class);
+                    Map<String, String> expected = new HashMap<>(Map.of(
+                            "fileId", id, "fileType", row.get("file_type", String.class),
+                            "embeddingJobId", row.get("job_id", String.class)));
+                    if (id.equals(versionedFileId)) {
+                        expected.put("docJsonKey", versionedRoot + "/file-jobs/v1/parsed/doc.json");
+                    }
+                    return expected;
+                }).all().collectList().block(TIMEOUT);
         database.sql("""
                 INSERT INTO project_persona_specialties(project_id, persona_field_id, name)
                 SELECT :id, persona_field_id, '보안 심사' FROM persona_fields WHERE code = 'SECURITY'
@@ -217,6 +232,9 @@ class DocumentJobMultiRfpIntegrationTest {
         var body = mapper.readTree(storedBody);
         assertThat(body.path("jobId").asString()).isEqualTo(job.toString());
         assertThat(body.path("projectId").asString()).isEqualTo(Long.toString(project));
+        OffsetDateTime createdAt = database.sql("SELECT created_at FROM project_document_jobs WHERE job_id=:job")
+                .bind("job", job).mapValue(OffsetDateTime.class).one().block(TIMEOUT);
+        assertThat(java.time.Instant.parse(body.path("submittedAt").asString())).isEqualTo(createdAt.toInstant());
         assertThat(expectedFiles).hasSize(2);
         assertThat(body.path("files")).isEqualTo(mapper.valueToTree(expectedFiles));
         assertThat(body.path("options").path("requiredFields").size()).isEqualTo(5);

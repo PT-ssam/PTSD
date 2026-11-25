@@ -232,6 +232,34 @@ class InitialPersonaIntegrationTest {
     }
 
     @Test
+    @DisplayName("재사용한 프로젝트 ID의 이전 콜백은 거절하고 현재 작업만 한 번 등록한다")
+    void rejectsLateDraftAfterProjectIdReuse() {
+        UUID previousJob = seedInitialDraftJob("DISPATCHED");
+        var stale = new ArrayList<PersonaDraft>();
+        for (int i = 0; i < fields.size(); i++) {
+            stale.add(new PersonaDraft("초기화 전 위원" + i, position, field(i), null, gender, affinity));
+        }
+        db.sql("DELETE FROM project_document_jobs WHERE project_id=:p").bind("p", project).then().block(TIMEOUT);
+        db.sql("DELETE FROM project_persona_specialties WHERE project_id=:p").bind("p", project).then().block(TIMEOUT);
+        db.sql("DELETE FROM projects WHERE id=:p").bind("p", project).then().block(TIMEOUT);
+        db.sql("INSERT INTO projects(id,user_id,title,status) VALUES (:p,:u,'초기화 후','PROCESSING')")
+                .bind("p", project).bind("u", owner).then().block(TIMEOUT);
+        specialty = specialty(project, field(0));
+        drafts.set(0, new PersonaDraft("위원0", position, field(0), specialty, gender, affinity));
+        UUID currentJob = seedInitialDraftJob("DISPATCHED");
+
+        postInitial("test-persona-worker", stale, previousJob).expectStatus().isEqualTo(409);
+        postInitial("test-persona-worker", stale).expectStatus().isEqualTo(409);
+        assertCounts(0, 0, 0, 0);
+        assertThat(db.sql("SELECT status FROM project_document_jobs WHERE job_id=:job")
+                .bind("job", currentJob).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("DISPATCHED");
+
+        postInitial("test-persona-worker", drafts, currentJob).expectStatus().isOk();
+        postInitial("test-persona-worker", drafts, currentJob).expectStatus().isOk();
+        assertInitialDraftCompleted(currentJob);
+    }
+
+    @Test
     @DisplayName("GET 결과와 최초 등록 콜백이 같은 프로젝트 잠금을 기다린 뒤 한 구성으로 수렴한다")
     void reconcilesInitialDraftRacingWithCallback() {
         UUID job = seedInitialDraftJob("DISPATCHED");
@@ -244,7 +272,7 @@ class InitialPersonaIntegrationTest {
                         .bind(0, project).execute())
                         .flatMap(result -> Mono.from(result.map((row, meta) -> row.get("pid", Integer.class))))
                         .block(TIMEOUT);
-                var callback = Mono.fromRunnable(() -> postInitial("test-persona-worker", drafts)
+                var callback = Mono.fromRunnable(() -> postInitial("test-persona-worker", drafts, job)
                                 .expectStatus().isOk()).subscribeOn(Schedulers.boundedElastic());
                 var both = Mono.when(dispatcher.reconcileDueJobs(), callback).toFuture();
                 try {
@@ -323,9 +351,14 @@ class InitialPersonaIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec postInitial(String token, List<PersonaDraft> personas) {
+        return postInitial(token, personas, null);
+    }
+
+    private WebTestClient.ResponseSpec postInitial(String token, List<PersonaDraft> personas, UUID jobId) {
         var request = client.post().uri(INTERNAL_INITIAL, project);
         if (token != null) request.headers(h -> h.setBearerAuth(token));
-        return request.bodyValue(Map.of("personas", personas)).exchange();
+        return request.bodyValue(jobId == null ? Map.of("personas", personas)
+                : Map.of("personas", personas, "jobId", jobId)).exchange();
     }
 
     @ParameterizedTest(name = "{0}에 유효한 ID보다 0.9 큰 수를 보내면 전체 등록을 거절한다")
