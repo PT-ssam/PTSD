@@ -31,8 +31,8 @@
     <!-- 분석 중 -->
     <template v-else-if="p.status === 'analyzing'">
       <div class="pcw mute"><Icon n="file" :s="14" />올린 자료 · {{ fileKinds }}</div>
-      <div class="pcb"><button class="btn ldb" :style="{ '--pg': p.progress + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')">
-        <i class="spin" /><span>자료 분석 중 {{ p.progress }}%</span></button></div>
+      <div class="pcb"><button class="btn ldb" :style="{ '--pg': (analysisPercent ?? 0) + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')">
+        <i class="spin" /><span>{{ analysisLabel(p) }}</span></button></div>
     </template>
 
     <!-- 보고서 생성 중 -->
@@ -72,7 +72,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { dday, fmtDate, fmtMD, fmtMDHM, fmtDur, generating, nextNo, openAdd, toast, lastAt } from '../lib/store'
+import { analysisLabel, dday, fmtDate, fmtMD, fmtMDHM, fmtDur, generating, nextNo, openAdd, toast, lastAt } from '../lib/store'
+import { documentProgress } from '../lib/projectProgress'
 import { sessionResult, weakest, iga, LOW } from '../lib/scoring'
 import { METRICS } from '../lib/templates'
 import Icon from './Icon.vue'
@@ -87,6 +88,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close))
 
 const dd = computed(() => dday(props.p.date))
 const gen = computed(() => generating(props.p))
+const analysisPercent = computed(() => props.p.live ? documentProgress(props.p).percent : props.p.progress)
 const done = computed(() => props.p.sessions.filter((s) => s.report >= 100))
 const last = computed(() => done.value.at(-1))
 const res = computed(() => last.value && sessionResult(props.p, last.value.no))

@@ -99,6 +99,91 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
+        @DisplayName("파싱·임베딩·적재 성공은 각각 집계하고 대기·실패·취소 파일은 성공 수에서 제외한다")
+        void countsEachFileStageSeparately() {
+            String id = create(Map.of("title", "파일별 문서 진행"));
+            long project = Long.parseLong(id);
+            String indexed = ProjectFileFixtures.insertPdf(database, project, "RFP", "indexed.pdf", "UPLOADED");
+            String indexPending = ProjectFileFixtures.insertPdf(database, project, "RFP", "index-pending.pdf", "UPLOADED");
+            String indexFailed = ProjectFileFixtures.insertPdf(database, project, "RFP", "index-failed.pdf", "UPLOADED");
+            String embedFailed = ProjectFileFixtures.insertPdf(database, project, "RFP", "embed-failed.pdf", "UPLOADED");
+            String canceled = ProjectFileFixtures.insertPdf(database, project, "RFP", "canceled.pdf", "UPLOADED");
+            String parsing = ProjectFileFixtures.insertPdf(database, project, "RFP", "parsing.pdf", "UPLOADED");
+            insertEmbeddingJob(indexed, "SUCCEEDED", "SUCCEEDED");
+            insertEmbeddingJob(indexPending, "SUCCEEDED", "PENDING");
+            insertEmbeddingJob(indexFailed, "SUCCEEDED", "FAILED");
+            insertEmbeddingJob(embedFailed, "FAILED", "");
+            insertEmbeddingJob(canceled, "SUCCEEDED", "SUCCEEDED");
+            insertParsingJob(parsing, "PROCESSING", null);
+            database.sql("UPDATE project_files SET deleted_at = CURRENT_TIMESTAMP WHERE storage_key = :key")
+                    .bind("key", canceled).then().block(TIMEOUT);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(id)
+                    .jsonPath("$.data[0].uploadedFileCount").isEqualTo(5)
+                    .jsonPath("$.data[0].parsedFileCount").isEqualTo(4)
+                    .jsonPath("$.data[0].embeddedFileCount").isEqualTo(3)
+                    .jsonPath("$.data[0].indexedFileCount").isEqualTo(1)
+                    .jsonPath("$.data[0].fileIndexingEnabled").isEqualTo(false);
+        }
+
+        @Test
+        @DisplayName("준비된 프로젝트에서 리비전 키가 있는 추가·수정 질문 작업만 진행 상태에 반영한다")
+        void reportsActiveCustomQuestionsWithoutChangingProjectReadiness() {
+            long project = Long.parseLong(create(Map.of("title", "질문을 추가할 프로젝트")));
+            long initial = insertPersonaGeneration(project, false);
+            database.sql("UPDATE projects SET initial_persona_set_id = :initial WHERE id = :project")
+                    .bind("initial", initial).bind("project", project).then().block(TIMEOUT);
+            assertQuestionGeneration(project, "UPLOADING", false);
+            finishPersonaGeneration(initial);
+            database.sql("UPDATE projects SET status = 'READY' WHERE id = :project")
+                    .bind("project", project).then().block(TIMEOUT);
+            assertQuestionGeneration(project, "READY", false);
+
+            // 공개된 최초 구성과 ID가 달라도 리비전 키가 없으면 커스텀 작업으로 집계하지 않는다.
+            insertPersonaGeneration(project, false);
+            long other = projects.create(createUser(), "다른 사용자 프로젝트", null).block(TIMEOUT);
+            insertPersonaGeneration(other, true);
+            assertQuestionGeneration(project, "READY", false);
+
+            long revision = insertPersonaGeneration(project, true);
+            assertQuestionGeneration(project, "READY", true);
+            database.sql("UPDATE persona_generation_jobs SET status = 'DISPATCHED' WHERE persona_set_id = :set")
+                    .bind("set", revision).then().block(TIMEOUT);
+            assertQuestionGeneration(project, "READY", true);
+            finishPersonaGeneration(revision);
+            assertQuestionGeneration(project, "READY", false);
+        }
+
+        private void assertQuestionGeneration(long project, String status, boolean generating) {
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(Long.toString(project))
+                    .jsonPath("$.data[0].status").isEqualTo(status)
+                    .jsonPath("$.data[0].personaQuestionsGenerating").isEqualTo(generating);
+        }
+
+        private long insertPersonaGeneration(long project, boolean revision) {
+            return database.sql("""
+                    WITH new_set AS (
+                        INSERT INTO persona_sets (project_id, revision_key)
+                        VALUES (:project, CASE WHEN :revision THEN sha256(convert_to(gen_random_uuid()::text, 'UTF8')) END)
+                        RETURNING persona_set_id
+                    )
+                    INSERT INTO persona_generation_jobs (persona_set_id)
+                    SELECT persona_set_id FROM new_set RETURNING persona_set_id
+                    """).bind("project", project).bind("revision", revision).mapValue(Long.class).one().block(TIMEOUT);
+        }
+
+        private void finishPersonaGeneration(long set) {
+            database.sql("""
+                    UPDATE persona_generation_jobs SET status = 'SUCCEEDED', completed_at = CURRENT_TIMESTAMP
+                    WHERE persona_set_id = :set
+                    """).bind("set", set).then().block(TIMEOUT);
+        }
+
+        @Test
         @DisplayName("인증 없이 프로젝트 목록을 요청하면 401을 반환한다")
         void requiresAuthenticationToListProjects() {
             client.get().uri("/api/projects").exchange().expectStatus().isUnauthorized();
@@ -1665,6 +1750,23 @@ class ProjectHttpIntegrationTest {
                 """).bind("key", storageKey).bind("status", status);
         var bound = errorCode == null ? insert.bindNull("code", String.class) : insert.bind("code", errorCode);
         assertThat(bound.fetch().rowsUpdated().block(TIMEOUT)).isEqualTo(1L);
+    }
+
+    private void insertEmbeddingJob(String storageKey, String status, String indexStatus) {
+        insertParsingJob(storageKey, "SUCCEEDED", null);
+        database.sql("""
+                INSERT INTO project_file_embedding_jobs
+                    (file_id, status, error_code, index_status, artifact_key,
+                     next_index_at, indexed_at, embedding_model, index_error_code)
+                SELECT id, :status, CASE WHEN :status = 'FAILED' THEN 'DOCUMENT_EMBEDDING_FAILED' END,
+                       NULLIF(:index, ''), CASE WHEN :index <> '' THEN storage_key || '.embedding.json' END,
+                       CASE WHEN :index = 'PENDING' THEN CURRENT_TIMESTAMP END,
+                       CASE WHEN :index = 'SUCCEEDED' THEN CURRENT_TIMESTAMP END,
+                       CASE WHEN :index = 'SUCCEEDED' THEN 'BAAI/bge-m3' END,
+                       CASE WHEN :index = 'FAILED' THEN 'DOCUMENT_INDEX_FAILED' END
+                FROM project_files WHERE storage_key = :key
+                """).bind("key", storageKey).bind("status", status).bind("index", indexStatus)
+                .then().block(TIMEOUT);
     }
 
     private Map<String, Object> parsingJob(long fileId) {

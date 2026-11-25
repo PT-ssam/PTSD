@@ -49,21 +49,37 @@ class InitialPersonaReadyMigrationTest {
                            CAST(CASE id WHEN 6 THEN 'READY' WHEN 7 THEN 'FAILED' ELSE 'PROCESSING' END AS project_status),
                            '2000-01-01T00:00:00Z',
                            CASE WHEN id IN (4,13) THEN '2001-01-01T00:00:00Z'::timestamptz END
-                    FROM generate_series(1, 13) id;
+                    FROM generate_series(1, 14) id;
 
                     INSERT INTO persona_sets(persona_set_id, project_id, revision_key)
                     SELECT id, id, CASE WHEN id=8 THEN decode(repeat('aa',32),'hex') ELSE NULL END
-                    FROM generate_series(1, 13) id;
+                    FROM generate_series(1, 14) id;
 
                     -- 9번은 타 프로젝트 구성, 10·11·12번은 아직 공개 전이다.
-                    UPDATE projects SET initial_persona_set_id=CASE WHEN id=9 THEN 1 ELSE id END WHERE id<10 OR id=13;
+                    UPDATE projects SET initial_persona_set_id=CASE WHEN id=9 THEN 1 ELSE id END WHERE id<10 OR id IN (13,14);
 
                     INSERT INTO persona_generation_jobs(persona_set_id,status,completed_at,error_code)
                     SELECT id, CAST(CASE WHEN id IN (2,12,13) THEN 'PENDING' WHEN id=3 THEN 'FAILED' ELSE 'SUCCEEDED' END
                                     AS persona_generation_job_status),
                            CASE WHEN id NOT IN (2,12,13) THEN CURRENT_TIMESTAMP END,
                            CASE WHEN id=3 THEN 'MODEL_FAILURE' END
-                    FROM generate_series(1, 13) id WHERE id<>10;
+                    FROM generate_series(1, 14) id WHERE id<>10;
+
+                    WITH members AS (
+                        INSERT INTO personas(project_id,name,persona_position_id,persona_field_id,
+                                             persona_gender_id,persona_affinity_id,prompt)
+                        SELECT p.id, f.name, (SELECT min(persona_position_id) FROM persona_positions),
+                               f.persona_field_id, (SELECT min(persona_gender_id) FROM persona_genders),
+                               (SELECT min(persona_affinity_id) FROM persona_affinities), '위원 프롬프트'
+                        FROM projects p CROSS JOIN persona_fields f WHERE f.required_for_initial
+                        RETURNING project_id, persona_id
+                    ), saved_questions AS (
+                        INSERT INTO questions(persona_id,question_text)
+                        SELECT persona_id, '기존 질문' FROM members WHERE project_id<>14
+                    )
+                    INSERT INTO persona_set_members(persona_set_id,persona_id,display_order)
+                    SELECT project_id, persona_id, row_number() OVER (PARTITION BY project_id ORDER BY persona_id)-1
+                    FROM members;
                     """);
 
             execute(connection, new ClassPathResource("db/migration/V001__repair_initial_persona_project_status.sql")
@@ -72,7 +88,7 @@ class InitialPersonaReadyMigrationTest {
                     "1:READY:true", "2:PROCESSING:false", "3:PROCESSING:false", "4:READY:true",
                     "5:PROCESSING:false", "6:READY:false", "7:FAILED:false", "8:PROCESSING:false",
                     "9:PROCESSING:false", "10:PROCESSING:false", "11:PROCESSING:false", "12:PROCESSING:false",
-                    "13:PROCESSING:false");
+                    "13:PROCESSING:false", "14:PROCESSING:false");
             assertThat(readValues(connection, """
                     SELECT id || ':' || (deleted_at IS NOT DISTINCT FROM '2001-01-01T00:00:00Z'::timestamptz)
                     FROM projects WHERE id IN (4,13) ORDER BY id
@@ -89,7 +105,7 @@ class InitialPersonaReadyMigrationTest {
                     UPDATE projects SET initial_persona_set_id=id WHERE id IN (10,11,12);
                     """);
             assertThat(projectStates(connection)).endsWith(
-                    "10:PROCESSING:false", "11:READY:true", "12:PROCESSING:false", "13:PROCESSING:false");
+                    "10:PROCESSING:false", "11:READY:true", "12:PROCESSING:false", "13:PROCESSING:false", "14:PROCESSING:false");
         } finally {
             try {
                 Mono.from(connection.rollbackTransaction()).block(TIMEOUT);

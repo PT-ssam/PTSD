@@ -129,6 +129,19 @@ RETURNING id, role;
 
 `schema.sql`에 `users.auth_version`이 포함돼 있다. 모든 BE 파드를 새 버전으로 교체한 뒤 프론트에서 비밀번호 변경을 연다. 구버전 파드는 변경으로 무효화된 JWT의 인증 버전을 검사하지 않는다.
 
+## 기존 DB를 유지하는 페르소나 작업 배포
+
+1. dev는 `spring.sql.init.mode=never`로 기동하고 Flyway가 [재시도 스키마 변경](src/main/resources/db/migration/V002__recover_persona_dispatch_rejection.sql)을 적용한다. Flyway가 꺼진 환경은 기존 DB에 해당 SQL을 먼저 적용한다.
+2. Flyway [V001](src/main/resources/db/migration/V001__repair_initial_persona_project_status.sql)은 최초 생성 성공 상태와 롤링 중 늦은 성공을 보정한다. 구버전에서 완료된 실패 상태를 보정하거나 Flyway를 쓰지 않는 환경은 롤링 교체 후 [프로젝트 상태 보정 SQL](src/main/resources/db/maintenance/reconcile-initial-persona-project-status.sql)을 실행한다.
+3. 구버전으로 롤백하기 전에는 신버전에서 거절 작업 처리를 마친다. 휴지통 등에 남은 거절은 신버전의 처리 종료 뒤 아래 SQL로 확정하고, 프로젝트 상태 보정 SQL을 실행한다.
+
+```sql
+UPDATE persona_generation_jobs
+SET status = 'FAILED', completed_at = CURRENT_TIMESTAMP,
+    error_code = 'AI_DISPATCH_REJECTED', dispatch_rejection_retry_at = NULL
+WHERE status = 'PENDING' AND dispatch_rejection_retry_at IS NOT NULL;
+```
+
 ## Session WebSocket
 
 로컬에서는 PostgreSQL과 Redis를 띄우고 `ACTIVE=local`로 백엔드를 실행한다. [로컬 DB SQL 초기화](#로컬-db-sql-초기화)를 켜면 시드 계정으로 접속을 확인할 수 있다.

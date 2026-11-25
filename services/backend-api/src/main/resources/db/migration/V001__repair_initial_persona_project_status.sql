@@ -42,4 +42,12 @@ WHERE p.status = 'PROCESSING'
   AND s.project_id = p.id
   AND s.revision_key IS NULL
   AND j.status = 'SUCCEEDED'
+  AND (
+      SELECT count(*) = 5 AND bool_and(person.project_id = p.id
+          AND person.prompt ~ '[^[:space:]]' IS TRUE
+          AND EXISTS (SELECT 1 FROM questions q WHERE q.persona_id = person.persona_id))
+      FROM persona_set_members m
+      JOIN personas person USING (persona_id)
+      WHERE m.persona_set_id = s.persona_set_id
+  )
   AND EXISTS (SELECT 1 FROM users u WHERE u.id = p.user_id AND u.deleted_at IS NULL);
