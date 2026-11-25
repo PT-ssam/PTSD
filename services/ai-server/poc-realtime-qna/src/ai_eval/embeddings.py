@@ -66,14 +66,16 @@ class BGEM3Provider:
     BGE-M3 indexes use 1024 dense dimensions and L2 normalization.
     """
 
-    def __init__(self, *, model: Any | None = None, local_files_only: bool | None = None) -> None:
+    def __init__(self, *, model: Any | None = None, model_path: str | None = None,
+                 local_files_only: bool | None = None) -> None:
         self.model_id = SELECTED_EMBEDDING_MODEL
         self.dimensions = BGE_M3_DIMENSIONS
         self._model = model
         self._encode_lock = threading.Lock()
-        self._model_path = os.environ.get("PTSSAM_BGE_MODEL_PATH", self.model_id).strip()
+        path = model_path if model_path is not None else os.environ.get("PTSSAM_BGE_MODEL_PATH", self.model_id)
+        self._model_path = path.strip()
         if not self._model_path:
-            raise EmbeddingConfigurationError("PTSSAM_BGE_MODEL_PATH must not be empty")
+            raise EmbeddingConfigurationError("BGE-M3 model path must not be empty")
         self._local_files_only = local_files_only if local_files_only is not None else os.environ.get(
             "PTSSAM_BGE_LOCAL_FILES_ONLY", "0"
         ) == "1"
@@ -159,6 +161,14 @@ def remote_embedding_endpoint() -> tuple[str, str] | None:
         return url, os.environ.get("PTSSAM_EMBED_TOKEN", "").strip() or os.environ.get("PTSSAM_INFERENCE_TOKEN", "")
     url = os.environ.get("PTSSAM_INFERENCE_URL", "").strip()
     return (url, os.environ.get("PTSSAM_INFERENCE_TOKEN", "")) if url else None
+
+
+def query_embedding_provider() -> BGEM3Provider:
+    """BE 청크 검색 질의 전용 BGE-M3. 파드에 준비한 모델만 읽는다."""
+    path = os.environ.get("PTSSAM_QUERY_BGE_MODEL_PATH", SELECTED_EMBEDDING_MODEL)
+    if not path.strip():
+        raise EmbeddingConfigurationError("PTSSAM_QUERY_BGE_MODEL_PATH must not be empty")
+    return BGEM3Provider(model_path=path, local_files_only=True)
 
 
 def configured_embedding_provider():

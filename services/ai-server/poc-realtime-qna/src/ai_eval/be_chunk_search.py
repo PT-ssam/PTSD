@@ -13,8 +13,8 @@ from uuid import UUID
 
 import httpx
 
-from ..file_jobs.embedding import embedding_provider
 from .be_contract import QUOTE_MAX
+from .embeddings import query_embedding_provider
 
 
 class ChunkSearchResult(TypedDict):
@@ -28,7 +28,7 @@ class ChunkSearchResult(TypedDict):
 def search_project_chunks(project_id: str, query: str, *, job_id: str | None = None,
                           attempt_no: int | None = None, session_id: str | None = None, file_ids: Sequence[str] = (),
                           top_k: int = 8, client: httpx.Client | None = None) -> ChunkSearchResult:
-    """파일 임베딩에 사용한 BGE-M3로 질의를 인코딩하고 BE에서 인용 근거를 조회한다."""
+    """파드의 로컬 BGE-M3로 질의를 임베딩하고 BE에서 원문 청크를 조회한다."""
     project = str(project_id)
     if not project.isascii() or not project.isdecimal() or int(project) < 1 or not query.strip():
         raise ValueError('유효한 프로젝트 ID와 검색어가 필요합니다.')
@@ -46,7 +46,7 @@ def search_project_chunks(project_id: str, query: str, *, job_id: str | None = N
             raise ValueError('유효한 세션 ID가 필요합니다.')
         scope = {'sessionId': session}
     url, headers = _search_endpoint(project)
-    provider = embedding_provider()
+    provider = query_embedding_provider()
     vector = provider.embed([query.strip()])[0].vector
     body = {**scope, 'model': provider.model_id, 'queryEmbedding': list(vector), 'topK': top_k}
     if file_ids:
