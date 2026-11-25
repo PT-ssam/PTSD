@@ -116,7 +116,7 @@ class DevelopmentSeedIntegrationTest {
     @DisplayName("직책 시드를 두 번 적용해도 기존 페르소나는 같은 직책을 참조한다")
     void renamesExistingPositionsWithoutChangingPersonaReferences() {
         var migration = new ResourceDatabasePopulator(
-                new ClassPathResource("db/migrations/032-seed-persona-positions.sql"));
+                new ClassPathResource("fixtures/legacy-db/032-seed-persona-positions.sql"));
         var apply = database.inConnection(migration::populate);
         TransactionalOperator.create(manager).execute(transaction -> {
             // 카탈로그의 기존 이름과 테스트 데이터는 이 트랜잭션 안에서만 변경한다.

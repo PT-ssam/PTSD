@@ -1,6 +1,0 @@
-BEGIN;
-
-CREATE TYPE session_mode AS ENUM ('PRACTICE', 'REAL');
-ALTER TABLE sessions ADD COLUMN mode session_mode NOT NULL DEFAULT 'PRACTICE';
-
-COMMIT;

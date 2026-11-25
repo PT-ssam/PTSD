@@ -83,7 +83,7 @@ class AdditionalFileMigrationTest {
     }
 
     private static String migration() throws Exception {
-        try (var input = new ClassPathResource("db/migrations/013-allow-multiple-additional-files.sql").getInputStream()) {
+        try (var input = new ClassPathResource("fixtures/legacy-db/013-allow-multiple-additional-files.sql").getInputStream()) {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
