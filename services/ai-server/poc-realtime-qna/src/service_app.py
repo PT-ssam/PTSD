@@ -63,13 +63,11 @@ if os.environ.get('PTSSAM_AI_JOBS', 'on').strip().lower() not in {'off', '0', 'f
         app.include_router(be_initial_drafts_router)
         app.include_router(be_jobs_router)
         app.include_router(evaluation_jobs_router)
-        from .ai_eval.ws_sessions import router as ws_sessions_router
-        app.include_router(ws_sessions_router)   # 임시 텍스트 모드 실시간 회차 WS (오디오 계층 결합 전)
+        # 실시간 회차 WS(J-03, #58 텍스트 모드 대체): BE SessionWebSocketHandler가 중계하는 /internal/ws/sessions.
+        # 음성 모델은 WS가 연결될 때 올린다. 개발용 answer.text로 음성 없이도 시험할 수 있다.
+        from .ai_eval.session_audio import router as session_audio_router
+        app.include_router(session_audio_router)
         ai_jobs_enabled = True
-
-# WS 오디오 계층(J-03): BE SessionWebSocketHandler가 중계하는 /internal/ws/sessions. 음성 모델은 연결될 때 올린다.
-from .ai_eval.session_audio import router as session_audio_router  # noqa: E402
-app.include_router(session_audio_router)
 
 
 @app.exception_handler(RequestValidationError)

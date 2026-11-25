@@ -1,4 +1,6 @@
-"""임시 텍스트 모드 /internal/ws/sessions (fakes only, no network)."""
+"""/internal/ws/sessions(session_audio) + 실제 TurnLogic 결합 (가짜 LLM·TTS, 음성 엔진 없음, 네트워크 없음).
+
+#58 test_ws_sessions를 옮겨 왔다. 답변은 answer.text(개발용)로 보낸다."""
 from __future__ import annotations
 
 import os
@@ -9,16 +11,22 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from src.ai_eval import be_contract, be_registry, rounds, ws_sessions
+from src.ai_eval import be_contract, be_registry, rounds
+from src.ai_eval import session_audio as SA
 from tests import test_agent_pipeline as A
 from tests import test_rounds as T
 from tests.test_session_turns import PERSONAS
 
-SCHEMA = {'question.ask': 'questionAskEvent', 'judgment.update': 'judgmentUpdateEvent',
+SCHEMA = {'question.ask': 'questionAskEvent', 'turn.end': 'turnEndEvent', 'judgment.update': 'judgmentUpdateEvent',
           'followup.added': 'followupAddedEvent', 'session.ended': 'sessionEndedEvent'}
 
 
-class WsSessionsTest(unittest.TestCase):
+def text_engines():
+    return SA.AudioEngines(vad_factory=lambda: (lambda frame: False), transcribe=lambda pcm: '',
+                           turn_probability=lambda pcm: 1.0, synthesize=None)
+
+
+class SessionAudioTurnLogicTest(unittest.TestCase):
     setUp_base = T.RoundApiTest.setUp
     tearDown = T.RoundApiTest.tearDown
     fake_tts = T.RoundApiTest.fake_tts
@@ -39,7 +47,7 @@ class WsSessionsTest(unittest.TestCase):
         for key, pid in PERSONAS.items():
             be_registry.link_persona(pid, self.project_id, key, be_contract.ROLE_FIELD[be_contract.JUDGE_ROLE[key]], 'ash')
         app = FastAPI()
-        app.include_router(ws_sessions.router)
+        app.include_router(SA.create_router(engines_factory=text_engines))
         self.ws_client = TestClient(app)
 
     def start_message(self):
@@ -64,12 +72,12 @@ class WsSessionsTest(unittest.TestCase):
     def test_auth_rejected_without_or_with_wrong_bearer(self):
         for headers in ({}, {'Authorization': 'Bearer nope'}):
             with self.subTest(headers=headers), self.assertRaises(WebSocketDisconnect):
-                with self.ws_client.websocket_connect(ws_sessions.WS_PATH, headers=headers) as ws:
+                with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
                     ws.receive_text()
 
     def test_text_session_ready_question_answer_and_user_end(self):
         headers = {'Authorization': 'Bearer ws-token'}
-        with self.ws_client.websocket_connect(ws_sessions.WS_PATH, headers=headers) as ws:
+        with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
             ws.send_json(self.start_message())
             first = self.receive_until(ws, 'question.ask')
             self.assertEqual([m['type'] for m in first], ['session.ready', 'question.ask'])   # ready before first ask
@@ -88,7 +96,7 @@ class WsSessionsTest(unittest.TestCase):
 
     def test_errors_before_start_and_bad_context(self):
         headers = {'Authorization': 'Bearer ws-token'}
-        with self.ws_client.websocket_connect(ws_sessions.WS_PATH, headers=headers) as ws:
+        with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
             ws.send_json({'v': 1, 'type': 'answer.text', 'data': {'turnId': 't', 'transcript': 'x'}})
             error = ws.receive_json()
             self.assertEqual((error['type'], error['data']['code'], error['data']['fatal']), ('error', 'INVALID_EVENT', False))

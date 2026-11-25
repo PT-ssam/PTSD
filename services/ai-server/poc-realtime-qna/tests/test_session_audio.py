@@ -10,6 +10,7 @@ from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from src.ai_eval import be_contract as C
 from src.ai_eval import session_audio as SA
@@ -36,7 +37,9 @@ class FakeTurns:
 
     async def on_session_start(self, ctx):
         if self.fail_start:
-            raise RuntimeError('CONTEXT_LOAD_FAILED')
+            error = RuntimeError('회차 컨텍스트를 불러오지 못했습니다.')
+            error.code = 'CONTEXT_LOAD_FAILED'
+            raise error
         self.ctx = ctx
         await self.transport.send_question(question(1), None)
         return {'personas': [{'personaId': '7', 'voice': 'cedar'}]}
@@ -55,6 +58,8 @@ class FakeTurns:
 
     async def on_session_end(self, reason='USER'):
         self.ended_with = reason
+        await self.transport.send_event('session.ended', {'reason': reason, 'completedTurns': len(self.turns),
+                                                          'mainAsked': len(self.turns) + 1, 'followupsAsked': 0})
 
 
 class Engines:
@@ -89,7 +94,8 @@ def start_message(**data):
 
 class SessionAudioTest(unittest.TestCase):
     env = {'PTSSAM_VAD_SILENCE_MS': '200', 'PTSSAM_MAX_ANSWER_SEC': '120', 'PTSSAM_NO_SPEECH_SEC': '30',
-           'PTSSAM_WS_TOKEN': ''}
+           'DOCUMENT_JOB_DISPATCH_TOKEN': 'ws-token', 'PTSSAM_INTERNAL_TOKEN': ''}
+    headers = {'Authorization': 'Bearer ws-token'}
 
     def setUp(self):
         FakeTurns.instances = []
@@ -103,6 +109,15 @@ class SessionAudioTest(unittest.TestCase):
         app.include_router(SA.create_router(handler_factory=lambda t: FakeTurns(t, **turn_kwargs),
                                             engines_factory=self.engines.build))
         return TestClient(app)
+
+    def connect(self, client):
+        return client.websocket_connect(SA.WS_PATH, headers=self.headers)
+
+    def start(self, ws, chunks=2, **data):
+        ws.send_text(start_message(**data))
+        ready = ws.receive_json()
+        self.assertEqual(ready['type'], 'session.ready')
+        return ready, self.recv_question(ws, chunks)
 
     def recv_question(self, ws, chunks=2):
         msg = ws.receive_json()
@@ -124,11 +139,12 @@ class SessionAudioTest(unittest.TestCase):
         return msg['data']
 
     def test_three_questions_flow(self):
-        with self.client() as client, client.websocket_connect('/internal/ws/sessions') as ws:
-            ws.send_text(start_message(projectId='42', mode='PRACTICE'))
-            seqs = []
+        with self.client() as client, self.connect(client) as ws:
+            ready, first = self.start(ws, projectId='42', mode='PRACTICE')
+            self.assertEqual(ready['seq'], 1)                 # session.ready가 첫 메시지
+            seqs = [ready['seq']]
             for no in (1, 2, 3):
-                ask, audio = self.recv_question(ws)
+                ask, audio = first if no == 1 else self.recv_question(ws)
                 seqs.append(ask['seq'])
                 self.assertEqual(ask['data']['turnId'], f't{no}')
                 self.assertEqual(ask['data']['audio']['durationMs'], 200)
@@ -146,13 +162,12 @@ class SessionAudioTest(unittest.TestCase):
         self.assertEqual(seqs, sorted(seqs))
         # 전사 버퍼 = 말 15프레임 + 판단까지의 무음 10프레임(200 ms), 말 앞 무음이 없으니 pre-roll 0
         self.assertEqual(self.engines.stt_inputs[0], 25 * 640)
-        self.assertEqual(self.engines.voices[1:], ['cedar', 'cedar'])     # session.ready 정보로 위원 목소리 사용
+        self.assertEqual(self.engines.voices, ['cedar', 'cedar', 'cedar'])   # 첫 질문도 ready 뒤에 합성 → 위원 목소리
 
     def test_smart_turn_continuing_waits_for_next_silence(self):
         engines = Engines(probabilities=[0.1, 0.9])
-        with self.client(engines, n=1) as client, client.websocket_connect('/internal/ws/sessions') as ws:
-            ws.send_text(start_message())
-            self.recv_question(ws)
+        with self.client(engines, n=1) as client, self.connect(client) as ws:
+            self.start(ws)
             self.answer(ws, silence_frames=12)          # 무음 → Smart Turn "아직" → 끝나지 않음
             time.sleep(0.2)
             self.answer(ws, speech_frames=5, silence_frames=12)
@@ -163,9 +178,8 @@ class SessionAudioTest(unittest.TestCase):
 
     def test_no_speech(self):
         with mock.patch.dict(os.environ, {'PTSSAM_NO_SPEECH_SEC': '0.3'}):
-            with self.client(n=1) as client, client.websocket_connect('/internal/ws/sessions') as ws:
-                ws.send_text(start_message())
-                self.recv_question(ws)
+            with self.client(n=1) as client, self.connect(client) as ws:
+                self.start(ws)
                 for _ in range(5):
                     ws.send_bytes(SILENCE)
                 end = self.recv_turn_end(ws)
@@ -176,26 +190,24 @@ class SessionAudioTest(unittest.TestCase):
 
     def test_max_answer(self):
         with mock.patch.dict(os.environ, {'PTSSAM_MAX_ANSWER_SEC': '0.2'}):
-            with self.client(n=1) as client, client.websocket_connect('/internal/ws/sessions') as ws:
-                ws.send_text(start_message())
-                self.recv_question(ws)
+            with self.client(n=1) as client, self.connect(client) as ws:
+                self.start(ws)
                 self.answer(ws, speech_frames=15, silence_frames=0)
                 self.assertEqual(self.recv_turn_end(ws)['reason'], 'MAX_ANSWER')
                 ws.receive_json()
 
     def test_invalid_frames_are_dropped(self):
-        with self.client(n=1) as client, client.websocket_connect('/internal/ws/sessions') as ws:
-            ws.send_text(start_message())
-            self.recv_question(ws)
+        with self.client(n=1) as client, self.connect(client) as ws:
+            self.start(ws)
             ws.send_bytes(b'\x01' * 100)
-            ws.send_text(json.dumps({'v': 1, 'type': 'answer.finish', 'data': {}}))   # 계약에 없음 → 무시
             self.answer(ws)
             self.assertEqual(self.recv_turn_end(ws)['reason'], 'VAD')
             ws.receive_json()
 
     def test_text_only_when_tts_fails(self):
-        with self.client(Engines(tts_fail=True), n=1) as client, client.websocket_connect('/internal/ws/sessions') as ws:
+        with self.client(Engines(tts_fail=True), n=1) as client, self.connect(client) as ws:
             ws.send_text(start_message())
+            self.assertEqual(ws.receive_json()['type'], 'session.ready')
             ask = ws.receive_json()
             self.assertEqual((ask['type'], ask['data']['audio']), ('question.ask', None))
             self.answer(ws)
@@ -203,36 +215,98 @@ class SessionAudioTest(unittest.TestCase):
             ws.receive_json()
 
     def test_start_failure_ends_session_with_error(self):
-        with self.client(fail_start=True) as client, client.websocket_connect('/internal/ws/sessions') as ws:
+        with self.client(fail_start=True) as client, self.connect(client) as ws:
             ws.send_text(start_message())
-            ended = ws.receive_json()
-            self.assertEqual((ended['type'], ended['data']['reason']), ('session.ended', 'ERROR'))
-            self.assertEqual(C.validate('sessionEndedEvent', ended), [])
+            error = ws.receive_json()
+            self.assertEqual((error['type'], error['data']['code'], error['data']['fatal']),
+                             ('error', 'CONTEXT_LOAD_FAILED', True))
 
     def test_disconnect_calls_on_session_end(self):
         with self.client() as client:
-            with client.websocket_connect('/internal/ws/sessions') as ws:
-                ws.send_text(start_message())
-                self.recv_question(ws)
+            with self.connect(client) as ws:
+                self.start(ws)
             time.sleep(0.2)
         self.assertEqual(FakeTurns.instances[0].ended_with, 'USER')
 
-    def test_bearer_token_when_configured(self):
-        with mock.patch.dict(os.environ, {'PTSSAM_WS_TOKEN': 'secret-token'}):
-            with self.client() as client:
-                with self.assertRaises(Exception):
-                    with client.websocket_connect('/internal/ws/sessions') as ws:
-                        ws.receive_json()
-                with client.websocket_connect('/internal/ws/sessions',
-                                              headers={'Authorization': 'Bearer secret-token'}) as ws:
-                    ws.send_text(start_message())
-                    self.recv_question(ws)
+    def test_bearer_token(self):
+        with self.client() as client:
+            for headers in ({}, {'Authorization': 'Bearer nope'}):
+                with self.subTest(headers=headers), self.assertRaises(WebSocketDisconnect):
+                    with client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
+                        ws.receive_text()
+        with mock.patch.dict(os.environ, {'DOCUMENT_JOB_DISPATCH_TOKEN': ''}):
+            with self.client() as client, self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect(SA.WS_PATH) as ws:
+                    ws.receive_text()
+            with mock.patch.dict(os.environ, {'PTSSAM_WS_ALLOW_NO_TOKEN': 'on'}):
+                with self.client() as client, client.websocket_connect(SA.WS_PATH) as ws:
+                    self.start(ws)
+
+    def test_session_end_sends_user_ended_and_closes(self):
+        with self.client() as client, self.connect(client) as ws:
+            self.start(ws)
+            self.answer(ws)
+            self.recv_turn_end(ws)
+            self.recv_question(ws)
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.end', 'data': {}}))
+            ended = ws.receive_json()
+            self.assertEqual((ended['type'], ended['data']['reason']), ('session.ended', 'USER'))
+            self.assertEqual(C.validate('sessionEndedEvent', ended), [])
+            with self.assertRaises(WebSocketDisconnect):     # AI가 연결을 닫는다(BE는 ACK로 중계를 끝낸다)
+                ws.receive_json()
+        self.assertEqual(FakeTurns.instances[0].ended_with, 'USER')
+
+    def test_answer_finish_ends_turn_manually(self):
+        with self.client(n=1) as client, self.connect(client) as ws:
+            _, (ask, _) = self.start(ws)
+            self.answer(ws, speech_frames=8, silence_frames=0)
+            ws.send_text(json.dumps({'v': 1, 'type': 'answer.finish', 'data': {'turnId': ask['data']['turnId']}}))
+            end = self.recv_turn_end(ws)
+            self.assertEqual(end['reason'], 'MANUAL')
+            ws.receive_json()
+        self.assertEqual(FakeTurns.instances[0].turns[0][1:3], ('답변 1', 'MANUAL'))
+        self.assertEqual(self.engines.stt_inputs, [8 * 640])
+
+    def test_answer_text_skips_stt(self):
+        with self.client(n=1) as client, self.connect(client) as ws:
+            _, (ask, _) = self.start(ws)
+            ws.send_text(json.dumps({'v': 1, 'type': 'answer.text',
+                                     'data': {'turnId': ask['data']['turnId'], 'transcript': '글로 답합니다.'}}))
+            self.assertEqual(self.recv_turn_end(ws)['reason'], 'MANUAL')
+            ws.receive_json()
+        self.assertEqual(FakeTurns.instances[0].turns[0][1:3], ('글로 답합니다.', 'MANUAL'))
+        self.assertEqual(self.engines.stt_inputs, [])
+
+    def test_error_events(self):
+        with self.client() as client, self.connect(client) as ws:
+            ws.send_text(json.dumps({'v': 1, 'type': 'answer.text', 'data': {'turnId': 't', 'transcript': 'x'}}))
+            error = ws.receive_json()
+            self.assertEqual((error['data']['code'], error['data']['fatal']), ('INVALID_EVENT', False))
+            ws.send_text('not json')
+            self.assertEqual(ws.receive_json()['data']['code'], 'INVALID_EVENT')
+            _, (ask, _) = self.start(ws)
+            for message, code in ((json.dumps({'v': 1, 'type': 'session.pause', 'data': {}}), 'UNSUPPORTED_EVENT'),
+                                  (json.dumps({'v': 1, 'type': 'what.ever', 'data': {}}), 'INVALID_EVENT'),
+                                  (json.dumps({'v': 1, 'type': 'answer.finish', 'data': {'turnId': 'old'}}),
+                                   'INVALID_EVENT')):
+                ws.send_text(message)
+                error = ws.receive_json()
+                self.assertEqual((error['type'], error['data']['code'], error['data']['fatal']), ('error', code, False))
+            self.answer(ws)                                  # 오류 뒤에도 회차는 계속된다
+            self.assertEqual(self.recv_turn_end(ws)['turnId'], ask['data']['turnId'])
+
+    def test_resume_is_not_supported_yet(self):
+        with self.client() as client, self.connect(client) as ws:
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.resume', 'data': {'sessionId': '1'}}))
+            error = ws.receive_json()
+            self.assertEqual((error['data']['code'], error['data']['fatal']), ('UNSUPPORTED_EVENT', True))
+            with self.assertRaises(WebSocketDisconnect):
+                ws.receive_json()
 
     def test_turn_metrics_logged(self):
         with self.assertLogs('ptssam.turn_metrics', level='INFO') as logs:
-            with self.client(n=1) as client, client.websocket_connect('/internal/ws/sessions') as ws:
-                ws.send_text(start_message())
-                self.recv_question(ws)
+            with self.client(n=1) as client, self.connect(client) as ws:
+                self.start(ws)
                 self.answer(ws)
                 self.recv_turn_end(ws)
                 ws.receive_json()

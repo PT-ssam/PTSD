@@ -1,14 +1,20 @@
-"""WS 오디오 계층 (J-03): `interfaces.SessionTransport` 구현 + `/internal/ws/sessions` WebSocket 경로.
+"""WS 오디오 계층 (J-03): `/internal/ws/sessions` + `interfaces.SessionTransport` 구현. 임시 텍스트 모드(#58 ws_sessions)를 대체한다.
 
-BE(SessionWebSocketHandler)가 FE↔AI 사이를 그대로 중계한다. 연결되면 BE가 `session.start`를 먼저 보내고, 그 뒤로는
-JSON 텍스트와 바이너리 음성 프레임을 주고받는다.
+BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TOKEN}`으로 접속해 `session.start`를 먼저
+보내고, 그 뒤로는 FE↔AI의 JSON 텍스트와 바이너리 음성 프레임을 그대로 중계한다.
 
-  입력  FE → AI  바이너리: 16 kHz · 모노 · PCM s16le, 20 ms = 640 B 프레임
-                 텍스트:   session.start (그 밖의 텍스트는 무시하고 로그만 남긴다)
-  출력  AI → FE  텍스트:   question.ask · turn.end (이 모듈) / judgment.update · followup.added · session.ended 등
-                            (턴 로직이 send_event로 보내는 것)
-                 바이너리: 질문 TTS, 24 kHz · 모노 · PCM s16le. question.ask 바로 뒤에 보낸다.
-                            question.ask.data.audio = {utteranceId, durationMs} (TTS가 없으면 null = 글자만)
+받는 메시지
+  바이너리      16 kHz · 모노 · PCM s16le, 20 ms = 640 B 프레임(그 밖의 크기는 버린다)
+  session.start  {sessionId, projectId?, mode?, roundNo?, personaSetId?, participantPersonaIds?, limits?}
+  session.end    {}                     → TurnLogic.on_session_end('USER') → session.ended{reason: USER}
+                                          (BE가 이걸 받아 회차를 끝내고 평가 작업을 등록한다)
+  answer.finish  {turnId}               → turn.end{reason: MANUAL} 후 그때까지의 음성을 전사해 넘긴다
+  answer.text    {turnId, transcript, reason?}  개발용: 음성 대신 글로 답한다(STT 없이 on_turn_end)
+  session.pause / session.resume        턴 로직에 체크포인트 저장·복원이 생기기 전까지 지원하지 않는다(error)
+보내는 메시지
+  session.ready → question.ask(+TTS 바이너리, 24 kHz PCM s16le) → turn.end → (턴 로직) judgment.update ·
+  followup.added · session.notice · session.ended / error {code, fatal, message, turnId?}
+  봉투는 {v:1, type, ts, seq, data}. 첫 question.ask는 session.ready 뒤에 나간다.
 
 턴 하나의 흐름
   question.ask 송출(+TTS) → 듣기 시작 → Silero VAD로 말 시작·끝 감지 → 무음이 PTSSAM_VAD_SILENCE_MS 이어지면
@@ -17,10 +23,9 @@ JSON 텍스트와 바이너리 음성 프레임을 주고받는다.
   · 답변이 PTSSAM_MAX_ANSWER_SEC를 넘으면 MAX_ANSWER
   · TTS 송출 중에는 듣지 않는다(끼어들기 없음)
 
-계약 v1.1 JSON에 없는 이벤트(session.ready · transcript.partial · tts.start/end · answer.finish · 오디오 오류 코드)는
-02 문서 6.2 확인 전까지 보내거나 받지 않는다. 잘못된 프레임은 버리고 로그만 남긴다.
-
 환경 변수
+  DOCUMENT_JOB_DISPATCH_TOKEN  WS 핸드셰이크 Bearer(없으면 PTSSAM_INTERNAL_TOKEN). 둘 다 없으면
+                               PTSSAM_WS_ALLOW_NO_TOKEN=on(로컬)일 때만 접속을 받는다
   PTSSAM_VAD_SILENCE_MS      Smart Turn 판단을 부르는 무음 길이(기본 600)
   PTSSAM_MAX_ANSWER_SEC      답변 최대 길이(기본 120)
   PTSSAM_NO_SPEECH_SEC       무응답 제한 덮어쓰기(초, 기본은 session.start limits.noSpeechTimeoutSec)
@@ -28,11 +33,11 @@ JSON 텍스트와 바이너리 음성 프레임을 주고받는다.
   PTSSAM_TTS                 off면 TTS 없이 글자만(audio=null)
   PTSSAM_TTS_MODEL / PTSSAM_TTS_VOICE   OpenAI TTS 모델·기본 목소리(기본 gpt-4o-mini-tts / marin)
   PTSSAM_VOICE_MODELS_DIR    음성 모델 폴더(기본 poc-realtime-qna/models/voice, 클러스터는 EFS voice-models)
-  PTSSAM_WS_TOKEN            있으면 WS 핸드셰이크에 `Authorization: Bearer <값>` 필요(BE가 아직 안 보내서 기본 없음)
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import json
 import logging
@@ -241,6 +246,22 @@ class TurnCollector:
 
 # ---------------------------------------------------------------- 세션
 
+WS_PATH = '/internal/ws/sessions'
+
+
+def _expected_token() -> str:
+    return (os.environ.get('DOCUMENT_JOB_DISPATCH_TOKEN') or os.environ.get('PTSSAM_INTERNAL_TOKEN') or '').strip()
+
+
+def authorized(headers) -> bool:
+    """Bearer = DOCUMENT_JOB_DISPATCH_TOKEN. 토큰이 설정되지 않았으면 PTSSAM_WS_ALLOW_NO_TOKEN=on(로컬)일 때만 허용."""
+    expected = _expected_token()
+    if not expected:
+        return os.environ.get('PTSSAM_WS_ALLOW_NO_TOKEN', '').strip().lower() in ('1', 'on', 'true', 'yes')
+    scheme, _, token = (headers.get('authorization') or '').partition(' ')
+    return scheme.lower() == 'bearer' and hmac.compare_digest(token.strip().encode(), expected.encode())
+
+
 class WsSessionTransport:
     """interfaces.SessionTransport 구현. 봉투(v·seq·ts)를 붙이고, 질문은 글자 + TTS 바이너리로 보낸다."""
 
@@ -248,35 +269,37 @@ class WsSessionTransport:
         self.session = session
 
     async def send_question(self, question: OutgoingQuestion, audio_ref: str | None) -> None:
-        await self.session.send_question(question)
+        await self.session.emit_question(question)
 
     async def send_event(self, type_: str, data: dict) -> None:
-        await self.session.send_json(type_, data)
-        if type_ == 'session.ended':
-            self.session.ended = True
+        await self.session.emit_event(type_, data)
 
 
 class AudioSession:
-    """WS 연결 하나. 수신 루프는 handle_text / handle_audio만 부르고, 무거운 일(TTS·STT·턴 로직)은 태스크에서 한다."""
+    """WS 연결 하나. 수신 루프는 handle_text / handle_audio만 부르고, 무거운 일(TTS·STT·턴 로직)은 태스크에서 한다.
+
+    session.ready가 나가기 전에 턴 로직이 보낸 것(첫 question.ask)은 모아 두었다가 ready 뒤에 순서대로 보낸다."""
 
     def __init__(self, send_text: Callable[[str], Awaitable[None]], send_bytes: Callable[[bytes], Awaitable[None]],
                  *, handler_factory: Callable[[Any], Any], engines: AudioEngines,
-                 settings: AudioSettings | None = None):
-        self._send_text, self._send_bytes = send_text, send_bytes
+                 settings: AudioSettings | None = None, close: Callable[[], Awaitable[None]] | None = None):
+        self._send_text, self._send_bytes, self._close_socket = send_text, send_bytes, close
         self.handler_factory, self.engines = handler_factory, engines
         self.settings = settings or AudioSettings.from_env()
         self.transport = WsSessionTransport(self)
         self.handler: Any = None
         self.ctx: SessionContext | None = None
         self.voices: dict[str, str | None] = {}
-        self.ended = False
-        self.closed = False
+        self.started = False                       # session.ready를 보냈다
+        self.ended = False                         # session.ended를 보냈다(또는 치명 오류)
+        self.closed = False                        # 더 보낼 수 없다
         self.invalid_frames = 0
+        self._held: list[tuple] | None = []        # ready 전에 쌓인 송신
         self._seq = 0
         self._send_lock = asyncio.Lock()
         self._vad = None
         self._collector = TurnCollector(self.settings.silence_ms, int(self.settings.max_answer_sec * 1000))
-        self._listening: str | None = None          # 지금 듣는 turn_id
+        self._listening: str | None = None         # 지금 듣는 turn_id
         self._listen_since = 0.0
         self._utterances = 0
         self._metrics: dict[str, dict] = {}
@@ -284,6 +307,20 @@ class AudioSession:
         self._watchdog: asyncio.Task | None = None
 
     # ------------------------------------------------------------ 보내기
+
+    async def emit_question(self, question: OutgoingQuestion) -> None:
+        if self._held is not None:
+            self._held.append(('question', question))
+        else:
+            await self._send_question(question)
+
+    async def emit_event(self, type_: str, data: dict) -> None:
+        if self._held is not None:
+            self._held.append(('event', type_, data))
+            return
+        await self.send_json(type_, data)
+        if type_ == 'session.ended':
+            await self._mark_ended()
 
     async def send_json(self, type_: str, data: dict) -> None:
         if self.closed:
@@ -296,7 +333,15 @@ class AudioSession:
                 logger.info('send failed (%s); connection closed', type_)
                 self.closed = True
 
-    async def send_question(self, question: OutgoingQuestion) -> None:
+    async def send_error(self, code: str, message: str, *, fatal: bool, turn_id: str | None = None) -> None:
+        data = {'code': code, 'fatal': fatal, 'message': message}
+        if turn_id:
+            data['turnId'] = turn_id
+        await self.send_json('error', data)        # 오류는 ready 전이라도 바로 보낸다
+        if fatal:
+            await self._mark_ended()
+
+    async def _send_question(self, question: OutgoingQuestion) -> None:
         self._listening = None                     # 질문을 말하는 동안은 듣지 않는다
         started = time.perf_counter()
         pcm = None
@@ -309,7 +354,8 @@ class AudioSession:
         audio = None
         if pcm:
             self._utterances += 1
-            audio = {'utteranceId': f'{question.turn_id}-u{self._utterances}', 'durationMs': len(pcm) * 1000 // (OUT_RATE * 2)}
+            audio = {'utteranceId': f'{question.turn_id}-u{self._utterances}',
+                     'durationMs': len(pcm) * 1000 // (OUT_RATE * 2)}
         metrics = self._metrics.setdefault(question.turn_id, {})
         async with self._send_lock:
             if self.closed:
@@ -329,31 +375,64 @@ class AudioSession:
                 return
         self._start_listening(question.turn_id)
 
+    async def _release(self, ready: dict) -> None:
+        """session.ready를 보내고, 그동안 모아 둔 송신(첫 question.ask 등)을 순서대로 보낸다."""
+        held, self._held = self._held or [], None
+        await self.send_json('session.ready', ready)
+        for item in held:
+            if item[0] == 'question':
+                await self._send_question(item[1])
+            else:
+                await self.emit_event(item[1], item[2])
+
+    async def _mark_ended(self) -> None:
+        if self.ended:
+            return
+        self.ended = True
+        self._listening = None
+        if self._close_socket is not None:
+            self._spawn(self._close_after_send())
+
+    async def _close_after_send(self) -> None:
+        async with self._send_lock:                # 마지막 송신이 끝난 뒤 닫는다
+            self.closed = True
+        try:
+            await self._close_socket()
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 받기
 
     async def handle_text(self, raw: str) -> None:
         try:
             message = json.loads(raw)
-        except ValueError:
-            logger.warning('ignored non-JSON text message')
+            type_, data = message.get('type'), message.get('data') or {}
+            if not isinstance(data, dict):
+                raise ValueError('data must be an object')
+        except (ValueError, AttributeError):
+            await self.send_error('INVALID_EVENT', '올바른 JSON 메시지가 아닙니다.', fatal=False)
             return
-        kind = message.get('type') if isinstance(message, dict) else None
-        if kind != 'session.start':
-            logger.info('ignored text message type=%r (not in contract v1.1)', kind)
-            return
-        if self.handler is not None:
-            logger.warning('duplicate session.start ignored')
-            return
-        errors = be_contract.validate('sessionStartMessage', message)
-        if errors:
-            logger.warning('invalid session.start: %s', errors)
-            await self._fail()
-            return
-        self.ctx = SessionContext.from_message(message['data'])
-        self._vad = self.engines.vad_factory()
-        self.handler = self.handler_factory(self.transport)
-        self._watchdog = asyncio.create_task(self._watch())
-        self._spawn(self._start_session())
+        if type_ == 'session.start':
+            await self._on_start(data)
+        elif type_ == 'session.resume':
+            await self.send_error('UNSUPPORTED_EVENT', '회차 재개(session.resume)는 아직 지원하지 않습니다.', fatal=True)
+        elif self.handler is None:
+            await self.send_error('INVALID_EVENT', 'session.start 전에는 다른 메시지를 받을 수 없습니다.', fatal=False)
+        elif type_ == 'session.end':
+            self._listening = None
+            await self._call_session_end('USER')
+        elif type_ == 'answer.finish':
+            turn_id = str(data.get('turnId') or self._listening or '')
+            if self._listening is not None and turn_id == self._listening:
+                self._end_turn(turn_id, 'MANUAL')
+            else:
+                await self.send_error('INVALID_EVENT', '현재 답변 중인 질문이 아닙니다.', fatal=False, turn_id=turn_id)
+        elif type_ == 'answer.text':
+            await self._on_answer_text(data)
+        elif type_ == 'session.pause':
+            await self.send_error('UNSUPPORTED_EVENT', '일시정지(session.pause)는 아직 지원하지 않습니다.', fatal=False)
+        else:
+            await self.send_error('INVALID_EVENT', f'알 수 없는 메시지: {type_}', fatal=False)
 
     async def handle_audio(self, frame: bytes) -> None:
         if len(frame) != FRAME_BYTES:
@@ -372,17 +451,12 @@ class AudioSession:
             self._spawn(self._check_turn(turn_id, bytes(self._collector.audio)))
 
     async def close(self) -> None:
-        """연결이 끊김(사용자 종료 · BE 종료)."""
+        """연결이 끊김(사용자 종료 · BE 종료). 회차가 열려 있으면 USER로 닫는다."""
         if self._watchdog:
             self._watchdog.cancel()
         self._listening = None
-        if self.handler is not None and not self.ended:
-            end = getattr(self.handler, 'on_session_end', None)
-            if end is not None:
-                try:
-                    await end('USER')
-                except Exception:
-                    logger.exception('on_session_end failed')
+        if self.started and not self.ended:
+            await self._call_session_end('USER')
         self.closed = True
         await self.drain()
 
@@ -397,21 +471,48 @@ class AudioSession:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _start_session(self) -> None:
+    async def _on_start(self, data: dict) -> None:
+        if self.handler is not None:
+            await self.send_error('INVALID_EVENT', '이미 시작된 세션입니다.', fatal=False)
+            return
+        try:
+            self.ctx = SessionContext.from_message(data)
+        except (KeyError, ValueError, TypeError) as exc:
+            await self.send_error('INVALID_EVENT', f'session.start 형식 오류: {exc}', fatal=True)
+            return
+        self._vad = self.engines.vad_factory()
+        self.handler = self.handler_factory(self.transport)
         try:
             ready = await self.handler.on_session_start(self.ctx)
-        except Exception:
-            logger.exception('session %s: on_session_start failed', self.ctx.session_id if self.ctx else '-')
-            await self._fail()
+        except Exception as exc:
+            logger.warning('session %s: on_session_start failed: %s', self.ctx.session_id, exc)
+            await self.send_error(getattr(exc, 'code', None) or 'CONTEXT_LOAD_FAILED', str(exc) or type(exc).__name__,
+                                  fatal=True)
             return
-        for persona in (ready or {}).get('personas') or []:   # session.ready는 아직 보내지 않는다(02 6.2 확인 전)
+        for persona in (ready or {}).get('personas') or []:
             self.voices[str(persona.get('personaId'))] = persona.get('voice')
+        self.started = True
+        self._watchdog = asyncio.create_task(self._watch())
+        await self._release(ready or {})
 
-    async def _fail(self) -> None:
-        if not self.ended:
-            self.ended = True
-            await self.send_json('session.ended', {'reason': 'ERROR', 'completedTurns': 0, 'mainAsked': 0,
-                                                   'followupsAsked': 0})
+    async def _call_session_end(self, reason: str) -> None:
+        end = getattr(self.handler, 'on_session_end', None)
+        if end is None or self.ended:
+            return
+        try:
+            await end(reason)
+        except Exception:
+            logger.exception('on_session_end failed')
+
+    async def _on_answer_text(self, data: dict) -> None:
+        turn_id = str(data.get('turnId') or '')
+        if self._listening is None or turn_id != self._listening:
+            await self.send_error('INVALID_EVENT', '현재 답변 중인 질문이 아닙니다.', fatal=False, turn_id=turn_id)
+            return
+        self._listening = None
+        reason = str(data.get('reason') or 'MANUAL')
+        self._spawn(self._finish_turn(turn_id, reason, b'', data.get('speechEndMs'),
+                                      transcript=str(data.get('transcript') or '')))
 
     def _start_listening(self, turn_id: str) -> None:
         if self.ended or self.closed:
@@ -456,18 +557,20 @@ class AudioSession:
         speech_end = self._collector.speech_end_ms if reason != 'NO_SPEECH' else None
         self._spawn(self._finish_turn(turn_id, reason, audio, speech_end))
 
-    async def _finish_turn(self, turn_id: str, reason: str, audio: bytes, speech_end_ms: int | None) -> None:
+    async def _finish_turn(self, turn_id: str, reason: str, audio: bytes, speech_end_ms: int | None,
+                           transcript: str | None = None) -> None:
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': reason, 'speechEndMs': speech_end_ms})
         metrics = self._metrics.setdefault(turn_id, {})
         metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms())
-        transcript = ''
-        if audio and reason != 'NO_SPEECH':
-            started = time.perf_counter()
-            try:
-                transcript = await asyncio.to_thread(self.engines.transcribe, audio)
-            except Exception:
-                logger.warning('STT failed for turn %s; passing empty transcript', turn_id, exc_info=True)
-            metrics['stt_ms'] = round((time.perf_counter() - started) * 1000)
+        if transcript is None:
+            transcript = ''
+            if audio and reason != 'NO_SPEECH':
+                started = time.perf_counter()
+                try:
+                    transcript = await asyncio.to_thread(self.engines.transcribe, audio)
+                except Exception:
+                    logger.warning('STT failed for turn %s; passing empty transcript', turn_id, exc_info=True)
+                metrics['stt_ms'] = round((time.perf_counter() - started) * 1000)
         try:
             await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms)
         except Exception:
@@ -487,11 +590,10 @@ def create_router(*, handler_factory: Callable[[Any], Any] | None = None,
                   engines_factory: Callable[[], AudioEngines] | None = None):
     router = APIRouter()
 
-    @router.websocket('/internal/ws/sessions')
+    @router.websocket(WS_PATH)
     async def ws_sessions(websocket: WebSocket):
-        token = os.environ.get('PTSSAM_WS_TOKEN', '').strip()
-        if token and websocket.headers.get('authorization', '') != f'Bearer {token}':
-            await websocket.close(code=1008)
+        if not authorized(websocket.headers):
+            await websocket.close(code=1008)        # accept 전 → 클라이언트에는 HTTP 403
             return
         await websocket.accept()
         try:
@@ -501,9 +603,10 @@ def create_router(*, handler_factory: Callable[[Any], Any] | None = None,
             await websocket.close(code=1011)
             return
         session = AudioSession(websocket.send_text, websocket.send_bytes,
-                               handler_factory=handler_factory or _default_handler_factory, engines=engines)
+                               handler_factory=handler_factory or _default_handler_factory, engines=engines,
+                               close=websocket.close)
         try:
-            while True:
+            while not session.closed:
                 message = await websocket.receive()
                 if message.get('type') == 'websocket.disconnect':
                     break
@@ -511,7 +614,7 @@ def create_router(*, handler_factory: Callable[[Any], Any] | None = None,
                     await session.handle_audio(message['bytes'])
                 elif message.get('text') is not None:
                     await session.handle_text(message['text'])
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
             await session.close()
