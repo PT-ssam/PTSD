@@ -18,6 +18,7 @@ import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -233,10 +234,11 @@ public class ProjectRepository {
 
     public Flux<ProjectSearchResponse> findAllOwned(long userId) {
         // 파일과 회차를 따로 집계해 여러 파일과 회차가 있는 프로젝트도 한 행으로 반환한다.
+        // 회차 번호는 모드별 시작 순서, 점수 순서는 모드와 무관하게 평가 완료 시각을 기준으로 한다.
         return databaseClient.sql("""
             SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
                    f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed,
-                   s.session_count, s.practice_session_count, s.real_session_count, s.last_started_at
+                   s.*
             FROM projects p
             JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
             CROSS JOIN LATERAL (
@@ -251,12 +253,61 @@ public class ProjectRepository {
                 WHERE pf.project_id = p.id AND pf.deleted_at IS NULL
             ) f
             CROSS JOIN LATERAL (
-                SELECT COUNT(*) AS session_count,
-                       COUNT(*) FILTER (WHERE mode = 'PRACTICE') AS practice_session_count,
-                       COUNT(*) FILTER (WHERE mode = 'REAL') AS real_session_count,
-                       MAX(started_at) AS last_started_at
-                FROM sessions
-                WHERE project_id = p.id AND started_at IS NOT NULL
+                WITH numbered AS (
+                    SELECT id, mode, status, started_at,
+                           ROW_NUMBER() OVER (PARTITION BY mode ORDER BY started_at, id) AS session_no
+                    FROM sessions
+                    WHERE project_id = p.id AND user_id = p.user_id AND started_at IS NOT NULL
+                ), scores AS (
+                    SELECT n.id, n.mode, n.session_no, metrics.*,
+                           ROW_NUMBER() OVER (ORDER BY job.completed_at DESC, n.id DESC) AS score_rank
+                    FROM numbered n
+                    JOIN evaluation_jobs job ON job.session_id = n.id AND job.status = 'SUCCEEDED'
+                    JOIN session_reports report ON report.session_id = n.id
+                    CROSS JOIN LATERAL (
+                        SELECT MAX(value) FILTER (WHERE code = 'ACCURACY') AS accuracy,
+                               MAX(value) FILTER (WHERE code = 'LOGIC') AS logic,
+                               MAX(value) FILTER (WHERE code = 'PERSUASIVENESS') AS persuasion,
+                               MAX(value) FILTER (WHERE code = 'ATTITUDE') AS attitude,
+                               ROUND(AVG(value), 1) AS average
+                        FROM (VALUES ('ACCURACY'), ('LOGIC'), ('PERSUASIVENESS'), ('ATTITUDE')) c(code)
+                        CROSS JOIN LATERAL (
+                            SELECT (report.report -> 'summary' ->> c.code)::numeric AS value
+                            WHERE jsonb_typeof(report.report -> 'summary' -> c.code) = 'number'
+                        ) metric
+                        HAVING COUNT(*) > 0
+                    ) metrics
+                    WHERE n.status = 'EVALUATED'
+                    ORDER BY job.completed_at DESC, n.id DESC
+                    LIMIT 2
+                )
+                SELECT counts.*,
+                       latest.id AS latest_id, latest.session_no AS latest_no, latest.mode::text AS latest_mode,
+                       latest.accuracy AS latest_accuracy, latest.logic AS latest_logic,
+                       latest.persuasion AS latest_persuasion, latest.attitude AS latest_attitude,
+                       latest.average AS latest_average,
+                       previous.id AS previous_id, previous.session_no AS previous_no, previous.mode::text AS previous_mode,
+                       previous.accuracy AS previous_accuracy, previous.logic AS previous_logic,
+                       previous.persuasion AS previous_persuasion, previous.attitude AS previous_attitude,
+                       previous.average AS previous_average,
+                       scoring.id AS scoring_id, scoring.session_no AS scoring_no, scoring.mode::text AS scoring_mode
+                FROM (
+                    SELECT COUNT(*) AS session_count,
+                           COUNT(*) FILTER (WHERE mode = 'PRACTICE') AS practice_session_count,
+                           COUNT(*) FILTER (WHERE mode = 'REAL') AS real_session_count,
+                           MAX(started_at) AS last_started_at
+                    FROM numbered
+                ) counts
+                LEFT JOIN scores latest ON latest.score_rank = 1
+                LEFT JOIN scores previous ON previous.score_rank = 2
+                LEFT JOIN LATERAL (
+                    SELECT n.id, n.mode, n.session_no
+                    FROM numbered n
+                    JOIN evaluation_jobs job ON job.session_id = n.id AND job.status IN ('PENDING', 'DISPATCHED')
+                    WHERE n.status = 'EVALUATING'
+                    ORDER BY n.started_at DESC, n.id DESC
+                    LIMIT 1
+                ) scoring ON TRUE
             ) s
             WHERE p.user_id = :userId AND p.deleted_at IS NULL
             ORDER BY p.created_at DESC, p.id DESC
@@ -316,6 +367,7 @@ public class ProjectRepository {
     }
 
     private static ProjectSearchResponse mapSummary(Row row) {
+        Long scoringId = row.get("scoring_id", Long.class);
         return new ProjectSearchResponse(
                 row.get("id", Long.class).toString(),
                 row.get("title", String.class),
@@ -326,8 +378,23 @@ public class ProjectRepository {
                         ProjectFileType.EXPECTED_QA, row.get("expected_qa", Long.class),
                         ProjectFileType.ADDITIONAL, row.get("additional", Long.class)),
                 row.get("uploaded", Long.class), row.get("parsed", Long.class),
-                row.get("session_count", Long.class), row.get("practice_session_count", Long.class),
-                row.get("real_session_count", Long.class), utc(row, "last_started_at"));
+                row.get("session_count", Long.class),
+                Map.of(SessionMode.PRACTICE, row.get("practice_session_count", Long.class),
+                        SessionMode.REAL, row.get("real_session_count", Long.class)),
+                utc(row, "last_started_at"), mapScore(row, "latest"), mapScore(row, "previous"),
+                scoringId == null ? null : new ProjectSearchResponse.ScoringSession(scoringId.toString(),
+                        row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)), null));
+    }
+
+    private static ProjectSearchResponse.Score mapScore(Row row, String prefix) {
+        Long id = row.get(prefix + "_id", Long.class);
+        if (id == null) return null;
+        return new ProjectSearchResponse.Score(id.toString(), row.get(prefix + "_no", Long.class),
+                SessionMode.valueOf(row.get(prefix + "_mode", String.class)),
+                new ProjectSearchResponse.Metrics(row.get(prefix + "_accuracy", BigDecimal.class),
+                        row.get(prefix + "_logic", BigDecimal.class), row.get(prefix + "_persuasion", BigDecimal.class),
+                        row.get(prefix + "_attitude", BigDecimal.class)),
+                row.get(prefix + "_average", BigDecimal.class));
     }
 
     private static String createdAt(Row row) {
