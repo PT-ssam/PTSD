@@ -233,6 +233,20 @@ class InitialPersonaIntegrationTest {
         }
         withDraftLookup(job, dispatcher -> dispatcher.reconcileDueJobs().block(TIMEOUT));
         assertInitialDraftCompleted(job);
+        if (status.equals("DISPATCHED")) {
+            long set = db.sql("SELECT persona_set_id FROM persona_sets WHERE project_id=:p")
+                    .bind("p", project).mapValue(Long.class).one().block(TIMEOUT);
+            var people = db.sql("SELECT persona_id FROM personas WHERE project_id=:p ORDER BY persona_id")
+                    .bind("p", project).mapValue(Long.class).all()
+                    .map(id -> new Member(id, "프롬프트 " + id, questions("질문 " + id)))
+                    .collectList().block(TIMEOUT);
+            createSession(Map.of("projectId", project)).expectStatus().isEqualTo(409);
+            callback(markPersonaJobSent(set), new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null),
+                    "test-persona-worker").expectStatus().isNoContent();
+            assertThat(projectDetail().path("status").asString()).isEqualTo("READY");
+            createSession(Map.of("projectId", project)).expectStatus().isCreated()
+                    .expectBody().jsonPath("$.data.sessionId").isNotEmpty();
+        }
     }
 
     @Test
@@ -817,7 +831,6 @@ class InitialPersonaIntegrationTest {
         UUID initialJob = markPersonaJobSent(initialSet);
         callback(initialJob, new PersonaGenerationResult(1, "SUCCEEDED", "v1", original, null), "test-persona-worker")
                 .expectStatus().isNoContent();
-        db.sql("UPDATE projects SET status='READY' WHERE id=:p").bind("p", project).then().block(TIMEOUT);
 
         var input = new PersonaDraft("새 설정", position, field(0), specialty, gender, affinity);
         long sourcePersona = original.getFirst().personaId();
@@ -965,12 +978,16 @@ class InitialPersonaIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec createSessionFromSet(long setId) {
+        return createSession(Map.of("projectId", project, "personaSetId", setId));
+    }
+
+    private WebTestClient.ResponseSpec createSession(Map<String, Long> request) {
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
         var data = mapper.readTree(csrf.getResponseBody()).path("data");
         return client.post().uri("/api/sessions").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
                 .header(data.path("headerName").asString(), data.path("token").asString())
-                .bodyValue(Map.of("projectId", project, "personaSetId", setId)).exchange();
+                .bodyValue(request).exchange();
     }
 
     private UUID markPersonaJobSent(long setId) {
@@ -1146,8 +1163,28 @@ class InitialPersonaIntegrationTest {
                 .expectStatus().isEqualTo(409);
         get(project, owner).expectStatus().isEqualTo(409);
         assertUnpublished();
+        // 질문과 작업 성공을 저장한 뒤 READY 갱신에서 실패하면 전체가 롤백된다.
+        String constraint = "test_reject_project_ready_" + project;
+        db.sql("ALTER TABLE projects ADD CONSTRAINT " + constraint
+                + " CHECK (id <> " + project + " OR status <> 'READY') NOT VALID").then().block(TIMEOUT);
+        try {
+            callback(job, success, "test-persona-worker").expectStatus().isEqualTo(500);
+            assertUnpublished();
+            assertThat(projectDetail().path("status").asString()).isEqualTo("PROCESSING");
+            assertThat(db.sql("""
+                    SELECT status='PENDING' AND completed_at IS NULL AND base_prompt_version IS NULL
+                    FROM persona_generation_jobs WHERE persona_set_id=:s
+                    """).bind("s", set).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+            assertThat(db.sql("""
+                    SELECT count(*) FROM personas p LEFT JOIN questions q ON q.persona_id=p.persona_id
+                    WHERE p.project_id=:p AND (p.prompt IS NOT NULL OR q.id IS NOT NULL)
+                    """).bind("p", project).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+        } finally {
+            db.sql("ALTER TABLE projects DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
+        }
         callback(job, success, "test-persona-worker").expectStatus().isNoContent();
         callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+        assertThat(projectDetail().path("status").asString()).isEqualTo("READY");
         failure(job, 1, "LATE_ERROR").expectStatus().isEqualTo(409);
         get(project, owner).expectStatus().isOk().expectBody().jsonPath("$.data.personaSetId").isEqualTo(Long.toString(set));
         for (var member : people) {

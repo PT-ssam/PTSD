@@ -57,7 +57,7 @@ class ProfileConfigurationTest {
                         .isEqualTo(profile.equals("dev"));
                 if (profile.equals("dev")) {
                     assertThat(environment.getProperty("spring.flyway.baseline-on-migrate")).isEqualTo("false");
-                    assertThat(environment.getProperty("spring.flyway.baseline-version")).isEqualTo("36");
+                    assertThat(environment.getProperty("spring.flyway.baseline-version")).isEqualTo("0");
                     assertThat(environment.getProperty("spring.flyway.locations")).isEqualTo("classpath:db/migration");
                     assertThat(environment.getProperty("aws.s3.versioned-storage-enabled")).isEqualTo("false");
                     assertThat(environment.getProperty("aws.s3.storage-prefix")).isEqualTo("dev/2026.11.25");
