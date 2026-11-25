@@ -738,6 +738,15 @@ class InitialPersonaIntegrationTest {
         firstQuestions.removeAll().add("문자열 질문");
         firstQuestions.addObject().put("text", "근거가 있는 질문").put("priority", 1.9)
                 .put("sampleAnswer", "답변 예시").putArray("evidence").addObject().put("page", 12);
+        JsonNode evidence = mapper.readTree("""
+                {"evidenceRefs":[
+                  {"fileId":"101","fileType":"RFP","elementId":"element-101","page":12,"bbox":[1,2,3,4],
+                   "locator":"page:12","quote":"최소  37석 확보"},
+                  {"fileId":"102","fileType":"RFP","elementId":"element-102","page":7,"bbox":[5,6,7,8],
+                   "locator":"page:7","quote":"복구 목표 30분"}
+                ]}
+                """);
+        ((ObjectNode) firstQuestions.get(1)).set("meta", evidence);
 
         var path = "/api/internal/persona-generation-jobs/" + job + "/result";
         client.post().uri(path).headers(h -> h.setBearerAuth("test-persona-worker"))
@@ -755,9 +764,9 @@ class InitialPersonaIntegrationTest {
         assertThat(rows.getFirst()).containsEntry("question_text", "문자열 질문").containsEntry("priority", 1);
         assertThat(rows.getLast()).containsEntry("question_text", "근거가 있는 질문").containsEntry("priority", 0);
         assertThat(mapper.readTree((String) rows.getLast().get("metadata")))
-                .isEqualTo(mapper.readTree("""
+                .isEqualTo(((ObjectNode) mapper.readTree("""
                         {"sampleAnswer":"답변 예시","evidence":[{"page":12}]}
-                        """));
+                        """)).set("meta", evidence));
     }
 
     @ParameterizedTest(name = "위원 {0} 결과는 해당 위원만 저장하고 최초 구성과 기존 질문을 보존한다")

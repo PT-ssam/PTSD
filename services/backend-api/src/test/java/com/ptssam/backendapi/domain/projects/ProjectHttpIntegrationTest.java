@@ -105,7 +105,143 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        @DisplayName("파일과 회차가 여러 개인 프로젝트와 빈 프로젝트의 집계를 구분한다")
+        @DisplayName("시작 순서가 뒤집혀도 연습·실전 통틀어 평가 완료 순서로 최신·직전 점수를 반환한다")
+        void selectsScoresByCompletionAcrossModes() {
+            String project = create(Map.of("title", "최근 평가 점수"));
+            insertSession(project, "PRACTICE", "ENDED", "2026-11-15T05:00:00Z");
+            insertEvaluation(project, "REAL", "2026-11-16T05:00:00Z", "2026-11-23T05:00:00Z",
+                    "{\"LOGIC\":10}");
+            String latest = insertEvaluation(project, "PRACTICE", "2026-11-17T05:00:00Z",
+                    "2026-11-24T05:00:00Z", "{\"ACCURACY\":6,\"LOGIC\":6,\"PERSUASIVENESS\":6,\"ATTITUDE\":7}");
+            String previous = insertEvaluation(project, "REAL", "2026-11-19T05:00:00Z",
+                    "2026-11-23T05:00:00Z", "{\"ACCURACY\":null,\"LOGIC\":8,\"PERSUASIVENESS\":9,\"ATTITUDE\":9}");
+            insertEvaluation(project, "REAL", "2026-11-20T05:00:00Z", "2026-11-25T05:00:00Z",
+                    "{\"ACCURACY\":null,\"LOGIC\":\"10\",\"OTHER\":10}");
+
+            byte[] history = client.get().uri(PROJECT + "/" + project + "/sessions?mode=PRACTICE")
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().returnResult().getResponseBody();
+            var historySession = mapper.readTree(history).path("data").path(0);
+            assertThat(historySession.path("sessionId").asString()).isEqualTo(latest);
+            int historyRoundNumber = historySession.path("roundNumber").asInt();
+            assertThat(historyRoundNumber).isEqualTo(2);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(project)
+                    .jsonPath("$.data[0].latestScore.sessionId").isEqualTo(latest)
+                    .jsonPath("$.data[0].latestScore.sessionNo").isEqualTo(historyRoundNumber)
+                    .jsonPath("$.data[0].latestScore.mode").isEqualTo("PRACTICE")
+                    .jsonPath("$.data[0].latestScore.metrics.accuracy").isEqualTo(6)
+                    .jsonPath("$.data[0].latestScore.metrics.logic").isEqualTo(6)
+                    .jsonPath("$.data[0].latestScore.metrics.persuasion").isEqualTo(6)
+                    .jsonPath("$.data[0].latestScore.metrics.attitude").isEqualTo(7)
+                    .jsonPath("$.data[0].latestScore.average").isEqualTo(6.3)
+                    .jsonPath("$.data[0].previousScore.sessionId").isEqualTo(previous)
+                    .jsonPath("$.data[0].previousScore.sessionNo").isEqualTo(2)
+                    .jsonPath("$.data[0].previousScore.mode").isEqualTo("REAL")
+                    .jsonPath("$.data[0].previousScore.metrics.accuracy").hasJsonPath()
+                    .jsonPath("$.data[0].previousScore.metrics.accuracy").isEqualTo(null)
+                    .jsonPath("$.data[0].previousScore.average").isEqualTo(8.7)
+                    .jsonPath("$.data[0].scoringSession").hasJsonPath()
+                    .jsonPath("$.data[0].scoringSession").isEqualTo(null);
+        }
+
+        @Test
+        @DisplayName("평가 중인 여러 회차 중 최근 시작한 회차를 점수와 분리해 반환한다")
+        void returnsLatestScoringSessionSeparately() {
+            String project = create(Map.of("title", "평가 중"));
+            String finished = insertEvaluation(project, "PRACTICE", "2026-11-17T05:00:00Z",
+                    "2026-11-20T05:00:00Z", "{\"LOGIC\":8}");
+            insertEvaluation(project, "REAL", "2026-11-20T05:00:00Z", null, "{}");
+            String scoring = insertEvaluation(project, "PRACTICE", "2026-11-21T05:00:00Z", null,
+                    "{\"LOGIC\":10}");
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].latestScore.sessionId").isEqualTo(finished)
+                    .jsonPath("$.data[0].latestScore.average").isEqualTo(8.0)
+                    .jsonPath("$.data[0].previousScore").hasJsonPath()
+                    .jsonPath("$.data[0].previousScore").isEqualTo(null)
+                    .jsonPath("$.data[0].scoringSession.sessionId").isEqualTo(scoring)
+                    .jsonPath("$.data[0].scoringSession.sessionNo").isEqualTo(2)
+                    .jsonPath("$.data[0].scoringSession.mode").isEqualTo("PRACTICE")
+                    .jsonPath("$.data[0].scoringSession.progress").hasJsonPath()
+                    .jsonPath("$.data[0].scoringSession.progress").isEqualTo(null);
+        }
+
+        @Test
+        @DisplayName("보고서 없는 평가 대기 회차도 진행률 null로 반환한다")
+        void returnsQueuedScoringSessionWithoutReport() {
+            String project = create(Map.of("title", "평가 대기"));
+            String queued = insertSession(project, "REAL", "EVALUATING", "2026-11-21T05:00:00Z");
+            database.sql("INSERT INTO evaluation_jobs (session_id, status) VALUES (:id, 'PENDING')")
+                    .bind("id", Long.parseLong(queued)).then().block(TIMEOUT);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].latestScore").hasJsonPath()
+                    .jsonPath("$.data[0].latestScore").isEqualTo(null)
+                    .jsonPath("$.data[0].scoringSession.sessionId").isEqualTo(queued)
+                    .jsonPath("$.data[0].scoringSession.sessionNo").isEqualTo(1)
+                    .jsonPath("$.data[0].scoringSession.mode").isEqualTo("REAL")
+                    .jsonPath("$.data[0].scoringSession.progress").hasJsonPath()
+                    .jsonPath("$.data[0].scoringSession.progress").isEqualTo(null);
+        }
+
+        @Test
+        @DisplayName("같은 사용자의 프로젝트별 점수를 구분하고 채점값이 없으면 점수를 null로 반환한다")
+        void returnsScoresForEachProjectAndNullForUnscoredProject() {
+            String first = create(Map.of("title", "첫 번째 점수"));
+            String second = create(Map.of("title", "두 번째 점수"));
+            String unscored = create(Map.of("title", "점수 없음"));
+            insertEvaluation(first, "REAL", "2026-11-19T05:00:00Z", "2026-11-23T05:00:00Z", "{\"LOGIC\":9}");
+            insertEvaluation(second, "PRACTICE", "2026-11-20T05:00:00Z", "2026-11-24T05:00:00Z", "{\"ATTITUDE\":6}");
+            insertEvaluation(unscored, "REAL", "2026-11-21T05:00:00Z", "2026-11-25T05:00:00Z", "{}");
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(3)
+                    .jsonPath("$.data[0].projectId").isEqualTo(unscored)
+                    .jsonPath("$.data[0].latestScore").hasJsonPath()
+                    .jsonPath("$.data[0].latestScore").isEqualTo(null)
+                    .jsonPath("$.data[0].previousScore").hasJsonPath()
+                    .jsonPath("$.data[0].previousScore").isEqualTo(null)
+                    .jsonPath("$.data[1].projectId").isEqualTo(second)
+                    .jsonPath("$.data[1].latestScore.average").isEqualTo(6.0)
+                    .jsonPath("$.data[2].projectId").isEqualTo(first)
+                    .jsonPath("$.data[2].latestScore.average").isEqualTo(9.0);
+        }
+
+        private String insertEvaluation(String project, String mode, String startedAt, String completedAt, String summary) {
+            var insert = database.sql("""
+                    WITH session_row AS (
+                        INSERT INTO sessions (project_id, user_id, mode, status, started_at, ended_at)
+                        VALUES (:project, :owner, CAST(:mode AS session_mode), CAST(:sessionStatus AS session_status),
+                                CAST(:startedAt AS timestamptz), CAST(:startedAt AS timestamptz))
+                        RETURNING id, ended_at
+                    ), job_row AS (
+                        INSERT INTO evaluation_jobs (session_id, status, created_at, completed_at)
+                        SELECT id, CAST(:jobStatus AS evaluation_job_status), ended_at, CAST(:completedAt AS timestamptz)
+                        FROM session_row
+                        RETURNING session_id
+                    )
+                    INSERT INTO session_reports (session_id, report_version, report)
+                    SELECT session_id, 'ptssam.report/v1', jsonb_build_object('summary', CAST(:summary AS jsonb))
+                    FROM job_row
+                    RETURNING session_id
+                    """).bind("project", Long.parseLong(project)).bind("owner", owner).bind("mode", mode)
+                    .bind("startedAt", OffsetDateTime.parse(startedAt))
+                    .bind("sessionStatus", completedAt == null ? "EVALUATING" : "EVALUATED")
+                    .bind("jobStatus", completedAt == null ? "DISPATCHED" : "SUCCEEDED")
+                    .bind("summary", summary);
+            insert = completedAt == null ? insert.bindNull("completedAt", OffsetDateTime.class)
+                    : insert.bind("completedAt", OffsetDateTime.parse(completedAt));
+            return insert.mapValue(Long.class).one().block(TIMEOUT).toString();
+        }
+
+        @Test
+        @DisplayName("프로젝트별 파일과 평가 상태를 포함한 연습·실전 시작 회차를 집계한다")
         void countsFilesAndStartedSessionsPerProject() {
             long project = Long.parseLong(create(Map.of("title", "연습 중")));
             String empty = create(Map.of("title", "신규"));
@@ -118,10 +254,16 @@ class ProjectHttpIntegrationTest {
             insertParsingJob(second, "PROCESSING", null);
             insertParsingJob(failed, "FAILED", "DOCUMENT_PARSE_FAILED");
             database.sql("""
-                    INSERT INTO sessions (project_id, user_id, status, started_at)
-                    VALUES (:project, :owner, 'IN_PROGRESS', '2026-11-19T14:00:00+09:00'),
-                           (:project, :owner, 'ENDED', '2026-11-18T14:00:00+09:00'),
-                           (:project, :owner, 'READY', NULL)
+                    INSERT INTO sessions (project_id, user_id, mode, status, started_at)
+                    VALUES (:project, :owner, 'PRACTICE', 'IN_PROGRESS', '2026-11-19T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'PAUSED', '2026-11-17T14:00:00+09:00'),
+                           (:project, :owner, 'REAL', 'ENDED', '2026-11-18T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'EVALUATING', '2026-11-16T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'ENDED', '2026-11-13T14:00:00+09:00'),
+                           (:project, :owner, 'REAL', 'EVALUATED', '2026-11-15T14:00:00+09:00'),
+                           (:project, :owner, 'REAL', 'EVALUATION_FAILED', '2026-11-14T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'READY', NULL),
+                           (:project, :owner, 'REAL', 'READY', NULL)
                     """).bind("project", project).bind("owner", owner).then().block(TIMEOUT);
 
             client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
@@ -132,13 +274,21 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].uploadedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].parsedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].sessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].sessionCounts.PRACTICE").isEqualTo(0)
+                    .jsonPath("$.data[0].sessionCounts.REAL").isEqualTo(0)
+                    .jsonPath("$.data[0].latestScore").hasJsonPath()
+                    .jsonPath("$.data[0].latestScore").isEqualTo(null)
                     .jsonPath("$.data[0].lastSessionStartedAt").hasJsonPath()
                     .jsonPath("$.data[0].lastSessionStartedAt").isEqualTo(null)
                     .jsonPath("$.data[1].projectId").isEqualTo(Long.toString(project))
                     .jsonPath("$.data[1].fileCounts").isEqualTo(Map.of("RFP", 2, "PROPOSAL", 1, "EXPECTED_QA", 1, "ADDITIONAL", 1))
                     .jsonPath("$.data[1].uploadedFileCount").isEqualTo(4)
                     .jsonPath("$.data[1].parsedFileCount").isEqualTo(1)
-                    .jsonPath("$.data[1].sessionCount").isEqualTo(2)
+                    .jsonPath("$.data[1].sessionCount").isEqualTo(7)
+                    .jsonPath("$.data[1].sessionCounts.PRACTICE").isEqualTo(4)
+                    .jsonPath("$.data[1].sessionCounts.REAL").isEqualTo(3)
+                    .jsonPath("$.data[1].latestScore").hasJsonPath()
+                    .jsonPath("$.data[1].latestScore").isEqualTo(null)
                     .jsonPath("$.data[1].lastSessionStartedAt").isEqualTo("2026-11-19T05:00:00Z");
         }
 
@@ -152,8 +302,10 @@ class ProjectHttpIntegrationTest {
                 String key = ProjectFileFixtures.insertPdf(database, hidden, "RFP", "hidden.pdf", "UPLOADED");
                 insertParsingJob(key, "SUCCEEDED", null);
                 database.sql("""
-                        INSERT INTO sessions (project_id, user_id, status, started_at)
-                        SELECT id, user_id, 'IN_PROGRESS', CURRENT_TIMESTAMP FROM projects WHERE id = :id
+                        INSERT INTO sessions (project_id, user_id, mode, status, started_at)
+                        SELECT p.id, p.user_id, modes.mode::session_mode, 'IN_PROGRESS', CURRENT_TIMESTAMP
+                        FROM projects p CROSS JOIN (VALUES ('PRACTICE'), ('REAL')) modes(mode)
+                        WHERE p.id = :id
                         """).bind("id", hidden).then().block(TIMEOUT);
             }
             database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
@@ -167,6 +319,8 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].uploadedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].parsedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].sessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].sessionCounts.PRACTICE").isEqualTo(0)
+                    .jsonPath("$.data[0].sessionCounts.REAL").isEqualTo(0)
                     .jsonPath("$.data[0].lastSessionStartedAt").isEqualTo(null);
         }
 
@@ -366,6 +520,20 @@ class ProjectHttpIntegrationTest {
         }
     }
 
+    private String insertSession(String project, String mode, String status, String startedAt) {
+        var insert = database.sql("""
+                INSERT INTO sessions (project_id, user_id, mode, status, started_at, ended_at)
+                VALUES (:project, :owner, CAST(:mode AS session_mode), CAST(:status AS session_status),
+                        CAST(:start AS timestamptz), CAST(:end AS timestamptz))
+                RETURNING id
+                """).bind("project", Long.parseLong(project)).bind("owner", owner)
+                .bind("mode", mode).bind("status", status);
+        insert = startedAt == null ? insert.bindNull("start", String.class) : insert.bind("start", startedAt);
+        insert = startedAt == null || status.equals("IN_PROGRESS") ? insert.bindNull("end", String.class)
+                : insert.bind("end", java.time.Instant.parse(startedAt).plusSeconds(60).toString());
+        return insert.mapValue(Long.class).one().block(TIMEOUT).toString();
+    }
+
     @Nested
     @DisplayName("GET /api/project/{projectId}/sessions · 평가 완료 회차 조회")
     class SessionList {
@@ -428,20 +596,6 @@ class ProjectHttpIntegrationTest {
         private WebTestClient.ResponseSpec sessions(String project, String query) {
             return client.get().uri(PROJECT + "/" + project + "/sessions" + query)
                     .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0))).exchange();
-        }
-
-        private String insertSession(String project, String mode, String status, String startedAt) {
-            var insert = database.sql("""
-                    INSERT INTO sessions (project_id, user_id, mode, status, started_at, ended_at)
-                    VALUES (:project, :owner, CAST(:mode AS session_mode), CAST(:status AS session_status),
-                            CAST(:start AS timestamptz), CAST(:end AS timestamptz))
-                    RETURNING id
-                    """).bind("project", Long.parseLong(project)).bind("owner", owner)
-                    .bind("mode", mode).bind("status", status);
-            insert = startedAt == null ? insert.bindNull("start", String.class) : insert.bind("start", startedAt);
-            insert = startedAt == null || status.equals("IN_PROGRESS") ? insert.bindNull("end", String.class)
-                    : insert.bind("end", java.time.Instant.parse(startedAt).plusSeconds(60).toString());
-            return insert.mapValue(Long.class).one().block(TIMEOUT).toString();
         }
 
         private Map<String, Object> expectedSession(String id, String mode, int round, String startedAt) {

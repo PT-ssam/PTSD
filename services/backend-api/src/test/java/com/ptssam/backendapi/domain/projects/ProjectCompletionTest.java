@@ -117,7 +117,7 @@ class ProjectCompletionTest {
             var lease = Duration.ofMinutes(1);
             var grace = Duration.ofMinutes(2);
             var legacyClaims = jobs.claimDispatches(50, 4, lease, grace);
-            var draftClaims = jobs.claimInitialDrafts(50, 4, lease, grace);
+            var draftClaims = jobs.claimInitialDrafts(50, 4, lease, grace, false);
             var first = legacyFirst ? legacyClaims : draftClaims;
             var second = legacyFirst ? draftClaims : legacyClaims;
             UUID firstId = legacyFirst ? legacy : draft;
@@ -312,7 +312,7 @@ class ProjectCompletionTest {
     }
 
     private Mono<List<UUID>> claimDrafts(long project) {
-        return jobs.claimInitialDrafts(50, 4, Duration.ofMinutes(1), Duration.ofMinutes(2))
+        return jobs.claimInitialDrafts(50, 4, Duration.ofMinutes(1), Duration.ofMinutes(2), false)
                 .filter(job -> job.projectId() == project).map(job -> job.claim().jobId()).collectList();
     }
 

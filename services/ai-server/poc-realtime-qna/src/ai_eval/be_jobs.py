@@ -42,10 +42,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import be_contract, be_registry, lab_store
+from . import be_chunk_search, be_contract, be_registry, lab_store
+from .agent_loop import flag_on
 
 logger = logging.getLogger('ptssam.be_jobs')
 router = APIRouter()
@@ -374,6 +376,36 @@ def _boundary_item(item: dict) -> dict:
     return item
 
 
+def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
+                         matches: dict, client: httpx.Client) -> list[dict]:
+    verified = []
+    for ref in refs[:3]:
+        file_type = be_contract.FILE_TYPE.get(str(ref.get('source_type') or '').upper())
+        quote = str(ref.get('quote') or '').strip()
+        # 여러 RFP를 합친 PoC 파일의 ID로는 BE 원본 하나를 특정할 수 없다.
+        files = tuple(dict.fromkeys(str(f['fileId']) for f in request['files'] if f['fileType'] == file_type))
+        if not quote or not files:
+            return []
+        key = (file_type, quote)
+        if file_type not in runs_by_type:
+            try:
+                chunks = be_chunk_search.citation_chunks(
+                    request['projectId'], request['jobId'], request['attemptNo'], files, client=client)
+                runs_by_type[file_type] = be_chunk_search.citation_runs([
+                    chunk for chunk in chunks if str(chunk['fileId']) in files and chunk['fileType'] == file_type])
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                raise JobFailed('QUESTION_GENERATION_FAILED', f'BE evidence search: {type(exc).__name__}') from exc
+        if key not in matches:
+            matches[key] = be_chunk_search.find_cited_sources(runs_by_type[file_type], quote, file_type)
+        if not matches[key]:
+            return []
+        for source in matches[key]:
+            if source not in verified:
+                verified.append(source)
+    # 계약의 세 출처 한도를 넘어가면 일부 근거만 있는 질문을 저장하지 않는다.
+    return verified if len(verified) <= 3 else []
+
+
 def _project_search(project_id: str, analysis: dict):
     """(query, source_type, limit) → 근거 메타데이터. 분석 때 만든 문서 벡터(analysis.doc_namespace)를 그대로 쓴다."""
     from . import proposals                      # 분석과 같은 임베딩 공급자(모델·차원이 같아야 함)
@@ -465,9 +497,17 @@ def _free_ref(ref: str, pid, used: set[str]) -> str:
 
 
 def build_persona_result(request: dict) -> dict:
-    """위원별 질문. 처음 묶이는 기본 위원은 분석 질문 풀을 그대로 쓰고, 세부 분야가 바뀐 위원이나 풀이 이미 다른
-    위원에게 발급된 경우(같은 분야 커스텀 위원)는 위원 설정을 반영해 새로 만든다. 새 질문은 새 questionRef를 받고,
-    기존 참조는 원래 질문·위원을 그대로 가리킨다(be_registry.link_questions 는 다른 위원의 참조를 덮어쓰지 않는다)."""
+    if not flag_on('PTSSAM_BE_CHUNK_SEARCH_ENABLED'):
+        return _build_persona_result(request)
+    if not objects_enabled():
+        raise JobFailed('QUESTION_VALIDATION_FAILED', 'BE evidence requires question objects')
+    # 한 시도에서 반복하는 BE 검색은 같은 HTTP 연결을 재사용한다.
+    with httpx.Client(trust_env=False) as client:
+        return _build_persona_result(request, client)
+
+
+def _build_persona_result(request: dict, search_client: httpx.Client | None = None) -> dict:
+    """기본 또는 커스텀 질문을 준비하고 BE 콜백에 보낼 근거를 확정한다."""
     attempt_no = int(request['attemptNo'])
     job_id = str(request['jobId'])
     linked = be_registry.project_for(str(request['projectId']))
@@ -478,6 +518,7 @@ def build_persona_result(request: dict) -> dict:
     judges = {judge.get('base_role'): judge for judge in analysis.get('judges') or []}
     poc_to_be = {poc: be for be, poc in file_map.items()}
     labels = _file_labels(project_id)
+    runs_by_type, evidence_cache = {}, {}
     used_refs: set[str] = set()
     members, links, persona_links = [], [], []
     targets = [p for p in request['personas'] if p.get('regenerate', True) is not False]
@@ -506,11 +547,20 @@ def build_persona_result(request: dict) -> dict:
         source = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, pool) if own else pool
         questions = []
         for item in source:
-            question = be_contract.generated_question(_boundary_item(item), field, labels, poc_to_be)
+            # 기본·커스텀 모두 실제 반환할 질문의 인용을 원본 파일에서 확인한다.
+            if search_client is not None:
+                refs = _resolve_be_evidence(request, item['evidence_refs'], runs_by_type, evidence_cache, search_client)
+                if not refs:
+                    continue
+                question = be_contract.generated_question(_boundary_item({**item, 'evidence_refs': refs}), field)
+            else:
+                question = be_contract.generated_question(_boundary_item(item), field, labels, poc_to_be)
             question['questionRef'] = _free_ref(question['questionRef'], pid, used_refs)
             used_refs.add(question['questionRef'])
             questions.append(question)
             links.append((question['questionRef'], item['id'], str(pid)))
+        if not questions:
+            raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
         voice = _voice(persona.get('gender'), index)
         attitude = persona.get('affinity') if persona.get('affinity') in ATTITUDES else 'NEUTRAL'
         members.append({

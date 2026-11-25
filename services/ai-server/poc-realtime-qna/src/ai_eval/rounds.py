@@ -1570,7 +1570,8 @@ def answered_count(state: dict) -> int:
     return sum(1 for turn in state['turns'] if turn['kind'] in ASKED_KINDS and turn_answered(turn))
 
 
-def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, reason: str) -> dict:
+def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, reason: str,
+              report_runner: Callable[[str, str | None], None] | None = None) -> dict:
     with round_lock(round_id):
         row = get_round(round_id, owner)
         if row is None:
@@ -1602,7 +1603,7 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
         summary = {**counts(state), 'duration_sec': state['duration_sec']}
     if start_job:
         from .round_reports import run_report_job
-        _spawn(run_report_job, round_id, owner)
+        _spawn(report_runner or run_report_job, round_id, owner)
     return {'summary': summary}
 
 

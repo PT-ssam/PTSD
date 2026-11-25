@@ -10,10 +10,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import be_contract, be_jobs, be_registry, lab_auth, lab_store, proposals
+from src.ai_eval import be_chunk_search, be_contract, be_initial_drafts, be_jobs, be_registry, lab_auth, lab_store, proposals
 from tests import test_proposals as P
 from tests.test_agent_pipeline import AgentFakeGateway
 
@@ -68,6 +69,7 @@ class BeJobsBase(unittest.TestCase):
             'PTSSAM_VECTOR_DB_PATH': str(root / 'vectors.sqlite3'), 'PTSSAM_DATA_DIR': str(root / 'data'),
             'PTSSAM_QUESTION_PIPELINE': 'agents', 'PTSSAM_QUESTION_DEDUPE_THRESHOLD': 'off',
             'PTSSAM_BE_BASE_URL': 'http://be.test', 'PTSSAM_BE_CALLBACK_RETRIES': '2',
+            'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'off',
             'DOCUMENT_JOB_DISPATCH_TOKEN': '', 'PTSSAM_INTERNAL_TOKEN': '', 'DOCUMENT_JOB_CALLBACK_TOKEN': '',
             'PTSSAM_BE_CALLBACK_TOKEN': 'cb-token', 'PTSSAM_BE_QUESTIONS_AS_OBJECTS': ''})
         self.env.start()
@@ -187,6 +189,108 @@ class BeJobsTest(BeJobsBase):
         self.assertEqual(got.status_code, 200)
         self.assertEqual(got.json(), {**body, 'jobId': request['jobId']})
         self.assertEqual(be_contract.validate('personaGenerationJobStatus', got.json()), [])
+
+    def test_persona_result_attaches_verified_evidence_from_two_original_rfps(self):
+        """실제 작업 경로가 BE를 호출하고 분리된 RFP 파일의 원문·좌표를 콜백과 GET에 보존한다."""
+        request = persona_request(attempt=2)
+        request['personas'] = request['personas'][:1]
+        request['files'].append({**request['files'][0], 'fileId': '102',
+                                 'storageKey': 'projects/42/files/102/source.pdf'})
+        be_registry.link_project('42', 'poc', {'101': 'combined-rfp'})
+        elements = [
+            {'id': 'e00001', 'type': 'heading', 'text': '요구사항', 'level': 2, 'loc': {'page': 12}},
+            {'id': 'e00002', 'type': 'list_item', 'text': '최소 37석 확보', 'loc': {'page': 12}},
+            {'id': 'e00003', 'type': 'paragraph', 'text': '예비 장비 준비', 'loc': {'page': 13}},
+        ]
+        rendered = be_initial_drafts.doc_to_markdown({'elements': elements}).strip()
+        refs = [{'file_id': 'combined-rfp', 'source_type': 'RFP', 'locator': 'paragraph:1', 'quote': quote}
+                for quote in (rendered, '복구 목표 30분')]
+        questions = [
+            {'id': 'q-grounded', 'asker': 'J1', 'question_text': '좌석과 복구 목표는?', 'priority': 1, 'evidence_refs': refs},
+            {'id': 'q-cached', 'asker': 'J1', 'question_text': '복구 목표를 설명해 주세요', 'priority': 5,
+             'evidence_refs': refs[1:]},
+            {'id': 'q-irrelevant', 'asker': 'J1', 'question_text': '관계없는 질문', 'priority': 2,
+             'evidence_refs': [{**refs[0], 'quote': '최소 999석 확보'}]},
+            {'id': 'q-duplicate', 'asker': 'J1', 'question_text': '출처를 특정할 수 없는 질문', 'priority': 2,
+             'evidence_refs': [{**refs[0], 'quote': '공통 문구'}]},
+            {'id': 'q-number', 'asker': 'J1', 'question_text': '숫자 표현이 다른 질문', 'priority': 2,
+             'evidence_refs': [{**refs[0], 'quote': '달성률 37'}]},
+        ]
+        analysis = {'judges': [{'key': 'J1', 'name': '위원', 'base_role': 'BIZ'}], 'questions': questions}
+
+        def chunk(file_id, order, element_id, page, quote):
+            prefix = "🛠 검색 문맥\n"
+            text = prefix + quote
+            return {'fileId': file_id, 'fileType': 'RFP', 'text': text, 'sectionPath': ['요구사항'], 'chunkOrder': order,
+                    'sourceRefs': [{'elementId': element_id, 'loc': {'page': page, 'bbox': [1, 2, 3, 4]},
+                                    'textRange': {'start': len(prefix), 'end': len(text)}}]}
+
+        first_page = [chunk('101', 0, 'e00002', 12, '최소  37석 확보')]
+        first_page += [chunk('102', 0, 'e00001', 7, '복구 목표 30분')]
+        first_page += [chunk('101', 1, 'e00003', 13, '예비 장비 준비'),
+                       chunk('101', 2, 'e00004', 13, '공통 문구'),
+                       chunk('101', 3, 'e00005', 13, '달성률 37%')]
+        first_page += [chunk('101', order, f'e{order + 2:05d}', 13, f'보조 문구 {order}')
+                       for order in range(4, 29)]
+        second_page = [chunk('102', 1, 'e00002', 7, '공통 문구'),
+                       chunk('102', 2, 'e00003', 7, '달성률 37/100')]
+        cursors = []
+
+        def respond(search_request):
+            self.assertEqual(str(search_request.url), 'http://be.test/api/internal/project/42/chunks/search')
+            self.assertEqual(search_request.headers['authorization'], 'Bearer cb-token')
+            body = json.loads(search_request.content)
+            self.assertEqual((body['jobId'], body['attemptNo'], body['fileIds']), (request['jobId'], 2, ['101', '102']))
+            self.assertNotIn('queryEmbedding', body)
+            cursors.append(body['afterChunkId'])
+            if body['afterChunkId'] == '0':
+                return httpx.Response(200, json={'data': {'indexStatus': 'READY', 'chunks': first_page,
+                                                          'nextChunkId': '30'}})
+            self.assertEqual(body['afterChunkId'], '30')
+            return httpx.Response(200, json={'data': {'indexStatus': 'READY', 'chunks': second_page}})
+
+        search_client = httpx.Client(transport=httpx.MockTransport(respond))
+        with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true'}), \
+                patch.object(be_jobs, '_ready_analysis', return_value=analysis), \
+                patch.object(be_jobs.httpx, 'Client', return_value=search_client), \
+                patch.object(be_chunk_search, 'query_embedding_provider') as provider:
+            self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
+            provider.assert_not_called()
+
+        [(_, result, _)] = self.callbacks('/result')
+        self.assertEqual(result['status'], 'SUCCEEDED', result)
+        self.assertEqual(be_contract.validate('personaGenerationJobResult', result), [])
+        self.assertEqual(CHECKS.check_persona_pair(request, result), [])
+        first, second = result['personas'][0]['questions']
+        self.assertEqual([first['priority'], second['priority']], [1, 5])
+        self.assertNotIn('evidence', first)
+        self.assertEqual(
+            [(r['fileId'], r['elementId'], r['page'], r['bbox'], r['quote']) for r in first['meta']['evidenceRefs']],
+            [('101', 'e00002', 12, [1, 2, 3, 4], '최소  37석 확보'),
+             ('101', 'e00003', 13, [1, 2, 3, 4], '예비 장비 준비'),
+             ('102', 'e00001', 7, [1, 2, 3, 4], '복구 목표 30분')])
+        self.assertEqual(second['meta']['evidenceRefs'], first['meta']['evidenceRefs'][2:])
+        self.assertEqual(cursors, ['0', '30'])
+        got = self.client.get(f"/internal/persona-generation-jobs/{request['jobId']}", params={'attemptNo': 2})
+        self.assertEqual(got.json(), {**result, 'jobId': request['jobId']})
+
+    def test_persona_job_fails_with_contract_code_when_be_evidence_is_unavailable(self):
+        """BE 적재가 대기 중이면 검증되지 않은 근거를 성공 콜백에 보내지 않는다."""
+        request = persona_request()
+        request['personas'] = request['personas'][:1]
+        be_registry.link_project('42', 'poc')
+        analysis = {'judges': [{'key': 'J1', 'name': '위원', 'base_role': 'BIZ'}],
+                    'questions': [{'id': 'q-wait', 'asker': 'J1', 'question_text': '요구사항은?',
+                                   'evidence_refs': [{'source_type': 'RFP', 'quote': '원문'}]}]}
+        with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true'}), \
+                patch.object(be_jobs, '_ready_analysis', return_value=analysis), \
+                patch.object(be_chunk_search, 'citation_chunks', side_effect=ValueError('BE evidence index: PENDING')):
+            self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
+
+        [(_, result, _)] = self.callbacks('/result')
+        self.assertEqual(result, {'attemptNo': 1, 'status': 'FAILED', 'basePromptVersion': None,
+                                  'errorCode': 'QUESTION_GENERATION_FAILED', 'personas': None})
+        self.assertEqual(be_contract.validate('personaGenerationJobResult', result), [])
 
     def test_idempotency_rules(self):
         self.analyzed_project()
@@ -349,6 +453,47 @@ class BeJobsTest(BeJobsBase):
         self.assertEqual(be_registry.persona_questions(custom['jobId'], '999'), saved)
         rerun = be_jobs.run_persona_job(custom['jobId'], 1)
         self.assertEqual({q['questionRef'] for q in rerun['personas'][0]['questions']}, refs2)
+
+    def test_custom_persona_verifies_selected_questions_against_original_file(self):
+        """커스텀 위원이 새로 만든 질문을 원본 청크에서 검증해 저장한다."""
+        request = persona_request()
+        custom = {**request['personas'][0], 'specialty': '원가 검증'}
+        request['personas'] = [custom]
+        be_registry.link_project('42', 'poc', {'101': 'combined-rfp'})
+        base_question = {'id': 'q-base', 'asker': 'J1', 'question_text': '기본 위원 질문',
+                         'priority': 1, 'evidence_refs': [
+                             {'file_id': 'combined-rfp', 'source_type': 'RFP', 'quote': '기본 위원 근거'}]}
+        quote = '운영 단가 상한은 4억 원'
+        new_question = {**base_question, 'id': 'q-custom', 'question_text': '운영 단가를 어떻게 검증합니까?',
+                        'evidence_refs': [{**base_question['evidence_refs'][0], 'quote': quote}]}
+        analysis = {'judges': [{'key': 'J1', 'name': '위원', 'base_role': 'BIZ', 'specialty': '재무'}],
+                    'questions': [base_question]}
+        chunk = {'fileId': '101', 'fileType': 'RFP', 'text': quote, 'sectionPath': [], 'chunkOrder': 0,
+                 'sourceRefs': [{'elementId': 'e00001', 'loc': {'page': 3},
+                                 'textRange': {'start': 0, 'end': len(quote)}}]}
+
+        def respond(search_request):
+            body = json.loads(search_request.content)
+            self.assertEqual((body['jobId'], body['attemptNo'], body['fileIds']), (request['jobId'], 1, ['101']))
+            return httpx.Response(200, json={'data': {'indexStatus': 'READY', 'chunks': [chunk]}})
+
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true'}), \
+                patch.object(be_jobs, '_ready_analysis', return_value=analysis), \
+                patch.object(be_jobs.httpx, 'Client', return_value=client), \
+                patch.object(be_jobs, '_generate_for_persona', return_value=[new_question]) as generate:
+            self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
+            generate.assert_called_once_with('poc', analysis, analysis['judges'][0], custom, 311,
+                                             request['jobId'], [base_question])
+
+        [(_, result, _)] = self.callbacks('/result')
+        self.assertEqual(result['status'], 'SUCCEEDED', result)
+        [question] = result['personas'][0]['questions']
+        self.assertEqual(question['text'], new_question['question_text'])
+        [ref] = question['meta']['evidenceRefs']
+        self.assertEqual((ref['fileId'], ref['page'], ref['elementId'], ref['quote']), ('101', 3, 'e00001', quote))
+        owner = be_registry.question_for(question['questionRef'])
+        self.assertEqual((owner['be_persona_id'], owner['question_id']), ('311', 'q-custom'))
 
     def test_bearer_auth(self):
         with patch.dict(os.environ, {'DOCUMENT_JOB_DISPATCH_TOKEN': 'secret-in'}):

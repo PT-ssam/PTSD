@@ -69,6 +69,9 @@ JUDGE_INDICATOR_PROMPT = f"""\
 - claim_checks는 발표자 답변의 사실 주장을 실제 제안서·RFP 원문과 대조한 결과입니다(SUPPORTED 일치, CONTRADICTED 원문과 다름, NOT_FOUND 원문에서 확인 불가, UNCLEAR 판단 보류).
 - CONTRADICTED가 있으면, 발표자가 답변 안에서 스스로 바로잡지 않은 한 정확성은 4점 이하로 줍니다.
 - 중요한 수치·일정·약속이 NOT_FOUND(원문으로 확인 불가)인데 확정적으로 단정했으면 미확인 단정입니다: 하나면 5점 이하, 둘 이상이면 3점 이하로 주고 이유에 그 점을 언급합니다.
+- partial_unverified=true인 UNCLEAR는 일부 제출 문서를 검색하지 못해 확인을 보류한 주장입니다.
+  답변에 같은 주장이 나오더라도 이 주장을 정확성 감점이나 근거 부족 사유에서 제외하십시오. 이 규칙은 전문가·불일치 질문·일반 근거 규칙보다 우선합니다.
+  보류 외에 확인할 판정이 있으면 그 판정으로만 정확성을 판단하고, 전부 확인 보류이면 accuracy.applicable=false로 반환하십시오.
 - SUPPORTED 주장은 정확성의 근거로 인정합니다.
 - 정확성 reason에는 반영한 주장(claim)을 짧게 인용합니다. claim_checks가 비어 있으면 이 규칙은 적용하지 않습니다.
 
@@ -86,6 +89,14 @@ RFP-제안서 불일치 질문(known_gap이 있을 때):
 {INDICATOR_RUBRIC}
 """
 
+PARTIAL_ACCURACY_PROMPT = """\
+당신은 제안 발표 질의응답 심사위원입니다. 입력의 사실 확인 판정과 인용만 보고 정확성을 1~10점으로 평가합니다.
+- SUPPORTED는 실제 원문과 일치하는 주장입니다. CONTRADICTED는 명시적으로 확인한 불일치이며 정확성을 4점 이하로 채점합니다.
+- NOT_FOUND는 전체 검색에서 확인하지 못한 주장입니다. 중요한 수치·일정·약속을 단정했다면 하나는 5점 이하, 둘 이상은 3점 이하입니다.
+- 이 입력에는 문서 조회가 불완전해서 보류된 주장이 제외되어 있습니다. 입력 밖의 주장이나 근거를 추측해 점수에 반영하지 마십시오.
+- reason은 확인 판정과 실제 인용에 근거해 한두 문장으로 작성합니다. JSON Schema에 맞는 객체만 반환합니다.
+"""
+
 EXPERT_COACHING_PROMPT = """\
 당신은 이 질문 분야의 전문 심사위원(들)로서 발표자에게 개선 피드백과 모범 답변을 작성합니다.
 
@@ -99,6 +110,7 @@ EXPERT_COACHING_PROMPT = """\
 7. headline은 이 질문의 핵심 쟁점을 15자 안팎의 명사구로 씁니다(예: "클라우드 LLM 호출 경로").
 8. rewrite_instructions가 있으면 그 지시대로 고친 결과를 반환합니다.
 - claim_checks(답변 주장을 원문과 대조한 결과)가 있으면, CONTRADICTED·NOT_FOUND 주장을 feedback에서 구체적으로 짚고 model_answer는 원문(SUPPORTED 근거)과 맞는 내용으로만 씁니다. known_gap이 있으면 model_answer는 불일치를 인정하고 두 문서를 대조해 보완책을 말하는 답이어야 합니다.
+- partial_unverified=true인 UNCLEAR는 문서 조회 범위 때문에 확인이 보류된 주장입니다. 이를 발표자의 오류나 근거 부족으로 지적하지 않습니다.
 9. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
 """
 

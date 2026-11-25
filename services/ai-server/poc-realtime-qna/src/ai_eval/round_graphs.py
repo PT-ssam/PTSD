@@ -244,8 +244,20 @@ def _merge(left: dict | None, right: dict | None) -> dict:
 class _Tracker:
     """Monotonic progress + stage timings across the parallel question branches."""
 
-    def __init__(self, callback: Callable[[int, str], None]):
+    def __init__(self, callback: Callable[[int, str], None], claim_retriever: RR.ClaimRetriever | None = None):
         self.callback = callback
+        # 병렬 질문 중 하나라도 BE 조회에 실패하면 보고서를 BE 검증 캐시로 재사용하지 않는다.
+        self.claim_retrieval_failed = threading.Event()
+        self.claim_options = {}
+        if claim_retriever is not None:
+            def retrieve(sentences: list[str]) -> RR.ClaimRetrieval:
+                try:
+                    return claim_retriever(sentences)
+                except Exception:
+                    self.claim_retrieval_failed.set()
+                    raise
+
+            self.claim_options['claim_retriever'] = retrieve
         self.lock = threading.Lock()
         self.total = 0
         self.scored = self.coached = 0
@@ -324,7 +336,7 @@ def _claim_check(state: QuestionState, config: RunnableConfig) -> dict:
     future = tracker.claim_futures.get(state['question_id'])
     if future is not None:   # started for every question in prepare, so they overlap instead of queueing
         return {'claim_checks': future.result()}
-    return {'claim_checks': RR.check_claims(gateway, state['thread'], state.get('doc_namespace'))}
+    return {'claim_checks': RR.check_claims(gateway, state['thread'], state.get('doc_namespace'), **tracker.claim_options)}
 
 
 def _judge_scoring(state: QuestionState, config: RunnableConfig) -> dict:
@@ -420,7 +432,8 @@ def _prepare(state: ReportState, config: RunnableConfig) -> dict:
         check = bind(RR.check_claims)
         for thread in ctx['threads']:
             tracker.claim_futures[thread['root']['id']] = pool.submit(check, gateway, thread,
-                                                                       ctx['state'].get('doc_namespace'))
+                                                                       ctx['state'].get('doc_namespace'),
+                                                                       **tracker.claim_options)
         pool.shutdown(wait=False)
     tracker.mark('prepared')
     tracker.report(10, 1)
@@ -440,6 +453,8 @@ def fan_out(state: ReportState):
 def _aggregate(state: ReportState, config: RunnableConfig) -> dict:
     gateway, tracker = _runtime(config)
     report = RR.compose_report(state['ctx'], state.get('owner'), state.get('results') or {})
+    if tracker.claim_options and not tracker.claim_retrieval_failed.is_set():
+        report['claim_evidence_source'] = 'BE'
     now = time.perf_counter()
     prepared = tracker.marks.get('prepared', tracker.started)
     scored = tracker.marks.get('scored', prepared)
@@ -473,12 +488,12 @@ report_graph = build_report_graph()
 
 
 def run_report_graph(round_id: str, owner: str | None, *, progress: Callable[[int, str], None] = lambda p, s: None,
-                     persist: bool = True) -> tuple[dict, dict]:
+                     persist: bool = True, claim_retriever: RR.ClaimRetriever | None = None) -> tuple[dict, dict]:
     """Report job boundary: inputs are ids only (round_id, owner, persist); the output is (report, timings),
     saved by the graph's `save` node when persist. Waiting for this process's pending judgments/STT happens
     here, before the graph, so the graph itself reads only saved round state (no in-process futures)."""
     gateway = RR._CountingGateway(RR.configured_gateway())
-    tracker = _Tracker(progress)
+    tracker = _Tracker(progress, claim_retriever)
     tracker.report(2, 0)
     RR.settle_round(round_id, owner)
     workers = max(1, int(os.environ.get('PTSSAM_REPORT_CONCURRENCY', '4')))
