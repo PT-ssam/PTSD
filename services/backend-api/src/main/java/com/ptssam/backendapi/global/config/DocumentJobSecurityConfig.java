@@ -35,13 +35,14 @@ public class DocumentJobSecurityConfig {
     private static final String BEARER = "Bearer ";
     private static final String AUTH_ERROR = "유효한 문서 처리 서비스 토큰이 필요합니다.";
 
-    // 워커 결과 통지와 AI의 세션 질문 조회에 서비스 토큰을 적용한다.
+    // 워커 결과 통지와 AI의 질문·문서 근거 조회에 서비스 토큰을 적용한다.
     @Bean
     @Order(-2)
     SecurityWebFilterChain documentJobResultSecurity(ServerHttpSecurity http, SecurityErrorResponse errorResponse,
                                                      @Value("${app.document-jobs.callback-token}") String token) {
         var resultMatcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
                 "/internal/project/{projectId}/personas/initial",
+                "/internal/project/{projectId}/chunks/search",
                 "/internal/document-jobs/{jobId}/result",
                 "/internal/file-parsing-jobs/{jobId}/result",
                 "/internal/file-embedding-jobs/{jobId}/result",
