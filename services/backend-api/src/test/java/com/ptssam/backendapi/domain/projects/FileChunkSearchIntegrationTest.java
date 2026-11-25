@@ -145,6 +145,73 @@ class FileChunkSearchIntegrationTest {
     }
 
     @Test
+    @DisplayName("두 RFP 중 한 파일의 적재가 실패하면 준비된 원문과 실패 파일 ID·코드를 함께 반환한다")
+    void returnsReadyChunksWhenOneRfpIndexFails() {
+        long ready = uploadedFile(project);
+        long failed = uploadedFile(project);
+        String chunk = insertChunk(indexedJob(ready, MODEL), 0, vector(1, 1), "정상 RFP 원문");
+        UUID failedIndex = indexedJob(failed, MODEL);
+        insertChunk(failedIndex, 0, QUERY, "실패 파일에서 더 높은 유사도가 나온 청크");
+        db.sql("""
+                UPDATE project_file_embedding_jobs
+                SET index_status='FAILED', embedding_model=NULL, indexed_at=NULL,
+                    index_error_code='EMBEDDING_ARTIFACT_NOT_FOUND'
+                WHERE job_id=:id
+                """).bind("id", failedIndex).then().block(WAIT);
+
+        post(project, TOKEN, Map.of("model", MODEL, "queryEmbedding", QUERY, "topK", 1))
+                .expectStatus().isOk().expectBody()
+                .jsonPath("$.data.indexStatus").isEqualTo("PARTIAL")
+                .jsonPath("$.data.chunks.length()").isEqualTo(1)
+                .jsonPath("$.data.chunks[0].chunkId").isEqualTo(chunk)
+                .jsonPath("$.data.chunks[0].fileId").isEqualTo(Long.toString(ready))
+                .jsonPath("$.data.chunks[0].text").isEqualTo("정상 RFP 원문")
+                .jsonPath("$.data.failedFileIds.length()").isEqualTo(1)
+                .jsonPath("$.data.failedFileIds[0]").isEqualTo(Long.toString(failed))
+                .jsonPath("$.data.fileErrors.length()").isEqualTo(1)
+                .jsonPath("$.data.fileErrors[0].fileId").isEqualTo(Long.toString(failed))
+                .jsonPath("$.data.fileErrors[0].errorCode").isEqualTo("EMBEDDING_ARTIFACT_NOT_FOUND");
+
+        post(project, TOKEN, Map.of("model", MODEL, "queryEmbedding", QUERY, "fileIds", List.of(ready)))
+                .expectStatus().isOk().expectBody()
+                .jsonPath("$.data.indexStatus").isEqualTo("READY")
+                .jsonPath("$.data.failedFileIds").isEmpty()
+                .jsonPath("$.data.fileErrors").isEmpty();
+        post(project, TOKEN, Map.of("model", MODEL, "queryEmbedding", QUERY, "fileIds", List.of(failed)))
+                .expectStatus().isOk().expectBody()
+                .jsonPath("$.data.indexStatus").isEqualTo("FAILED")
+                .jsonPath("$.data.chunks").isEmpty()
+                .jsonPath("$.data.fileErrors[0].errorCode").isEqualTo("EMBEDDING_ARTIFACT_NOT_FOUND");
+    }
+
+    @Test
+    @DisplayName("파일별 파싱·임베딩 실패 코드를 실제 파일 ID 순서대로 반환한다")
+    void reportsFailureCodesFromParsingAndEmbedding() {
+        long parseFailed = uploadedFile(project);
+        db.sql("""
+                INSERT INTO project_file_parsing_jobs(file_id,status,error_code)
+                VALUES (:id,'FAILED','UNSUPPORTED_DOCUMENT')
+                """).bind("id", parseFailed).then().block(WAIT);
+        long embedFailed = uploadedFile(project);
+        db.sql("INSERT INTO project_file_parsing_jobs(file_id,status) VALUES (:id,'SUCCEEDED')")
+                .bind("id", embedFailed).then().block(WAIT);
+        db.sql("""
+                INSERT INTO project_file_embedding_jobs(file_id,status,error_code)
+                VALUES (:id,'FAILED','EMBEDDING_FAILED')
+                """).bind("id", embedFailed).then().block(WAIT);
+
+        post(project, TOKEN, Map.of("model", MODEL, "queryEmbedding", QUERY)).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.indexStatus").isEqualTo("FAILED")
+                .jsonPath("$.data.chunks").isEmpty()
+                .jsonPath("$.data.failedFileIds[0]").isEqualTo(Long.toString(parseFailed))
+                .jsonPath("$.data.fileErrors[0].fileId").isEqualTo(Long.toString(parseFailed))
+                .jsonPath("$.data.fileErrors[0].errorCode").isEqualTo("UNSUPPORTED_DOCUMENT")
+                .jsonPath("$.data.failedFileIds[1]").isEqualTo(Long.toString(embedFailed))
+                .jsonPath("$.data.fileErrors[1].fileId").isEqualTo(Long.toString(embedFailed))
+                .jsonPath("$.data.fileErrors[1].errorCode").isEqualTo("EMBEDDING_FAILED");
+    }
+
+    @Test
     @DisplayName("다른 프로젝트의 파일, 취소한 파일 및 삭제한 프로젝트는 조회할 수 없다")
     void deniesWrongOrDeletedScope() {
         long otherFile = uploadedFile(another);

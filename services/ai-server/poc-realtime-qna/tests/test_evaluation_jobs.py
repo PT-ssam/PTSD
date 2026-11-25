@@ -126,15 +126,16 @@ class EvaluationJobTest(_Base):
         self.assertIsNotNone(status['heartbeatAt'])
         self.assertEqual(E._get('c3d2a1b0-0000-4000-8000-000000000001')['callback_status'], 'DELIVERED')
 
-    def _start_answered_round(self):
+    def _start_answered_round(self, *, text='실제 운영 목표는 37명입니다.'):
         started = self.start()
         rid, turn = started['round_id'], started['turn']
-        self.answer(rid, turn['turn_id'], text='실제 운영 목표는 37명입니다.')
+        self.answer(rid, turn['turn_id'], text=text)
         self.settle()
         self.link(rid)
         return rid
 
-    def _evaluate_with_be_chunks(self, *, index_status='READY', http_status=200, attempt=1, leading_chunks=()):
+    def _evaluate_with_be_chunks(self, *, index_status='READY', http_status=200, attempt=1, leading_chunks=(),
+                                 sentences=('실제 운영 목표는 37명입니다.',), claim_plan=None, include_chunks=True):
         original = '실제 운영 목표는 37명입니다.'
         context = '검색용 제목 999명\n'
         requests = []
@@ -153,11 +154,17 @@ class EvaluationJobTest(_Base):
                 'text': context + original, 'sectionPath': ['운영 목표'],
                 'sourceRefs': [{'elementId': 'e00002', 'loc': {'page': 12, 'bbox': [1, 2, 3, 4]},
                                 'textRange': {'start': len(context), 'end': len(context + original)}}],
-            }] if index_status == 'READY' else []
-            return httpx.Response(200, json={'data': {'indexStatus': index_status, 'chunks': chunks}})
+            }] if include_chunks and index_status in ('READY', 'PARTIAL') else []
+            data = {'indexStatus': index_status, 'chunks': chunks}
+            if index_status == 'PARTIAL':
+                data['failedFileIds'] = ['929']
+                data['fileErrors'] = [{'fileId': '929', 'errorCode': 'EMBEDDING_ARTIFACT_NOT_FOUND'}]
+            return httpx.Response(200, json={'data': data})
+
+        queries = []
 
         def embed(texts):
-            self.assertEqual(texts, [original])
+            queries.extend(texts)
             return [SimpleNamespace(vector=[1.0] + [0.0] * 1023)]
 
         def claims(payload):
@@ -169,7 +176,7 @@ class EvaluationJobTest(_Base):
                      'reason': '제출 RFP의 운영 목표와 일치', 'evidence_index': ref['n']}]
 
         T.FakeGateway.requests.clear()
-        T.FakeGateway.claim_plan = claims
+        T.FakeGateway.claim_plan = claim_plan or claims
         model = SimpleNamespace(model_id='BAAI/bge-m3', embed=embed)
         client_factory = httpx.Client
         with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true',
@@ -181,7 +188,8 @@ class EvaluationJobTest(_Base):
                 patch.object(be_chunk_search, 'embedding_provider', return_value=model):
             response = self.c.post('/internal/evaluation-jobs', json=job_body(attempt=attempt))
         self.assertEqual(response.status_code, 202, response.text)
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(requests), len(sentences))
+        self.assertEqual(queries, list(sentences))
         result = self.result_body()
         self.assertEqual((result['status'], result['attemptNo']), ('SUCCEEDED', attempt), result)
         self.assertEqual(be_contract.validate('evaluationJobResult', result), [])
@@ -243,6 +251,101 @@ class EvaluationJobTest(_Base):
                'text': text, 'sectionPath': ['발표'], 'sourceRefs': refs}
         self._start_answered_round()
         self._assert_be_accuracy_evidence(leading_chunks=[ppt])
+
+    def test_worker_scores_with_ready_rfp_when_another_rfp_index_failed(self):
+        """부분 성공이면 실패한 RFP를 빼고 정상 RFP의 인용으로 정확성을 평가한다."""
+        self._start_answered_round()
+        self._assert_be_accuracy_evidence(index_status='PARTIAL')
+
+    def test_partial_search_defers_unverified_claim_but_keeps_supported_and_contradicted(self):
+        """같은 답변에서도 확인된 두 판정은 유지하고 누락한 근거만 확인 보류한다."""
+        sentences = ('실제 운영 목표는 37명입니다.', '실제 운영 목표는 43명입니다.',
+                     '추가 운영 기간은 20일입니다.', '추가 강사는 12명입니다.')
+        self._start_answered_round(text=' '.join(sentences))
+
+        def claims(payload):
+            verdicts = ('SUPPORTED', 'CONTRADICTED', 'NOT_FOUND', 'NOT_FOUND')
+            return [{'sentence_index': index if index < 3 else len(sentences), 'claim': text,
+                     'verdict': verdict, 'reason': '추가 20일과 12명은 근거 없음',
+                     'evidence_index': 0 if index < 2 else -1}
+                    for index, (text, verdict) in enumerate(zip(sentences, verdicts, strict=True))]
+
+        def isolated_accuracy(_gateway, payload, _schema):
+            self.assertEqual([item['verdict'] for item in payload['claim_checks']], ['SUPPORTED', 'CONTRADICTED'])
+            self.assertNotIn('dialogue', payload)
+            self.assertTrue(all('reason' not in item for item in payload['claim_checks']))
+            self.assertNotIn('20일', json.dumps(payload, ensure_ascii=False))
+            self.assertNotIn('12명', json.dumps(payload, ensure_ascii=False))
+            return {'accuracy': {'applicable': True, 'score': 4, 'reason': '원문의 목표는 37명입니다.'}}
+
+        # 전체 답변 채점 결과가 보류 주장까지 감점한 상황을 모의한다.
+        T.FakeGateway.scores = {'accuracy': 1}
+        with patch.object(T.FakeGateway, '_ptssam_round_partial_accuracy', isolated_accuracy, create=True):
+            question, scoring = self._evaluate_with_be_chunks(index_status='PARTIAL', sentences=sentences, claim_plan=claims)
+        supported, contradicted, *deferred = question['claimChecks']
+        self.assertEqual([item['verdict'] for item in question['claimChecks']],
+                         ['SUPPORTED', 'CONTRADICTED', 'UNCLEAR', 'UNCLEAR'])
+        self.assertEqual([item['claim'] for item in deferred], list(sentences[2:]))
+        self.assertEqual([item['evidence']['fileId'] for item in (supported, contradicted)], ['928', '928'])
+        self.assertTrue(all(item['evidence'] is None for item in deferred))
+        self.assertTrue(all(item['reason'] == round_reports.PARTIAL_CLAIM_REASON for item in deferred))
+        self.assertEqual(question['scores']['ACCURACY']['value'], 4)
+        self.assertNotIn(1, question['scores']['ACCURACY']['byPersona'].values())
+        for payload in scoring:
+            self.assertEqual([item['verdict'] for item in payload['claim_checks']],
+                             ['SUPPORTED', 'CONTRADICTED', 'UNCLEAR', 'UNCLEAR'])
+            self.assertNotIn('partial_unverified', payload['claim_checks'][0])
+            self.assertNotIn('partial_unverified', payload['claim_checks'][1])
+            self.assertTrue(all(item['partial_unverified'] is True for item in payload['claim_checks'][2:]))
+        prompts = [prompt for name, prompt, _ in T.FakeGateway.requests if name == 'ptssam_round_judge_scores']
+        self.assertTrue(all('이 주장을 정확성 감점이나 근거 부족 사유에서 제외하십시오' in prompt for prompt in prompts))
+
+    def test_partial_search_without_evidence_excludes_accuracy_score(self):
+        """모든 근거가 보류되면 모형이 정확성 점수를 내도 결과에는 집계하지 않는다."""
+        self._start_answered_round()
+        T.FakeGateway.scores = {'accuracy': 1}
+
+        def claims(payload):
+            [sentence] = payload['sentences']
+            self.assertEqual(sentence['evidence'], [])
+            return [{'sentence_index': 0, 'claim': sentence['text'], 'verdict': 'NOT_FOUND',
+                     'reason': '근거 없음', 'evidence_index': -1}]
+
+        question, _ = self._evaluate_with_be_chunks(index_status='PARTIAL', claim_plan=claims, include_chunks=False)
+        [deferred] = question['claimChecks']
+        self.assertEqual(deferred['verdict'], 'UNCLEAR')
+        self.assertIn('LOGIC', question['scores'])
+        self.assertNotIn('ACCURACY', question['scores'])
+        self.assertNotIn('ACCURACY', self.result_body()['report']['summary'])
+
+    def test_partial_search_rejects_out_of_range_claim_without_deduction(self):
+        """존재하지 않는 문장 번호의 감점 판정은 버리고 실제 문장을 확인 보류한다."""
+        self._start_answered_round()
+        T.FakeGateway.scores = {'accuracy': 1}
+
+        def claims(payload):
+            return [{'sentence_index': 1, 'claim': '존재하지 않는 주장', 'verdict': 'NOT_FOUND',
+                     'reason': '모형 판정', 'evidence_index': -1}]
+
+        question, _ = self._evaluate_with_be_chunks(index_status='PARTIAL', claim_plan=claims)
+        [deferred] = question['claimChecks']
+        self.assertEqual((deferred['claim'], deferred['verdict']), ('실제 운영 목표는 37명입니다.', 'UNCLEAR'))
+        self.assertNotIn('ACCURACY', question['scores'])
+
+    def test_complete_search_keeps_not_found_verdict(self):
+        """READY 검색에서 원문 근거를 못 찾은 판정은 기존 채점 규칙을 유지한다."""
+        self._start_answered_round()
+
+        def claims(payload):
+            [sentence] = payload['sentences']
+            return [{'sentence_index': 0, 'claim': sentence['text'], 'verdict': 'NOT_FOUND',
+                     'reason': '근거 없음', 'evidence_index': -1}]
+
+        question, scoring = self._evaluate_with_be_chunks(claim_plan=claims)
+        [claim] = question['claimChecks']
+        self.assertEqual(claim['verdict'], 'NOT_FOUND')
+        self.assertIn('ACCURACY', question['scores'])
+        self.assertTrue(all('partial_unverified' not in payload['claim_checks'][0] for payload in scoring))
 
     def test_idempotency_rules(self):
         self.sync = False

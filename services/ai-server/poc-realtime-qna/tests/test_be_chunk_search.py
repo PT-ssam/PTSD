@@ -79,6 +79,16 @@ def test_index_state_is_not_lost(provider, state):
         assert be_chunk_search.search_project_chunks('7', '질의', session_id='9', client=client)['indexStatus'] == state
 
 
+def test_partial_search_preserves_failure_details_and_does_not_confirm_exhaustive_citations(provider):
+    """부분 결과의 실패 코드는 보존하고 정확 인용이 유일하다고 단정하지 않는다."""
+    data = {'indexStatus': 'PARTIAL', 'chunks': [{'chunkId': '3:e00001#0', 'fileId': '3'}],
+            'failedFileIds': ['4'], 'fileErrors': [{'fileId': '4', 'errorCode': 'EMBEDDING_ARTIFACT_NOT_FOUND'}]}
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={'data': data}))) as client:
+        assert be_chunk_search.search_project_chunks('7', '근거', session_id='9', client=client) == data
+        with pytest.raises(ValueError, match='PARTIAL'):
+            be_chunk_search.citation_chunks('7', JOB_ID, 1, ['3', '4'], client=client)
+
+
 def test_without_service_token_does_not_embed_or_call(provider, monkeypatch):
     """서비스 토큰이 없으면 임베딩이나 조회를 실행하지 않는다."""
     monkeypatch.delenv('DOCUMENT_JOB_CALLBACK_TOKEN')
