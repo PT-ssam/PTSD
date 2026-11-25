@@ -217,7 +217,7 @@ class BeJobsTest(BeJobsBase):
         with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true'}), \
                 patch.object(be_jobs, '_ready_analysis', return_value=analysis), \
                 patch.object(be_jobs.httpx, 'Client', return_value=search_client), \
-                patch.object(be_chunk_search, 'embedding_provider') as provider:
+                patch.object(be_chunk_search, 'query_embedding_provider') as provider:
             self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
             provider.assert_not_called()
 

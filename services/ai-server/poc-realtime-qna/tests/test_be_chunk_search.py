@@ -14,7 +14,7 @@ JOB_ID = "36ca663d-3b8e-4eeb-8e6e-43a06edf9195"
 def provider(monkeypatch):
     model = Mock(model_id='BAAI/bge-m3')
     model.embed.return_value = [SimpleNamespace(vector=[1.0, *([0.0] * 1023)])]
-    monkeypatch.setattr(be_chunk_search, 'embedding_provider', lambda: model)
+    monkeypatch.setattr(be_chunk_search, 'query_embedding_provider', lambda: model)
     monkeypatch.setenv('PTSSAM_BE_BASE_URL', 'http://backend:8080/')
     monkeypatch.setenv('DOCUMENT_JOB_CALLBACK_TOKEN', 'worker-test-token')
     return model

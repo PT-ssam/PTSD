@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from src.ai_eval import embeddings
@@ -28,6 +28,45 @@ class BGEEmbeddingTests(unittest.TestCase):
             self.assertEqual(len(created), 1)
             self.assertTrue(all(p._model is created[0] for p in providers))
             self.assertTrue(all(p._encode_lock is providers[0]._encode_lock for p in providers))
+
+    def test_query_embedding_uses_its_own_local_model_with_remote_file_worker(self):
+        """문서 워커가 원격이어도 검색은 지정된 로컬 모델만 연다."""
+        from src.file_jobs import embedding as file_embedding
+
+        factory = Mock(return_value=FakeBGE())
+        worker = Mock()
+        with patch.dict('os.environ', {
+            'FILE_EMBEDDING_PROVIDER': 'remote',
+            'FILE_EMBEDDING_URL': 'https://file-worker.invalid',
+            'FILE_EMBEDDING_TOKEN': 'test-file-token',
+            'PTSSAM_INFERENCE_URL': 'https://legacy-inference.invalid',
+            'PTSSAM_QUERY_BGE_MODEL_PATH': '/models/bge-m3',
+            'PTSSAM_BGE_MODEL_PATH': '/models/legacy',
+            'PTSSAM_BGE_LOCAL_FILES_ONLY': '0',
+            'PTSSAM_BGE_DEVICE': 'cpu',
+        }, clear=True), patch.dict(embeddings._MODEL_CACHE, {}, clear=True), patch.dict(
+            'sys.modules', {'sentence_transformers': SimpleNamespace(SentenceTransformer=factory)}
+        ), patch('src.ai_eval.inference_client.InferenceClient', return_value=worker) as remote:
+            query = embeddings.query_embedding_provider()
+            factory.assert_not_called()
+            [result] = query.embed(['질문 검색'])
+            self.assertEqual((result.model_id, result.dimensions), ('BAAI/bge-m3', 1024))
+            factory.assert_called_once_with('/models/bge-m3', device='cpu', local_files_only=True)
+            remote.assert_not_called()
+            self.assertIs(file_embedding.embedding_provider(), worker)
+            remote.assert_called_once_with(base_url='https://file-worker.invalid', token='test-file-token')
+
+    def test_query_embedding_defaults_to_the_cached_model_and_rejects_blank_path(self):
+        """전용 경로를 생략하면 기본 BGE-M3 캐시를 사용하고 빈 문자열은 거절한다."""
+        factory = Mock(return_value=FakeBGE())
+        with patch.dict('os.environ', {'PTSSAM_BGE_MODEL_PATH': '/models/file-worker'}, clear=True), patch.dict(
+            embeddings._MODEL_CACHE, {}, clear=True
+        ), patch.dict('sys.modules', {'sentence_transformers': SimpleNamespace(SentenceTransformer=factory)}):
+            embeddings.query_embedding_provider().embed(['질문 검색'])
+        factory.assert_called_once_with('BAAI/bge-m3', device=None, local_files_only=True)
+        with patch.dict('os.environ', {'PTSSAM_QUERY_BGE_MODEL_PATH': ' '}):
+            with self.assertRaisesRegex(embeddings.EmbeddingConfigurationError, 'PTSSAM_QUERY_BGE_MODEL_PATH'):
+                embeddings.query_embedding_provider()
 
     def test_dense_embeddings_are_normalized_and_identified(self):
         rows = BGEM3Provider(model=FakeBGE()).embed(['운영 계획', 'implementation'])

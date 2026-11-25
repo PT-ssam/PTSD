@@ -185,7 +185,7 @@ class EvaluationJobTest(_Base):
                 patch.object(be_chunk_search.httpx, 'Client',
                              side_effect=lambda **options: client_factory(
                                  transport=httpx.MockTransport(respond), **options)), \
-                patch.object(be_chunk_search, 'embedding_provider', return_value=model):
+                patch.object(be_chunk_search, 'query_embedding_provider', return_value=model):
             response = self.c.post('/internal/evaluation-jobs', json=job_body(attempt=attempt))
         self.assertEqual(response.status_code, 202, response.text)
         self.assertEqual(len(requests), len(sentences))
