@@ -4,34 +4,50 @@ import com.ptssam.backendapi.domain.personas.dto.GeneratedQuestion;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
-import reactor.core.publisher.Mono;
+import io.r2dbc.spi.Row;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.UUID;
 
 @Repository
 @RequiredArgsConstructor
 public class PersonaResultRepository {
+    private static final String ACTIVE_JOB = """
+            SELECT j.persona_generation_job_id, s.persona_set_id, s.project_id, p.initial_persona_set_id,
+                   s.revision_key IS NULL AS initial, j.attempt_no, j.dispatch_attempts, j.status::text, j.error_code
+            FROM persona_generation_jobs j
+            JOIN persona_sets s USING (persona_set_id)
+            JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
+            JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            """;
     private final DatabaseClient db;
 
-    public record Job(long setId, long projectId, Long initialSetId, boolean initial, int attemptNo, int dispatchAttempts,
-                      String status, String errorCode) {}
+    public record Job(UUID id, long setId, long projectId, Long initialSetId, boolean initial, int attemptNo,
+                      int dispatchAttempts, String status, String errorCode) {}
 
     // 같은 프로젝트 등록·삭제와 같은 행에서 직렬화하고 콜백 처리 동안 현재 시도를 고정한다.
     public Mono<Job> lockJob(UUID jobId) {
-        return db.sql("""
-                SELECT s.persona_set_id, s.project_id, p.initial_persona_set_id, s.revision_key IS NULL AS initial, j.attempt_no,
-                       j.dispatch_attempts, j.status::text, j.error_code
-                FROM persona_generation_jobs j
-                JOIN persona_sets s USING (persona_set_id)
-                JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
-                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+        return db.sql(ACTIVE_JOB + """
                 WHERE j.persona_generation_job_id = :job
                 FOR UPDATE OF p, j FOR SHARE OF u
-                """).bind("job", jobId).map((row, meta) -> new Job(row.get("persona_set_id", Long.class),
-                        row.get("project_id", Long.class), row.get("initial_persona_set_id", Long.class), row.get("initial", Boolean.class),
-                        row.get("attempt_no", Integer.class), row.get("dispatch_attempts", Integer.class),
-                        row.get("status", String.class), row.get("error_code", String.class))).one();
+                """).bind("job", jobId).map((row, meta) -> mapJob(row)).one();
+    }
+
+    // 후보 조회 후 다른 파드나 콜백이 먼저 처리했는지 다시 확인한다.
+    public Mono<Job> lockRejectedJob(UUID jobId) {
+        return db.sql(ACTIVE_JOB + """
+                WHERE j.persona_generation_job_id=:job AND j.status='PENDING'
+                  AND j.dispatch_rejection_retry_at <= now()
+                FOR UPDATE OF p, j SKIP LOCKED FOR SHARE OF u SKIP LOCKED
+                """).bind("job", jobId).map((row, meta) -> mapJob(row)).one();
+    }
+
+    private static Job mapJob(Row row) {
+        return new Job(row.get("persona_generation_job_id", UUID.class), row.get("persona_set_id", Long.class),
+                row.get("project_id", Long.class), row.get("initial_persona_set_id", Long.class),
+                row.get("initial", Boolean.class), row.get("attempt_no", Integer.class),
+                row.get("dispatch_attempts", Integer.class), row.get("status", String.class), row.get("error_code", String.class));
     }
 
     public record Target(long id, long projectId, String prompt) {}
@@ -58,21 +74,34 @@ public class PersonaResultRepository {
                 .bind("priority", question.priority()).bind("metadata", question.metadata().toString()).then();
     }
 
-    public Mono<Void> publish(UUID jobId, Job job, String version) {
+    public Mono<Void> publish(Job job, String version) {
         var complete = db.sql("""
-                UPDATE persona_generation_jobs SET status='SUCCEEDED', completed_at=now(), base_prompt_version=:version
+                UPDATE persona_generation_jobs SET status='SUCCEEDED', completed_at=now(),
+                       base_prompt_version=:version, dispatch_rejection_retry_at=NULL
                 WHERE persona_generation_job_id=:id
-                """).bind("id", jobId).bind("version", version).then();
+                """).bind("id", job.id()).bind("version", version).then();
         if (!job.initial()) return complete;
-        // 최초 구성 작업의 성공만 프로젝트 기본 구성을 공개한다.
-        return complete.then(db.sql("UPDATE projects SET initial_persona_set_id=:set WHERE id=:project")
-                .bind("set", job.setId()).bind("project", job.projectId()).then());
+        // 질문을 모두 저장한 최초 구성만 공개하고, 처리 중인 프로젝트를 시작 가능 상태로 전환한다.
+        return complete.then(db.sql("""
+                UPDATE projects
+                SET initial_persona_set_id=:set,
+                    status=CASE WHEN status='PROCESSING' THEN 'READY'::project_status ELSE status END,
+                    updated_at=CURRENT_TIMESTAMP
+                WHERE id=:project
+                """).bind("set", job.setId()).bind("project", job.projectId()).then());
     }
 
-    public Mono<Void> markFailed(UUID jobId, String errorCode) {
-        return db.sql("""
-                UPDATE persona_generation_jobs SET status='FAILED', completed_at=now(), error_code=:error
+    public Mono<Void> markFailed(Job job, String errorCode) {
+        var fail = db.sql("""
+                UPDATE persona_generation_jobs SET status='FAILED', completed_at=now(),
+                       error_code=:error, dispatch_rejection_retry_at=NULL
                 WHERE persona_generation_job_id=:job
-                """).bind("job", jobId).bind("error", errorCode).then();
+                """).bind("job", job.id()).bind("error", errorCode).then();
+        if (!job.initial()) return fail;
+        // 최초 준비가 실패한 프로젝트만 실패로 바꾼다. 이전에 공개한 구성은 계속 사용할 수 있다.
+        return fail.then(db.sql("""
+                UPDATE projects SET status='FAILED', updated_at=CURRENT_TIMESTAMP
+                WHERE id=:project AND status='PROCESSING' AND initial_persona_set_id IS NULL
+                """).bind("project", job.projectId()).then());
     }
 }
