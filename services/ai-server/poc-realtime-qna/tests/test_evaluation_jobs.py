@@ -1,16 +1,19 @@
 """P-07 평가 작업(/internal/evaluation-jobs) — fakes only (no network, no paid calls)."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import be_contract, be_registry, evaluation_jobs as E, rounds
+from src.ai_eval import be_chunk_search, be_contract, be_registry, evaluation_jobs as E, round_reports, rounds
 from tests import test_agent_pipeline as AP
 from tests import test_rounds as T
 
@@ -122,6 +125,124 @@ class EvaluationJobTest(_Base):
         self.assertEqual(status['report']['questions'], report['questions'])
         self.assertIsNotNone(status['heartbeatAt'])
         self.assertEqual(E._get('c3d2a1b0-0000-4000-8000-000000000001')['callback_status'], 'DELIVERED')
+
+    def _start_answered_round(self):
+        started = self.start()
+        rid, turn = started['round_id'], started['turn']
+        self.answer(rid, turn['turn_id'], text='실제 운영 목표는 37명입니다.')
+        self.settle()
+        self.link(rid)
+        return rid
+
+    def _evaluate_with_be_chunks(self, *, index_status='READY', http_status=200, attempt=1, leading_chunks=()):
+        original = '실제 운영 목표는 37명입니다.'
+        context = '검색용 제목 999명\n'
+        requests = []
+
+        def respond(request):
+            self.assertEqual(str(request.url), 'http://be.test/api/internal/project/42/chunks/search')
+            self.assertEqual(request.headers['authorization'], 'Bearer cb')
+            payload = json.loads(request.content)
+            self.assertEqual(payload, {'sessionId': BE_SESSION, 'model': 'BAAI/bge-m3',
+                                       'queryEmbedding': [1.0] + [0.0] * 1023, 'topK': 5})
+            requests.append(payload)
+            if http_status != 200:
+                return httpx.Response(http_status)
+            chunks = [*leading_chunks, {
+                'chunkId': '928:e00002#0', 'fileId': '928', 'fileType': 'RFP',
+                'text': context + original, 'sectionPath': ['운영 목표'],
+                'sourceRefs': [{'elementId': 'e00002', 'loc': {'page': 12, 'bbox': [1, 2, 3, 4]},
+                                'textRange': {'start': len(context), 'end': len(context + original)}}],
+            }] if index_status == 'READY' else []
+            return httpx.Response(200, json={'data': {'indexStatus': index_status, 'chunks': chunks}})
+
+        def embed(texts):
+            self.assertEqual(texts, [original])
+            return [SimpleNamespace(vector=[1.0] + [0.0] * 1023)]
+
+        def claims(payload):
+            [sentence] = payload['sentences']
+            [ref] = [candidate for candidate in sentence['evidence'] if candidate['source_type'] == 'RFP']
+            self.assertLessEqual(len(sentence['evidence']), 5)
+            self.assertEqual(ref['quote'], original)
+            return [{'sentence_index': sentence['index'], 'claim': original, 'verdict': 'SUPPORTED',
+                     'reason': '제출 RFP의 운영 목표와 일치', 'evidence_index': ref['n']}]
+
+        T.FakeGateway.requests.clear()
+        T.FakeGateway.claim_plan = claims
+        model = SimpleNamespace(model_id='BAAI/bge-m3', embed=embed)
+        client_factory = httpx.Client
+        with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true',
+                                        'DOCUMENT_JOB_CALLBACK_TOKEN': 'cb',
+                                        'PTSSAM_AGENT_CLAIM_CHECK': 'true'}), \
+                patch.object(be_chunk_search.httpx, 'Client',
+                             side_effect=lambda **options: client_factory(
+                                 transport=httpx.MockTransport(respond), **options)), \
+                patch.object(be_chunk_search, 'embedding_provider', return_value=model):
+            response = self.c.post('/internal/evaluation-jobs', json=job_body(attempt=attempt))
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(len(requests), 1)
+        result = self.result_body()
+        self.assertEqual((result['status'], result['attemptNo']), ('SUCCEEDED', attempt), result)
+        self.assertEqual(be_contract.validate('evaluationJobResult', result), [])
+        [question] = result['report']['questions']
+        scoring = [payload for name, _, payload in T.FakeGateway.requests if name == 'ptssam_round_judge_scores']
+        self.assertTrue(scoring)
+        return question, scoring
+
+    def _assert_be_accuracy_evidence(self, **options):
+        question, scoring = self._evaluate_with_be_chunks(**options)
+        [claim] = question['claimChecks']
+        self.assertEqual(claim['verdict'], 'SUPPORTED')
+        self.assertEqual(
+            {key: claim['evidence'][key] for key in ('fileId', 'elementId', 'page', 'bbox', 'quote')},
+            {'fileId': '928', 'elementId': 'e00002', 'page': 12, 'bbox': [1, 2, 3, 4],
+             'quote': '실제 운영 목표는 37명입니다.'})
+        self.assertIn('ACCURACY', question['scores'])
+        self.assertTrue(all(payload['claim_checks'][0]['evidence']['quote'] == claim['evidence']['quote']
+                            for payload in scoring))
+
+    def test_worker_passes_session_scoped_be_chunks_to_accuracy_scoring_and_callback(self):
+        """신규 평가의 사실 확인, 점수 입력과 결과 콜백에 같은 실제 출처를 남긴다."""
+        self._start_answered_round()
+        self._assert_be_accuracy_evidence()
+
+    def test_worker_rechecks_legacy_cached_report_against_be_chunks(self):
+        """로컬에서 먼저 저장된 보고서가 있어도 BE 근거를 적용해 다시 채점한다."""
+        rid = self._start_answered_round()
+        rounds.end_round(rid, self.owner, duration_sec=30, reason='session_ended')
+        self.assertIsNotNone(round_reports.load_report(rid))
+        self._assert_be_accuracy_evidence()
+
+    def _assert_retry_searches_again(self, **first_search):
+        rid = self._start_answered_round()
+        question, scoring = self._evaluate_with_be_chunks(**first_search)
+        self.assertEqual(question['claimChecks'], [])
+        self.assertTrue(all(payload['claim_checks'] == [] for payload in scoring))
+        self.assertNotIn('claim_evidence_source', round_reports.load_report(rid))
+        self._assert_be_accuracy_evidence(attempt=2)
+
+    def test_worker_requeries_in_next_attempt_when_index_was_pending(self):
+        """적재 대기였던 보고서는 현재 시도를 끝내고 다음 시도에서 다시 조회한다."""
+        self._assert_retry_searches_again(index_status='PENDING')
+
+    def test_worker_requeries_in_next_attempt_when_be_search_failed(self):
+        """첫 검색이 HTTP 503이어도 준비된 다음 시도에서 사실 확인 근거를 얻는다."""
+        self._assert_retry_searches_again(http_status=503)
+
+    def test_worker_keeps_rfp_evidence_when_a_ppt_chunk_has_many_references(self):
+        """상위 PPT 청크에 인용이 여섯 개여도 뒤쪽 RFP의 근거가 채점에 들어간다."""
+        text = '\n'.join(f'발표 근거 {index}' for index in range(6))
+        refs = []
+        start = 0
+        for index, line in enumerate(text.splitlines()):
+            refs.append({'elementId': f'e{index:05d}', 'loc': {'slide': 3},
+                         'textRange': {'start': start, 'end': start + len(line)}})
+            start += len(line) + 1
+        ppt = {'chunkId': '927:e00000#0', 'fileId': '927', 'fileType': 'ADDITIONAL',
+               'text': text, 'sectionPath': ['발표'], 'sourceRefs': refs}
+        self._start_answered_round()
+        self._assert_be_accuracy_evidence(leading_chunks=[ppt])
 
     def test_idempotency_rules(self):
         self.sync = False

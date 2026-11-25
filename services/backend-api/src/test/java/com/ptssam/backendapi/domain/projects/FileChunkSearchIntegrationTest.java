@@ -57,8 +57,12 @@ class FileChunkSearchIntegrationTest {
 
     @AfterEach
     void cleanUp() {
-        db.sql("DELETE FROM sessions WHERE project_id IN (:project,:another)")
-                .bind("project", project).bind("another", another).then()
+        db.sql("""
+                DELETE FROM evaluation_jobs WHERE session_id IN (
+                    SELECT id FROM sessions WHERE project_id IN (:project,:another))
+                """).bind("project", project).bind("another", another).then()
+                .then(db.sql("DELETE FROM sessions WHERE project_id IN (:project,:another)")
+                        .bind("project", project).bind("another", another).then())
                 .then(db.sql("""
                         DELETE FROM persona_generation_jobs WHERE persona_set_id IN (
                             SELECT persona_set_id FROM persona_sets WHERE project_id IN (:project,:another))
@@ -185,6 +189,51 @@ class FileChunkSearchIntegrationTest {
                 .expectStatus().isOk().expectBody().jsonPath("$.data.indexStatus").isEqualTo("READY")
                 .jsonPath("$.data.chunks.length()").isEqualTo(1)
                 .jsonPath("$.data.chunks[0].fileId").isEqualTo(Long.toString(target));
+    }
+
+    @Test
+    @DisplayName("평가 중인 세션의 전송을 선점한 활성 작업만 제출 문서를 검색할 수 있다")
+    void searchesSubmittedChunksWhileSessionIsEvaluating() {
+        long target = uploadedFile(project);
+        String chunk = insertChunk(indexedJob(target, MODEL), 0, QUERY, "사실 확인에 쓸 제출 문서");
+        long unsubmitted = createUploadedFile(project);
+        insertChunk(indexedJob(unsubmitted, MODEL), 0, QUERY, "제출하지 않은 문서");
+        long evaluating = createSession(project, "EVALUATING");
+        long otherEvaluating = createSession(another, "EVALUATING");
+        var request = Map.<String, Object>of("model", MODEL, "queryEmbedding", QUERY, "sessionId", evaluating);
+
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        db.sql("INSERT INTO evaluation_jobs (session_id) VALUES (:id), (:other)")
+                .bind("id", evaluating).bind("other", otherEvaluating).then().block(WAIT);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        db.sql("UPDATE evaluation_jobs SET dispatch_attempts=1 WHERE session_id IN (:id,:other)")
+                .bind("id", evaluating).bind("other", otherEvaluating).then().block(WAIT);
+
+        // AI는 접수 응답 전에 실행을 시작할 수 있다. 선점 이후에는 PENDING과 DISPATCHED 모두 허용한다.
+        for (String status : List.of("PENDING", "DISPATCHED")) {
+            db.sql("UPDATE evaluation_jobs SET status=CAST(:status AS evaluation_job_status) WHERE session_id=:id")
+                    .bind("id", evaluating).bind("status", status).then().block(WAIT);
+            postScoped(project, TOKEN, request).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.indexStatus").isEqualTo("READY")
+                    .jsonPath("$.data.chunks.length()").isEqualTo(1)
+                    .jsonPath("$.data.chunks[0].chunkId").isEqualTo(chunk)
+                    .jsonPath("$.data.chunks[0].fileId").isEqualTo(Long.toString(target))
+                    .jsonPath("$.data.chunks[0].text").isEqualTo("사실 확인에 쓸 제출 문서");
+        }
+
+        var restricted = new LinkedHashMap<>(request);
+        restricted.put("fileIds", List.of(unsubmitted));
+        postScoped(project, TOKEN, restricted).expectStatus().isNotFound();
+        restricted.remove("fileIds");
+        restricted.put("sessionId", otherEvaluating);
+        postScoped(project, TOKEN, restricted).expectStatus().isNotFound();
+
+        db.sql("UPDATE evaluation_jobs SET status='SUCCEEDED', completed_at=now() WHERE session_id=:id")
+                .bind("id", evaluating).then().block(WAIT);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        db.sql("UPDATE sessions SET status='EVALUATED' WHERE id=:id")
+                .bind("id", evaluating).then().block(WAIT);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
     }
 
     @Test
