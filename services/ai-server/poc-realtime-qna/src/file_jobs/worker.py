@@ -47,6 +47,12 @@ def process(kind, request, root, *, lock_fd=None):
     source = root / ('source' + Path(request['storageKey']).suffix.lower())
     storage.download(request['storageKey'], source, max_bytes=MAX_UPLOAD_BYTES)
     doc = parse_file(source, root / 'parsed', consume_source=True, lock_fd=lock_fd)
+    # 그림 분석 + 표 다시 읽기. 실패하거나 API 키가 없으면 파서 결과를 그대로 올린다.
+    from .enrich import enrich_document
+    try:
+        enrich_document(doc)
+    except Exception as exc:
+        log.warning('Document enrichment failed jobId=%s: %s', request['jobId'], type(exc).__name__)
     data = doc.read_bytes()
     json.loads(data)
     for asset in (doc.parent / 'assets').rglob('*'):
