@@ -27,9 +27,9 @@ deploy/
 ### dev DB 마이그레이션
 
 - dev BE는 `schema.sql` 자동 실행을 끄고 Flyway로 변경분만 적용한다. 기존 JDBC 자격 증명은 `rds-credentials`에서 가져온다.
-- 처음 전환할 때 개발 DB의 스키마가 036까지 반영됐는지 확인한 뒤, 같은 DB와 스키마에 Flyway `baseline`을 한 번 실행한다. 빈 DB는 먼저 기준 스키마를 준비한다. 기존 DB에 `schema.sql`을 실행하면 데이터가 삭제된다.
-- Flyway CLI를 쓴다면 JDBC URL·사용자·비밀번호는 `FLYWAY_URL`, `FLYWAY_USER`, `FLYWAY_PASSWORD`에 설정하고, 백엔드 디렉토리에서 `flyway -baselineVersion=36 -locations=filesystem:src/main/resources/db/migration baseline`을 실행한다.
-- 신규 변경은 `V037__변경_내용.sql`부터 추가한다. BE는 RollingUpdate 중 이전 파드와 잠깐 겹치므로 두 코드 버전이 모두 쓸 수 있는 변경부터 적용한다. 이전 이미지가 부팅할 때 DB를 초기화하는 상태라면, 첫 전환 때 그 이미지가 재기동해도 초기화하지 않도록 배포 환경에서 `SPRING_SQL_INIT_MODE=never`를 우선 적용한다.
+- 처음 전환할 때 개발 DB의 스키마가 현재 `schema.sql`의 기준 구조와 일치하는지 확인한 뒤, Flyway `baseline`을 버전 0으로 한 번 실행한다. 빈 DB는 먼저 기준 스키마를 준비한다. 기존 DB에 `schema.sql`을 실행하면 데이터가 삭제된다.
+- Flyway CLI를 쓴다면 JDBC URL·사용자·비밀번호는 `FLYWAY_URL`, `FLYWAY_USER`, `FLYWAY_PASSWORD`에 설정하고, 백엔드 디렉토리에서 `flyway -baselineVersion=0 -locations=filesystem:src/main/resources/db/migration baseline`을 실행한다.
+- Flyway는 `db/migration`의 `V001`부터 적용한다. BE는 RollingUpdate 중 이전 파드와 잠깐 겹치므로 두 코드 버전이 모두 쓸 수 있는 변경부터 적용한다. 이전 이미지가 부팅할 때 DB를 초기화하는 상태라면, 첫 전환 때 그 이미지가 재기동해도 초기화하지 않도록 배포 환경에서 `SPRING_SQL_INIT_MODE=never`를 우선 적용한다.
 
 ### dev S3 경로 버전
 

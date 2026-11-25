@@ -95,7 +95,7 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 | `prod` | `never` | 공유 `application-prod.properties` |
 | `local` | 개인 설정에 따름(공통 기본은 `never`) | 기존 개인 `application-local.properties` 필요 |
 
-dev는 기존 DB를 보존하고 Flyway로 `db/migration`의 새 변경분을 기동 시 적용한다. 첫 전환 때 기준 버전 36을 등록하고, 신규 SQL은 `V037__변경_내용.sql`부터 추가한다. [dev DB 전환 절차](../../deploy/README.md#dev-db-마이그레이션)를 참고한다. dev에는 위 개발 계정을 생성하고 prod 스키마는 배포 전에 별도로 적용한다.
+dev는 기존 DB를 보존하고 Flyway로 `db/migration`의 새 변경분을 기동 시 적용한다. 첫 전환 때 `schema.sql`을 기준으로 버전 0을 등록하고, Flyway 변경분은 `V001`부터 적용한다. [dev DB 전환 절차](../../deploy/README.md#dev-db-마이그레이션)를 참고한다. dev에는 위 개발 계정을 생성하고 prod 스키마는 배포 전에 별도로 적용한다.
 
 DB(`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, dev의 `DB_JDBC_URL`), JWT(`JWT_SECRET`, `JWT_REFRESH_SECRET`), Redis(`REDIS_HOST`, `REDIS_PORT`) 값을 환경변수로 주입한다. 사용하는 기능의 토큰과 S3 설정도 환경변수로 전달한다. Kubernetes에서는 일반 설정은 ConfigMap, 비밀번호·서명키·토큰은 Secret으로 관리한다. dev/prod 파일만 Git과 Docker 빌드에 포함하고 개인 설정과 `.env`는 제외한다.
 
@@ -111,7 +111,7 @@ DB 없이 프로필 설정만 확인하려면 다음 테스트를 실행한다.
 
 ## prod 최초 운영자 등록
 
-기존 배포 DB에는 새 BE 배포 전에 `src/main/resources/db/migrations/006-add-user-role.sql`을 한 번 적용한다. 기존 회원과 신규 가입의 기본 역할은 `USER`다.
+`schema.sql` 기준 기존 회원과 신규 가입의 기본 역할은 `USER`다.
 
 가입을 마친 운영자 본인의 사용자 ID를 확인한 뒤 권한이 있는 DB 계정으로 실행한다.
 
@@ -127,7 +127,7 @@ RETURNING id, role;
 
 `PATCH /api/user/me/password`에 Bearer 액세스 토큰과 CSRF 쿠키·헤더를 보내고, JSON에 `currentPassword`와 `newPassword`를 넣는다. `204`를 받으면 프론트에서 액세스 토큰을 지우고 로그인 화면으로 이동한다.
 
-기존 배포 DB에는 `src/main/resources/db/migrations/011-add-user-auth-version.sql`을 먼저 적용한다. 모든 BE 파드를 새 버전으로 교체한 뒤 프론트에서 비밀번호 변경을 연다. 구버전 파드는 변경으로 무효화된 JWT의 인증 버전을 검사하지 않는다.
+`schema.sql`에 `users.auth_version`이 포함돼 있다. 모든 BE 파드를 새 버전으로 교체한 뒤 프론트에서 비밀번호 변경을 연다. 구버전 파드는 변경으로 무효화된 JWT의 인증 버전을 검사하지 않는다.
 
 ## Session WebSocket
 
