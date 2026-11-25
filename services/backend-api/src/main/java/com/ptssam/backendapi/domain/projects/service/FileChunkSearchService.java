@@ -10,8 +10,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -25,7 +27,7 @@ public class FileChunkSearchService {
     private final FileChunkSearchRepository repository;
     private final ObjectMapper mapper;
 
-    // AI가 만든 검색 벡터로 프로젝트 내 청크를 조회한다. 검색할 파일이 준비되기 전에는 빈 목록을 반환한다.
+    // 제출 파일 일부가 실패해도 적재된 청크와 파일별 오류를 같은 응답으로 반환한다.
     public Mono<FileChunkSearchResponse> search(long projectId, FileChunkSearchRequest request) {
         boolean citationScan = request.afterChunkId() != null;
         int topK = request.topK() == null ? DEFAULT_TOP_K : request.topK();
@@ -84,13 +86,16 @@ public class FileChunkSearchService {
         if (!result.scopeFound() || requestedCount > 0 && result.fileCount() != requestedCount) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "해당 작업 또는 세션의 검색 범위를 찾을 수 없습니다.");
         }
+        JsonNode fileErrors = mapper.readTree(result.fileErrors());
+        var failedFileIds = new ArrayList<String>(fileErrors.size());
+        fileErrors.forEach(error -> failedFileIds.add(error.path("fileId").asString()));
         Long nextChunkId = result.nextChunkId();
-        return new FileChunkSearchResponse(state(result), mapper.readTree(result.chunks()),
+        return new FileChunkSearchResponse(state(result), mapper.readTree(result.chunks()), failedFileIds, fileErrors,
                 nextChunkId == null ? null : nextChunkId.toString());
     }
 
     private static IndexStatus state(FileChunkSearchResult result) {
-        if (result.failedCount() > 0) return IndexStatus.FAILED;
+        if (result.failedCount() > 0) return result.readyCount() > 0 ? IndexStatus.PARTIAL : IndexStatus.FAILED;
         if (result.mismatchedCount() > 0) return IndexStatus.MODEL_MISMATCH;
         if (result.fileCount() > 0 && result.fileCount() == result.readyCount()) return IndexStatus.READY;
         return IndexStatus.PENDING;

@@ -46,7 +46,12 @@ public class FileChunkSearchRepository {
                 ), selected_files AS (
                     SELECT f.id, f.file_type, e.job_id, e.embedding_model,
                            e.index_status = 'SUCCEEDED' AS indexed,
-                           (parsing.status = 'FAILED' OR e.status = 'FAILED' OR e.index_status = 'FAILED') AS failed
+                           CASE
+                               WHEN parsing.status = 'FAILED'
+                                   THEN COALESCE(NULLIF(BTRIM(parsing.error_code), ''), 'DOCUMENT_PARSE_FAILED')
+                               WHEN e.status = 'FAILED' THEN e.error_code
+                               WHEN e.index_status = 'FAILED' THEN e.index_error_code
+                           END AS error_code
                     FROM submitted_scope p
                     CROSS JOIN LATERAL jsonb_array_elements(p.files) submitted
                     JOIN project_files f ON f.id = CAST(submitted->>'fileId' AS bigint)
@@ -56,9 +61,14 @@ public class FileChunkSearchRepository {
                     WHERE :allFiles OR f.id = ANY(:fileIds)
                 ), scope AS (
                     SELECT COUNT(*) AS files,
-                           COUNT(*) FILTER (WHERE indexed AND (:afterChunkId IS NOT NULL OR embedding_model = :model)) AS ready,
-                           COUNT(*) FILTER (WHERE failed) AS failed,
-                           COUNT(*) FILTER (WHERE indexed AND :afterChunkId IS NULL AND embedding_model <> :model) AS mismatched
+                           COUNT(*) FILTER (WHERE error_code IS NULL AND indexed
+                               AND (:afterChunkId IS NOT NULL OR embedding_model = :model)) AS ready,
+                           COUNT(error_code) AS failed,
+                           COUNT(*) FILTER (WHERE error_code IS NULL AND indexed
+                               AND :afterChunkId IS NULL AND embedding_model <> :model) AS mismatched,
+                           CAST(COALESCE(jsonb_agg(jsonb_build_object(
+                               'fileId', CAST(id AS text), 'errorCode', error_code
+                           ) ORDER BY id) FILTER (WHERE error_code IS NOT NULL), '[]'::jsonb) AS text) AS file_errors
                     FROM selected_files
                 ), best AS (
                     SELECT c.id, c.chunk_key, c.chunk_order, f.id AS file_id, f.file_type, c.chunk_text,
@@ -69,7 +79,9 @@ public class FileChunkSearchRepository {
                     FROM selected_files f
                     JOIN project_file_chunks c ON c.embedding_job_id = f.job_id
                     CROSS JOIN scope s
-                    WHERE s.files > 0 AND s.files = s.ready AND s.failed = 0
+                    WHERE (s.files = s.ready OR s.failed > 0)
+                      AND f.error_code IS NULL AND f.indexed
+                      AND (:afterChunkId IS NOT NULL OR f.embedding_model = :model)
                       AND (:allFiles OR s.files = :requestedCount)
                       AND CASE WHEN :afterChunkId IS NULL THEN public.vector_norm(c.embedding) > 0
                                ELSE c.id > :afterChunkId END
@@ -77,7 +89,7 @@ public class FileChunkSearchRepository {
                     LIMIT :topK
                 )
                 SELECT EXISTS (SELECT 1 FROM submitted_scope) AS scope_found,
-                       s.files, s.ready, s.failed, s.mismatched,
+                       s.files, s.ready, s.failed, s.mismatched, s.file_errors,
                        CAST(COALESCE((SELECT jsonb_agg(jsonb_build_object(
                            'chunkId', chunk_key, 'fileId', CAST(file_id AS text), 'fileType', file_type,
                            'text', chunk_text, 'sectionPath', section_path, 'sourceRefs', source_refs
@@ -101,7 +113,8 @@ public class FileChunkSearchRepository {
         return query.map((row, metadata) -> new FileChunkSearchResult(
                         row.get("scope_found", Boolean.class), row.get("files", Long.class),
                         row.get("ready", Long.class), row.get("failed", Long.class),
-                        row.get("mismatched", Long.class), row.get("chunks", String.class), row.get("next_chunk_id", Long.class)))
+                        row.get("mismatched", Long.class), row.get("chunks", String.class),
+                        row.get("file_errors", String.class), row.get("next_chunk_id", Long.class)))
                 .one();
     }
 }

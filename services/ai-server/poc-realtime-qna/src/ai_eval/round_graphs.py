@@ -250,7 +250,7 @@ class _Tracker:
         self.claim_retrieval_failed = threading.Event()
         self.claim_options = {}
         if claim_retriever is not None:
-            def retrieve(sentences: list[str]) -> tuple[list[dict], list[list[int]]]:
+            def retrieve(sentences: list[str]) -> RR.ClaimRetrieval:
                 try:
                     return claim_retriever(sentences)
                 except Exception:

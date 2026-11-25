@@ -23,12 +23,13 @@ from .ai_log import bind, log_context
 from .bedrock_gateway import configured_gateway
 from .embeddings import configured_embedding_provider
 from .round_prompts import (CLAIM_CHECK_PROMPT, COACHING_AUDIT_PROMPT, EXPERT_COACHING_PROMPT, INDICATOR_LABELS, INDICATOR_RUBRIC,
-                            JUDGE_INDICATOR_PROMPT, ROUND_PROMPT_VERSION)
+                            JUDGE_INDICATOR_PROMPT, PARTIAL_ACCURACY_PROMPT, ROUND_PROMPT_VERSION)
 
 logger = logging.getLogger('ptssam.round_reports')
 router = APIRouter()
 
 INDICATORS = ('accuracy', 'logic', 'persuasion', 'attitude')
+PARTIAL_CLAIM_REASON = '일부 제출 문서를 검색하지 못해 근거 확인을 보류했습니다.'
 NA_REASON = '사실 주장이 없어 채점하지 않았습니다.'   # v6 rubric na_text
 SCALE = 10
 SCORE_MIN, SCORE_MAX = 1, 10
@@ -39,7 +40,8 @@ IMPROVE_DELTA = 1          # insights: improved by at least this since the first
 DROP_DELTA = 1             # insights: dropped by at least this since the previous round
 MAX_REWRITES = 2
 
-ClaimRetriever = Callable[[list[str]], tuple[list[dict], list[list[int]]]]
+ClaimRetrieval = tuple[list[dict], list[list[int]], set[int]]
+ClaimRetriever = Callable[[list[str]], ClaimRetrieval]
 
 # ---------------------------------------------------------------- structured-output contracts (strict shape)
 
@@ -76,6 +78,11 @@ COACHING_AUDIT_SCHEMA = {
                        'type': 'object', 'additionalProperties': False, 'required': ['claim', 'supported', 'note'],
                        'properties': {'claim': _STR, 'supported': {'type': 'boolean'}, 'note': _STR}}},
                    'rewrite_instructions': _STR}}
+
+PARTIAL_ACCURACY_SCHEMA = {
+    'type': 'object', 'additionalProperties': False, 'required': ['accuracy'],
+    'properties': {'accuracy': _indicator_cell('accuracy')},
+}
 
 
 # ---------------------------------------------------------------- Korean helpers
@@ -279,20 +286,29 @@ def _numbers(text: str) -> set[str]:
     return set(_NUMBER.findall((text or '').replace(',', '')))
 
 
-def verify_claims(claims: list[dict], evidence: list[dict]) -> list[dict]:
+def verify_claims(claims: list[dict], evidence: list[dict], *,
+                  partial_candidates: dict[int, list[int]] | None = None) -> list[dict]:
     """Deterministic guards over the fact-checker output."""
     result = []
     for claim in claims[:MAX_CLAIMS]:
+        sentence_index = claim.get('sentence_index')
         verdict = claim['verdict'] if claim['verdict'] in CLAIM_VERDICTS else 'UNCLEAR'
         index = claim.get('evidence_index')
-        ref = evidence[index] if isinstance(index, int) and 0 <= index < len(evidence) else None
+        candidates = (partial_candidates or {}).get(sentence_index)
+        # 부분 검색에서는 다른 문장의 후보 인용을 확인 근거로 쓰지 않는다.
+        ref = evidence[index] if (type(index) is int and 0 <= index < len(evidence)
+                                  and (candidates is None or index in candidates)) else None
         if verdict == 'CONTRADICTED' and ref is None:
             verdict = 'NOT_FOUND'
         if verdict == 'SUPPORTED' and (ref is None or not _numbers(claim['claim']) <= _numbers(str(ref.get('quote')))):
-            verdict = 'UNCLEAR'   # a number in the claim that the cited passage does not contain is not "supported"
-        result.append({'sentence_index': claim.get('sentence_index'), 'claim': str(claim['claim'])[:120],
+            verdict = 'UNCLEAR'
+        result_item = {'sentence_index': sentence_index, 'claim': str(claim['claim'])[:120],
                        'verdict': verdict, 'reason': str(claim.get('reason') or ''),
-                       'evidence': ref if verdict != 'NOT_FOUND' else None})
+                       'evidence': ref if verdict != 'NOT_FOUND' else None}
+        if candidates is not None and verdict in ('NOT_FOUND', 'UNCLEAR'):
+            # 빠진 원문이 있으므로 검색 결과의 부재를 답변 오류로 판정하지 않는다.
+            result_item.update(verdict='UNCLEAR', reason=PARTIAL_CLAIM_REASON, evidence=None, partial_unverified=True)
+        result.append(result_item)
     return result
 
 
@@ -338,16 +354,33 @@ def check_claims_baseline(gateway, thread: dict, doc_namespace: str | list[str] 
         sentences = claim_sentences(claim_answers(thread))
         if not sentences:
             return []
-        evidence, per_sentence = (claim_retriever(sentences) if claim_retriever is not None
-                                  else claim_evidence(doc_namespace, sentences))
-        if not evidence:
+        partial_sentences = set()
+        if claim_retriever is not None:
+            evidence, per_sentence, partial_sentences = claim_retriever(sentences)
+        else:
+            evidence, per_sentence = claim_evidence(doc_namespace, sentences)
+        if not evidence and not partial_sentences:
             return []
         payload = claim_payload(thread['root']['question_text'], sentences, evidence, per_sentence)
         with log_context(purpose='report_claim_check'):
             result = _retry(lambda: gateway.generate_json(task='judge_evaluation', schema_name='ptssam_round_claim_check',
                                                           schema=CLAIM_CHECK_SCHEMA, system_prompt=CLAIM_CHECK_PROMPT,
                                                           payload=payload))
-        return verify_claims(result.data['claims'], evidence)
+        raw_claims = result.data['claims'][:MAX_CLAIMS]
+        scoped_claims = raw_claims
+        if partial_sentences:
+            scoped_claims = [claim for claim in raw_claims if type(claim['sentence_index']) is int
+                             and 0 <= claim['sentence_index'] < len(sentences)]
+        checked = verify_claims(scoped_claims, evidence,
+                                partial_candidates={index: per_sentence[index] for index in partial_sentences})
+        if len(scoped_claims) < len(raw_claims):
+            # 번호가 잘못된 판정은 버리고, 아직 판정이 없는 부분 검색 문장은 확인 보류한다.
+            covered = {claim['sentence_index'] for claim in scoped_claims}
+            remaining = MAX_CLAIMS - len(checked)
+            checked.extend({'sentence_index': index, 'claim': sentences[index][:120], 'verdict': 'UNCLEAR',
+                            'reason': PARTIAL_CLAIM_REASON, 'evidence': None, 'partial_unverified': True}
+                           for index in sorted(partial_sentences - covered)[:remaining])
+        return checked
     except Exception:
         logger.warning('claim check failed for %s; scoring without claim checks', thread['root'].get('id'), exc_info=True)
         return []
@@ -356,7 +389,8 @@ def check_claims_baseline(gateway, thread: dict, doc_namespace: str | list[str] 
 def claims_for_model(claim_checks: list[dict]) -> list[dict]:
     return [{'claim': item['claim'], 'verdict': item['verdict'], 'reason': item['reason'],
              'evidence': ({key: item['evidence'].get(key) for key in ('source_type', 'locator', 'section', 'quote')}
-                          if item.get('evidence') else None)} for item in claim_checks or []]
+                          if item.get('evidence') else None),
+             **({'partial_unverified': True} if item.get('partial_unverified') else {})} for item in claim_checks or []]
 
 
 def claim_summary(claim_checks: list[dict]) -> dict[str, int]:
@@ -418,6 +452,9 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
     judge_map = {judge['key']: judge for judge in judges}
     dialogue = _dialogue(thread, judge_map)
     model_evidence = R.evidence4(evidence)
+    has_deferred = any(claim.get('partial_unverified') for claim in claim_checks or [])
+    scoreable_checks = [claim for claim in claim_checks or []
+                        if claim['verdict'] in ('SUPPORTED', 'CONTRADICTED', 'NOT_FOUND')]
 
     def one(judge):
         prompt, payload = judge_scoring_request(judge, root, dialogue, model_evidence, items, claim_checks)
@@ -425,10 +462,28 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
             with log_context(purpose=f"report_judge_scoring:{judge['key']}"):
                 result = _retry(lambda: gateway.generate_json(task='judge_evaluation', schema_name='ptssam_round_judge_scores',
                                                               schema=JUDGE_INDICATOR_SCHEMA, system_prompt=prompt, payload=payload))
-            return judge['key'], result.data['scores']
+            scores = result.data['scores']
         except Exception:
             logger.exception('judge %s scoring failed for %s', judge['key'], root['id'])
             return judge['key'], None
+
+        if has_deferred and scoreable_checks:
+            # 혼합 답변의 정확성만 별도로 채점해 보류 주장과 원래 답변이 입력에 섞이지 않게 한다.
+            # 판정 모델의 자유문 사유도 보류 주장을 되풀이할 수 있으므로 분리 채점에서 제외한다.
+            accuracy_payload = {'judge_perspective': payload['judge_perspective'],
+                                'claim_checks': [{key: item[key] for key in ('claim', 'verdict', 'evidence')}
+                                                 for item in claims_for_model(scoreable_checks)]}
+            try:
+                with log_context(purpose=f"report_partial_accuracy:{judge['key']}"):
+                    accuracy = _retry(lambda: gateway.generate_json(
+                        task='judge_evaluation', schema_name='ptssam_round_partial_accuracy',
+                        schema=PARTIAL_ACCURACY_SCHEMA, system_prompt=PARTIAL_ACCURACY_PROMPT,
+                        payload=accuracy_payload))
+                scores = {**scores, 'accuracy': accuracy.data['accuracy']}
+            except Exception:
+                logger.exception('judge %s partial accuracy scoring failed for %s', judge['key'], root['id'])
+                scores = {**scores, 'accuracy': {'applicable': False, 'reason': PARTIAL_CLAIM_REASON}}
+        return judge['key'], scores
 
     with ThreadPoolExecutor(max_workers=len(judges), thread_name_prefix='round-judge') as pool:
         raw = dict(pool.map(bind(one), judges))
@@ -437,13 +492,15 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
         raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(심사위원 {len(scored)}명만 응답).")
     experts = [key for key in root.get('expert_roles') or [] if key in scored]
     scores, avg, exact = {}, {}, {}
+    all_deferred = has_deferred and not scoreable_checks
     for ind in INDICATORS:
         voters = {key: value for key, value in sorted(scored.items()) if value[ind].get('applicable', True) is not False}
-        if ind == 'accuracy' and len(voters) * 2 <= len(scored):
-            # v6: 사실 주장이 없는 답변의 정확성은 해당 없음(N/A) — 과반 위원이 N/A면 점수 없이 평균에서 뺀다.
-            reasons = {key: value_[ind]['reason'] for key, value_ in sorted(scored.items())}
+        if ind == 'accuracy' and (all_deferred or len(voters) * 2 <= len(scored)):
+            # 모든 사실 확인이 보류되면 심사위원 점수와 관계없이 정확성을 평균에서 제외한다.
+            reason = PARTIAL_CLAIM_REASON if all_deferred else NA_REASON
+            reasons = {key: reason if all_deferred else value_[ind]['reason'] for key, value_ in sorted(scored.items())}
             scores[ind] = {'by_judge': {key: None for key in scored}, 'excluded': [], 'protected': [], 'avg': None,
-                           'not_applicable': True, 'reason': NA_REASON, 'reasons': reasons}
+                           'not_applicable': True, 'reason': reason, 'reasons': reasons}
             avg[ind] = None
             exact[ind] = None
             continue

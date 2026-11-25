@@ -18,8 +18,10 @@ from .be_contract import QUOTE_MAX
 
 
 class ChunkSearchResult(TypedDict):
-    indexStatus: Literal['READY', 'PENDING', 'FAILED', 'MODEL_MISMATCH']
+    indexStatus: Literal['READY', 'PARTIAL', 'PENDING', 'FAILED', 'MODEL_MISMATCH']
     chunks: list[dict]
+    failedFileIds: NotRequired[list[str]]
+    fileErrors: NotRequired[list[dict[str, str]]]
     nextChunkId: NotRequired[str]
 
 
@@ -56,16 +58,19 @@ _EVALUATION_EVIDENCE_LIMIT = 5
 
 
 def evaluation_claim_evidence(project_id: str, session_id: str, sentences: list[str]
-                              ) -> tuple[list[dict], list[list[int]]]:
+                              ) -> tuple[list[dict], list[list[int]], set[int]]:
     """답변 문장별로 BE 청크를 조회하고 인용 가능한 원문 구간만 반환한다."""
     evidence, per_sentence = [], []
     index = {}
+    partial_sentences = set()
     with httpx.Client(trust_env=False) as client:
-        for sentence in sentences:
+        for sentence_index, sentence in enumerate(sentences):
             result = search_project_chunks(project_id, sentence, session_id=session_id,
                                            top_k=_EVALUATION_EVIDENCE_LIMIT, client=client)
-            if result['indexStatus'] != 'READY':
+            if result['indexStatus'] not in ('READY', 'PARTIAL'):
                 raise ValueError(f"BE evaluation evidence index: {result['indexStatus']}")
+            if result['indexStatus'] == 'PARTIAL':
+                partial_sentences.add(sentence_index)
             picked = []
             for key, ref in _evaluation_candidates(result['chunks']):
                 if key not in index:
@@ -73,7 +78,7 @@ def evaluation_claim_evidence(project_id: str, session_id: str, sentences: list[
                     evidence.append(ref)
                 picked.append(index[key])
             per_sentence.append(picked)
-    return evidence, per_sentence
+    return evidence, per_sentence, partial_sentences
 
 
 def _evaluation_candidates(chunks: list[dict]) -> list[tuple[tuple[str, str, str], dict]]:
@@ -117,6 +122,7 @@ def citation_chunks(project_id: str, job_id: str, attempt_no: int, file_ids: Seq
     while True:
         data = _search(url, headers, {'jobId': job_id, 'attemptNo': attempt_no, 'fileIds': list(file_ids),
                                      'afterChunkId': str(after)}, client)
+        # 정확 인용의 출처가 유일한지 확인하려면 요청한 파일 전체가 필요하다.
         if data['indexStatus'] != 'READY':
             raise ValueError(f"BE evidence index: {data['indexStatus']}")
         chunks.extend(data['chunks'])
@@ -147,7 +153,7 @@ def _search(url: str, headers: dict[str, str], body: dict, client: httpx.Client 
     response.raise_for_status()
     payload = response.json()
     data = payload.get('data') if isinstance(payload, dict) else None
-    if (not isinstance(data, dict) or data.get('indexStatus') not in ('READY', 'PENDING', 'FAILED', 'MODEL_MISMATCH')
+    if (not isinstance(data, dict) or data.get('indexStatus') not in ('READY', 'PARTIAL', 'PENDING', 'FAILED', 'MODEL_MISMATCH')
             or not isinstance(data.get('chunks'), list)):
         raise ValueError('BE 청크 검색 응답 형식이 일치하지 않습니다.')
     return data
