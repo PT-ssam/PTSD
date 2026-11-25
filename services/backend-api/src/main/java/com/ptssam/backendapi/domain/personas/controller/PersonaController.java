@@ -7,6 +7,7 @@ import com.ptssam.backendapi.domain.personas.dto.ChangePersonaAvatarRequest;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetIdResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.dto.ProjectPersonaSpecialtyResponse;
+import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest;
 import com.ptssam.backendapi.domain.personas.dto.SessionPersonaSetResponse;
 import com.ptssam.backendapi.domain.personas.service.PersonaQueryService;
 import com.ptssam.backendapi.domain.personas.service.PersonaService;
@@ -69,6 +70,14 @@ public class PersonaController {
             @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
         return personaQueryService.listSpecialties(projectId, userId)
                 .map(specialties -> ApiResponse.respond(HttpStatus.OK, "프로젝트 세부 분야를 조회했습니다.", specialties));
+    }
+
+    // 설정 창에서 확정한 최종 명단을 요청 순서대로 새 구성에 저장한다.
+    @PostMapping("/project/{projectId}/persona-sets")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> saveSet(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @RequestBody SavePersonaSetRequest request) {
+        return personaService.saveSet(projectId, userId, request).map(this::revisionResponse);
     }
 
     // 이전 회차의 위원을 직접 수정하지 않고, 선택한 한 명만 교체한 구성 ID를 반환한다.
