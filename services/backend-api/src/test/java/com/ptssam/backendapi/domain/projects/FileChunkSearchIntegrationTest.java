@@ -59,6 +59,12 @@ class FileChunkSearchIntegrationTest {
     void cleanUp() {
         db.sql("DELETE FROM sessions WHERE project_id IN (:project,:another)")
                 .bind("project", project).bind("another", another).then()
+                .then(db.sql("""
+                        DELETE FROM persona_generation_jobs WHERE persona_set_id IN (
+                            SELECT persona_set_id FROM persona_sets WHERE project_id IN (:project,:another))
+                        """).bind("project", project).bind("another", another).then())
+                .then(db.sql("DELETE FROM persona_sets WHERE project_id IN (:project,:another)")
+                        .bind("project", project).bind("another", another).then())
                 .then(db.sql("DELETE FROM project_document_jobs WHERE project_id IN (:project,:another)")
                         .bind("project", project).bind("another", another).then())
                 .then(db.sql("""
@@ -182,6 +188,119 @@ class FileChunkSearchIntegrationTest {
     }
 
     @Test
+    @DisplayName("접수 전후의 현재 위원 생성 시도에서 제출한 두 RFP의 실제 파일 출처를 찾는다")
+    void searchesSubmittedEvidenceForCurrentPersonaAttempt() {
+        long first = uploadedFile(project);
+        long second = uploadedFile(project);
+        insertChunk(indexedJob(first, MODEL), 0, QUERY, "첫 제안요청서 원문");
+        insertChunk(indexedJob(second, MODEL), 0, QUERY, "둘째 제안요청서 원문");
+        long unsubmitted = createUploadedFile(project);
+        insertChunk(indexedJob(unsubmitted, MODEL), 0, QUERY, "제출하지 않은 문서");
+        UUID job = personaJob(project, 2, 1);
+        var request = Map.<String, Object>of("model", MODEL, "queryEmbedding", QUERY, "jobId", job, "attemptNo", 2);
+
+        postScoped(project, TOKEN, request).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.indexStatus").isEqualTo("READY")
+                .jsonPath("$.data.chunks.length()").isEqualTo(2)
+                .jsonPath("$.data.chunks[0].fileId").isEqualTo(Long.toString(first))
+                .jsonPath("$.data.chunks[0].sourceRefs[0].loc.page").isEqualTo(12)
+                .jsonPath("$.data.chunks[1].fileId").isEqualTo(Long.toString(second));
+
+        db.sql("UPDATE persona_generation_jobs SET status='DISPATCHED' WHERE persona_generation_job_id=:id")
+                .bind("id", job).then().block(WAIT);
+        var restricted = new LinkedHashMap<>(request);
+        restricted.put("fileIds", List.of(second));
+        postScoped(project, TOKEN, restricted).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.chunks.length()").isEqualTo(1)
+                .jsonPath("$.data.chunks[0].fileId").isEqualTo(Long.toString(second))
+                .jsonPath("$.data.chunks[0].text").isEqualTo("둘째 제안요청서 원문");
+        restricted.put("fileIds", List.of(unsubmitted));
+        postScoped(project, TOKEN, restricted).expectStatus().isNotFound();
+    }
+
+    @Test
+    @DisplayName("인용 대조는 유사도 상위 30개 밖의 동일 문구도 다음 페이지에서 반환한다")
+    void scansAllSubmittedChunksForCitation() {
+        long first = uploadedFile(project);
+        long second = uploadedFile(project);
+        UUID firstIndex = indexedJob(first, MODEL);
+        for (int index = 0; index < 30; index++) {
+            insertChunk(firstIndex, index, QUERY, index == 0 ? "공통 문구" : "문구 " + index);
+        }
+        insertChunk(indexedJob(second, MODEL), 0, vector(0, 1), "공통 문구");
+        UUID job = personaJob(project, 2, 1);
+        var search = Map.<String, Object>of("jobId", job, "attemptNo", 2, "fileIds", List.of(first, second),
+                "model", MODEL, "queryEmbedding", QUERY, "topK", 30);
+        postScoped(project, TOKEN, search).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.chunks.length()").isEqualTo(30)
+                .jsonPath("$.data.chunks[29].fileId").isEqualTo(Long.toString(first))
+                .jsonPath("$.data.nextChunkId").doesNotExist();
+
+        String cursor = db.sql("""
+                SELECT CAST(id AS text) FROM project_file_chunks WHERE embedding_job_id=:id AND chunk_order=29
+                """).bind("id", firstIndex).mapValue(String.class).one().block(WAIT);
+        var scan = new LinkedHashMap<String, Object>(Map.of(
+                "jobId", job, "attemptNo", 2, "fileIds", List.of(first, second), "afterChunkId", "0"));
+        postScoped(project, TOKEN, scan).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.indexStatus").isEqualTo("READY")
+                .jsonPath("$.data.chunks.length()").isEqualTo(30)
+                .jsonPath("$.data.chunks[0].text").isEqualTo("공통 문구")
+                .jsonPath("$.data.chunks[0].score").doesNotExist()
+                .jsonPath("$.data.chunks[29].chunkOrder").isEqualTo(29)
+                .jsonPath("$.data.nextChunkId").isEqualTo(cursor);
+
+        scan.put("afterChunkId", cursor);
+        postScoped(project, TOKEN, scan).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.chunks.length()").isEqualTo(1)
+                .jsonPath("$.data.chunks[0].fileId").isEqualTo(Long.toString(second))
+                .jsonPath("$.data.chunks[0].text").isEqualTo("공통 문구")
+                .jsonPath("$.data.nextChunkId").doesNotExist();
+
+        scan.put("attemptNo", 1);
+        postScoped(project, TOKEN, scan).expectStatus().isNotFound();
+        scan.remove("attemptNo");
+        postScoped(project, TOKEN, scan).expectStatus().isBadRequest();
+    }
+
+    @Test
+    @DisplayName("다른 프로젝트·이전 시도·미전송·종료된 위원 생성 작업에는 근거를 반환하지 않는다")
+    void rejectsInactiveOrForeignPersonaAttempt() {
+        long file = uploadedFile(project);
+        insertChunk(indexedJob(file, MODEL), 0, QUERY, "같은 프로젝트 근거");
+        UUID current = personaJob(project, 2, 1);
+        UUID unclaimed = personaJob(project, 1, 0);
+        UUID other = personaJob(another, 2, 1);
+        var request = new LinkedHashMap<String, Object>(Map.of("model", MODEL, "queryEmbedding", QUERY));
+        request.put("jobId", current);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        request.put("attemptNo", 1);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        request.put("jobId", unclaimed);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        request.put("jobId", other);
+        request.put("attemptNo", 2);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+        db.sql("""
+                UPDATE persona_generation_jobs SET status='SUCCEEDED', completed_at=CURRENT_TIMESTAMP
+                WHERE persona_generation_job_id=:id
+                """).bind("id", current).then().block(WAIT);
+        request.put("jobId", current);
+        postScoped(project, TOKEN, request).expectStatus().isNotFound();
+    }
+
+    @Test
+    @DisplayName("소수·0 시도 번호와 회차 검색에 붙인 시도 번호는 400이다")
+    void requiresPositiveIntegralAttemptOnJobOnly() {
+        UUID job = personaJob(project, 1, 1);
+        for (Number attempt : List.of(0, 1.9)) {
+            postScoped(project, TOKEN, Map.of("model", MODEL, "queryEmbedding", QUERY,
+                    "jobId", job, "attemptNo", attempt)).expectStatus().isBadRequest();
+        }
+        postScoped(project, TOKEN, Map.of("model", MODEL, "queryEmbedding", QUERY,
+                "sessionId", createSession(project, "IN_PROGRESS"), "attemptNo", 1)).expectStatus().isBadRequest();
+    }
+
+    @Test
     @DisplayName("벡터 크기가 float 최댓값 또는 최솟값이어도 같은 근거를 1위로 반환한다")
     void normalizesExtremeQueryMagnitudes() {
         var job = indexedJob(uploadedFile(project), MODEL);
@@ -226,6 +345,19 @@ class FileChunkSearchIntegrationTest {
                 INSERT INTO project_document_jobs (project_id,files,status,initial_draft_request)
                 VALUES (:project,'[]'::jsonb,'DISPATCHED','{}'::jsonb) RETURNING job_id
                 """).bind("project", projectId).mapValue(UUID.class).one().block(WAIT);
+    }
+
+    private UUID personaJob(long projectId, int attemptNo, int dispatches) {
+        db.sql("UPDATE project_document_jobs SET status='SUCCEEDED' WHERE project_id=:project")
+                .bind("project", projectId).then().block(WAIT);
+        return db.sql("""
+                WITH persona_set AS (
+                    INSERT INTO persona_sets(project_id) VALUES (:project) RETURNING persona_set_id
+                )
+                INSERT INTO persona_generation_jobs(persona_set_id,attempt_no,dispatch_attempts)
+                SELECT persona_set_id,:attempt,:dispatches FROM persona_set RETURNING persona_generation_job_id
+                """).bind("project", projectId).bind("attempt", attemptNo).bind("dispatches", dispatches)
+                .mapValue(UUID.class).one().block(WAIT);
     }
 
     private long createSession(long projectId, String status) {

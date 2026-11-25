@@ -33,6 +33,7 @@ def test_search_preserves_original_source_ranges(provider):
         payload = json.loads(request.content)
         assert payload['jobId'] == JOB_ID
         assert 'sessionId' not in payload
+        assert 'attemptNo' not in payload
         assert payload['fileIds'] == ['3']
         assert payload['topK'] == 2
         assert payload['model'] == 'BAAI/bge-m3'
@@ -43,6 +44,31 @@ def test_search_preserves_original_source_ranges(provider):
         assert be_chunk_search.search_project_chunks('7', ' 질의 ', job_id=JOB_ID, file_ids=['3'], top_k=2, client=client) == {
             'indexStatus': 'READY', 'chunks': [evidence]}
     provider.embed.assert_called_once_with(['질의'])
+
+
+def test_persona_job_search_sends_current_attempt(provider):
+    """질문 생성 요청에서 받은 작업 UUID와 시도 번호를 같은 검색 요청으로 전달한다."""
+    def response(request):
+        body = json.loads(request.content)
+        assert body['jobId'] == JOB_ID
+        assert body['attemptNo'] == 2
+        assert 'sessionId' not in body
+        return httpx.Response(200, json={'data': {'indexStatus': 'READY', 'chunks': []}})
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as client:
+        be_chunk_search.search_project_chunks('7', '질의', job_id=JOB_ID, attempt_no=2, client=client)
+
+
+@pytest.mark.parametrize('scope', [
+    {'session_id': '9', 'attempt_no': 1},
+    {'job_id': JOB_ID, 'attempt_no': 0},
+    {'job_id': JOB_ID, 'attempt_no': 1.9},
+    {'job_id': JOB_ID, 'attempt_no': True},
+])
+def test_attempt_is_a_positive_integer_scoped_to_a_job(provider, scope):
+    with pytest.raises(ValueError, match='시도 번호'):
+        be_chunk_search.search_project_chunks('7', '질의', **scope)
+    provider.embed.assert_not_called()
 
 
 @pytest.mark.parametrize('state', ['READY', 'PENDING', 'FAILED', 'MODEL_MISMATCH'])
@@ -68,3 +94,95 @@ def test_requires_exactly_one_scope(provider):
         with pytest.raises(ValueError, match='중 하나'):
             be_chunk_search.search_project_chunks('7', '질의', **scope)
     provider.embed.assert_not_called()
+
+
+def _chunk(file_id, text, *spans, order=0, page=1, first_element=1):
+    return {'fileId': file_id, 'fileType': 'RFP', 'text': text, 'sectionPath': [], 'chunkOrder': order,
+            'sourceRefs': [{'elementId': f'e{first_element + i:05d}',
+                            'loc': {'sheet': '시트', 'cellRange': 'B3:D3', 'page': page},
+                            'textRange': {'start': start, 'end': end}}
+                           for i, (start, end) in enumerate(spans)]}
+
+
+def _find(chunks, quote):
+    return be_chunk_search.find_cited_sources(be_chunk_search.citation_runs(chunks), quote, 'RFP')
+
+
+def test_citation_preserves_original_ranges_and_rejects_ambiguous_documents():
+    """원문 범위 바깥은 인용하지 않고, 다른 RFP에도 같은 문구가 있으면 제외한다."""
+    first = _chunk('1', '좌석 37\n검색용 문맥\n복구 시간', (0, 5), (13, 18))
+    second = _chunk('2', '좌석 37', (0, 5))
+    [match] = _find([first], '좌석 37')
+    assert (match['file_id'], match['locator'], match['quote']) == ('1', 'sheet:시트!B3:D3', '좌석 37')
+    assert _find([first, second], '좌석 37') == []
+    assert _find([first], '검색용 문맥') == []
+
+
+def test_citation_connects_adjacent_elements_and_checks_page_markers():
+    """한 청크 또는 연속 청크의 요소를 인용하고, 페이지·생략된 요소·파일 경계를 확인한다."""
+    first = _chunk('1', '생략된 문맥\n좌석 확보\n복구 준비', (7, 12), (13, 18), page=11)
+    second = _chunk('1', '목표 30분', (0, 6), order=1, page=12, first_element=3)
+    quote = '[p.11]\n- 좌석 확보\n복구 준비\n[p.12]\n목표 30분'
+    matches = _find([second, first], quote)
+    assert [(m['element_id'], m['page'], m['quote']) for m in matches] == [
+        ('e00001', 11, '좌석 확보'), ('e00002', 11, '복구 준비'), ('e00003', 12, '목표 30분')]
+    assert _find([first, second], quote.replace('[p.12]', '[p.13]')) == []
+    missing = _chunk('1', '목표 30분', (0, 6), order=1, page=12, first_element=4)
+    assert _find([first, missing], quote) == []
+    assert _find([first, {**second, 'fileId': '2'}], quote) == []
+
+
+@pytest.mark.parametrize(('source', 'quote'), [
+    ('137', '37'), ('-37', '37'), ('1.37', '37'), ('37.5', '37'), ('37.5', '37.'), ('37.5', '.5'),
+    ('37%', '37'), ('37 %', '37'), ('37％', '37'), ('37/100', '37'), ('37 / 100', '37'),
+    ('37/100', '100'), ('1 / 37', '37'), ('37/1000', '37/100'),
+])
+def test_citation_does_not_match_part_of_a_different_number(source, quote):
+    """숫자·백분율·분수의 일부는 같은 인용으로 보지 않는다."""
+    assert _find([_chunk('1', source, (0, len(source)))], quote) == []
+
+
+@pytest.mark.parametrize('number', ['37', '.5', '37%', '37/100', '37 / 100'])
+def test_citation_accepts_complete_number(number):
+    """원문과 같은 숫자 표현은 그대로 인용한다."""
+    source = f'달성률 {number} (목표)'
+    [match] = _find([_chunk('1', source, (0, len(source)))], number)
+    assert match['quote'] == number
+
+
+@pytest.mark.parametrize('number', ['37 %', '37 / 100'])
+def test_evidence_length_limit_does_not_end_inside_number(number):
+    prefix = '원문 ' * 99
+    quote = prefix + number
+    [match] = _find([_chunk('1', quote, (0, len(quote)))], quote)
+    assert match['quote'] == prefix.strip()
+
+
+
+def test_heading_is_context_and_is_not_included_in_evidence():
+    """페이지 표식 뒤 제목은 원문 대신 같은 청크의 섹션 문맥으로만 확인한다."""
+    source = '복구 목표 30분'
+    chunk = {**_chunk('1', source, (0, len(source)), page=12), 'sectionPath': ['서비스', '운영']}
+    [match] = _find([chunk], '[p.12]\n## 운영\n복구 목표 30분')
+    assert match['section'] == '서비스 > 운영'
+    assert match['quote'] == source
+    assert _find([chunk], '[p.12]\n## 보안\n복구 목표 30분') == []
+    assert _find([chunk], '[p.12]\n## 운영') == []
+
+
+@pytest.mark.parametrize(('left', 'right', 'quote'), [
+    ('지표 37', '.5 적용', '지표 37'),
+    ('지표 37', '.5 적용', '.5 적용'),
+    ('지표 37.', '5 적용', '37.'),
+    ('지표 .', '5 적용', '5 적용'),
+    ('지표 -', '.5 적용', '.5 적용'),
+    ('지표 37', '% 적용', '37'),
+    ('지표 37', '/100 적용', '37'),
+])
+def test_citation_rejects_numbers_cut_between_chunks_of_the_same_element(left, right, quote):
+    """같은 요소가 청크 둘로 잘려도 절단된 숫자를 완전한 인용으로 반환하지 않는다."""
+    before = _chunk('1', left, (0, len(left)))
+    after = _chunk('1', right, (0, len(right)), order=1)
+    assert _find([before, after], quote) == []
+    [match] = _find([before, after], '적용')
+    assert match['quote'] == '적용'
