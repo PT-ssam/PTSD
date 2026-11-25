@@ -27,23 +27,40 @@ public class FileChunkSearchService {
 
     // AI가 만든 검색 벡터로 프로젝트 내 청크를 조회한다. 검색할 파일이 준비되기 전에는 빈 목록을 반환한다.
     public Mono<FileChunkSearchResponse> search(long projectId, FileChunkSearchRequest request) {
+        boolean citationScan = request.afterChunkId() != null;
         int topK = request.topK() == null ? DEFAULT_TOP_K : request.topK();
-        if (projectId <= 0 || !validScope(request) || request.model() == null || request.model().isBlank() || request.model().length() > 128
-                || topK < 1 || topK > MAX_TOP_K || !validVector(request.queryEmbedding())
-                || !validFileIds(request.fileIds())) {
+        if (projectId <= 0 || !validScope(request) || !validFileIds(request.fileIds())
+                || !(citationScan ? validCitationScan(request) : validSimilaritySearch(request, topK))) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "청크 검색 요청을 확인해 주세요."));
         }
 
         Long[] fileIds = request.fileIds() == null ? new Long[0]
                 : request.fileIds().stream().distinct().toArray(Long[]::new);
-        return repository.search(projectId, request.jobId(), request.sessionId(), fileIds, request.model(),
-                        unitVector(request.queryEmbedding()), topK)
+        return repository.search(projectId, request.jobId(), request.attemptNo(), request.sessionId(), fileIds, request.model(),
+                        citationScan ? null : unitVector(request.queryEmbedding()),
+                        citationScan ? MAX_TOP_K : topK, request.afterChunkId())
                 .map(result -> response(result, fileIds.length));
     }
 
     private static boolean validScope(FileChunkSearchRequest request) {
+        Long attempt = request.attemptNo();
+        if (attempt != null && (request.sessionId() != null || attempt < 1 || attempt > Integer.MAX_VALUE)) {
+            return false;
+        }
         return request.sessionId() == null ? request.jobId() != null
                 : request.jobId() == null && request.sessionId() > 0;
+    }
+
+    // 원문 전체 확인은 현재 질문 생성 시도에만 허용한다. 0은 첫 페이지다.
+    private static boolean validCitationScan(FileChunkSearchRequest request) {
+        return request.attemptNo() != null && request.afterChunkId() >= 0
+                && request.fileIds() != null && !request.fileIds().isEmpty()
+                && request.model() == null && request.queryEmbedding() == null && request.topK() == null;
+    }
+
+    private static boolean validSimilaritySearch(FileChunkSearchRequest request, int topK) {
+        return request.model() != null && !request.model().isBlank() && request.model().length() <= 128
+                && topK >= 1 && topK <= MAX_TOP_K && validVector(request.queryEmbedding());
     }
 
     // float 크기가 극단적이어도 코사인 계산이 overflow/underflow하지 않도록 단위 벡터로 바꾼다.
@@ -67,7 +84,9 @@ public class FileChunkSearchService {
         if (!result.scopeFound() || requestedCount > 0 && result.fileCount() != requestedCount) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "해당 작업 또는 세션의 검색 범위를 찾을 수 없습니다.");
         }
-        return new FileChunkSearchResponse(state(result), mapper.readTree(result.chunks()));
+        Long nextChunkId = result.nextChunkId();
+        return new FileChunkSearchResponse(state(result), mapper.readTree(result.chunks()),
+                nextChunkId == null ? null : nextChunkId.toString());
     }
 
     private static IndexStatus state(FileChunkSearchResult result) {

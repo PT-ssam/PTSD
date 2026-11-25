@@ -147,8 +147,8 @@ class FileEmbeddingIndexIntegrationTest {
                         .containsEntry("quote_end", Integer.toString(TEXT.codePointCount(0, TEXT.length()))));
         assertThat(results.claimInitialDrafts(2, 4, WAIT, WAIT).block(WAIT))
                 .singleElement().satisfies(claim -> assertThat(claim.claim().jobId()).isEqualTo(draftJob));
-        var evidence = search.search(project, new FileChunkSearchRequest(draftJob, null, "BAAI/bge-m3",
-                Collections.nCopies(1024, 0.25f), 1, List.of(file))).block(WAIT);
+        var evidence = search.search(project, new FileChunkSearchRequest(draftJob, null, null, "BAAI/bge-m3",
+                Collections.nCopies(1024, 0.25f), 1, List.of(file), null)).block(WAIT);
         assertThat(evidence.chunks().get(0).path("chunkId").asString()).isEqualTo(file + ":e0#0");
         assertThat(evidence.chunks().get(0).path("text").asString()).isEqualTo(TEXT);
         assertThat(evidence.chunks().get(0).path("sourceRefs").get(0).path("loc").path("page").asInt()).isEqualTo(1);

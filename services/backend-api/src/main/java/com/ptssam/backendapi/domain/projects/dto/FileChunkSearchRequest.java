@@ -8,9 +8,11 @@ import java.util.UUID;
 
 public record FileChunkSearchRequest(
         UUID jobId,
+        @JsonDeserialize(using = LongIdDeserializer.class) Long attemptNo,
         @JsonDeserialize(using = LongIdDeserializer.class) Long sessionId,
         String model,
         List<Float> queryEmbedding,
         Integer topK,
-        @JsonDeserialize(contentUsing = LongIdDeserializer.class) List<Long> fileIds
+        @JsonDeserialize(contentUsing = LongIdDeserializer.class) List<Long> fileIds,
+        @JsonDeserialize(using = LongIdDeserializer.class) Long afterChunkId
 ) {}

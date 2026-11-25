@@ -14,8 +14,8 @@ public class FileChunkSearchRepository {
     private final DatabaseClient database;
 
     // 요청 범위의 준비 상태와 검색 결과를 같은 PostgreSQL 스냅샷에서 읽는다.
-    public Mono<FileChunkSearchResult> search(long projectId, UUID jobId, Long sessionId,
-                                             Long[] fileIds, String model, String vector, int topK) {
+    public Mono<FileChunkSearchResult> search(long projectId, UUID jobId, Long attemptNo, Long sessionId,
+                                             Long[] fileIds, String model, String vector, int topK, Long afterChunkId) {
         var query = database.sql("""
                 WITH submitted_scope AS (
                     SELECT p.id, j.files
@@ -24,8 +24,15 @@ public class FileChunkSearchRepository {
                     JOIN project_document_jobs j ON j.project_id = p.id
                     WHERE p.id = :projectId AND p.deleted_at IS NULL AND j.files->0->>'fileId' IS NOT NULL
                       AND (
-                          (j.job_id = :jobId AND j.initial_draft_request IS NOT NULL
+                          (:attemptNo IS NULL AND j.job_id = :jobId AND j.initial_draft_request IS NOT NULL
                               AND j.status IN ('PENDING', 'DISPATCHED'))
+                          OR (j.status = 'SUCCEEDED' AND EXISTS (
+                              SELECT 1 FROM persona_generation_jobs g
+                              JOIN persona_sets ps USING (persona_set_id)
+                              WHERE g.persona_generation_job_id = :jobId AND ps.project_id = p.id
+                                AND g.attempt_no = :attemptNo AND g.dispatch_attempts > 0
+                                AND g.status IN ('PENDING', 'DISPATCHED')
+                          ))
                           OR EXISTS (
                               SELECT 1 FROM sessions s
                               WHERE s.id = :sessionId AND s.project_id = p.id AND s.user_id = p.user_id
@@ -45,19 +52,23 @@ public class FileChunkSearchRepository {
                     WHERE :allFiles OR f.id = ANY(:fileIds)
                 ), scope AS (
                     SELECT COUNT(*) AS files,
-                           COUNT(*) FILTER (WHERE indexed AND embedding_model = :model) AS ready,
+                           COUNT(*) FILTER (WHERE indexed AND (:afterChunkId IS NOT NULL OR embedding_model = :model)) AS ready,
                            COUNT(*) FILTER (WHERE failed) AS failed,
-                           COUNT(*) FILTER (WHERE indexed AND embedding_model <> :model) AS mismatched
+                           COUNT(*) FILTER (WHERE indexed AND :afterChunkId IS NULL AND embedding_model <> :model) AS mismatched
                     FROM selected_files
                 ), best AS (
-                    SELECT c.id, c.chunk_key, f.id AS file_id, f.file_type, c.chunk_text, c.section_path, c.source_refs,
-                           c.embedding OPERATOR(public.<=>) CAST(:vector AS public.vector) AS distance
+                    SELECT c.id, c.chunk_key, c.chunk_order, f.id AS file_id, f.file_type, c.chunk_text,
+                           c.section_path, c.source_refs,
+                           CASE WHEN :afterChunkId IS NULL
+                               THEN c.embedding OPERATOR(public.<=>) CAST(:vector AS public.vector)
+                           END AS distance
                     FROM selected_files f
                     JOIN project_file_chunks c ON c.embedding_job_id = f.job_id
                     CROSS JOIN scope s
                     WHERE s.files > 0 AND s.files = s.ready AND s.failed = 0
                       AND (:allFiles OR s.files = :requestedCount)
-                      AND public.vector_norm(c.embedding) > 0
+                      AND CASE WHEN :afterChunkId IS NULL THEN public.vector_norm(c.embedding) > 0
+                               ELSE c.id > :afterChunkId END
                     ORDER BY distance, c.id
                     LIMIT :topK
                 )
@@ -65,24 +76,28 @@ public class FileChunkSearchRepository {
                        s.files, s.ready, s.failed, s.mismatched,
                        CAST(COALESCE((SELECT jsonb_agg(jsonb_build_object(
                            'chunkId', chunk_key, 'fileId', CAST(file_id AS text), 'fileType', file_type,
-                           'text', chunk_text, 'sectionPath', section_path, 'sourceRefs', source_refs,
-                           'score', 1 - distance
-                       ) ORDER BY distance, id) FROM best), '[]'::jsonb) AS text) AS chunks
+                           'text', chunk_text, 'sectionPath', section_path, 'sourceRefs', source_refs
+                       ) || CASE WHEN :afterChunkId IS NULL THEN jsonb_build_object('score', 1 - distance)
+                                ELSE jsonb_build_object('chunkOrder', chunk_order)
+                            END ORDER BY distance, id) FROM best), '[]'::jsonb) AS text) AS chunks,
+                       (SELECT MAX(id) FROM best HAVING :afterChunkId IS NOT NULL AND COUNT(*) = :topK) AS next_chunk_id
                 FROM scope s
                 """)
                 .bind("projectId", projectId)
                 .bind("allFiles", fileIds.length == 0)
                 .bind("fileIds", fileIds)
                 .bind("requestedCount", fileIds.length)
-                .bind("model", model)
-                .bind("vector", vector)
                 .bind("topK", topK);
+        query = afterChunkId == null ? query.bindNull("afterChunkId", Long.class) : query.bind("afterChunkId", afterChunkId);
+        query = model == null ? query.bindNull("model", String.class) : query.bind("model", model);
+        query = vector == null ? query.bindNull("vector", String.class) : query.bind("vector", vector);
         query = jobId == null ? query.bindNull("jobId", UUID.class) : query.bind("jobId", jobId);
+        query = attemptNo == null ? query.bindNull("attemptNo", Long.class) : query.bind("attemptNo", attemptNo);
         query = sessionId == null ? query.bindNull("sessionId", Long.class) : query.bind("sessionId", sessionId);
         return query.map((row, metadata) -> new FileChunkSearchResult(
                         row.get("scope_found", Boolean.class), row.get("files", Long.class),
                         row.get("ready", Long.class), row.get("failed", Long.class),
-                        row.get("mismatched", Long.class), row.get("chunks", String.class)))
+                        row.get("mismatched", Long.class), row.get("chunks", String.class), row.get("next_chunk_id", Long.class)))
                 .one();
     }
 }

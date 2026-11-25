@@ -6,5 +6,6 @@ public record FileChunkSearchResult(
         long readyCount,
         long failedCount,
         long mismatchedCount,
-        String chunks
+        String chunks,
+        Long nextChunkId
 ) {}
