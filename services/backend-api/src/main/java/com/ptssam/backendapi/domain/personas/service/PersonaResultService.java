@@ -23,6 +23,7 @@ import static java.util.stream.Collectors.toSet;
 @Service
 @RequiredArgsConstructor
 public class PersonaResultService {
+    private static final int MAX_RESULT_MEMBERS = 10;
     private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
     private final PersonaResultRepository results;
     private final JobLockTimeout lockTimeout;
@@ -30,28 +31,35 @@ public class PersonaResultService {
     // 전송한 현재 시도만 처리한다. 같은 성공 콜백은 최초 결과를 유지하고 204로 응답한다.
     @Transactional
     public Mono<Void> apply(UUID jobId, PersonaGenerationResult result) {
-        if (!valid(result)) return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "생성 결과 형식이 올바르지 않습니다."));
+        if (!valid(result)) return Mono.error(invalidResult());
         return lockTimeout.apply(results.lockJob(jobId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "생성 작업을 찾을 수 없습니다.")))
                 .flatMap(job -> {
                     if (job.attemptNo() != result.attemptNo() || job.dispatchAttempts() == 0) return Mono.error(conflict());
+                    if (job.initial() && "SUCCEEDED".equals(result.status())
+                            && result.personas().size() != PersonaService.INITIAL_MEMBER_COUNT) {
+                        return Mono.error(invalidResult());
+                    }
                     if ("SUCCEEDED".equals(job.status()) || "FAILED".equals(job.status())) {
                         return job.status().equals(result.status()) && java.util.Objects.equals(job.errorCode(), result.errorCode())
                                 ? Mono.empty() : Mono.error(conflict());
                     }
-                    if (job.initialSetId() != null) return Mono.error(conflict());
+                    if (job.initial() != (job.initialSetId() == null)) return Mono.error(conflict());
                     if ("FAILED".equals(result.status())) return results.markFailed(jobId, result.errorCode());
                     return saveAndPublish(jobId, job, result);
                 }), "페르소나 생성 결과를 잠시 후 다시 전송해 주세요.");
     }
 
-    // 등록 당시 위원 ID를 대조하고 질문까지 모두 저장된 경우에만 최초 구성 포인터를 설정한다.
+    // 커스텀 작업은 프롬프트가 비어 있는 새 위원만 대상으로 삼는다. 기존 위원과 질문은 그대로 둔다.
     private Mono<Void> saveAndPublish(UUID jobId, Job job, PersonaGenerationResult result) {
         return results.lockTargets(job.setId()).collectList().flatMap(targets -> {
             var people = result.personas();
-            if (targets.size() != people.size()
-                    || targets.stream().anyMatch(t -> t.projectId() != job.projectId() || t.prompt() != null)
-                    || !targets.stream().map(Target::id).collect(toSet()).equals(people.stream().map(Member::personaId).collect(toSet()))) {
+            if (targets.stream().anyMatch(t -> t.projectId() != job.projectId())) {
+                return Mono.error(conflict());
+            }
+            var pending = targets.stream().filter(t -> t.prompt() == null).map(Target::id).collect(toSet());
+            if ((job.initial() && pending.size() != targets.size())
+                    || !pending.equals(people.stream().map(Member::personaId).collect(toSet()))) {
                 return Mono.error(conflict());
             }
             return Flux.fromIterable(people).concatMap(person ->
@@ -71,7 +79,7 @@ public class PersonaResultService {
         List<Member> people = result.personas();
         return "SUCCEEDED".equals(result.status()) && result.errorCode() == null
                 && text(result.basePromptVersion()) && result.basePromptVersion().length() <= 128
-                && people != null && people.size() == PersonaService.INITIAL_MEMBER_COUNT
+                && people != null && !people.isEmpty() && people.size() <= MAX_RESULT_MEMBERS
                 && people.stream().allMatch(p -> p != null && p.personaId() > 0 && text(p.prompt())
                         && p.questions() != null && !p.questions().isEmpty()
                         && p.questions().stream().allMatch(q -> q != null && text(q.text())))
@@ -80,6 +88,10 @@ public class PersonaResultService {
 
     private static boolean text(String value) {
         return value != null && !value.isBlank() && value.indexOf(0) < 0;
+    }
+
+    private static ResponseStatusException invalidResult() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "생성 결과 형식이 올바르지 않습니다.");
     }
 
     private static ResponseStatusException conflict() {

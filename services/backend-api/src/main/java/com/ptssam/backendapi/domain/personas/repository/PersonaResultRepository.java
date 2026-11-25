@@ -14,13 +14,13 @@ import java.util.UUID;
 public class PersonaResultRepository {
     private final DatabaseClient db;
 
-    public record Job(long setId, long projectId, Long initialSetId, int attemptNo, int dispatchAttempts,
+    public record Job(long setId, long projectId, Long initialSetId, boolean initial, int attemptNo, int dispatchAttempts,
                       String status, String errorCode) {}
 
     // 같은 프로젝트 등록·삭제와 같은 행에서 직렬화하고 콜백 처리 동안 현재 시도를 고정한다.
     public Mono<Job> lockJob(UUID jobId) {
         return db.sql("""
-                SELECT s.persona_set_id, s.project_id, p.initial_persona_set_id, j.attempt_no,
+                SELECT s.persona_set_id, s.project_id, p.initial_persona_set_id, s.revision_key IS NULL AS initial, j.attempt_no,
                        j.dispatch_attempts, j.status::text, j.error_code
                 FROM persona_generation_jobs j
                 JOIN persona_sets s USING (persona_set_id)
@@ -29,7 +29,7 @@ public class PersonaResultRepository {
                 WHERE j.persona_generation_job_id = :job
                 FOR UPDATE OF p, j FOR SHARE OF u
                 """).bind("job", jobId).map((row, meta) -> new Job(row.get("persona_set_id", Long.class),
-                        row.get("project_id", Long.class), row.get("initial_persona_set_id", Long.class),
+                        row.get("project_id", Long.class), row.get("initial_persona_set_id", Long.class), row.get("initial", Boolean.class),
                         row.get("attempt_no", Integer.class), row.get("dispatch_attempts", Integer.class),
                         row.get("status", String.class), row.get("error_code", String.class))).one();
     }
@@ -59,12 +59,14 @@ public class PersonaResultRepository {
     }
 
     public Mono<Void> publish(UUID jobId, Job job, String version) {
-        return db.sql("""
+        var complete = db.sql("""
                 UPDATE persona_generation_jobs SET status='SUCCEEDED', completed_at=now(), base_prompt_version=:version
                 WHERE persona_generation_job_id=:id
-                """).bind("id", jobId).bind("version", version).then()
-                .then(db.sql("UPDATE projects SET initial_persona_set_id=:set WHERE id=:project")
-                        .bind("set", job.setId()).bind("project", job.projectId()).then());
+                """).bind("id", jobId).bind("version", version).then();
+        if (!job.initial()) return complete;
+        // 최초 구성 작업의 성공만 프로젝트 기본 구성을 공개한다.
+        return complete.then(db.sql("UPDATE projects SET initial_persona_set_id=:set WHERE id=:project")
+                .bind("set", job.setId()).bind("project", job.projectId()).then());
     }
 
     public Mono<Void> markFailed(UUID jobId, String errorCode) {
