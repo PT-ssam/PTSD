@@ -63,6 +63,8 @@ if os.environ.get('PTSSAM_AI_JOBS', 'on').strip().lower() not in {'off', '0', 'f
         app.include_router(be_initial_drafts_router)
         app.include_router(be_jobs_router)
         app.include_router(evaluation_jobs_router)
+        from .ai_eval.ws_sessions import router as ws_sessions_router
+        app.include_router(ws_sessions_router)   # 임시 텍스트 모드 실시간 회차 WS (오디오 계층 결합 전)
         ai_jobs_enabled = True
 
 # WS 오디오 계층(J-03): BE SessionWebSocketHandler가 중계하는 /internal/ws/sessions. 음성 모델은 연결될 때 올린다.

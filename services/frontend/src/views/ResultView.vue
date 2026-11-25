@@ -16,11 +16,12 @@
       <div class="card rs-sum">
         <div class="ct"><b>이번 회차 점수</b><span>10점 만점<template v-if="prev"> · ▲▼ 직전 회차와 비교</template></span></div>
         <div class="rs-mets">
-          <div v-for="(v, i) in res.metrics" :key="i" class="rs-m" :class="{ lo: i === lowIdx }">
+          <!-- 누르면 그 지표의 1~10점 채점 기준 -->
+          <button v-for="(v, i) in res.metrics" :key="i" type="button" class="rs-m" :class="{ lo: i === lowIdx }" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">
             <span>{{ METRICS[i] }}</span>
-            <b>{{ v }}</b>
-            <em v-if="prev">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
-          </div>
+            <b>{{ v ?? '–' }}</b>
+            <em v-if="prev && v != null && prev.metrics[i] != null">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
+          </button>
         </div>
         <table class="rs-it">
             <thead><tr><th>RFP 평가 항목</th><th>배점</th><th>질문</th><th>점수</th><th>가장 낮은 지표</th></tr></thead>
@@ -31,7 +32,7 @@
                 <td>{{ it.count }}개</td>
                 <template v-if="it.scores">
                   <td><b class="sc" :class="heat(itemAvg(it))">{{ itemAvg(it) }}</b></td>
-                  <td :class="{ bad: Math.min(...it.scores) < LOW }">{{ Math.min(...it.scores) }} ({{ METRICS[it.scores.indexOf(Math.min(...it.scores))] }})</td>
+                  <td :class="{ bad: minScore(it.scores) < LOW }">{{ minScore(it.scores) }} ({{ METRICS[minIdx(it.scores)] }})</td>
                 </template>
                 <td v-else colspan="2" class="mut">질문 없음</td>
               </tr>
@@ -40,7 +41,7 @@
         <div v-if="weakItem" class="wkb"><Icon n="alert" :s="15" /><span><b>{{ weakItem.name }}</b> 항목의 {{ weakText }}{{ ro(weakText) }} 이번 회차에서 가장 약합니다.</span></div>
       </div>
 
-      <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리 질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
+      <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
       <!-- 낮은 점수 순 · 질문 순 모두 닫힌 목록으로 시작 -->
       <div class="card">
         <template v-for="q in list" :key="q.no">
@@ -48,20 +49,20 @@
             <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeOf(tpl, q.judge).name }}</span><p><span v-if="q.tail" class="qtag">(꼬리질문)</span><span v-if="q.intr" class="qtag">(끼어들기)</span>{{ q.text }}<Icon v-if="qRate(p, q.title)" :n="qRate(p, q.title).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, q.title).v" /></p>
             <ScoreChips :scores="q.scores" /><button class="bm" :class="{ on: isMarked(p, q.title) }" :aria-label="isMarked(p, q.title) ? '북마크 빼기' : '북마크'" @click.stop="toggleMark(p, q.title, s.no)"><Icon n="bookmark" :s="16" /></button><span class="ex"><Icon n="down" :s="16" /></span>
           </div>
-          <div v-if="openNo === q.no" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" @source="src = $event; srcQ = q" /></div>
+          <div v-if="openNo === q.no" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
         </template>
       </div>
     </template>
 
     <template #overlay>
-      <Modal v-if="src" :title="`${src.file} · ${src.page}쪽`" sub="근거 원문" :width="660" body-class="src" @close="src = null">
+      <RubricModal v-if="rubric" :m="rubric.m" :v="rubric.v" @close="rubric = null" />
+      <Modal v-if="src" :title="`${src.file} · ${src.page}쪽`" :sub="`RFP · ${srcQ.item} (${itemPts(srcQ.item)}점)`" :width="660" body-class="src" @close="src = null">
         <div class="pg">
           <h4>{{ src.source.h }}</h4>
           <p>{{ src.source.before }}</p>
           <p><mark>{{ src.quote }}</mark></p>
           <p>{{ src.source.after }}</p>
         </div>
-        <div style="display:flex;gap:6px;margin-top:12px"><span class="chip">RFP · {{ srcQ.item }} ({{ itemPts(srcQ.item) }}점)</span><span class="bdg">Q{{ srcQ.no }} 근거</span></div>
       </Modal>
     </template>
   </AppShell>
@@ -74,7 +75,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { getProposal, dday, nextSeq, openAdd, prepStep, openStart, isMarked, toggleMark, qRate } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
-import { sessionResult, heat, LOW } from '../lib/scoring'
+import { sessionResult, heat, LOW, meanOf, minScore, minIdx } from '../lib/scoring'
 import { fmtFull, durText } from '../lib/format'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
@@ -82,6 +83,7 @@ import QDetail from '../components/QDetail.vue'
 import ScoreChips from '../components/ScoreChips.vue'
 import Modal from '../components/Modal.vue'
 import Icon from '../components/Icon.vue'
+import RubricModal from '../components/RubricModal.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -98,7 +100,7 @@ const res = computed(() => s.value && s.value.report >= 100 && sessionResult(p.v
 const prevS = computed(() => p.value.sessions.filter((x) => x.mode === s.value.mode && x.no < s.value.no && x.report >= 100).at(-1))
 const prevNo = computed(() => prevS.value?.seq)
 const prev = computed(() => prevS.value && sessionResult(p.value, prevS.value.no))
-const lowIdx = computed(() => res.value.metrics.indexOf(Math.min(...res.value.metrics)))
+const lowIdx = computed(() => minIdx(res.value.metrics))
 // 질문 정렬 (홈의 정렬 상자와 같은 모양)
 const qSorts = [{ v: 'low', t: '낮은 점수 순' }, { v: 'no', t: '질문 순' }]
 const qSort = ref('low')
@@ -108,18 +110,19 @@ const diffCount = computed(() => LEVELS.map((l, i) => `${l.label} ${res.value.or
 const openNo = ref(null)
 const src = ref(null)
 const srcQ = ref(null) // 근거 원문을 연 질문
+const rubric = ref(null) // 채점 기준 보기 { m: 지표, v: 점수 }
 const itemPts = (name) => tpl.value.items.find((i) => i.name === name)?.pts
 
 const weakItem = computed(() => {
   const xs = res.value.items.filter((i) => i.scores)
-  return xs.sort((a, b) => a.scores.reduce((x, y) => x + y) - b.scores.reduce((x, y) => x + y))[0]
+  return xs.sort((a, b) => meanOf(a.scores) - meanOf(b.scores))[0]
 })
 const weakText = computed(() => {
   const sc = weakItem.value.scores
-  const idx = [0, 1, 2, 3].sort((a, b) => sc[a] - sc[b]).slice(0, 2).sort((a, b) => a - b)
+  const idx = [0, 1, 2, 3].filter((i) => sc[i] != null).sort((a, b) => sc[a] - sc[b]).slice(0, 2).sort((a, b) => a - b)
   return idx.map((i) => `${METRICS[i]} ${sc[i]}`).join(', ')
 })
-const itemAvg = (it) => Math.round((it.scores.reduce((a, b) => a + b, 0) / it.scores.length) * 10) / 10
+const itemAvg = (it) => Math.round(meanOf(it.scores) * 10) / 10
 const hhmm = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}/pdf`)
 // 숫자 뒤 조사: 3·6·10은 '으로', 나머지는 '로'
@@ -130,7 +133,8 @@ const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 .rs-sum { margin-bottom: 0 }
 /* 지표 4개: 같은 폭 네 칸, 칸 사이 세로선. 이름 · 점수 · 변화가 한 줄 */
 .rs-mets { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden }
-.rs-m { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 8px 10px; border-left: 1px solid var(--line) }
+.rs-m { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 8px 10px; border: 0; border-left: 1px solid var(--line); background: none; font: inherit; color: inherit; cursor: pointer }
+.rs-m:hover span { color: var(--pri); text-decoration: underline } /* 눌러서 채점 기준 보기 */
 .rs-m:first-child { border-left: 0 }
 .rs-m span { font-size: 13px; font-weight: 600; color: var(--ink2) }
 .rs-m b { font-size: 20px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums }

@@ -1,11 +1,11 @@
 // 회차 보고서 A4(11.18 시안 sessions/:no/pdf → #/p/:id/report/:rid/pdf): 화면 결과(F01)를 종이 한 장 형식으로.
-// 데이터: GET /api/rounds/:rid/report(rfp_score · item_table.expected · judge_results), 제안 정보, 회차 기록(같은 모드의 직전 회차).
+// 데이터: GET /api/rounds/:rid/report(indicators · item_table · judge_results), 제안 정보, 회차 기록(같은 모드의 직전 회차).
 // 'PDF로 저장' = window.print(print.css가 툴바를 숨김).
 import { h, dday, fmtDate, fmtMDHM, mmss, fmtScore, fmtRfp, signed1, INDICATORS, IND_NAME, LOW_SCORE, locatorLabel } from '../dom.js';
 import { get, enc } from '../api.js';
 import { store } from '../state.js';
 import { navigate } from '../layout.js';
-import { loadRecords, MODE } from '../records.js';
+import { loadRecords, avg4, MODE } from '../records.js';
 
 const STANCE = { friendly: '우호', neutral: '중립', hostile: '공격' };
 const updn = (v) => (v > 0 ? 'up' : v < 0 ? 'dn' : '');
@@ -14,7 +14,7 @@ const r1 = (v) => Math.round(v * 10) / 10;
 const vals = (avg) => INDICATORS.map(([k]) => avg?.[k]).filter((v) => v !== null && v !== undefined).map(Number);
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
 const qMean = (q) => mean(vals(q.avg));
-// 가장 낮은 지표(동점이면 정확성 → 논리성 → 설득력 → 대응 태도 순서)
+// 가장 낮은 지표(동점이면 정확성 → 논리성 → 설득력 → 대응태도 순서)
 function lowest(avg) {
   let best = null;
   for (const [k] of INDICATORS) { const v = avg?.[k]; if (v === null || v === undefined) continue; if (best === null || v < avg[best]) best = k; }
@@ -55,12 +55,12 @@ export function renderRoundPdf(root, pid, rid) {
       h('tr', null, h('th', { text: '질문' }), h('td', { text: `${nq}개 · 꼬리 ${counts.followups ?? 0} · 끼어들기 ${counts.interruptions ?? 0}` })),
       h('tr', null, h('th', { text: '연습자' }), h('td', { text: user.name ? `${user.name}${user.dept ? ` (${user.dept})` : ''}` : (user.email || '') })));
 
-    // 1 이번 회차 점수: 환산 점수(같은 모드 직전 회차 대비) + 4개 지표 + 잘한 점 / 고칠 점
-    const score = rep.rfp_score;
-    const prevScore = prev?.rfp_score;
-    const dScore = score !== null && score !== undefined && prevScore !== null && prevScore !== undefined ? score - prevScore : null;
+    // 1 이번 회차 점수: 4개 지표 평균(10점 만점, v5 시안 · 같은 모드 직전 회차 대비) + 4개 지표 + 잘한 점 / 고칠 점
+    const score = avg4(Object.fromEntries(INDICATORS.map(([k]) => [k, rep.indicators?.[k]?.avg])));
+    const prevScore = prev ? avg4(prev.indicators) : null;
+    const dScore = score !== null && prevScore !== null ? r1(score - prevScore) : null;
     const top = h('div', { class: 'rp-top' },
-      h('div', { class: 'rp-total' }, h('span', { text: 'RFP 환산 점수' }), h('b', null, fmtRfp(score), h('small', { text: '/100' })),
+      h('div', { class: 'rp-total' }, h('span', { text: '평균 점수' }), h('b', null, fmtRfp(score), h('small', { text: '/10' })),
         dScore !== null ? h('em', { class: updn(dScore), text: `${MODE[kind].label} ${prev.no}회차 대비 ${signed1(dScore)}` }) : null),
       h('div', { class: 'rp-kpis' }, ...INDICATORS.map(([k, name]) => {
         const v = rep.indicators?.[k]?.avg;
@@ -75,15 +75,15 @@ export function renderRoundPdf(root, pid, rid) {
       h('div', { class: 'rp-box ok' }, h('b', { text: '잘한 점' }), h('ol', null, ...best.map((q) => h('li', null, `${q.title} `, h('small', { text: `· ${itemName(q.item_key)} · 평균 ${r1(qMean(q))}` }))))),
       h('div', { class: 'rp-box bad' }, h('b', { text: '고칠 점' }), h('ol', null, ...worst.map((q) => { const lk = lowest(q.avg); return h('li', null, `${q.title} `, h('small', { text: lk ? `· ${IND_NAME[lk]} ${fmtScore(q.avg[lk])}점` : '' })); }))));
 
-    // 2 RFP 평가 항목별 점수(배점 순, 예상 득점)
+    // 2 RFP 평가 항목별 점수(배점 순, 4개 지표 평균)
     const named = items.filter((r) => r.item_key).sort((a, b) => (b.points || 0) - (a.points || 0));
     const itemTable = h('table', { class: 'rp-t ctr' },
-      h('thead', null, h('tr', null, h('th', { text: '평가 항목' }), h('th', { text: '배점' }), h('th', { text: '질문' }), ...INDICATORS.map(([, n]) => h('th', { text: n })), h('th', { text: '예상 득점' }))),
+      h('thead', null, h('tr', null, h('th', { text: '평가 항목' }), h('th', { text: '배점' }), h('th', { text: '질문' }), ...INDICATORS.map(([, n]) => h('th', { text: n })), h('th', { text: '점수' }))),
       h('tbody', null, ...named.map((r) => h('tr', null,
         h('td', { class: 'b', text: r.name }), h('td', { class: 'n', text: r.points === null || r.points === undefined ? '—' : `${r.points}점` }), h('td', { class: 'n', text: `${r.question_count || 0}개` }),
         ...(r.question_count
           ? [...INDICATORS.map(([k]) => h('td', { class: `n ${cls(r[k])}`, text: fmtScore(r[k]) })),
-            h('td', { class: 'n b' }, r.expected === null || r.expected === undefined ? '—' : fmtRfp(r.expected), r.points ? h('small', { class: 'mut', text: ` / ${r.points}` }) : null)]
+            h('td', { class: `n b ${cls(avg4(r))}`, text: avg4(r) === null ? '—' : fmtRfp(avg4(r)) })]
           : [h('td', { colspan: String(INDICATORS.length + 1), class: 'mut', text: '이번 회차에 질문 없음' })])))));
 
     // 3 심사위원별 결과
@@ -103,7 +103,7 @@ export function renderRoundPdf(root, pid, rid) {
     const habits = h('div', { class: 'rp-kpis' },
       h('div', { class: 'rp-kpi' }, h('span', { text: '전체 시간' }), h('b', { class: 't', text: mmss(dur) })),
       h('div', { class: 'rp-kpi' }, h('span', { text: '질문당 평균' }), h('b', { class: 't', text: mmss(Math.round(dur / Math.max(1, nq))) })),
-      h('div', { class: 'rp-kpi' }, h('span', { text: '꼬리 질문 받음' }), h('b', { class: 't', text: `${counts.followups ?? 0}회` }), h('em', { text: '첫 답이 부족하면 늘어남' })),
+      h('div', { class: 'rp-kpi' }, h('span', { text: '꼬리질문 받음' }), h('b', { class: 't', text: `${counts.followups ?? 0}회` }), h('em', { text: '첫 답이 부족하면 늘어남' })),
       h('div', { class: 'rp-kpi' }, h('span', { text: '끼어들기 받음' }), h('b', { class: 't', text: `${counts.interruptions ?? 0}회` }), h('em', { text: '답이 길거나 벗어나면 늘어남' })));
 
     // 5 질문별 기록(점수 낮은 순 = 서버 순서)
@@ -116,7 +116,7 @@ export function renderRoundPdf(root, pid, rid) {
         const t = thread[i];
         const ans = thread[i + 1] && thread[i + 1].kind === 'ANSWER' ? thread[i + 1] : null;
         if (t.kind === 'QUESTION') { add('질문', t.text || ''); if (ans) { add('내 답변', ans.text || '(무응답)'); i += 1; } }
-        else if (t.kind === 'FOLLOWUP') { add('꼬리 질문', [t.text || '', ans ? [h('br'), h('span', { class: 'mut', text: '답변: ' }), ans.text || '(무응답)'] : null]); if (ans) i += 1; }
+        else if (t.kind === 'FOLLOWUP') { add('꼬리질문', [t.text || '', ans ? [h('br'), h('span', { class: 'mut', text: '답변: ' }), ans.text || '(무응답)'] : null]); if (ans) i += 1; }
         else if (t.kind === 'INTERRUPTION') {
           const why = t.reason || t.interrupt_reason;
           add('끼어들기', [`${t.text || ''} `, why ? h('span', { class: 'mut', text: `(${why})` }) : null, ans ? [h('br'), h('span', { class: 'mut', text: '답변: ' }), ans.text || '(무응답)'] : null]);
@@ -153,7 +153,7 @@ export function renderRoundPdf(root, pid, rid) {
       h('section', { class: 'rp-qs' }, h('h2', null, h('i', { text: '5' }), '질문별 기록 ', h('small', { text: `이번 회차 질문 ${nq}개 전부 · 점수 낮은 순 · 피드백은 질문마다 1개` })),
         ...(qCards.length ? qCards : [h('p', { class: 'mut', text: '답변한 질문이 없습니다.' })])),
       sec(6, '다음 연습에서 집중할 곳', null, h('ol', { class: 'rp-todo' }, ...focus.map(([t, d]) => h('li', null, h('b', { text: t }), d ? h('small', { text: d }) : null)))),
-      h('footer', { class: 'rp-ft', text: `PTSD · 제안 발표 질의응답 모의심사 - RFP 환산 점수 = 평가 항목마다 (지표 4개 평균 ÷ 10 × 배점)을 더한 값. 지표 점수는 심사위원 채점에서 최고 · 최저를 뺀 평균(10점 만점), ${LOW_SCORE}점 미만은 붉은색.` }));
+      h('footer', { class: 'rp-ft', text: `PTSD · 제안 발표 질의응답 모의심사 - 점수 = 지표 4개(정확성 · 논리성 · 설득력 · 대응태도) 평균, 10점 만점. 지표 점수는 심사위원 채점에서 최고 · 최저를 뺀 평균(10점 만점), ${LOW_SCORE}점 미만은 붉은색.` }));
     root.replaceChildren(h('div', { class: 'rp-wrap' },
       h('div', { class: 'rp-bar no-print' },
         h('button', { type: 'button', class: 'rp-btn', onclick: back }, '이전'),

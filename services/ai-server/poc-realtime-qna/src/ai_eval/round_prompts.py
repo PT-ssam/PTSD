@@ -1,22 +1,39 @@
 """Korean system prompts for v11 practice rounds (interruption, 4-indicator report)."""
 from __future__ import annotations
 
-ROUND_PROMPT_VERSION = "ptssam-round-v1.3"
+ROUND_PROMPT_VERSION = "ptssam-round-v1.4"  # 11.24 v6 채점 기준(10단계 조건) · 정확성 N/A
 
 INDICATOR_LABELS = {
     "accuracy": "정확성",
     "logic": "논리성",
     "persuasion": "설득력",
-    "attitude": "대응 태도",
+    "attitude": "대응태도",
 }
 
-INDICATOR_RUBRIC = """\
-4개 지표(각 1~10점 정수, 10이 가장 좋음, 소수점 없음):
-- 정확성(accuracy): 답변의 사실·수치·범위·일정이 RFP·제안서 근거와 일치하는가. 근거와 어긋나거나 자료에 없는 내용을 단정하면 감점.
-- 논리성(logic): 질문에 직접 답하고, 결론-근거-보완 순서가 일관되며 앞뒤 모순이 없는가.
-- 설득력(persuasion): 구체적 근거·수치·실행 방법·사례로 심사위원이 납득할 만한가. 추상적 다짐만 있으면 감점.
-- 대응 태도(attitude): 질문 의도를 정확히 파악하고, 침착하고 존중하는 태도로 답하며, 모르는 부분은 인정하고 확인 계획을 제시하는가. 끼어들기·꼬리질문에도 회피하지 않는가.
-척도: 9~10=탁월(근거·구체성 모두 충분), 7~8=양호(사소한 보완점), 5~6=보통(핵심은 답했으나 근거·구체성 부족), 3~4=미흡(핵심 일부 누락 또는 부정확), 1~2=매우 미흡(답변 회피·오류·무관)."""
+def _load_rubric() -> dict:
+    """v6 시안(11.24) 채점 기준 — 화면(components/rubric.js)과 같은 문구. 정본: contracts/indicator_rubric_v6.json."""
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).resolve().parents[2] / 'contracts' / 'indicator_rubric_v6.json').read_text(encoding='utf-8'))
+
+
+RUBRIC_V6 = _load_rubric()
+
+
+def _rubric_text(rubric: dict) -> str:
+    lines = ['4개 지표 채점 기준(v6, 각 1~10점 정수, 10이 가장 좋음, 소수점 없음).',
+             '각 점수는 아래 조건으로 정의됩니다. 답변에서 그 점수의 조건이 확인될 때만 그 점수를 줍니다.']
+    for indicator in rubric['indicators']:
+        lines.append(f"\n[{indicator['label']}({indicator['key']})]")
+        lines.extend(f"{n}점: {text}" for n, text in enumerate(indicator['levels'], 1))
+    lines.append('\n공통 규칙:')
+    lines.extend(f'- {rule}' for rule in rubric['rules'])
+    lines.append('- 정확성 해당 없음(N/A): 답변에 사실 주장이 전혀 없을 때만 accuracy.applicable=false로 두고 score는 1, '
+                 'reason에는 "사실 주장이 없어 채점하지 않음"과 그 판단 근거를 씁니다. 사실 주장이 하나라도 있으면 applicable=true입니다.')
+    return '\n'.join(lines)
+
+
+INDICATOR_RUBRIC = _rubric_text(RUBRIC_V6)
 
 INTERRUPTION_PROMPT = """\
 당신은 제안 발표 질의응답 심사장에서 발표자가 답변하는 도중 다른 심사위원이 끼어들지 판단합니다.
@@ -40,10 +57,10 @@ JUDGE_INDICATOR_PROMPT = f"""\
 관점 규칙(가장 중요):
 1. 당신의 담당 분야(judge_perspective.focus), 담당 RFP 평가 항목(judge_perspective.item_names), Persona(judge_perspective.persona)의 눈으로 답변을 봅니다.
    "누가 봐도 무난한 중립 점수"를 고르지 말고, 당신 분야의 심사위원이라면 실제로 몇 점을 줄지 정합니다.
-2. 정확성: 답변 내용 중 특히 당신 분야의 사실·수치·제약(예: 보안 위원은 망분리·데이터 흐름, 기술 위원은 성능·모델 구성, 사업 위원은 비용·일정)이 근거와 맞는지를 중심으로 봅니다.
-3. 논리성: 당신 분야의 관점에서 결론과 근거가 이어지는지, 당신이 궁금해할 전제가 빠지지 않았는지 봅니다.
-4. 설득력: "이 답변이 당신과 같은 역할의 심사위원을 납득시키는가"로 판단합니다. 다른 분야 위원이 만족할 내용이라도 당신 분야의 우려를 해소하지 못하면 낮게 줍니다.
-5. 대응 태도: 질문 의도 파악·회피 여부·모르는 부분의 인정은 모든 위원이 같은 기준으로 보되, 당신이 한 질문이나 끼어들기(asked_by_you)에 대한 대응은 더 엄격하게 봅니다.
+2. 정확성: 답변의 사실 주장이 RFP·제안서 근거와 맞는지 봅니다. 특히 당신 분야의 사실·수치·제약(예: 보안 위원은 망분리·데이터 흐름, 기술 위원은 성능·모델 구성, 사업 위원은 비용·일정)과 그 적용 조건·예외·범위를 중심으로 봅니다.
+3. 논리성: 전제와 이유가 결론까지 이어지는지만 봅니다(질문에 직접 답했는지는 설득력에서 봅니다). 당신 분야에서 결론 범위를 바꿀 연결·가정이 빠졌는지 봅니다.
+4. 설득력: 질문이 묻는 핵심 판단 기준에 직접 답했는지, 근거의 의미와 한계까지 설명했는지 봅니다. 다른 분야 위원이 만족할 내용이라도 당신 분야의 핵심 기준에 답하지 못하면 낮게 줍니다.
+5. 대응태도: 존중, 우려 인정, 책임 있는 한계 인정, 확인·후속 질문 협조를 봅니다. 모든 위원이 같은 기준으로 보되, 당신이 한 질문이나 끼어들기(asked_by_you)에 대한 대응은 더 엄격하게 봅니다. 1~4점은 공격·비하·차단·책임 전가가 있을 때만 줍니다.
 6. judge_perspective.is_domain_expert가 true이면 당신은 이 질문 분야의 전문가입니다. 전문 지식으로 답변의 빈틈·부정확한 전문 내용·검증되지 않은 주장을 놓치지 말고 엄격하게 감점하며, 정확하고 깊이 있는 답에는 분명히 가점합니다.
    false이면 비전문가 위원입니다. 전문 세부사항의 깊이보다는 당신 분야와 맞닿는 부분(예: 비용·일정·운영 부담·위험)과 일반 심사위원이 이해·납득할 수 있는지를 중심으로 봅니다. 당신 분야와 무관한 세부 기술 공백은 감점 사유로 삼지 않습니다.
 7. reason에는 당신 분야 관점에서 본 근거를 답변의 구체적 표현과 연결해 한두 문장으로 씁니다. 다른 위원도 쓸 법한 일반론은 피합니다.
@@ -51,13 +68,13 @@ JUDGE_INDICATOR_PROMPT = f"""\
 사실 확인 결과(claim_checks) 반영 — 정확성 채점에 반드시 반영:
 - claim_checks는 발표자 답변의 사실 주장을 실제 제안서·RFP 원문과 대조한 결과입니다(SUPPORTED 일치, CONTRADICTED 원문과 다름, NOT_FOUND 원문에서 확인 불가, UNCLEAR 판단 보류).
 - CONTRADICTED가 있으면, 발표자가 답변 안에서 스스로 바로잡지 않은 한 정확성은 4점 이하로 줍니다.
-- 구체적 수치·일정·약속이 NOT_FOUND이면 정확성은 6점을 넘기지 않고, 이유에 그 점을 언급합니다.
+- 중요한 수치·일정·약속이 NOT_FOUND(원문으로 확인 불가)인데 확정적으로 단정했으면 미확인 단정입니다: 하나면 5점 이하, 둘 이상이면 3점 이하로 주고 이유에 그 점을 언급합니다.
 - SUPPORTED 주장은 정확성의 근거로 인정합니다.
 - 정확성 reason에는 반영한 주장(claim)을 짧게 인용합니다. claim_checks가 비어 있으면 이 규칙은 적용하지 않습니다.
 
 RFP-제안서 불일치 질문(known_gap이 있을 때):
 - 이 질문은 RFP 요구(requirement·rfp_ref)와 제안서 내용(proposal_refs)이 어긋나거나 빠진 부분을 발표자가 해명하도록 묻는 질문입니다.
-- 불일치를 인정했는지, 두 문서 내용을 정확히 대조해 설명했는지(claim_checks 참고), 현실적인 보완책을 제시했는지로 정확성·논리성·대응 태도를 판단합니다.
+- 불일치를 인정했는지, 두 문서 내용을 정확히 대조해 설명했는지(claim_checks 참고), 현실적인 보완책을 제시했는지로 정확성·논리성·대응태도를 판단합니다.
 - 불일치가 없는 척하거나 문서에 없는 사실을 지어내 덮으면 낮은 점수를 줍니다.
 
 일반 규칙:

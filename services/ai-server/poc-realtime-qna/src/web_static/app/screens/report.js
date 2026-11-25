@@ -1,26 +1,34 @@
 // E01 보고서 생성 중 · F01 회차 결과 · F02 근거 원문
-import { h, dday, ddayHot, fmtDate, korDuration, shortDur, fmtScore, deltaText, SCALE, INDICATORS, IND_SHORT, judgeShort, locatorLabel, lowKeys, lowestKey } from '../dom.js';
+import { h, dday, ddayHot, fmtDate, korDuration, shortDur, fmtScore, fmtRfp, SCALE, LOW_SCORE, INDICATORS, IND_NAME, IND_SHORT, judgeShort, locatorLabel, lowKeys, lowestKey, parseDate } from '../dom.js';
 import { icon, svgEl } from '../components/icons.js';
 import { openModal, modalHeader, toast } from '../components/modal.js';
-import { api, get, blob as apiBlob, enc, IS_MOCK, ApiError } from '../api.js';
+import { openRubric, rubricText } from '../components/rubric.js';
+import { api, get, put, blob as apiBlob, enc, IS_MOCK, ApiError } from '../api.js';
+import { selectBox } from '../components/select.js';
 import { setReporting, loadProposals } from '../state.js';
 import { navigate } from '../layout.js';
 import { Player } from '../voice.js';
 import { loadRecords, cached as cachedRecords, modeOf, MODE } from '../records.js';
 import { startAction } from './judges.js';
 
-const STAGES = ['답변을 글로 정리', '4개 지표로 채점', 'RFP 항목별 정리', '근거와 피드백 작성'];
+// v6 시안: 보고서를 만드는 동안 보여 주는 '보고서 활용 TIP'(시안 문구 그대로)
 const TIPS = [
-  '답변은 결론부터 말하고, 제안서 쪽수와 수치를 함께 대면 설득력이 올라갑니다.',
-  '한 답변은 30초~1분 안에 끝내 보세요. 길어지면 끼어들기를 부르기 쉽습니다.',
-  '"제안서 41쪽 3.4절에 있습니다"처럼 쪽수·절 번호를 대면 정확성 점수가 오릅니다.',
-  '끼어들기를 받으면 짧게 답한 뒤 "원래 질문으로 돌아가면"으로 마무리하세요.',
-  '지적이 맞다면 먼저 인정하고, 언제까지 어떻게 보완할지 계획을 말하세요.',
-  '"확인해서 말씀드리겠다"로 끝내지 말고, 확인 방법과 회신 시점까지 덧붙이세요.',
-  '숫자는 단위와 기준을 함께: "98%"보다 "최근 6개월 처리 건 기준 98%"가 설득력 있습니다.',
-  '질문을 한 문장으로 되짚고 답하면, 요지에서 벗어나지 않아 논리성이 지켜집니다.',
-  'RFP 평가 항목의 표현을 그대로 써서 답하면 심사위원이 배점과 바로 연결합니다.',
-  '모르는 내용은 추측하지 말고, 아는 범위와 확인이 필요한 부분을 나눠 말하세요.',
+  "4개 지표 중 점수가 가장 낮은 지표부터\n확인해 보세요.",
+  "정확성은 답변의 사실이 RFP · 제안서와 맞는지 봅니다.\n자료로 확인할 수 없는 내용을 단정하지 않았는지 확인해 보세요.",
+  "논리성은 전제와 이유가 결론까지 이어지는지 봅니다.\n결론으로 가는 중간 연결이 빠지지 않았는지 확인해 보세요.",
+  "설득력은 질문이 묻는 핵심에 직접 답했는지 봅니다.\n근거를 들었다면 그 근거가 왜 중요한지도 말했는지 확인해 보세요.",
+  "대응태도는 존중 · 우려 인정 · 한계 인정을 봅니다.\n모르는 부분은 인정하고 확인할 방법을 말했는지 확인해 보세요.",
+  "대시보드에서 지난 회차 점수와\n함께 비교해 보세요.",
+  "질문마다 내 답변과 모범 답안을 나란히 보세요.\n빠진 내용이 한눈에 보입니다.",
+  "같은 피드백이 여러 질문에 반복되면\n그 부분부터 고쳐 보세요.",
+  "판단 근거의 \"원문 보기\"를 누르면\n제안서의 해당 쪽과 문장을 볼 수 있습니다.",
+  "꼬리질문이 붙은 질문은\n처음 답변에 빠진 내용이 없었는지 확인해 보세요.",
+  "끼어들기를 받은 답변은\n핵심이 앞부분에 나왔는지 확인해 보세요.",
+  "녹음을 다시 들어 보세요.\n글로 읽을 때와 들을 때 고칠 점이 다르게 보입니다.",
+  "다시 연습하고 싶은 질문은 북마크해 두세요.\n대시보드에서 모아 볼 수 있습니다.",
+  "대시보드에서 질문마다\n평가를 남겨 보세요.",
+  "약한 분야만 골라 연습 모드로 다시 해 보세요.\n심사위원 설정에서 그 분야 위원만 고를 수 있습니다.",
+  "회차 보고서는 대시보드에서\nPDF로도 저장할 수 있습니다."
 ];
 
 // 녹음 재생(보고서·대시보드 공용)
@@ -57,6 +65,7 @@ function playBtn(rid, tid, label) {
 export function renderReport(main, pid, rid) {
   let alive = true, pollTimer = 0, tipTimer = 0;
   let proposal = null, round = null;
+  let qSort = 'low';
   main.append(h('div', { class: 'emp' }, h('i', { class: 'spin' }), h('p', { text: '보고서를 불러오고 있습니다' })));
 
   function header(sub, right, kind = null) {
@@ -120,7 +129,7 @@ export function renderReport(main, pid, rid) {
       fadeT = setTimeout(() => { p.textContent = TIPS[idx]; p.classList.remove('fade'); }, 220);
     };
     TIPS.forEach((_, i) => dots.append(h('button', { type: 'button', role: 'tab', class: i ? '' : 'on', 'aria-label': `팁 ${i + 1}`, 'aria-selected': String(!i), onclick: () => set(i) })));
-    const wrap = h('div', { class: 'tipw' }, h('div', { class: 'tip' }, h('span', { class: 'ti' }, icon('bulb', 20)), h('div', null, h('b', { text: 'TIP' }), p)), dots);
+    const wrap = h('div', { class: 'tipw' }, h('div', { class: 'tip' }, h('span', { class: 'ti' }, icon('bulb', 20)), h('div', null, h('b', { text: '보고서 활용 TIP' }), p)), dots);
     wrap.addEventListener('mouseenter', () => { hold = true; });
     wrap.addEventListener('mouseleave', () => { hold = wrap.contains(document.activeElement); });
     wrap.addEventListener('focusin', () => { hold = true; });
@@ -138,27 +147,19 @@ export function renderReport(main, pid, rid) {
       return;
     }
     const progress = Math.max(0, Math.min(100, Math.round(Number(r.report_progress ?? early?.progress ?? 0))));
-    const stageName = r.report_stage || early?.stage || STAGES[0];
     const eta = Number(r.eta_sec);
     setReporting(pid, { round_id: rid, progress });
     const C = 2 * Math.PI * 64;
     const ring = svgEl('svg', { width: 150, height: 150, viewBox: '0 0 150 150', 'aria-hidden': 'true' });
     ring.append(svgEl('circle', { cx: 75, cy: 75, r: 64, fill: 'none', style: 'stroke:var(--seg)', 'stroke-width': 12 }),
       svgEl('circle', { cx: 75, cy: 75, r: 64, fill: 'none', style: 'stroke:var(--pri)', 'stroke-width': 12, 'stroke-linecap': 'round', 'stroke-dasharray': `${(C * progress / 100).toFixed(1)} ${C.toFixed(1)}`, transform: 'rotate(-90 75 75)' }));
-    const si = STAGES.indexOf(stageName);
-    const flow = h('div', { class: 'flow', 'aria-label': '진행 단계' });
-    STAGES.forEach((s, i) => {
-      if (i) flow.append(h('span', { 'aria-hidden': 'true' }, icon('right', 14)));
-      flow.append(h('span', { class: `chip${i === si ? ' on' : ''}`, 'aria-current': i === si ? 'step' : null, text: s }));
-    });
     main.replaceChildren(
       header(metaLine(r)),
       h('div', { class: 'gen' },
         h('div', { class: 'ring', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(progress), 'aria-label': '보고서 생성 진행률' }, ring, h('b', null, String(progress), h('small', { text: '%' }))),
         h('h2', { text: '보고서를 만들고 있습니다.' }),
         h('p', { text: Number.isFinite(eta) && eta > 0 ? (eta >= 90 ? `약 ${Math.round(eta / 60)}분 남았습니다.` : '약 1분 남았습니다.') : '남은 시간을 계산하고 있습니다.' }),
-        flow,
-        h('div', { class: 'infobar' }, icon('info', 16), h('span', { text: '이 화면을 나가도 보고서는 계속 만들어집니다. 다 되면 제안서 카드에서 바로 볼 수 있습니다.' })),
+        h('div', { class: 'infobar' }, icon('info', 16), h('span', { text: '화면을 나가도 보고서는 계속 만들어집니다. 분석이 완료되면 대시보드에서 확인할 수 있습니다.' })),
         tipCarousel().wrap,
         h('a', { class: 'btn lg', href: '#/', style: 'margin-top:20px' }, icon('home'), '메인으로')));
     clearTimeout(pollTimer);
@@ -199,74 +200,65 @@ export function renderReport(main, pid, rid) {
     const m = roundMeta(round, rep);
     const counts = rep.counts || {};
     const qs = Array.isArray(rep.questions) ? rep.questions : [];
-    const nextNo = Math.max(Number(proposal?.round_count) || 0, Number(m.no) || 0) + 1;
-    // 11.16 시안: [실전] 1회차 결과 · 날짜 · 시간 · 질문 · 꼬리 질문 · 끼어들기 · 분야
+    // v5 시안: [실전] 2회차 결과 · 2026.11.23 10:00
     const recRow = cachedRecords(pid)?.rounds?.find((x) => String(x.round_id) === String(rid));
     const kind = recRow?.kind || modeOf(rep.mode_info || {});
     const no = recRow?.no ?? m.no;
-    const field = rep.mode_info?.practice?.section_name || recRow?.practice || 'RFP 배점 기준';
-    const sub = [no ? `${no}회차 결과` : '회차 결과', m.date, m.dur ? korDuration(m.dur) : null,
-      `질문 ${counts.questions ?? qs.length}개`, `꼬리 질문 ${counts.followups ?? 0}개`, `끼어들기 ${counts.interruptions ?? 0}회`, `분야 ${field}`].filter(Boolean).join(' · ');
+    const startedRaw = rep?.date || round?.started_at || round?.state?.started_at;
+    const sd = parseDate(startedRaw);
+    const when = sd ? `20${fmtDate(startedRaw)}${/T\d|:\d/.test(String(startedRaw)) ? ` ${String(sd.getHours()).padStart(2, '0')}:${String(sd.getMinutes()).padStart(2, '0')}` : ''}` : '';
+    const sub = [no ? `${no}회차 결과` : '회차 결과', when].filter(Boolean).join(' · ');
 
-    // 1. 4개 지표
-    // 서버 lowest_indicator를 먼저, 없으면 화면에서 계산
+    // 1. 이번 회차 점수(10점 만점 · ▲▼ 직전 회차와 비교) — 같은 모드의 직전 회차(기록을 못 불러오면 서버 delta)
     const lowest = rep.lowest_indicator || lowestKey(Object.fromEntries(INDICATORS.map(([k]) => [k, rep.indicators?.[k]?.avg])));
-    // 11.18 시안: 변화는 같은 모드의 직전 회차와 비교한다("연습 2회차보다 1점 높음"). 기록을 못 불러오면 서버 delta(직전 회차).
     const sameMode = (cachedRecords(pid)?.rounds || []).filter((x) => x.kind === kind && x.status === 'REPORTED' && x.indicators && Number(x.round_no) < Number(recRow?.round_no ?? m.no));
     const prevRec = recRow ? sameMode[sameMode.length - 1] || null : undefined;
-    const mavg = h('div', { class: 'mavg' }, ...INDICATORS.map(([k, name]) => {
-      const it = rep.indicators?.[k] || {};
-      const avg = it.avg;
-      const d = prevRec === undefined ? it.delta : prevRec ? Math.round(Number(avg)) - Math.round(Number(prevRec.indicators[k])) : null;
-      const prevNo = prevRec === undefined ? (m.no ? m.no - 1 : null) : prevRec?.no;
-      const prevLabel = prevNo ? `${prevNo}회차` : '직전 회차';
-      const lo = k === lowest;
-      return h('div', { class: `mv${lo ? ' lo' : ''}` },
-        h('small', null, name, lo ? h('span', { class: 'bdg bad', text: '가장 낮음' }) : null),
-        h('b', null, fmtScore(avg), h('span', { text: `/ ${SCALE}` })),
-        d !== null && d !== undefined && Number.isFinite(Number(d)) ? (Number(d) !== 0 ? h('em', { class: Number(d) > 0 ? 'up' : 'dn', text: `${prevLabel}보다 ${Math.abs(Math.round(Number(d)))}점 ${Number(d) > 0 ? '높음' : '낮음'}` })
-          : h('em', { class: 'mut', text: `${prevLabel}와 같음` }))
-          : h('em', { class: 'mut', text: '첫 보고서라 비교할 회차가 없습니다.' }),
-        h('div', { class: 'pb' }, h('i', { style: `width:${avg ? Math.min(100, Math.round((Number(avg) / SCALE) * 100)) : 0}%` })));
+    const tiles = h('div', { class: 'v5s' }, ...INDICATORS.map(([k, name], mi) => {
+      const avg = rep.indicators?.[k]?.avg;
+      const d = prevRec === undefined ? rep.indicators?.[k]?.delta : prevRec ? Math.round(Number(avg)) - Math.round(Number(prevRec.indicators[k])) : null;
+      const dn = d === null || d === undefined || !Number.isFinite(Number(d)) ? 0 : Math.round(Number(d));
+      // v6 시안: 칸을 누르면 그 지표의 채점 기준(1~10점)을 연다
+      return h('button', { type: 'button', class: `v5t${k === lowest ? ' lo' : ''}`, title: `${name} 채점 기준 보기`, onclick: () => openRubric(mi, avg) }, h('span', { text: name }), h('b', { text: fmtScore(avg) }),
+        h('em', { class: dn > 0 ? 'up' : dn < 0 ? 'dn' : '', text: dn > 0 ? `▲ ${dn}` : dn < 0 ? `▼ ${-dn}` : '-' }));
     }));
+    // RFP 평가 항목 | 배점 | 질문 | 점수(4개 지표 평균) | 가장 낮은 지표
+    const heat = (v) => { if (v === null || v === undefined) return 'na'; const n = Number(v); return n < 5 ? 'h1' : n < LOW_SCORE ? 'h2' : n < 8 ? 'h3' : 'h4'; };
+    const rowAvg = (r) => { const vals = INDICATORS.map(([k]) => r[k]).filter((v) => v !== null && v !== undefined).map(Number); return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null; };
+    const rowLow = (r) => { const vals = INDICATORS.filter(([k]) => r[k] !== null && r[k] !== undefined); if (!vals.length) return null; const [k] = vals.reduce((a, b) => (Number(r[b[0]]) < Number(r[a[0]]) ? b : a)); return [k, Number(r[k])]; };
+    const rows = (rep.item_table || []).map((r) => {
+      const a = rowAvg(r), lo = rowLow(r);
+      return h('tr', null,
+        h('td', { class: 'it', text: r.name || '항목 외' }),
+        h('td', { class: 'qc', text: r.points !== null && r.points !== undefined ? `${r.points}점` : '-' }),
+        h('td', { class: 'qc', text: `${r.question_count ?? 0}개` }),
+        h('td', { class: 'sc' }, a === null ? '-' : h('span', { class: `v5h ${heat(a)}`, text: fmtRfp(a) })),
+        h('td', { class: `qc${lo && lo[1] < LOW_SCORE ? ' bad' : ''}`, text: lo ? `${Math.round(lo[1])} (${IND_NAME[lo[0]]})` : '-' }));
+    });
     const card1 = h('section', { class: 'card' },
-      h('div', { class: 'ct' }, h('span', { class: 'num', text: '1' }), h('b', { text: '4개 지표 평균' }), h('span', { text: `질문 ${counts.questions ?? qs.length}개 · 심사위원 ${judges.length || 5}명` })), mavg,
+      h('div', { class: 'ct' }, h('b', { text: '이번 회차 점수' }), h('span', { class: 'ctr', text: `${SCALE}점 만점 · ▲▼ 직전 회차와 비교` })), tiles,
+      rows.length ? h('div', { class: 'tw' }, h('table', { class: 'hm v5rt' },
+        h('thead', null, h('tr', null, h('th', { text: 'RFP 평가 항목' }), h('th', { text: '배점' }), h('th', { text: '질문' }), h('th', { text: '점수' }), h('th', { text: '가장 낮은 지표' }))),
+        h('tbody', null, ...rows))) : h('p', { class: 'mut', text: '항목별로 정리할 질문이 없습니다.' }),
+      rep.weakest_note ? h('div', { class: 'wkb' }, icon('warn', 15), weakNote(rep.weakest_note, (rep.item_table || []).map((r) => r.name))) : null,
       Number(rep.scale_converted_from) === 5 ? h('p', { class: 'mut', style: 'font-size:12px;margin-top:8px', text: '이전 5점 척도 기록을 10점으로 환산해 표시합니다.' }) : null);
 
-    // 2. RFP 항목별 약점
-    // 10점 정수 구간: 4 이하 진한 빨강 · 5 연한 빨강 · 6~7 보통 · 8 이상 초록(옛 5점 구간 ×2)
-    const heat = (v) => { if (v === null || v === undefined) return 'na'; const n = Math.round(Number(v)); return n <= 4 ? 'h1' : n === 5 ? 'h2' : n <= 7 ? 'h3' : 'h4'; };
-    const rows = (rep.item_table || []).map((r) => h('tr', null,
-      h('td', { class: 'it' }, r.name || '항목 외', r.item_key ? h('small', { text: [r.points !== null && r.points !== undefined ? `${r.points}점` : null, r.judge_name].filter(Boolean).join(' · ') }) : null),
-      h('td', { class: 'qc', text: `${r.question_count ?? 0}개` }),
-      ...INDICATORS.map(([k]) => h('td', { class: heat(r[k]), text: fmtScore(r[k]) }))));
-    const card2 = h('section', { class: 'card', style: 'margin-top:16px' },
-      h('div', { class: 'ct' }, h('span', { class: 'num', text: '2' }), h('b', { text: 'RFP 항목별 약점' })),
-      rows.length ? h('div', { class: 'tw' }, h('table', { class: 'hm' },
-        h('thead', null, h('tr', null, h('th', { text: 'RFP 평가 항목' }), h('th', { text: '질문' }), ...INDICATORS.map(([, n]) => h('th', { text: n })))),
-        h('tbody', null, ...rows))) : h('p', { class: 'mut', text: '항목별로 정리할 질문이 없습니다.' }),
-      rep.weakest_note ? h('div', { class: 'wkb' }, icon('warn', 15), weakNote(rep.weakest_note, (rep.item_table || []).map((r) => r.name))) : null);
-
-    // 3. 질문 상세
-    const ctxQ = { rid, pid, jName, itemName, judges, items, itemRow };
-    const first = qs[0];
-    const rest = qs.slice(1);
-    void nextNo;
+    // 2. 질문 목록(낮은 점수 순 / 질문 순) · 행마다 북마크 · 펼치면 질문 → 내 답변 → 피드백 + '이 질문 어땠나요?'
+    const ctxQ = { rid, pid, jName, itemName, judges, items, itemRow, fb: feedbackState };
+    const listBox = h('section', { class: 'card v5q' });
+    const order = (by) => (by === 'no' ? [...qs].sort((a, b) => (Number(a.no) || 0) - (Number(b.no) || 0)) : qs);
+    const drawList = () => listBox.replaceChildren(...(qs.length ? order(qSort).map((q) => questionRow(q, ctxQ)) : [h('p', { class: 'mut', text: '답변한 질문이 없습니다.' })]));
+    const sortSel = selectBox([['low', '낮은 점수 순'], ['no', '질문 순']], { value: qSort, label: '정렬', cls: 'v5sort', onChange: (v) => { qSort = v; drawList(); } });
+    drawList();
     const nodes = [header(sub, [
       // 11.18 시안: 'N회차 보고서' = A4 회차 보고서(#/p/:id/report/:rid/pdf), 거기서 인쇄(PDF 저장)
       h('button', { type: 'button', class: 'btn', onclick: () => navigate(`#/p/${enc(pid)}/report/${enc(rid)}/pdf`) }, icon('download'), `${no ? `${no}회차 ` : ''}보고서`),
       proposal?.status === 'READY' ? startAction(proposal, { cls: 'btn pri' }) : null,
-    ].filter(Boolean), kind), card1, card2, factSummaryCard(rep),
-    h('div', { class: 'qsh' }, h('h2', { text: `질문 ${qs.length}개 · 낮은 점수 순` }), h('span', { text: `꼬리 질문 ${counts.followups ?? 0}개 · 끼어들기 ${counts.interruptions ?? 0}회` }))];
-    if (first) nodes.push(h('section', { class: 'card' }, questionHead(first, ctxQ), thread(first, ctxQ)));
-    else nodes.push(h('div', { class: 'card' }, h('p', { class: 'mut', text: '답변한 질문이 없습니다.' })));
-    if (rest.length) {
-      nodes.push(h('section', { class: 'card', style: 'margin-top:16px' },
-        h('div', { class: 'ct' }, h('b', { text: `나머지 질문 ${rest.length}개` })),
-        ...rest.map((q) => questionRow(q, ctxQ))));
-    }
+    ].filter(Boolean), kind), card1, factSummaryCard(rep),
+    h('div', { class: 'qsh' }, h('h2', { text: `질문 ${qs.length}개` }), h('span', { text: `꼬리질문 ${counts.followups ?? 0}개 · 끼어들기 ${counts.interruptions ?? 0}회` }), h('div', { class: 'qsr' }, sortSel)),
+    listBox];
     main.replaceChildren(...nodes.filter(Boolean));
     main.dataset.printable = 'report';
+    loadFeedback(pid).then(() => { if (alive) drawList(); }).catch(() => {});
   }
 
   load();
@@ -297,11 +289,6 @@ function itemTag(q, c) {
   return n ? h('span', { class: 'chip', text: n }) : h('span', { class: 'bdg', text: '항목 외' });
 }
 
-function questionHead(q, c) {
-  return h('div', { class: 'qh' },
-    h('span', { class: 'qn', text: `Q${q.no ?? ''}` }), h('b', { text: q.title || firstQuestionText(q) }),
-    h('span', { class: 'qby', text: c.jName(q.judge_key) }), itemTag(q, c), sc4(q));
-}
 const firstQuestionText = (q) => (q.thread || []).find((t) => t.kind !== 'ANSWER')?.text || '';
 
 function thread(q, c) {
@@ -313,7 +300,7 @@ function thread(q, c) {
     if (t.kind === 'ANSWER') {
       steps.push(step('a', '내 답변', [t.turn_id ? playBtnFor(c.rid, t.turn_id, `듣기 ${shortDur(t.duration_sec)}`) : null], h('p', { text: t.text || '(무응답)' })));
     } else {
-      const label = t.kind === 'INTERRUPTION' ? '끼어들기' : t.kind === 'FOLLOWUP' ? '꼬리 질문' : '질문';
+      const label = t.kind === 'INTERRUPTION' ? '끼어들기' : t.kind === 'FOLLOWUP' ? '꼬리질문' : '질문';
       const extra = [];
       if (t.kind === 'INTERRUPTION') {
         const j = c.judges.find((x) => x.key === t.judge_key);
@@ -438,26 +425,103 @@ function factSummaryCard(rep) {
 }
 function playBtnFor(rid, tid, label) { return playBtn(rid, tid, label); }
 
+// ── v5 시안: 질문 평가(좋아요/별로예요 + 이유) · 북마크 ──
+// 서버: GET/PUT /api/proposals/:id/question-feedback[/:key]. 이유가 다음 회차 동작(빼기·포함·바꿔 묻기 등)을 정한다.
+const feedbackState = { pid: null, items: new Map(), reasons: null };
+const FALLBACK_REASONS = {
+  up: [['실전에 나올 법해요.', '이 질문과 관련된 질문을 더 냅니다.'], ['다시 연습하고 싶어요.', '다음 회차에 이 질문을 포함합니다.'], ['더 깊게 물어봐 주세요.', '(꼬리)질문을 더 깊게 합니다.']],
+  down: [['실전에 안 나올 것 같아요.', '다음 회차부터 이 질문을 뺍니다.'], ['이미 충분히 준비했어요.', '다음 회차부터 이 질문을 뺍니다.'], ['너무 어려워요.', '같은 주제의 쉬운 질문을 냅니다.'], ['너무 쉬워요.', '같은 주제의 어려운 질문을 냅니다.'], ['질문이 이해하기 어려워요.', '같은 내용을 다른 표현으로 묻습니다.']],
+};
+const reasonsOf = (side) => (feedbackState.reasons?.[side]?.map((r) => [r.reason, r.say]) || FALLBACK_REASONS[side]);
+export async function loadFeedback(pid) {
+  const d = await get(`/api/proposals/${enc(pid)}/question-feedback`);
+  feedbackState.pid = pid;
+  feedbackState.items = new Map([...(d.ratings || []), ...(d.bookmarks || [])].map((x) => [x.key, x]));
+  feedbackState.reasons = d.reasons || null;
+  return d;
+}
+const qKey = (q) => String(q.question_id || q.title || `Q${q.no}`);
+async function saveFeedback(c, q, body) {
+  const key = qKey(q);
+  const saved = await put(`/api/proposals/${enc(c.pid)}/question-feedback/${enc(key)}`, { title: q.title || firstQuestionText(q) || null, round_id: c.rid, question_no: Number(q.no) || null, ...body });
+  feedbackState.items.set(key, saved);
+  return saved;
+}
+function snapshot(q, c) {
+  const ans = (q.thread || []).find((t) => t.kind === 'ANSWER');
+  return { text: firstQuestionText(q), answer: ans?.text || '', feedback: q.feedback || '', better: q.model_answer || '', judge: c.jName(q.judge_key), item: c.itemName(q.item_key) || '' };
+}
+function bookmarkBtn(q, c) {
+  const on = () => !!feedbackState.items.get(qKey(q))?.bookmarked;
+  const b = h('button', { type: 'button', class: 'bmk' });
+  const sync = () => { b.classList.toggle('on', on()); b.setAttribute('aria-label', on() ? '북마크 빼기' : '북마크'); b.setAttribute('aria-pressed', String(on())); b.replaceChildren(icon(on() ? 'bookmarkOn' : 'bookmark', 16)); };
+  sync();
+  b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const next = !on();
+    try {
+      await saveFeedback(c, q, { bookmarked: next, ...(next ? { snapshot: snapshot(q, c) } : {}) });
+      toast(next ? '북마크했습니다. 대시보드에서 모아 볼 수 있습니다.' : '북마크를 해제했습니다.', { iconName: next ? 'check' : 'info' });
+    } catch (ex) { toast(ex.message || '요청을 처리하지 못했습니다.', { iconName: 'warn' }); }
+    sync();
+  });
+  return b;
+}
+function ratingBox(q, c) {
+  const box = h('div', { class: 'qrate' });
+  const draw = () => {
+    const cur = feedbackState.items.get(qKey(q)) || {};
+    const side = cur.rating || null;
+    const pick = async (body) => { try { await saveFeedback(c, q, body); } catch (ex) { toast(ex.message || '요청을 처리하지 못했습니다.', { iconName: 'warn' }); } draw(); };
+    const thumb = (v, label, ic) => h('button', { type: 'button', class: `qr-b${side === v ? ' on' : ''}`, 'aria-pressed': String(side === v), onclick: () => pick({ rating: side === v ? null : v }) }, icon(ic, 14), label);
+    const say = cur.reason ? (reasonsOf(side).find(([r]) => r === cur.reason) || [])[1] : null;
+    box.replaceChildren(
+      h('div', { class: 'qr-h' }, h('span', { text: '이 질문 어땠나요?' }), thumb('up', '좋아요', 'thumbUp'), thumb('down', '별로예요', 'thumbDown')),
+      side ? h('div', { class: 'qr-rs' }, ...reasonsOf(side).map(([r]) => h('button', { type: 'button', class: `chip${cur.reason === r ? ' on' : ''}`, 'aria-pressed': String(cur.reason === r), onclick: () => pick({ reason: cur.reason === r ? null : r }) }, r))) : '',
+      say ? h('p', { class: 'qr-say' }, icon('check', 13), say) : '');   // replaceChildren은 null을 'null' 글자로 넣는다
+  };
+  draw();
+  return box;
+}
+// (꼬리질문)/(끼어들기): 이 행의 첫 질문이 꼬리질문·끼어들기면 앞에 붙인다
+function qPrefix(q) {
+  const t = (q.thread || []).find((x) => x.kind !== 'ANSWER');
+  return t?.kind === 'FOLLOWUP' ? '(꼬리질문)' : t?.kind === 'INTERRUPTION' ? '(끼어들기)' : (q.interruption_count && !t ? '(끼어들기)' : '');
+}
+
+// v6 시안: 펼친 질문의 '지표별 점수' — 지표 이름을 누르면 채점 기준, 점수 옆에 그 점수의 판단 이유
+function metricBox(q) {
+  const a = avgOf(q);
+  const lows = lowKeys(a);
+  const body = h('div', { class: 'qd-mx', hidden: true }, ...INDICATORS.map(([k, name], mi) => h('div', { class: `qd-m${a[k] === null ? ' na' : lows.has(k) ? ' lo' : ''}` },
+    h('button', { type: 'button', class: 'qd-mn', title: `${name} 채점 기준 보기`, onclick: () => openRubric(mi, a[k]) }, name),
+    h('b', { class: 'qd-mv', text: a[k] === null ? '–' : fmtScore(a[k]) }),
+    h('p', { class: 'qd-mr', text: q.scores?.[k]?.reason || rubricText(mi, a[k]) }))));
+  const btn = h('button', { type: 'button', class: 'qd-rt', 'aria-expanded': 'false' }, icon('chart', 14), '지표별 점수', icon('down', 14));
+  btn.addEventListener('click', () => { body.hidden = !body.hidden; btn.classList.toggle('on', !body.hidden); btn.setAttribute('aria-expanded', String(!body.hidden)); });
+  return h('div', { class: 'qd-ref' }, btn, body);
+}
+
 function questionRow(q, c) {
-  const firstAnswer = (q.thread || []).find((t) => t.kind === 'ANSWER' && t.turn_id);
   const detail = h('div', { class: 'qd', hidden: true });
   const wrap = h('div', { class: 'qrw' });
   const ex = h('button', { type: 'button', class: 'ex', 'aria-expanded': 'false', 'aria-label': `Q${q.no} 자세히 보기` }, icon('down', 16));
-  const sub = q.followup_count ? `꼬리 질문 ${q.followup_count}` : q.interruption_count ? `끼어들기 ${q.interruption_count}` : null;
+  const pre = qPrefix(q);
   const row = h('div', { class: 'qr' },
     h('span', { class: 'qn', text: `Q${q.no ?? ''}` }), h('span', { class: 'qw', text: c.jName(q.judge_key) }),
-    h('p', { text: firstQuestionText(q) || q.title || '' }),
+    h('p', null, pre ? h('em', { class: 'qpre', text: pre }) : null, firstQuestionText(q) || q.title || ''),
     q.claim_summary?.contradicted > 0 ? h('span', { class: 'cdot', title: `원문과 다른 주장 ${q.claim_summary.contradicted}건`, 'aria-label': `원문과 다른 주장 ${q.claim_summary.contradicted}건`, text: String(q.claim_summary.contradicted) }) : null,
     q.gap ? h('span', { class: 'bdg mu', title: 'RFP-제안서 불일치 지적 질문', text: '지적' }) : null,
-    itemTag(q, c), sub ? h('span', { class: 'sub', text: sub }) : null, sc4(q),
-    playBtn(c.rid, firstAnswer?.turn_id, ''), ex);
-  ex.addEventListener('click', () => {
+    sc4(q), bookmarkBtn(q, c), ex);
+  const toggle = () => {
     const open = detail.hidden;
-    if (open && !detail.childElementCount) detail.append(thread(q, c));
+    if (open && !detail.childElementCount) detail.append(thread(q, c), metricBox(q), ratingBox(q, c));
     detail.hidden = !open;
     wrap.classList.toggle('open', open);
     ex.setAttribute('aria-expanded', String(open));
-  });
+  };
+  ex.addEventListener('click', (e) => { e.stopPropagation(); toggle(); });
+  row.addEventListener('click', (e) => { if (!e.target.closest('button')) toggle(); });
   wrap.append(row, detail);
   return wrap;
 }

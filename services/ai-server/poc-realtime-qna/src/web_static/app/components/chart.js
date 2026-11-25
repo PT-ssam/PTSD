@@ -6,7 +6,7 @@ export const SERIES = [
   ['accuracy', '정확성', '#7c5cff'],
   ['logic', '논리성', '#3a8bf5'],
   ['persuasion', '설득력', '#e0448f'],
-  ['attitude', '대응 태도', '#22a565'],
+  ['attitude', '대응태도', '#22a565'],
 ];
 
 // width: 가로 좌표계 폭(11.16 대시보드는 카드 전체 폭으로 그린다). 세로 좌표계는 그대로 250.

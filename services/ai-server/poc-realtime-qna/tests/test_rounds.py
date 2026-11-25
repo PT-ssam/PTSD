@@ -51,6 +51,7 @@ class FakeGateway:
     judge_gate = None              # threading.Event: judgments block until set
     dynamic_count = 2
     scores: dict = {}            # {indicator: {judge: score}} or {indicator: score}
+    accuracy_na: set = set()      # judges answering accuracy.applicable=false (v6 N/A)
     audit_status = 'PASS'
     interrupt = True
     calls: list = []
@@ -109,6 +110,7 @@ class FakeGateway:
         for ind in INDICATORS:
             value = FakeGateway.scores.get(ind, {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5})
             scores[ind] = {'score': value[judge] if isinstance(value, dict) else value, 'reason': f'{judge} {ind} 이유'}
+        scores['accuracy'] = {'applicable': judge not in FakeGateway.accuracy_na, **scores['accuracy']}
         return {'judge_key': judge, 'question_id': payload['question_id'], 'scores': scores}
 
     def _ptssam_round_coaching(self, payload, schema):
@@ -164,7 +166,7 @@ class TrimmingTest(unittest.TestCase):
     def test_korean_particles(self):
         self.assertEqual(round_reports._ro(2.3), '2.3으로')
         self.assertEqual(round_reports._ro(2.4), '2.4로')
-        self.assertEqual(round_reports.josa('대응 태도', '이', '가'), '대응 태도가')
+        self.assertEqual(round_reports.josa('대응태도', '이', '가'), '대응태도가')
         self.assertEqual(round_reports.josa('설득력', '이', '가'), '설득력이')
 
 
@@ -176,7 +178,9 @@ class ScaleTest(unittest.TestCase):
     def test_judge_score_schema_bounds(self):
         validator = Draft202012Validator(round_reports.JUDGE_INDICATOR_SCHEMA)
         def scores(value):
-            return {'judge_key': 'J1', 'question_id': 'q', 'scores': {ind: {'score': value, 'reason': 'r'} for ind in INDICATORS}}
+            cells = {ind: {'score': value, 'reason': 'r'} for ind in INDICATORS}
+            cells['accuracy']['applicable'] = True
+            return {'judge_key': 'J1', 'question_id': 'q', 'scores': cells}
         self.assertTrue(validator.is_valid(scores(1)) and validator.is_valid(scores(10)))
         self.assertFalse(validator.is_valid(scores(0)))
         self.assertFalse(validator.is_valid(scores(11)))
@@ -217,7 +221,7 @@ class ScaleTest(unittest.TestCase):
         self.assertEqual(question['model_answer'], '정확성 87% 기준을 넘깁니다.')   # not a score → untouched
         self.assertEqual(question['scores']['accuracy']['reason'], '논리성 6점 수준')
         self.assertEqual(question['scores']['accuracy']['reasons'], {'J1': '설득력 3'})
-        score_decimal = r'(정확성|논리성|설득력|대응 태도)\s*(은|는|이|가|:)?\s*\d+\.\d'
+        score_decimal = r'(정확성|논리성|설득력|대응태도)\s*(은|는|이|가|:)?\s*\d+\.\d'
         self.assertNotRegex(json.dumps(up, ensure_ascii=False), score_decimal)
 
     def test_threshold_edges(self):
@@ -286,6 +290,7 @@ class RoundApiTest(unittest.TestCase):
         FakeGateway.select_plan = None
         question_store.reset_for_tests()
         FakeGateway.scores = {}
+        FakeGateway.accuracy_na = set()
         FakeGateway.audit_status = 'PASS'
         FakeGateway.interrupt = True
         FakeGateway.calls = []
@@ -805,7 +810,7 @@ class RoundApiTest(unittest.TestCase):
         self.assertTrue(any(s.startswith('정보보호 항목 질문이 3회 내내 가장 낮은 점수') and '정확성이 4점으로' in s
                             for s in insights['caution']))
         self.assertIn('논리성이 첫 회 4에서 8로 4점 올랐습니다.', insights['improve'])
-        self.assertIn('대응 태도는 최근 3회 연속 7점 이상을 유지하고 있습니다.', insights['keep'])
+        self.assertIn('대응태도는 최근 3회 연속 7점 이상을 유지하고 있습니다.', insights['keep'])
         self.assertNotRegex(json.dumps(insights, ensure_ascii=False), r'\d\.\d')   # no decimals anywhere
         latest = round_reports.proposal_latest_summary(self.project_id, self.owner)
         self.assertEqual((latest['round_id'], latest['lowest']['key'], latest['lowest']['value'], latest['lowest']['delta']),
@@ -825,7 +830,26 @@ class RoundApiTest(unittest.TestCase):
         self.assertIn('정보보호 항목의', report['weakest_note'])
         self.assertNotRegex(report['weakest_note'], r'\d\.\d')
         self.assertNotRegex(json.dumps({k: report[k] for k in ('weakest_note', 'gap_findings')}, ensure_ascii=False),
-                            r'(정확성|논리성|설득력|대응 태도)\s*(은|는|이|가|:)?\s*\d+\.\d')
+                            r'(정확성|논리성|설득력|대응태도)\s*(은|는|이|가|:)?\s*\d+\.\d')
+
+    def test_v6_accuracy_not_applicable_majority_and_minority(self):
+        # 과반(J1·J2·J3)이 "사실 주장 없음"이면 정확성은 해당 없음 → 점수 없이 평균에서 빠진다.
+        FakeGateway.accuracy_na = {'J1', 'J2', 'J3'}
+        _, report = self.run_round({'accuracy': 9, 'logic': 6, 'persuasion': 6, 'attitude': 6})
+        question = report['questions'][0]
+        accuracy = question['scores']['accuracy']
+        self.assertTrue(accuracy['not_applicable'])
+        self.assertIsNone(accuracy['avg'])
+        self.assertIsNone(question['avg']['accuracy'])
+        self.assertEqual(accuracy['reason'], round_reports.NA_REASON)
+        self.assertEqual(question['avg']['logic'], 6)
+        self.assertNotEqual(report['lowest_indicator'], 'accuracy')
+        # 소수(J1)만 N/A면 나머지 위원 점수로 채점한다.
+        FakeGateway.accuracy_na = {'J1'}
+        _, report = self.run_round({'accuracy': {'J1': 1, 'J2': 7, 'J3': 7, 'J4': 7, 'J5': 7}})
+        accuracy = report['questions'][0]['scores']['accuracy']
+        self.assertNotIn('J1', accuracy['by_judge'])
+        self.assertEqual(accuracy['avg'], 7)
 
     def test_tied_integer_indicators_pick_the_first_in_order_everywhere(self):
         # logic and persuasion both show 3; exact means are logic 3.33 > persuasion 2.67 (the old exact

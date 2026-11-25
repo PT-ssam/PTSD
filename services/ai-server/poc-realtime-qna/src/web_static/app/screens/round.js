@@ -69,7 +69,8 @@ export function renderRound(root, pid, rid) {
   }, 250);
   function persist() {
     if (ctx.ended || !ctx.roundNo) return;
-    setActiveRound(pid, { round_id: rid, round_no: ctx.roundNo, elapsed: Math.round(ctx.elapsed) });
+    const prevInfo = activeRound(pid);
+    setActiveRound(pid, { ...prevInfo, round_id: rid, round_no: ctx.roundNo, elapsed: Math.round(ctx.elapsed), question_no: ctx.turn?.question_no ?? prevInfo?.question_no ?? null });
   }
 
   function drawClock() {
@@ -101,7 +102,7 @@ export function renderRound(root, pid, rid) {
       let cls = 'jc', st = [];
       if (ctx.mode === 'speaking' && t && t.judge_key === j.key) {
         cls += ' spk';
-        st = [wave(7), h('span', { class: 'bdg pri', text: t.kind === 'INTERRUPTION' ? '끼어듦' : t.kind === 'FOLLOWUP' ? '꼬리 질문' : '질문 중' })];
+        st = [wave(7), h('span', { class: 'bdg pri', text: t.kind === 'INTERRUPTION' ? '끼어들기' : t.kind === 'FOLLOWUP' ? '꼬리질문' : '질문 중' })];
       } else if (ctx.mode === 'processing' && ctx.procVisible && t && t.judge_key === j.key) {
         st = [h('span', { class: 'dots3 idle', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'))];
       } else if (ctx.mode === 'return' && ctx.returnInfo) {
@@ -466,7 +467,7 @@ export function renderRound(root, pid, rid) {
         h('h2', { text: '질의응답이 끝났습니다.' }),
         h('div', { class: 'kv' },
           h('div', null, h('span', { text: '질문' }), h('b', { text: `${s.questions ?? 0}개` })),
-          h('div', null, h('span', { text: '꼬리 질문' }), h('b', { text: `${s.followups ?? 0}개` })),
+          h('div', null, h('span', { text: '꼬리질문' }), h('b', { text: `${s.followups ?? 0}개` })),
           h('div', null, h('span', { text: '끼어들기' }), h('b', { text: `${s.interruptions ?? 0}회` })),
           h('div', null, h('span', { text: '진행 시간' }), h('b', { text: mmss(s.duration_sec ?? duration) }))),
         note,

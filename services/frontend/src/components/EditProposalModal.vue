@@ -16,7 +16,6 @@
     </div>
     <template #foot>
       <span class="h">{{ changedFiles && !LIVE ? '자료를 바꾸면 다시 분석합니다.' : locked ? '' : `${FORMAT_TEXT.replaceAll(', ', ' · ')} · 파일당 ${MAX_MB}MB` }}</span>
-      <button class="btn" @click="emit('close')">취소</button>
       <button class="btn" :class="ok && !busy ? 'pri' : 'off'" :disabled="!ok || busy" @click="save">{{ busy ? '저장 중…' : '저장' }}</button>
     </template>
   </Modal>

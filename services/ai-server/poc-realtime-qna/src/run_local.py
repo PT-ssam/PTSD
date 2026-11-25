@@ -19,11 +19,17 @@ def main():
     import uvicorn
     if jobs.role() == 'all':
         # role web skips warm-up: analysis runs on workers; round models load lazily on first use.
-        from .ai_eval.embeddings import configured_embedding_provider
+        from .ai_eval.embeddings import configured_embedding_provider, remote_embedding_endpoint
         started = time.perf_counter()
         provider = configured_embedding_provider()
-        vectors = provider.embed(['발표 연습을 준비합니다.'])
-        print(f'Embedding ready: {len(vectors[0].vector)} dimensions, {time.perf_counter()-started:.2f}s', flush=True)
+        try:
+            vectors = provider.embed(['발표 연습을 준비합니다.'])
+            print(f'Embedding ready: {len(vectors[0].vector)} dimensions, {time.perf_counter()-started:.2f}s', flush=True)
+        except Exception as exc:
+            if not remote_embedding_endpoint():
+                raise
+            # A remote embedding host that is off must not crash-loop the web pod; requests retry it later.
+            print(f'Remote embedding not reachable at startup: {type(exc).__name__}: {exc}', flush=True)
         _warm_final_stt()
     # Local default stays 127.0.0.1:8000. In a container, set PTSSAM_HOST=0.0.0.0 and put it behind an HTTPS proxy
     # (the browser only allows the microphone on HTTPS); PTSSAM_FORWARDED_ALLOW_IPS lets the proxy's X-Forwarded-Proto through.

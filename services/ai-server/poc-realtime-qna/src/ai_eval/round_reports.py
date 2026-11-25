@@ -29,6 +29,7 @@ logger = logging.getLogger('ptssam.round_reports')
 router = APIRouter()
 
 INDICATORS = ('accuracy', 'logic', 'persuasion', 'attitude')
+NA_REASON = '사실 주장이 없어 채점하지 않았습니다.'   # v6 rubric na_text
 SCALE = 10
 SCORE_MIN, SCORE_MAX = 1, 10
 LOW_THRESHOLD = 6          # an indicator value below this (integer, 1–10) is low
@@ -43,15 +44,21 @@ MAX_REWRITES = 2
 _STR = {'type': 'string'}
 _EVIDENCE_REF = {'type': 'object', 'additionalProperties': False, 'required': list(R.EVIDENCE_KEYS),
                  'properties': {key: _STR for key in R.EVIDENCE_KEYS}}
+def _indicator_cell(ind: str) -> dict:
+    """One judge's score cell. 정확성만 applicable(false = 사실 주장이 없어 해당 없음, v6 채점 기준)을 둔다."""
+    props = {'score': {'type': 'integer', 'minimum': SCORE_MIN, 'maximum': SCORE_MAX},
+             'reason': {'type': 'string', 'minLength': 1}}
+    if ind == 'accuracy':
+        props = {'applicable': {'type': 'boolean'}, **props}
+    return {'type': 'object', 'additionalProperties': False, 'required': list(props), 'properties': props}
+
+
 JUDGE_INDICATOR_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['judge_key', 'question_id', 'scores'],
     'properties': {
         'judge_key': _STR, 'question_id': _STR,
         'scores': {'type': 'object', 'additionalProperties': False, 'required': list(INDICATORS),
-                   'properties': {ind: {'type': 'object', 'additionalProperties': False, 'required': ['score', 'reason'],
-                                        'properties': {'score': {'type': 'integer', 'minimum': SCORE_MIN, 'maximum': SCORE_MAX},
-                                                       'reason': {'type': 'string', 'minLength': 1}}}
-                                  for ind in INDICATORS}}}}
+                   'properties': {ind: _indicator_cell(ind) for ind in INDICATORS}}}}
 COACHING_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     # NB: a property literally named "title" would be stripped by bedrock_schema_subset (keyword list).
@@ -95,8 +102,9 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def _int_mean(values: list[float]) -> int | None:
-    """User-visible mean: integer 1–10 by round-half-up."""
+def _int_mean(values: list[float | None]) -> int | None:
+    """User-visible mean: integer 1–10 by round-half-up. None(정확성 N/A)은 빼고 낸다."""
+    values = [v for v in values if v is not None]
     return round_half_up_int(sum(values) / len(values)) if values else None
 
 
@@ -421,9 +429,18 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
     experts = [key for key in root.get('expert_roles') or [] if key in scored]
     scores, avg, exact = {}, {}, {}
     for ind in INDICATORS:
-        by_judge = {key: int(value[ind]['score']) for key, value in sorted(scored.items())}
-        agg = aggregate_indicator_scores(by_judge, expert_keys=experts, score_min=SCORE_MIN, score_max=SCORE_MAX,
-                                         decimals=6)
+        voters = {key: value for key, value in sorted(scored.items()) if value[ind].get('applicable', True) is not False}
+        if ind == 'accuracy' and len(voters) * 2 <= len(scored):
+            # v6: 사실 주장이 없는 답변의 정확성은 해당 없음(N/A) — 과반 위원이 N/A면 점수 없이 평균에서 뺀다.
+            reasons = {key: value_[ind]['reason'] for key, value_ in sorted(scored.items())}
+            scores[ind] = {'by_judge': {key: None for key in scored}, 'excluded': [], 'protected': [], 'avg': None,
+                           'not_applicable': True, 'reason': NA_REASON, 'reasons': reasons}
+            avg[ind] = None
+            exact[ind] = None
+            continue
+        by_judge = {key: int(value[ind]['score']) for key, value in voters.items()}
+        agg = aggregate_indicator_scores(by_judge, expert_keys=[k for k in experts if k in by_judge],
+                                         score_min=SCORE_MIN, score_max=SCORE_MAX, decimals=6)
         value = round_half_up_int(agg.avg)   # stored/returned: integer 1–10; exact mean kept only internally
         reasons = {key: value_[ind]['reason'] for key, value_ in sorted(scored.items())}
         # The shown reason: the (first) protected expert's; otherwise the judge closest to the average.
@@ -563,7 +580,8 @@ def item_table(questions: list[dict], evaluation_items: list[dict], judges: dict
 
 
 def _row_mean(row: dict) -> float:
-    return sum(row[ind] for ind in INDICATORS) / len(INDICATORS)
+    values = [row[ind] for ind in INDICATORS if row.get(ind) is not None]
+    return sum(values) / len(values) if values else float('inf')
 
 
 def weakest_row(table: list[dict]) -> dict | None:
@@ -576,7 +594,10 @@ def weakest_note(table: list[dict]) -> str | None:
     row = weakest_row(table)
     if row is None:
         return None
-    low = sorted(INDICATORS, key=lambda ind: (row[ind], INDICATORS.index(ind)))[:2]
+    low = sorted([ind for ind in INDICATORS if row.get(ind) is not None],
+                 key=lambda ind: (row[ind], INDICATORS.index(ind)))[:2]
+    if len(low) < 2:
+        return None
     return (f"{row['name']} 항목의 {label(low[0])} {row[low[0]]}, {label(low[1])} {_ro(row[low[1]])} "
             f"이번 회차에서 가장 약합니다.")  # 11.18 시안: 문장 끝 마침표
 
@@ -585,7 +606,7 @@ def _x2(value):
     return round_half_up_int(value * 2) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
 
 
-_SCORE_PHRASE = re.compile(r'(정확성|논리성|설득력|대응 태도)(\s*(?:은|는|이|가|:)?\s*)(\d+(?:\.\d+)?)(?!\d|\.\d)(?!\s*(?:초|%|명|량|대|개|건|년|월|일|시간|분))')
+_SCORE_PHRASE = re.compile(r'(정확성|논리성|설득력|대응 ?태도)(\s*(?:은|는|이|가|:)?\s*)(\d+(?:\.\d+)?)(?!\d|\.\d)(?!\s*(?:초|%|명|량|대|개|건|년|월|일|시간|분))')
 
 
 def _x2_score_text(text):
@@ -732,7 +753,11 @@ def compose_report(ctx: dict, owner: str | None, results: dict[str, dict]) -> di
                                     'proposal': _evidence_out([ref for ref in gap.get('proposal_refs') or []
                                                                if isinstance(ref, dict)], names, ctx['project_id'])}
     exact = {thread['root']['id']: results[thread['root']['id']]['scored'].get('exact_avg') or {} for thread in ctx['threads']}
-    questions.sort(key=lambda q: (sum(q['avg'].values()), sum((exact.get(q['question_id']) or q['avg']).values()), q['no']))
+    def _mean_of(values):   # 정확성 N/A(None)는 빼고 평균 — 지표 수가 달라도 같은 기준으로 정렬
+        values = [v for v in values if v is not None]
+        return sum(values) / len(values) if values else float('inf')
+    questions.sort(key=lambda q: (_mean_of(q['avg'].values()), _mean_of((exact.get(q['question_id']) or q['avg']).values()),
+                                  q['no']))
     indicators, lowest = compose_indicators(questions, previous)
     table = item_table(questions, list(items.values()), judge_map)
     reported_turns = [turn for thread in ctx['threads'] for turn in thread['turns']]
@@ -758,10 +783,10 @@ def gap_overview(questions: list[dict]) -> dict:
         asked += 1
         accuracy = question['avg']['accuracy']
         contradicted = question['claim_summary']['contradicted']
-        ok = accuracy >= GAP_RESOLVED_ACCURACY and not contradicted
+        ok = accuracy is not None and accuracy >= GAP_RESOLVED_ACCURACY and not contradicted
         resolved += ok
         requirement = str(question['gap'].get('requirement') or question['title'] or '')[:60]
-        findings.append(f"{requirement} — {'해명됨' if ok else '해명 부족'} (정확성 {accuracy}"
+        findings.append(f"{requirement} — {'해명됨' if ok else '해명 부족'} (정확성 {'해당 없음' if accuracy is None else accuracy}"
                         + (f", 원문과 다른 주장 {contradicted}건" if contradicted else '') + ')')
     return {'gap_summary': {'asked': asked, 'resolved': resolved, 'unresolved': asked - resolved},
             'gap_findings': findings}

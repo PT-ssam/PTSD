@@ -34,8 +34,8 @@
             <td :class="[cellCls(i + 1, 2, 'c'), { hot: r.dd.n <= 3 && r.dd.n >= 0 }]" @click="pick(i + 1, 2, r.dd.label)">{{ r.dd.label || '' }}</td>
             <td :class="[cellCls(i + 1, 3), { hl: r.st.hl }]" @click="pick(i + 1, 3, r.st.t)">{{ r.st.t }}</td>
             <td :class="cellCls(i + 1, 4, 'n')" @click="pick(i + 1, 4, r.p.sessions.length)">{{ r.p.sessions.length || '' }}</td>
-            <td v-for="(m, k) in METRICS" :key="m" :class="[cellCls(i + 1, 5 + k, 'n'), { lo: r.res && r.res.metrics[k] < LOW }]"
-              @click="pick(i + 1, 5 + k, r.res ? r.res.metrics[k] : '')">{{ r.res ? r.res.metrics[k] : '' }}</td>
+            <td v-for="(m, k) in METRICS" :key="m" :class="[cellCls(i + 1, 5 + k, 'n'), { lo: r.res && r.res.metrics[k] != null && r.res.metrics[k] < LOW }]"
+              @click="pick(i + 1, 5 + k, r.res ? r.res.metrics[k] ?? '–' : '')">{{ r.res ? r.res.metrics[k] ?? '–' : '' }}</td>
             <td :class="cellCls(i + 1, 9)" class="gs-act" @click="pick(i + 1, 9, '')">
               <template v-if="r.p.run"><button class="gs-b pri" @click.stop="emit('resume', r.p)">이어서 하기</button></template>
               <template v-else-if="r.p.status === 'nofiles'"><button class="gs-b pri" @click.stop="openAdd(r.p.id)">자료 등록</button></template>

@@ -229,11 +229,15 @@ def summary(project_id: str, owner: str | None, author: dict | None = None, toda
                            'started_at': state.get('started_at'), 'duration_sec': state.get('duration_sec'),
                            'rfp_score': report.get('rfp_score'),
                            'indicators': {ind: RR._avg_of(report, ind) for ind in RR.INDICATORS}})
+        # v5 시안: 회차 점수 = 4개 지표 평균(10점 만점)
+        values = [v for v in round_rows[-1]['indicators'].values() if v is not None]
+        round_rows[-1]['avg'] = rfp_score.r1(sum(values) / len(values)) if values else None
     real = [r for r in round_rows if r['kind'] == 'real']
     practice = [r for r in round_rows if r['kind'] == 'practice']
     basis = 'real' if real else 'practice'
     counts = {'real': len(real), 'practice': len(practice),
               'real_best': max((r['rfp_score'] for r in real if r['rfp_score'] is not None), default=None),
+              'real_best_avg': max((r['avg'] for r in real if r['avg'] is not None), default=None),
               'practice_duration_sec': sum(int(r['duration_sec'] or 0) for r in practice)}
     if not pairs:
         return {**base, 'period': None, 'rounds': [], 'basis': basis, 'basis_label': KIND_SHORT[basis], 'latest': None,
@@ -246,9 +250,13 @@ def summary(project_id: str, owner: str | None, author: dict | None = None, toda
     first = basis_pairs[0][1] if len(basis_pairs) > 1 else None
     score = last.get('rfp_score')
     first_score = first.get('rfp_score') if first else None
+    avg_now = basis_rows[-1]['avg']
+    avg_first = basis_rows[0]['avg'] if len(basis_rows) > 1 else None
     latest = {'round_id': last_row['id'], 'kind': basis, 'no': numbers[last_row['id']], 'rfp_score': score,
               'first_rfp_score': first_score,
-              'delta': rfp_score.r1(score - first_score) if score is not None and first_score is not None else None}
+              'delta': rfp_score.r1(score - first_score) if score is not None and first_score is not None else None,
+              'avg': avg_now, 'first_avg': avg_first,
+              'avg_delta': rfp_score.r1(avg_now - avg_first) if avg_now is not None and avg_first is not None else None}
 
     first_rows = _item_rows(first) if first else {}
     table = []
@@ -276,13 +284,15 @@ def summary(project_id: str, owner: str | None, author: dict | None = None, toda
 
     label = KIND_SHORT[basis]
     headline = None
-    if score is not None:
+    if avg_now is not None:   # v5 시안: 협상적격(환산 100점) 대신 10점 만점 평균
         num = rfp_score.num_text
-        headline = (f'최근 {label} {num(score)}점으로 협상적격 기준({threshold}점)을 넘었습니다.' if score >= threshold
-                    else f'최근 {label} {num(score)}점으로 협상적격 기준({threshold}점)까지 {num(threshold - score)}점 남았습니다.')
-        headline += (f" 배점이 가장 큰 보완 항목은 '{biggest['name']}'({num(biggest['points'])}점, "
-                     f"{biggest['lowest']['label']} {num(biggest['lowest']['value'])})입니다." if biggest
-                     else ' 모든 항목이 기준 이상입니다.')
+        headline = f'최근 {label} 평균 {num(avg_now)}점(10점 만점)입니다.'
+        if latest['avg_delta'] is not None:
+            d = latest['avg_delta']
+            headline += f" 첫 {label}보다 {'±0' if d == 0 else ('+' if d > 0 else '') + num(d)}점."
+        if biggest:
+            headline += (f" 배점이 가장 큰 보완 항목은 '{biggest['name']}'({num(biggest['points'])}점, "
+                         f"{biggest['lowest']['label']} {num(biggest['lowest']['value'])})입니다.")
         if not real:
             headline += ' 아직 실전 모드 기록이 없습니다.'
 

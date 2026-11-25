@@ -1,4 +1,4 @@
-<!-- 질문 하나의 흐름: 질문 → 답변 → (끼어들기 · 꼬리 질문) → 피드백 · 모범 답안 → (판단 근거는 눌러서 열기) → 이 질문 평가 -->
+<!-- 질문 하나의 흐름: 질문 → 답변 → (끼어들기 · 꼬리질문) → 피드백 · 모범 답안 → (판단 근거는 눌러서 열기) → 이 질문 평가 -->
 <template>
   <div class="sts">
     <div class="st q"><span class="stn">{{ n(1) }}</span><div class="stb"><div class="sth"><b>질문 · {{ jname(q.judge) }}</b></div><p>{{ q.text }}</p></div></div>
@@ -10,11 +10,22 @@
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="6" /></div><p>{{ q.intr.answer }}</p></div></div>
     </template>
     <template v-if="q.tail">
-      <div class="st q"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리 질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
+      <div class="st q"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="9" /></div><p>{{ q.tail.answer }}</p></div></div>
     </template>
     <div class="st f"><span class="stn">{{ n(base + 1) }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p>
       <div v-if="q.better" class="better"><b>모범 답안</b><p>{{ q.better }}</p></div></div></div>
+    <!-- 지표별 점수: 판단 근거처럼 눌러서 열고 닫음. 지표 이름을 누르면 1~10점 채점 기준 -->
+    <div class="qd-ref">
+      <button type="button" class="qd-rt" :class="{ on: mxOpen }" @click="mxOpen = !mxOpen"><Icon n="chart" :s="14" />지표별 점수<Icon n="down" :s="14" class="qd-ra" /></button>
+      <div v-if="mxOpen" class="qd-mx">
+        <div v-for="(name, m) in METRICS" :key="m" class="qd-m" :class="{ lo: q.scores[m] != null && q.scores[m] < LOW, na: q.scores[m] == null }">
+          <button type="button" class="qd-mn" :title="`${name} 채점 기준 보기`" @click="emit('rubric', { m, v: q.scores[m] })">{{ name }}</button>
+          <b class="qd-mv">{{ q.scores[m] ?? '–' }}</b>
+          <p class="qd-mr">{{ reason(m) }}</p>
+        </div>
+      </div>
+    </div>
     <!-- 판단 근거: 필요할 때만 열어 봄 -->
     <div v-if="q.refs" class="qd-ref">
       <button type="button" class="qd-rt" :class="{ on: refOpen }" @click="refOpen = !refOpen"><Icon n="file" :s="14" />판단 근거 {{ q.refs.length }}개<Icon n="down" :s="14" class="qd-ra" /></button>
@@ -41,22 +52,41 @@ import { seatName } from '../lib/panel'
 import { computed, ref } from 'vue'
 import { METRICS, judgeOf } from '../lib/templates'
 import { LOW } from '../lib/scoring'
+import { RUBRIC } from '../lib/rubric'
 import { qRate, rateQuestion } from '../lib/store'
 import PlayChip from './PlayChip.vue'
 import Icon from './Icon.vue'
 const props = defineProps({ q: Object, tpl: Object, seats: Array, p: Object, sno: Number })
-const emit = defineEmits(['source'])
+const emit = defineEmits(['source', 'rubric'])
 // 이번 회차에 앉은 심사위원 자리
 const judges = computed(() => props.seats || props.tpl.judges)
 const jname = (k) => judgeOf(props.tpl, k).name
 const base = computed(() => 2 + (props.q.intr || props.q.tail ? 2 : 0))
 const n = (x) => x
 const refOpen = ref(false)
+const mxOpen = ref(false)
 const rate = computed(() => (props.p ? qRate(props.p, props.q.title) : null))
+// 지표별 판단 근거: AI가 준 근거(q.reasons[m])가 있으면 그것, 없으면(목업) 받은 점수의 기준 문장. 정확성 해당 없음은 그 이유
+function reason(m) {
+  const v = props.q.scores[m]
+  if (v == null) return '사실 주장이 없어 채점하지 않았습니다.'
+  return props.q.reasons?.[m] || RUBRIC[m][v - 1]
+}
 </script>
 
 <style scoped>
 .qd-ref { margin: 0 0 4px 42px }
+/* 지표별 점수 (열면 보임): 이름 · 점수 · 근거 한 줄씩, 세로 가운데 맞춤 */
+.qd-mx { margin-top: 10px; display: flex; flex-direction: column; gap: 8px }
+/* 판단 근거 상자와 같은 연파랑 상자 (다크 모드도 같은 색 규칙) */
+.qd-m { display: grid; grid-template-columns: 72px 32px minmax(0, 1fr); align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid #c9d2fb; border-radius: 8px; background: #f1f4ff }
+:global([data-theme=dark] .qd-m) { border-color: rgba(111, 140, 255, .35); background: rgba(111, 140, 255, .08) }
+.qd-mn { justify-self: start; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 700; line-height: 1.4; color: var(--ink2); cursor: pointer }
+.qd-mn:hover { color: var(--pri); text-decoration: underline }
+.qd-mv { font-size: 16px; font-weight: 800; line-height: 1.4; color: var(--ink); font-variant-numeric: tabular-nums; text-align: center }
+.qd-m.lo .qd-mv { color: var(--bad) }
+.qd-m.na .qd-mv { color: var(--ink4) }
+.qd-mr { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink2); word-break: keep-all }
 .qd-rt { height: 32px; padding: 0 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); font: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); cursor: pointer; display: inline-flex; align-items: center; gap: 6px }
 .qd-rt:hover { border-color: var(--pri); color: var(--pri) }
 .qd-ra { transition: transform .2s }

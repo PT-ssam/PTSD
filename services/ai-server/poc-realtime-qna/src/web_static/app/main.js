@@ -51,7 +51,10 @@ function showAuth(mode, email) {
   runCleanup();
   unmountShell();
   document.title = mode === 'login' ? '로그인 · PTSD' : '회원가입 · PTSD';
-  const done = (user) => { store.user = user; store.loaded = false; resetPanels(); loadProposals(); loadPanels(); loadAccount(); route(); };
+  const done = (user) => {
+    store.user = user; store.loaded = false; resetPanels(); loadProposals(); loadPanels(); loadAccount(); route();
+    if (mode === 'login') import('./components/welcome.js').then((m) => m.showWelcome()).catch(() => {}); // v5 시안: 오늘의 TIP
+  };
   if (mode === 'login') renderLogin(app, { onDone: done, onSwitch: () => showAuth('register'), initialEmail: email });
   else renderRegister(app, { onDone: done, onSwitch: () => showAuth('login') });
 }

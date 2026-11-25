@@ -202,7 +202,7 @@ def _scores(question: dict, judge_persona: dict[str, Any]) -> dict:
     out = {}
     for ind, code in CRITERIA.items():
         cell = (question.get('scores') or {}).get(ind)
-        if not cell:
+        if not cell or cell.get('avg') is None:   # v6 정확성 N/A(사실 주장 없음): 점수 없이 뺀다
             continue
         pid = lambda key: str(judge_persona.get(key, key))  # noqa: E731
         out[code] = {'byPersona': {pid(k): v for k, v in (cell.get('by_judge') or {}).items()},
