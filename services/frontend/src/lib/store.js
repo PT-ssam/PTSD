@@ -441,7 +441,7 @@ export function fmtMDHM(ts) {
 export function fmtDur(sec) {
   return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
 }
-export const lastAt = (p) => (p.sessions.length ? p.sessions[p.sessions.length - 1].at : 0)
+export const lastAt = (p) => p.live ? p.lastSessionAt : (p.sessions.at(-1)?.at ?? 0)
 
 // ───────── 백엔드 연결 모드: 프로젝트 · 파일 (서버 응답만 믿음. 실패를 로컬 성공으로 바꾸지 않음)
 // 화면 자료 칸 ↔ 서버 파일 종류
@@ -463,6 +463,9 @@ function fromServer(sp) {
     // 목록에는 파일 개수만 옴 (이름은 파일 목록 API로)
     files: Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, Array.from({ length: counts[FILE_TYPES[k]] || 0 }, () => ({ name: '' }))])),
     createdAt: Date.parse(sp.createdAt) || 0, sessionCount: sp.sessionCount || 0,
+    lastSessionAt: Date.parse(sp.lastSessionStartedAt) || 0,
+    sessionCounts: sp.sessionCounts ?? {}, latestScore: sp.latestScore ?? null,
+    previousScore: sp.previousScore ?? null, scoringSession: sp.scoringSession ?? null,
     template: null, sessions: [], panels: [], marks: [], run: null, live: true,
   }
 }

@@ -41,25 +41,29 @@
               <span v-else class="mut">미정</span>
             </td>
             <td>
-              <template v-if="r.p.sessions.length">
+              <template v-if="r.counts.length">
                 <div class="hm-cnt"><span v-for="c in r.counts" :key="c.k" :class="c.k">{{ c.l }} <b>{{ c.n }}</b></span></div>
               </template>
               <span v-else class="mut">-</span>
             </td>
             <td>
-              <div v-if="r.trend.length" class="hm-sc">
-                <span class="mdb" :class="r.base">{{ MODES[r.base].label }}</span>
-                <b>{{ r.trend.at(-1).toFixed(1) }}</b>
-                <svg width="56" height="22" viewBox="0 0 64 22" preserveAspectRatio="none"><polyline :points="spark(r.trend)" fill="none" stroke="var(--pri)" stroke-width="1.6" stroke-linejoin="round" /></svg>
+              <div v-if="r.latest" class="hm-sc">
+                <RouterLink class="hm-score-link" :to="r.latest.to" aria-label="최근 평가 보고서 보기" @click.stop>
+                  <span class="mdb" :class="r.latest.mode">{{ MODES[r.latest.mode].label }}</span>
+                  <b>{{ r.latest.average.toFixed(1) }}</b>
+                </RouterLink>
+                <small v-if="r.delta" :class="r.delta.direction" :title="r.delta.label" :aria-label="r.delta.label">{{ r.delta.text }}</small>
               </div>
-              <span v-else class="mut">-</span>
+              <span v-else class="mut">기록 없음</span>
             </td>
             <td class="hm-act" @click.stop>
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide off" @click="openProposal(router, r.p)">분석 실패</button>
               <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.progress + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span>분석 중 {{ r.p.progress }}%</span></button>
-              <button v-else-if="r.gen" class="btn sm hm-gen hm-wide" :title="`${sessLabel(r.gen)} 결과 분석 중`" @click="router.push(`/proposals/${r.p.id}/report`)">결과 분석 중</button>
+              <RouterLink v-else-if="r.scoringTo" class="btn sm hm-gen hm-wide" :to="r.scoringTo">
+                분석 중<template v-if="r.p.scoringSession?.progress != null"> {{ r.p.scoringSession.progress }}%</template>
+              </RouterLink>
               <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
               <button v-else class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
@@ -112,12 +116,13 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDur, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, countText, catOf, lossText, prepStep, startLabel, openStart, ymd, todayYmd } from '../lib/store'
+import { useRouter } from 'vue-router'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { LIVE } from '../lib/mode'
 import { loadProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
+import { reportLocation, scoreDelta } from '../lib/homeReports'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
 import EditProposalModal from '../components/EditProposalModal.vue'
@@ -125,7 +130,6 @@ import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 
 const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
-const route = useRoute()
 const router = useRouter()
 const editing = ref(null)
 // 백엔드 연결 모드: 화면을 열 때 서버 목록을 다시 받고, 분석 중인 제안이 있으면 5초마다 새로 받음 (화면을 떠나면 멈춤)
@@ -133,14 +137,13 @@ let poll = 0
 onMounted(async () => {
   if (!LIVE) return
   // 타이머를 먼저 걸어 둠: 첫 목록을 받는 사이 화면을 떠나도 onBeforeUnmount 가 멈출 수 있게
-  poll = setInterval(() => { if (store.proposals.some((p) => p.status === 'analyzing')) loadProjects() }, 5000)
+  poll = setInterval(() => { if (store.proposals.some((p) => p.status === 'analyzing' || p.scoringSession)) loadProjects() }, 5000)
   const err = await loadProjects()
   if (err) toast(err)
 })
 onBeforeUnmount(() => clearInterval(poll))
 const removing = ref(null)
 
-const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length
 // 제안 검색: 이름 · 올린 파일 이름으로 찾기
 const q = ref('')
 const hit = (p) => {
@@ -149,18 +152,26 @@ const hit = (p) => {
   return p.name.toLowerCase().includes(k) || Object.values(p.files || {}).flat().some((f) => (f.name || '').toLowerCase().includes(k))
 }
 const rows = computed(() => sorted().filter(hit).map((p) => {
-  const done = p.sessions.filter((s) => s.report >= 100)
-  const icon = p.run ? 'pause' : p.status === 'nofiles' ? 'upload' : p.status === 'analyzing' ? 'clock' : p.sessions.length ? 'chart' : 'file'
+  const counts = ['practice', 'real'].map((mode) => ({
+    k: mode, l: MODES[mode].label, n: p.live ? p.sessionCounts[mode.toUpperCase()] : modeSessions(p, mode).length,
+  })).filter((c) => c.n)
+  const mockScores = p.live ? [] : p.sessions.filter((s) => s.report >= 100).slice(-2).map((s) => ({
+    mode: s.mode, average: avgScore(sessionResult(p, s.no)), to: `/proposals/${p.id}/sessions/${s.no}`,
+  }))
+  const latest = p.live ? p.latestScore && {
+    ...p.latestScore, mode: p.latestScore.mode.toLowerCase(), to: reportLocation(p.latestScore.sessionId),
+  } : mockScores.at(-1)
+  const previous = p.live ? p.previousScore : mockScores.at(-2)
+  const scoringTo = p.live
+    ? p.scoringSession && reportLocation(p.scoringSession.sessionId)
+    : generating(p) && `/proposals/${p.id}/report`
+  const icon = p.run ? 'pause' : p.status === 'nofiles' ? 'upload' : p.status === 'analyzing' ? 'clock' : counts.length ? 'chart' : 'file'
   return {
-    p, icon, kind: p.status === 'ready' ? (p.sessions.length ? 'has' : 'new') : 'wait',
-    dd: dday(p.date), gen: generating(p),
+    p, icon, kind: p.status === 'ready' ? (counts.length ? 'has' : 'new') : 'wait',
+    dd: dday(p.date), counts, latest, scoringTo, delta: scoreDelta(latest, previous),
     files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.' : '', // 올린 자료 목록은 수정(연필)에서 봄
-    counts: [['practice', '연습'], ['real', '실전']].map(([k, l]) => ({ k, l, n: modeSessions(p, k).length })).filter((c) => c.n),
-    // 최근 점수 = 지표 4개 평균(10점 만점). 연습은 위원을 골라 할 수 있어 점수가 들쭉날쭉하므로 실전 기준, 실전이 없으면 연습
-    base: done.some((s) => s.mode === 'real') ? 'real' : 'practice',
-    trend: done.filter((s) => s.mode === (done.some((x) => x.mode === 'real') ? 'real' : 'practice')).slice(-6).map((s) => avgScore(sessionResult(p, s.no))),
     // 시작 버튼: (심사위원을 바꿨으면) 질문 생성 중 → 시작
-    step: prepStep(p), startLabel: startLabel(p),
+    step: prepStep(p),
   }
 }))
 // 다가오는 일정: 오늘부터 2주 안의 발표일과 직접 넣은 일정
@@ -189,12 +200,6 @@ const soon = computed(() => {
 const recent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s })))
   .sort((a, b) => b.s.at - a.s.at).slice(0, 5)
   .map(({ p, s }) => ({ key: p.id + s.no, name: p.name, mode: s.mode, ml: MODES[s.mode].label, label: sessLabel(s), seq: s.seq || s.no, when: fmtMD(s.at), score: avgScore(sessionResult(p, s.no)).toFixed(1), to: `/proposals/${p.id}/sessions/${s.no}` })))
-
-function spark(vs) {
-  if (vs.length === 1) vs = [vs[0], vs[0]]
-  const lo = Math.min(...vs) - 0.3, hi = Math.max(...vs) + 0.3
-  return vs.map((v, i) => `${(i * 62) / (vs.length - 1) + 1},${20 - ((v - lo) / (hi - lo)) * 18}`).join(' ')
-}
 
 async function doRemove() {
   const { id, name: n } = removing.value
@@ -259,12 +264,12 @@ async function doRemove() {
 .hm-t .c-d { width: 150px } .hm-t .c-r { width: 136px } .hm-t .c-s { width: 184px } .hm-t .c-a { width: 144px } .hm-t .c-o { width: 84px }
 @media (max-width: 1439px) {
   .hm-t .c-d { width: 136px } .hm-t .c-r { width: 122px } .hm-t .c-s { width: 128px } .hm-t .c-a { width: 132px } .hm-t .c-o { width: 76px }
-  .hm-sc svg { display: none } /* 좁으면 꺾은선은 빼고 점수만 */
   .hm-t th, .hm-t td { padding-left: 10px; padding-right: 10px }
 }
 @media (max-width: 1360px) {
   .hm-wrap { grid-template-columns: minmax(0, 1fr) 300px }
-  .hm-t .c-r { width: 0 } .hm-t th:nth-child(3), .hm-t td:nth-child(3) { padding: 0 !important; overflow: hidden; visibility: hidden; white-space: nowrap } /* 기록 칸은 숨김(대시보드에서 봄) */
+  .hm-t .c-r { width: 76px }
+  .hm-cnt { flex-direction: column }
 }
 @media (max-width: 1180px) {
   .hm-wrap { grid-template-columns: minmax(0, 1fr) 270px }
@@ -272,15 +277,16 @@ async function doRemove() {
   .hm-act .btn.hm-wide { width: 100px }
   .hm-hd { flex-wrap: wrap } .hm-q { width: 200px }
 }
-/* 창을 반으로 나눠 쓰는 정도로 좁으면: 오른쪽 두 상자는 표 아래로, 최근 점수 칸도 숨김 */
+/* 좁은 창에서는 오른쪽 두 상자를 표 아래로 옮긴다. */
 @media (max-width: 1100px) {
   .hm-wrap { grid-template-columns: 1fr }
   .hm-side { position: static; display: grid; grid-template-columns: 1fr 1fr }
   .hm-box { max-height: none }
 }
 @media (max-width: 900px) {
-  .hm-t .c-s { width: 0 } .hm-t th:nth-child(4), .hm-t td:nth-child(4) { padding: 0 !important; overflow: hidden; visibility: hidden; white-space: nowrap }
   .hm-q { width: 150px }
+  .hm-t .c-d { width: 0 }
+  .hm-t th:nth-child(2), .hm-t td:nth-child(2) { padding: 0; overflow: hidden; visibility: hidden }
 }
 @media (max-height: 700px) {
   .hm-day small { display: none } /* 낮은 화면: 날짜 상자는 한 줄(요일 숨김) */
@@ -323,6 +329,11 @@ async function doRemove() {
 .hm-sc { display: flex; align-items: center; justify-content: center; gap: 10px }
 .hm-sc .mdb { margin-right: 0 }
 .hm-sc b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 34px }
+.hm-score-link { display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none }
+.hm-score-link:hover b { text-decoration: underline }
+.hm-sc small { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink3) }
+.hm-sc .up { color: var(--pri) }
+.hm-sc .down { color: var(--bad, #b42318) }
 .hm-act { text-align: right }
 .hm-act .btn { min-width: 0 }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
