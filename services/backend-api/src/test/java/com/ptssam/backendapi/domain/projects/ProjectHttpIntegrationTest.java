@@ -105,7 +105,7 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        @DisplayName("파일과 회차가 여러 개인 프로젝트와 빈 프로젝트의 집계를 구분한다")
+        @DisplayName("프로젝트별 파일과 평가 상태를 포함한 연습·실전 시작 회차를 집계한다")
         void countsFilesAndStartedSessionsPerProject() {
             long project = Long.parseLong(create(Map.of("title", "연습 중")));
             String empty = create(Map.of("title", "신규"));
@@ -118,10 +118,15 @@ class ProjectHttpIntegrationTest {
             insertParsingJob(second, "PROCESSING", null);
             insertParsingJob(failed, "FAILED", "DOCUMENT_PARSE_FAILED");
             database.sql("""
-                    INSERT INTO sessions (project_id, user_id, status, started_at)
-                    VALUES (:project, :owner, 'IN_PROGRESS', '2026-11-19T14:00:00+09:00'),
-                           (:project, :owner, 'ENDED', '2026-11-18T14:00:00+09:00'),
-                           (:project, :owner, 'READY', NULL)
+                    INSERT INTO sessions (project_id, user_id, mode, status, started_at)
+                    VALUES (:project, :owner, 'PRACTICE', 'IN_PROGRESS', '2026-11-19T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'PAUSED', '2026-11-17T14:00:00+09:00'),
+                           (:project, :owner, 'REAL', 'ENDED', '2026-11-18T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'EVALUATING', '2026-11-16T14:00:00+09:00'),
+                           (:project, :owner, 'REAL', 'EVALUATED', '2026-11-15T14:00:00+09:00'),
+                           (:project, :owner, 'REAL', 'EVALUATION_FAILED', '2026-11-14T14:00:00+09:00'),
+                           (:project, :owner, 'PRACTICE', 'READY', NULL),
+                           (:project, :owner, 'REAL', 'READY', NULL)
                     """).bind("project", project).bind("owner", owner).then().block(TIMEOUT);
 
             client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
@@ -132,13 +137,17 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].uploadedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].parsedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].sessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].practiceSessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].realSessionCount").isEqualTo(0)
                     .jsonPath("$.data[0].lastSessionStartedAt").hasJsonPath()
                     .jsonPath("$.data[0].lastSessionStartedAt").isEqualTo(null)
                     .jsonPath("$.data[1].projectId").isEqualTo(Long.toString(project))
                     .jsonPath("$.data[1].fileCounts").isEqualTo(Map.of("RFP", 2, "PROPOSAL", 1, "EXPECTED_QA", 1, "ADDITIONAL", 1))
                     .jsonPath("$.data[1].uploadedFileCount").isEqualTo(4)
                     .jsonPath("$.data[1].parsedFileCount").isEqualTo(1)
-                    .jsonPath("$.data[1].sessionCount").isEqualTo(2)
+                    .jsonPath("$.data[1].sessionCount").isEqualTo(6)
+                    .jsonPath("$.data[1].practiceSessionCount").isEqualTo(3)
+                    .jsonPath("$.data[1].realSessionCount").isEqualTo(3)
                     .jsonPath("$.data[1].lastSessionStartedAt").isEqualTo("2026-11-19T05:00:00Z");
         }
 
@@ -152,8 +161,10 @@ class ProjectHttpIntegrationTest {
                 String key = ProjectFileFixtures.insertPdf(database, hidden, "RFP", "hidden.pdf", "UPLOADED");
                 insertParsingJob(key, "SUCCEEDED", null);
                 database.sql("""
-                        INSERT INTO sessions (project_id, user_id, status, started_at)
-                        SELECT id, user_id, 'IN_PROGRESS', CURRENT_TIMESTAMP FROM projects WHERE id = :id
+                        INSERT INTO sessions (project_id, user_id, mode, status, started_at)
+                        SELECT p.id, p.user_id, modes.mode::session_mode, 'IN_PROGRESS', CURRENT_TIMESTAMP
+                        FROM projects p CROSS JOIN (VALUES ('PRACTICE'), ('REAL')) modes(mode)
+                        WHERE p.id = :id
                         """).bind("id", hidden).then().block(TIMEOUT);
             }
             database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
@@ -167,6 +178,8 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].uploadedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].parsedFileCount").isEqualTo(0)
                     .jsonPath("$.data[0].sessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].practiceSessionCount").isEqualTo(0)
+                    .jsonPath("$.data[0].realSessionCount").isEqualTo(0)
                     .jsonPath("$.data[0].lastSessionStartedAt").isEqualTo(null);
         }
 
