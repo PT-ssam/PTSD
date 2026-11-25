@@ -16,19 +16,25 @@ import java.util.UUID;
 public class FileEmbeddingIndexRepository {
     private final DatabaseClient database;
 
-    public Mono<Void> enqueue(UUID jobId, String artifactKey) {
+    private static final String EMBEDDING_KEY = FileArtifactPaths.directory("f.storage_key", "f.project_id", "f.id")
+            + " || '/file-jobs/v1/embeddings/' || j.job_id || '.json'";
+
+    public Mono<Void> enqueue(UUID jobId, long fileId, long projectId) {
         return database.sql("""
-                UPDATE project_file_embedding_jobs
-                SET artifact_key = :artifactKey, index_status = 'PENDING', next_index_at = CURRENT_TIMESTAMP
-                WHERE job_id = :job AND status = 'SUCCEEDED' AND index_status IS NULL
-                """).bind("job", jobId).bind("artifactKey", artifactKey).fetch().rowsUpdated().then();
+                UPDATE project_file_embedding_jobs j
+                SET artifact_key = %s, index_status = 'PENDING', next_index_at = CURRENT_TIMESTAMP
+                FROM project_files f
+                WHERE j.job_id = :job AND j.status = 'SUCCEEDED' AND j.index_status IS NULL
+                  AND j.file_id = f.id AND f.id = :file AND f.project_id = :project
+                """.formatted(EMBEDDING_KEY)).bind("job", jobId).bind("file", fileId).bind("project", projectId)
+                .fetch().rowsUpdated().then();
     }
 
     // 새 적재를 먼저 처리한다. 이전 임베딩 성공 건은 활성 상태인 프로젝트의 제출 파일만 이관한다.
     public Flux<FileEmbeddingIndexClaim> claimDue(int limit, Duration lease) {
         return database.sql("""
                 WITH due AS (
-                    SELECT j.job_id, f.project_id, f.content_sha256
+                    SELECT j.job_id, f.project_id, f.content_sha256, %s AS inferred_artifact_key
                     FROM project_file_embedding_jobs j
                     JOIN project_files f ON f.id = j.file_id
                     JOIN projects p ON p.id = f.project_id
@@ -49,13 +55,12 @@ public class FileEmbeddingIndexRepository {
                 )
                 UPDATE project_file_embedding_jobs j
                 SET index_status = 'PENDING',
-                    artifact_key = COALESCE(j.artifact_key, 'projects/' || due.project_id
-                        || '/files/' || j.file_id || '/file-jobs/v1/embeddings/' || j.job_id || '.json'),
+                    artifact_key = COALESCE(j.artifact_key, due.inferred_artifact_key),
                     next_index_at = CURRENT_TIMESTAMP + :leaseMs * INTERVAL '1 millisecond'
                 FROM due WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.artifact_key, due.project_id, j.file_id, due.content_sha256,
                           j.index_attempts, j.next_index_at
-                """).bind("limit", limit).bind("leaseMs", lease.toMillis())
+                """.formatted(EMBEDDING_KEY)).bind("limit", limit).bind("leaseMs", lease.toMillis())
                 .map((row, metadata) -> new FileEmbeddingIndexClaim(
                         row.get("job_id", UUID.class), row.get("artifact_key", String.class),
                         row.get("project_id", Long.class), row.get("file_id", Long.class),

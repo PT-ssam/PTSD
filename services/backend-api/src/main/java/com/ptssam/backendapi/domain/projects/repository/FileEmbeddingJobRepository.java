@@ -19,7 +19,8 @@ import java.util.UUID;
 public class FileEmbeddingJobRepository {
     private final DatabaseClient database;
 
-    public record EmbeddingDispatch(DocumentJobClaim claim, long projectId, long fileId, boolean processing) {}
+    public record EmbeddingDispatch(DocumentJobClaim claim, long projectId, long fileId, boolean processing,
+                                    String docJsonKey) {}
 
     private static final String FILES = """
             project_files f
@@ -70,7 +71,8 @@ public class FileEmbeddingJobRepository {
         }
         return database.sql("""
                 WITH due AS (
-                    SELECT j.job_id, f.project_id
+                    SELECT j.job_id, f.project_id,
+                           %s || '/file-jobs/v1/parsed/doc.json' AS doc_json_key
                     FROM project_file_embedding_jobs j, %s
                     WHERE %s AND %s AND j.next_dispatch_at <= CURRENT_TIMESTAMP
                     ORDER BY j.next_dispatch_at, j.job_id
@@ -81,14 +83,15 @@ public class FileEmbeddingJobRepository {
                 SET %s next_dispatch_at = CURRENT_TIMESTAMP + :leaseMs * INTERVAL '1 millisecond'
                 FROM due WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.dispatch_attempts, j.next_dispatch_at,
-                          due.project_id, j.file_id, j.status = 'PROCESSING' AS processing
-                """.formatted(FILES, ACTIVE_FILE, due, increment))
+                          due.project_id, j.file_id, j.status = 'PROCESSING' AS processing, due.doc_json_key
+                """.formatted(FileArtifactPaths.versionedDirectory("f.storage_key"), FILES, ACTIVE_FILE, due, increment))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts).bind("leaseMs", lease.toMillis())
                 .map((row, metadata) -> new EmbeddingDispatch(
                         new DocumentJobClaim(row.get("job_id", UUID.class),
                                 row.get("dispatch_attempts", Integer.class),
                                 row.get("next_dispatch_at", OffsetDateTime.class)),
-                        row.get("project_id", Long.class), row.get("file_id", Long.class), row.get("processing", Boolean.class)))
+                        row.get("project_id", Long.class), row.get("file_id", Long.class), row.get("processing", Boolean.class),
+                        row.get("doc_json_key", String.class)))
                 .all();
     }
 

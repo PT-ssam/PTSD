@@ -17,6 +17,7 @@ import com.ptssam.backendapi.global.config.FileEmbeddingIndexConfiguration;
 import com.ptssam.backendapi.global.db.JobLockTimeout;
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +29,8 @@ import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
 import com.ptssam.backendapi.domain.projects.dto.InitialDraftResult;
 import java.time.Duration;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +40,7 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class DocumentJobService {
+    private static final DateTimeFormatter DRAFT_SUBMITTED_AT = new DateTimeFormatterBuilder().appendInstant(6).toFormatter();
 
     private final FileParsingJobRepository fileJobs;
     private final FileEmbeddingJobRepository embeddingJobs;
@@ -48,6 +52,9 @@ public class DocumentJobService {
     private final ObjectMapper mapper;
 
     private final FileEmbeddingIndexConfiguration embeddingIndex;
+
+    @Value("${app.document-jobs.initial-draft.require-job-id:false}")
+    private boolean requireDraftJobId;
 
     // 선점 정보를 커밋한 뒤에 스케줄러가 AI에 요청할 수 있도록 작업 목록을 모아서 반환한다.
     @Transactional
@@ -73,7 +80,8 @@ public class DocumentJobService {
         return repository.findDraftRequest(jobId).switchIfEmpty(Mono.defer(() ->
                 repository.findDraftFiles(jobId).collectList().flatMap(files ->
                         repository.findDraftOptions(job.projectId()).collectList().flatMap(rows -> {
-                            var request = new InitialDraftRequest(jobId, Long.toString(job.projectId()), files, options(rows));
+                            var request = new InitialDraftRequest(jobId, Long.toString(job.projectId()), files,
+                                    options(rows), DRAFT_SUBMITTED_AT.format(job.createdAt()));
                             return repository.saveDraftRequest(jobId, mapper.writeValueAsString(request));
                         }))));
     }
@@ -97,19 +105,23 @@ public class DocumentJobService {
     // 콜백과 GET 모두 기존 최초 구성 등록의 프로젝트 잠금을 사용한다.
     // 초안 완료 저장이 실패하면 위원·구성·후속 작업도 같은 트랜잭션에서 롤백한다.
     @Transactional
-    public Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts) {
-        return registerDrafts(projectId, drafts, null);
+    public Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts, UUID expectedJob) {
+        if (expectedJob == null && requireDraftJobId) return Mono.error(draftJobConflict());
+        Mono<Long> target = expectedJob == null ? Mono.just(projectId)
+                : repository.lockProjectForJob(expectedJob).filter(id -> id == projectId)
+                        .switchIfEmpty(Mono.error(draftJobConflict()));
+        return withLockTimeout(target.flatMap(id -> personas.registerInitialSet(id, drafts))
+                .flatMap(set -> repository.findDraftJob(projectId)
+                        .flatMap(job -> job.equals(expectedJob)
+                                ? finishOrReplay(job, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
+                                        .thenReturn(set)
+                                : Mono.error(draftJobConflict()))
+                        .switchIfEmpty(Mono.defer(() -> expectedJob == null
+                                ? Mono.just(set) : Mono.error(draftJobConflict())))));
     }
 
-    private Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts, UUID expectedJob) {
-        return withLockTimeout(personas.registerInitialSet(projectId, drafts)
-                .flatMap(set -> {
-                    var job = repository.findDraftJob(projectId);
-                    if (expectedJob != null) job = job.filter(expectedJob::equals)
-                            .switchIfEmpty(Mono.error(invalidResult()));
-                    return job.flatMap(id -> finishOrReplay(id, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)))
-                            .thenReturn(set);
-                }));
+    private static ResponseStatusException draftJobConflict() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "현재 프로젝트의 최초 심사위원 생성 작업과 일치하지 않습니다.");
     }
 
     @Transactional

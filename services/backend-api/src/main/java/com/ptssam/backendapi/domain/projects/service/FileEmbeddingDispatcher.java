@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.service;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
@@ -68,7 +69,7 @@ public class FileEmbeddingDispatcher {
 
     private Mono<Void> dispatch(EmbeddingDispatch job) {
         var claim = job.claim();
-        var request = new Request(claim.jobId(), Long.toString(job.projectId()), Long.toString(job.fileId()));
+        var request = new Request(claim.jobId(), Long.toString(job.projectId()), Long.toString(job.fileId()), job.docJsonKey());
         return ai.post().uri(ENDPOINT).bodyValue(request)
                 .exchangeToMono(response -> Mono.just(response.statusCode().value()))
                 .timeout(HTTP_TIMEOUT)
@@ -137,7 +138,8 @@ public class FileEmbeddingDispatcher {
         return Mono.empty();
     }
 
-    private record Request(UUID jobId, String projectId, String fileId) {}
+    private record Request(UUID jobId, String projectId, String fileId,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String docJsonKey) {}
     private record Lookup(UUID jobId, String projectId, String fileId, String status, String errorCode) {}
     private record MissingResponse(ApiError error) {}
     private record ApiError(String code) {}

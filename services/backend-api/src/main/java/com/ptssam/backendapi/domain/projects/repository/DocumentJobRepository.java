@@ -94,12 +94,14 @@ public class DocumentJobRepository {
                         CASE WHEN j.dispatch_attempts + 1 = :maxAttempts THEN :graceMs ELSE :leaseMs END
                 FROM due
                 WHERE j.job_id = due.job_id
-                RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at, j.files::text AS files_json
+                RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at,
+                          j.files::text AS files_json, j.created_at
                 """.formatted(eligibility))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
                 .map((row, metadata) -> new DocumentJobDispatch(
-                        mapClaim(row), row.get("project_id", Long.class), row.get("files_json", String.class)))
+                        mapClaim(row), row.get("project_id", Long.class), row.get("files_json", String.class),
+                        row.get("created_at", OffsetDateTime.class)))
                 .all();
     }
 
@@ -113,14 +115,16 @@ public class DocumentJobRepository {
     // 최초 요청에 넣을 파일과 임베딩 작업 ID를 제출 순서대로 읽는다.
     public Flux<InitialDraftFile> findDraftFiles(UUID jobId) {
         return database.sql("""
-                SELECT f->>'fileId' AS file_id, f->>'fileType' AS file_type, e.job_id
+                SELECT f->>'fileId' AS file_id, f->>'fileType' AS file_type, e.job_id,
+                       %s || '/file-jobs/v1/parsed/doc.json' AS doc_json_key
                 FROM project_document_jobs j
                 CROSS JOIN LATERAL jsonb_array_elements(j.files) WITH ORDINALITY submitted(f, ord)
                 JOIN project_file_embedding_jobs e ON e.file_id = (f->>'fileId')::bigint
                 WHERE j.job_id = :job ORDER BY ord
-                """).bind("job", jobId)
+                """.formatted(FileArtifactPaths.versionedDirectory("f->>'storageKey'"))).bind("job", jobId)
                 .map((row, metadata) -> new InitialDraftFile(row.get("file_id", String.class),
-                        row.get("file_type", String.class), row.get("job_id", UUID.class))).all();
+                        row.get("file_type", String.class), row.get("job_id", UUID.class),
+                        row.get("doc_json_key", String.class))).all();
     }
 
     // 공통 활성 선택지와 이 프로젝트의 활성 세부분야를 함께 읽는다.

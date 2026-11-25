@@ -5,7 +5,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ReservedProjectFile;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import io.r2dbc.spi.Row;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Mono;
@@ -14,9 +14,17 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-@RequiredArgsConstructor
 public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
+    private final String storagePrefix;
+
+    public ProjectFileRepository(DatabaseClient databaseClient, @Value("${aws.s3.storage-prefix:}") String storagePrefix) {
+        if (!storagePrefix.isEmpty() && !storagePrefix.matches("[a-z0-9-]+/[0-9]{4}[.][0-9]{2}[.][0-9]{2}")) {
+            throw new IllegalArgumentException("S3 경로 설정은 환경/YYYY.MM.DD 형식이어야 합니다.");
+        }
+        this.databaseClient = databaseClient;
+        this.storagePrefix = storagePrefix;
+    }
 
     public Mono<List<ProjectFileListItem>> findAllOwned(long projectId, long userId) {
         return databaseClient.sql("""
@@ -81,7 +89,10 @@ public class ProjectFileRepository {
                     (id, project_id, file_type, original_name, storage_key, content_sha256,
                      file_extension, content_type, file_size, status)
                 SELECT file_id, project_id, CAST(:type AS project_file_type), :name,
-                       'projects/' || project_id || '/files/' || file_id || '/source.' || :extension,
+                       CASE WHEN :prefix = '' THEN '' ELSE :prefix || '/' END
+                       || 'projects/' || project_id || '/files/' || file_id
+                       || CASE WHEN :prefix = '' THEN '' ELSE '/' || gen_random_uuid() END
+                       || '/source.' || :extension,
                        :sha256, :extension, :contentType, :size, 'UPLOADING'
                 FROM candidate
                 ON CONFLICT %s AND deleted_at IS NULL DO UPDATE
@@ -94,6 +105,7 @@ public class ProjectFileRepository {
                 .bind("userId", userId)
                 .bind("type", type.name())
                 .bind("name", name)
+                .bind("prefix", storagePrefix)
                 .bind("sha256", file.sha256())
                 .bind("extension", file.format().extension())
                 .bind("size", file.size())
