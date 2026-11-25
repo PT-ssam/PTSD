@@ -48,6 +48,8 @@ spec:
                 secretKeyRef: { name: rds-credentials, key: PGDATABASE }
             - name: DB_URL
               value: "r2dbc:postgresql://$(PGHOST):5432/$(PGDATABASE)?sslMode=require"
+            - name: DB_JDBC_URL
+              value: "jdbc:postgresql://$(PGHOST):5432/$(PGDATABASE)?sslmode=require"
             - name: DB_USERNAME
               valueFrom:
                 secretKeyRef: { name: rds-credentials, key: PGUSER } # 강사 제공 Secret

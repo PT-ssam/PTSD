@@ -16,13 +16,6 @@ resources:
 patches:
   - path: resources.yaml
     target: { kind: Deployment, name: backend-api }
-  # dev는 시작 시 DB를 초기화하므로 이전 BE가 새 스키마와 작업을 동시에 처리하지 않게 한다.
-  - target: { kind: Deployment, name: backend-api }
-    patch: |-
-      - op: replace
-        path: /spec/strategy
-        value:
-          type: Recreate
 
 configMapGenerator:
   - name: backend-api-config

@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.service;
 
+import com.ptssam.backendapi.global.config.FileStoragePaths;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -17,8 +18,8 @@ class FileStorageRolloutGate {
 
     FileStorageRolloutGate(@Value("${app.ws.ai-url}") URI aiUrl,
                            @Value("${app.document-jobs.dispatch.token}") String token,
-                           @Value("${aws.s3.storage-prefix:}") String storagePrefix) {
-        versionedStorage = !storagePrefix.isEmpty();
+                           FileStoragePaths storagePaths) {
+        versionedStorage = !storagePaths.prefix().isEmpty();
         ai = versionedStorage ? DocumentJobDispatcher.createAiClient(aiUrl, token) : null;
     }
 

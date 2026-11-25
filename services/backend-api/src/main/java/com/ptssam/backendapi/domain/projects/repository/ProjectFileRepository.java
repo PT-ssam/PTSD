@@ -4,8 +4,8 @@ import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ReservedProjectFile;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
+import com.ptssam.backendapi.global.config.FileStoragePaths;
 import io.r2dbc.spi.Row;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Mono;
@@ -18,12 +18,9 @@ public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
     private final String storagePrefix;
 
-    public ProjectFileRepository(DatabaseClient databaseClient, @Value("${aws.s3.storage-prefix:}") String storagePrefix) {
-        if (!storagePrefix.isEmpty() && !storagePrefix.matches("[a-z0-9-]+/[0-9]{4}[.][0-9]{2}[.][0-9]{2}")) {
-            throw new IllegalArgumentException("S3 경로 설정은 환경/YYYY.MM.DD 형식이어야 합니다.");
-        }
+    public ProjectFileRepository(DatabaseClient databaseClient, FileStoragePaths storagePaths) {
         this.databaseClient = databaseClient;
-        this.storagePrefix = storagePrefix;
+        this.storagePrefix = storagePaths.prefix();
     }
 
     public Mono<List<ProjectFileListItem>> findAllOwned(long projectId, long userId) {
