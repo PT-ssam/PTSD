@@ -319,6 +319,45 @@ class FileEmbeddingIndexIntegrationTest {
         assertThat(chunkCount()).isZero();
     }
 
+    @Test
+    @DisplayName("비전 분석 버전의 기존 벡터를 복구하고 그림 해석과 반복 표 헤더는 원문에서 제외한다")
+    void restoresLegacyVisionArtifacts() {
+        markPreviouslySucceeded();
+        var legacy = artifactNode(3);
+        legacy.remove("schema");
+        var parsed = mapper.createObjectNode().put("schema", "ptssam.parse/v1");
+        parsed.putObject("source").put("sha256", sourceHash);
+        var elements = parsed.putArray("elements");
+        var figure = elements.addObject().put("id", "e0").put("type", "figure").put("text", TEXT);
+        figure.putObject("loc").put("page", 12);
+        var data = figure.putObject("figure").put("asset", "assets/diagram.png").putObject("analysis")
+                .put("title", "배치도").putObject("data");
+        data.putArray("key_values").addObject().put("key", "좌석").put("value", "37");
+        var viewTable = data.putObject("table");
+        viewTable.putArray("header").add("항목").add("값");
+        viewTable.putArray("rows").addArray().add("길이").add("130");
+        configureLegacyChunk((ObjectNode) legacy.path("chunks").get(0), figure, 0,
+                "배치도\n" + TEXT + "\n[그림에서 읽은 값]\n좌석: 37\n항목 | 값\n길이 | 130");
+
+        String header = "| 항목 | 값 |\n|---|---|";
+        String first = "| 첫 행 | " + "🛠".repeat(1100) + " |";
+        String second = "| 둘째 행 | " + "가".repeat(1100) + " |";
+        var table = elements.addObject().put("id", "e1").put("type", "table")
+                .put("text", header + "\n" + first + "\n" + second);
+        table.putObject("loc").put("page", 13).putArray("bbox").add(1.5).add(2).add(30).add(40);
+        configureLegacyChunk((ObjectNode) legacy.path("chunks").get(1), table, 0, header + "\n" + first);
+        configureLegacyChunk((ObjectNode) legacy.path("chunks").get(2), table, 1, header + "\n" + second);
+        serveLegacyArtifacts(legacy, parsed);
+
+        indexer.indexDueJobs().block(WAIT);
+
+        assertThat(indexState()).containsEntry("index_status", "SUCCEEDED");
+        assertThat(db.sql("""
+                SELECT chunk_text FROM project_file_chunks WHERE embedding_job_id=:id ORDER BY chunk_order
+                """).bind("id", job).mapValue(String.class).all().collectList().block(WAIT))
+                .containsExactly(TEXT, header + "\n" + first, second);
+    }
+
     @ParameterizedTest(name = "{0} 불일치")
     @ValueSource(strings = {"페이지", "좌표", "이미지", "섹션"})
     @DisplayName("문구와 파일 해시가 같아도 구형 산출물의 출처가 어긋나면 적재하지 않는다")
@@ -389,6 +428,20 @@ class FileEmbeddingIndexIntegrationTest {
         second.set("loc", generatedOnly.get("loc").deepCopy());
         second.putNull("asset");
         changeParsedFigure.accept(figure);
+        serveLegacyArtifacts(legacy, parsed);
+    }
+
+    private void configureLegacyChunk(ObjectNode chunk, ObjectNode element, int part, String searchText) {
+        String elementId = element.path("id").asString();
+        chunk.remove("sourceRefs");
+        chunk.put("chunkId", file + ":" + elementId + "#" + part).put("elementId", elementId)
+                .put("text", "복구\n" + searchText);
+        chunk.set("loc", element.get("loc").deepCopy());
+        chunk.put("asset", element.path("figure").path("asset").asString(null));
+        element.putArray("section_path").add("복구");
+    }
+
+    private void serveLegacyArtifacts(ObjectNode legacy, ObjectNode parsed) {
         byte[] embedding = mapper.writeValueAsBytes(legacy);
         byte[] source = mapper.writeValueAsBytes(parsed);
         doAnswer(invocation -> {
