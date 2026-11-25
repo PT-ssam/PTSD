@@ -10,6 +10,7 @@ import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobDispatcher;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
+import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,9 +46,11 @@ import reactor.netty.http.server.HttpServer;
 import reactor.core.scheduler.Schedulers;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,6 +81,7 @@ class InitialPersonaIntegrationTest {
     @Autowired DocumentJobService jobs;
     @Autowired ConnectionFactory connections;
     @Autowired PersonaService service;
+    @Autowired SessionService sessionService;
     @Autowired PersonaDispatchRepository dispatchJobs;
     @Autowired PersonaResultService personaResults;
     @Autowired JwtService jwt;
@@ -756,6 +760,180 @@ class InitialPersonaIntegrationTest {
                         """));
     }
 
+    @ParameterizedTest(name = "위원 {0} 결과는 해당 위원만 저장하고 최초 구성과 기존 질문을 보존한다")
+    @ValueSource(strings = {"추가", "수정"})
+    void storesOnlyCustomPersonaResults(String change) {
+        long initialSet = registerInitialSet();
+        var original = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s ORDER BY display_order")
+                .bind("s", initialSet).mapValue(Long.class).all()
+                .map(id -> new Member(id, "기존 프롬프트 " + id, questions("기존 질문 " + id)))
+                .collectList().block(TIMEOUT);
+        UUID initialJob = markPersonaJobSent(initialSet);
+        callback(initialJob, new PersonaGenerationResult(1, "SUCCEEDED", "v1", original, null), "test-persona-worker")
+                .expectStatus().isNoContent();
+        db.sql("UPDATE projects SET status='READY' WHERE id=:p").bind("p", project).then().block(TIMEOUT);
+
+        var input = new PersonaDraft("새 설정", position, field(0), specialty, gender, affinity);
+        long sourcePersona = original.getFirst().personaId();
+        var revision = ("추가".equals(change) ? service.addMember(project, owner, initialSet, input)
+                : service.reviseMember(project, owner, initialSet, sourcePersona, input)).block(TIMEOUT);
+        long customSet = revision.setId();
+        UUID customJob = markPersonaJobSent(customSet);
+        long newPersona = db.sql("""
+                SELECT p.persona_id FROM persona_set_members m JOIN personas p USING (persona_id)
+                WHERE m.persona_set_id=:s AND p.prompt IS NULL
+                """).bind("s", customSet).mapValue(Long.class).one().block(TIMEOUT);
+        var preserved = original.getLast();
+        var generated = new Member(newPersona, "커스텀 프롬프트", questions("커스텀 질문"));
+        var wrongResult = new PersonaGenerationResult(1, "SUCCEEDED", "v2", List.of(generated, preserved), null);
+        var success = new PersonaGenerationResult(1, "SUCCEEDED", "v2", List.of(generated), null);
+
+        callback(customJob, wrongResult, "test-persona-worker").expectStatus().isEqualTo(409);
+        assertThat(jobStatus(customSet)).isEqualTo("PENDING");
+        assertThat(db.sql("SELECT count(*) FROM questions WHERE persona_id=:p")
+                .bind("p", newPersona).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+        callback(customJob, success, "test-persona-worker").expectStatus().isNoContent();
+        callback(customJob, success, "test-persona-worker").expectStatus().isNoContent();
+        failure(customJob, 1, "LATE_ERROR").expectStatus().isEqualTo(409);
+
+        assertThat(jobStatus(customSet)).isEqualTo("SUCCEEDED");
+        get(project, owner).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.personaSetId").isEqualTo(Long.toString(initialSet));
+        for (var member : java.util.stream.Stream.concat(original.stream(), success.personas().stream()).toList()) {
+            var row = db.sql("""
+                    SELECT p.prompt, q.question_text FROM personas p JOIN questions q USING (persona_id)
+                    WHERE p.persona_id=:id
+                    """).bind("id", member.personaId()).fetch().all().collectList().block(TIMEOUT);
+            assertThat(row).containsExactly(Map.of("prompt", member.prompt(), "question_text", member.questions().getFirst().text()));
+        }
+    }
+
+    @ParameterizedTest(name = "위원 {0} 작업은 해당 위원만 전송하고 결과를 복구한 뒤 세션을 시작한다")
+    @ValueSource(strings = {"추가", "수정"})
+    void dispatchesAndRecoversCustomPersona(String change) {
+        long initialSet = registerInitialSet();
+        publish(initialSet);
+        db.sql("""
+                INSERT INTO questions(persona_id,question_text)
+                SELECT persona_id,'기존 질문' FROM persona_set_members WHERE persona_set_id=:s
+                """).bind("s", initialSet).then().block(TIMEOUT);
+        String storageKey = "projects/" + project + "/files/101/source.pdf";
+        var submitted = mapper.createObjectNode()
+                .put("fileId", "101").put("fileType", "RFP").put("storageKey", storageKey);
+        var files = mapper.createArrayNode().add(submitted);
+        db.sql("""
+                INSERT INTO project_document_jobs(project_id,status,files)
+                VALUES (:p,'SUCCEEDED',CAST(:files AS jsonb))
+                """).bind("p", project).bind("files", mapper.writeValueAsString(files)).then().block(TIMEOUT);
+        var originals = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:s ORDER BY display_order")
+                .bind("s", initialSet).mapValue(Long.class).all().collectList().block(TIMEOUT);
+        long sourcePersona = originals.getFirst();
+        boolean added = "추가".equals(change);
+        var input = new PersonaDraft(change + " 위원", position, field(0), specialty, gender, affinity);
+        long customSet = (added ? service.addMember(project, owner, initialSet, input)
+                : service.reviseMember(project, owner, initialSet, sourcePersona, input)).block(TIMEOUT).setId();
+        createSessionFromSet(customSet).expectStatus().isEqualTo(409);
+        UUID job = db.sql("SELECT persona_generation_job_id FROM persona_generation_jobs WHERE persona_set_id=:s")
+                .bind("s", customSet).mapValue(UUID.class).one().block(TIMEOUT);
+        long persona = db.sql("""
+                SELECT persona_id FROM persona_set_members m JOIN personas p USING (persona_id)
+                WHERE m.persona_set_id=:s AND p.prompt IS NULL
+                """).bind("s", customSet).mapValue(Long.class).one().block(TIMEOUT);
+        var result = new PersonaGenerationResult(1, "SUCCEEDED", "v2",
+                List.of(new Member(persona, "신규 프롬프트", questions("신규 질문"))), null);
+        byte[] response = personaLookupPayload(job, result);
+        var posts = new CopyOnWriteArrayList<String>();
+        var gets = new CopyOnWriteArrayList<String>();
+        String path = "/internal/persona-generation-jobs";
+        String lookup = path + "/" + job + "?attemptNo=1";
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, reply) -> {
+            if (!"Bearer persona-test".equals(req.requestHeaders().get("Authorization"))) {
+                return reply.status(403).send();
+            }
+            if ("POST".equals(req.method().name()) && path.equals(req.uri())) {
+                return req.receive().aggregate().asString().flatMap(body -> {
+                    posts.add(body);
+                    return posts.size() == 1 ? Mono.never() : reply.status(202).send().then();
+                });
+            }
+            if ("GET".equals(req.method().name()) && lookup.equals(req.uri())) {
+                gets.add(req.uri());
+                return reply.header("Content-Type", MediaType.APPLICATION_JSON_VALUE).sendByteArray(Mono.just(response));
+            }
+            return reply.status(404).send();
+        }).bindNow(TIMEOUT);
+        try {
+            var dispatcher = personaDispatcher(server.port());
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(posts).hasSize(1);
+            assertThat(jobStatus(customSet)).isEqualTo("PENDING");
+            forceLookup(customSet);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertThat(posts).containsExactly(posts.getFirst(), posts.getFirst());
+            var payload = mapper.readTree(posts.getFirst());
+            assertThat(payload.path("jobId").asString()).isEqualTo(job.toString());
+            assertThat(payload.path("attemptNo").asInt()).isOne();
+            assertThat(payload.path("projectId").asString()).isEqualTo(Long.toString(project));
+            assertThat(payload.path("personaSetId").asString()).isEqualTo(Long.toString(customSet));
+            assertThat(payload.path("files").values()).containsExactly(submitted);
+            assertThat(payload.path("personas").size()).isOne();
+            assertThat(payload.path("personas").get(0).path("personaId").asString()).isEqualTo(Long.toString(persona));
+            assertThat(payload.path("personas").get(0).path("name").asString()).isEqualTo(input.name());
+            assertThat(payload.path("personas").get(0).path("specialty").asString()).isEqualTo("세부분야");
+            assertThat(jobStatus(customSet)).isEqualTo("DISPATCHED");
+            createSessionFromSet(customSet).expectStatus().isEqualTo(409);
+            assertThat(gets).isEmpty();
+            forceLookup(customSet);
+            dispatcher.runDueJobs().block(TIMEOUT);
+
+            assertThat(gets).containsExactly(lookup);
+            assertThat(jobStatus(customSet)).isEqualTo("SUCCEEDED");
+            assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:p").bind("p", persona)
+                    .mapValue(String.class).all().collectList().block(TIMEOUT)).containsExactly("신규 질문");
+            assertThat(db.sql("""
+                    SELECT count(*) FROM questions q JOIN persona_set_members m USING (persona_id)
+                    WHERE m.persona_set_id=:s AND q.question_text='기존 질문'
+                    """).bind("s", initialSet).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(5);
+            get(project, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.personaSetId").isEqualTo(Long.toString(initialSet));
+
+            var body = createSessionFromSet(customSet).expectStatus().isCreated().expectBody().returnResult().getResponseBody();
+            long sessionId = Long.parseLong(mapper.readTree(body).path("data").path("sessionId").asString());
+            var started = sessionService.start(sessionId, owner, 0).block(TIMEOUT);
+            assertThat(started.personaSetId()).isEqualTo(Long.toString(customSet));
+            var expectedQuestions = new HashMap<String, String>();
+            for (long original : originals) {
+                if (added || original != sourcePersona) expectedQuestions.put(Long.toString(original), "기존 질문");
+            }
+            expectedQuestions.put(Long.toString(persona), "신규 질문");
+            assertThat(started.participantPersonaIds()).containsExactlyInAnyOrderElementsOf(expectedQuestions.keySet());
+            var startQuestions = mapper.readTree(sessionService.findStartQuestions(sessionId).block(TIMEOUT));
+            assertThat(startQuestions.isArray()).isTrue();
+            assertThat(startQuestions.size()).isEqualTo(expectedQuestions.size());
+            assertThat(startQuestions.valueStream().collect(Collectors.toMap(
+                    question -> question.path("personaId").asString(), question -> question.path("text").asString())))
+                    .isEqualTo(expectedQuestions);
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private WebTestClient.ResponseSpec createSessionFromSet(long setId) {
+        var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
+        var data = mapper.readTree(csrf.getResponseBody()).path("data");
+        return client.post().uri("/api/sessions").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
+                .header(data.path("headerName").asString(), data.path("token").asString())
+                .bodyValue(Map.of("projectId", project, "personaSetId", setId)).exchange();
+    }
+
+    private UUID markPersonaJobSent(long setId) {
+        return db.sql("""
+                UPDATE persona_generation_jobs SET dispatch_attempts=1 WHERE persona_set_id=:s
+                RETURNING persona_generation_job_id
+                """).bind("s", setId).mapValue(UUID.class).one().block(TIMEOUT);
+    }
+
     private WebTestClient.ResponseSpec callback(UUID job, PersonaGenerationResult result, String token) {
         return client.post().uri("/api/internal/persona-generation-jobs/{id}/result", job)
                 .headers(h -> h.setBearerAuth(token)).bodyValue(result).exchange();
@@ -910,6 +1088,8 @@ class InitialPersonaIntegrationTest {
                 .collectList().block(TIMEOUT);
         var success = new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null);
         callback(job, success, jwt.createAccessToken(owner, 0)).expectStatus().isUnauthorized();
+        callback(job, new PersonaGenerationResult(1, "SUCCEEDED", "v1", people.subList(0, 4), null), "test-persona-worker")
+                .expectStatus().isBadRequest();
         var invalid = new ArrayList<>(people);
         var last = people.getLast();
         invalid.set(4, new Member(last.personaId(), last.prompt(), List.of()));

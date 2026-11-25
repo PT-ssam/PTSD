@@ -191,7 +191,7 @@
       "$ref": "#/$defs/personaInput"
      },
      "minItems": 1,
-     "maxItems": 8
+     "maxItems": 10
     }
    },
    "required": [

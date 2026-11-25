@@ -16,7 +16,7 @@ public class PersonaDispatchRepository {
 
     public record Claim(UUID jobId, int attemptNo, int dispatchNo, String body) {}
 
-    // 문서 분석이 끝난 최초 구성만 선점한다. 재전송해도 생성 시도 번호와 입력 위원 ID는 유지한다.
+    // 문서 분석이 끝난 구성에서 프롬프트가 아직 없는 위원만 전송한다.
     public Flux<Claim> claimDue(int limit, int maxDispatches, Duration lease, Duration grace) {
         return db.sql("""
                 WITH due AS (
@@ -24,14 +24,16 @@ public class PersonaDispatchRepository {
                            targets.personas
                     FROM persona_generation_jobs j
                     JOIN persona_sets s USING (persona_set_id)
-                    JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL AND p.initial_persona_set_id IS NULL
+                    JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL
+                         AND (s.revision_key IS NULL) = (p.initial_persona_set_id IS NULL)
                     JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
                     JOIN project_document_jobs d ON d.project_id=p.id AND d.status='SUCCEEDED'
                     CROSS JOIN LATERAL (
                         SELECT jsonb_agg(jsonb_build_object(
                             'personaId', person.persona_id::text, 'name', person.name,
                             'position', pos.code, 'field', f.code, 'specialty', sp.name,
-                            'gender', g.code, 'affinity', a.code) ORDER BY m.display_order) AS personas
+                            'gender', g.code, 'affinity', a.code) ORDER BY m.display_order)
+                            FILTER (WHERE person.prompt IS NULL) AS personas
                         FROM persona_set_members m
                         JOIN personas person USING (persona_id)
                         JOIN persona_positions pos USING (persona_position_id)
@@ -40,7 +42,10 @@ public class PersonaDispatchRepository {
                         JOIN persona_affinities a USING (persona_affinity_id)
                         LEFT JOIN project_persona_specialties sp USING (project_persona_specialty_id)
                         WHERE m.persona_set_id=s.persona_set_id
-                        HAVING count(*)=5 AND bool_and(person.project_id=s.project_id AND person.prompt IS NULL)
+                        HAVING bool_and(person.project_id=s.project_id)
+                           AND ((s.revision_key IS NULL AND count(*)=5 AND bool_and(person.prompt IS NULL))
+                               OR (s.revision_key IS NOT NULL
+                                   AND count(*) FILTER (WHERE person.prompt IS NULL) BETWEEN 1 AND 10))
                     ) targets
                     WHERE j.status='PENDING' AND j.dispatch_attempts < :max AND j.next_dispatch_at <= now()
                     ORDER BY j.next_dispatch_at, j.persona_generation_job_id
@@ -80,7 +85,8 @@ public class PersonaDispatchRepository {
                 WITH due AS (
                     SELECT j.persona_generation_job_id AS id FROM persona_generation_jobs j
                     JOIN persona_sets s USING (persona_set_id)
-                    JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL AND p.initial_persona_set_id IS NULL
+                    JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL
+                         AND (s.revision_key IS NULL) = (p.initial_persona_set_id IS NULL)
                     JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
                     WHERE (j.status='DISPATCHED' OR (j.status='PENDING' AND j.dispatch_attempts>=:max))
                       AND j.next_dispatch_at <= now()
