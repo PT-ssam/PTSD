@@ -11,6 +11,7 @@ import com.ptssam.backendapi.domain.projects.service.FileEmbeddingCompletionHook
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingDispatcher;
 import com.ptssam.backendapi.domain.projects.service.FileParsingDispatcher;
 import com.ptssam.backendapi.domain.projects.service.FileParsingResultReconciler;
+import com.ptssam.backendapi.global.config.FileStoragePaths;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.AfterEach;
@@ -125,9 +126,9 @@ class FileEmbeddingLifecycleIntegrationTest {
     @DisplayName("저장 버전이 바뀌어도 업로드 재시도는 최초 원본 키를 유지한다")
     void retryKeepsTheOriginalStorageVersion() {
         var inspected = new InspectedFile(100, "a".repeat(64), DocumentFormat.PDF);
-        var first = new ProjectFileRepository(db, "dev/2026.11.25")
+        var first = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.25"))
                 .reserve(project, owner, ProjectFileType.PROPOSAL, "original.pdf", inspected).block(WAIT);
-        var retry = new ProjectFileRepository(db, "dev/2026.11.26")
+        var retry = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.26"))
                 .reserve(project, owner, ProjectFileType.PROPOSAL, "retry.pdf", inspected).block(WAIT);
         assertThat(first.storageKey()).matches(
                 "dev/2026[.]11[.]25/projects/" + project + "/files/" + first.fileId() + "/[0-9a-f-]{36}/source[.]pdf");

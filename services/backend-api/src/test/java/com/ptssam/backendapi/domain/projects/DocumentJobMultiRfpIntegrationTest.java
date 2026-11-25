@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -156,18 +157,21 @@ class DocumentJobMultiRfpIntegrationTest {
                 .bind("job", job).mapValue(String.class).one().block(TIMEOUT)).isEqualTo(snapshot);
     }
 
-    @Test
+    @ParameterizedTest(name = "버전 경로 포함 여부 = {0}")
+    @ValueSource(booleans = {false, true})
     @DisplayName("최초 위원 초안 접수 응답 유실 뒤 임베딩 상태와 선택지가 바뀌어도 같은 작업 ID와 본문을 재전송한다")
-    void retriesFrozenDraftAfterLostResponse() {
-        var versioned = storeFile("RFP", "rfp.pdf");
+    void retriesFrozenDraftAfterLostResponse(boolean versionedStorage) {
+        var rfp = storeFile("RFP", "rfp.pdf");
         storeFile("PROPOSAL", "proposal.pdf");
-        String versionedFileId = database.sql("SELECT id::text AS id FROM project_files WHERE storage_key=:key")
-                .bind("key", versioned.get("storageKey")).mapValue(String.class).one().block(TIMEOUT);
+        String rfpFileId = database.sql("SELECT id::text AS id FROM project_files WHERE storage_key=:key")
+                .bind("key", rfp.get("storageKey")).mapValue(String.class).one().block(TIMEOUT);
         String versionedRoot = "dev/2026.11.25/projects/%d/files/%s/11111111-1111-4111-8111-111111111111"
-                .formatted(project, versionedFileId);
-        database.sql("UPDATE project_files SET storage_key=:key WHERE storage_key=:original")
-                .bind("key", versionedRoot + "/source.pdf").bind("original", versioned.get("storageKey"))
-                .then().block(TIMEOUT);
+                .formatted(project, rfpFileId);
+        if (versionedStorage) {
+            database.sql("UPDATE project_files SET storage_key=:key WHERE storage_key=:original")
+                    .bind("key", versionedRoot + "/source.pdf").bind("original", rfp.get("storageKey"))
+                    .then().block(TIMEOUT);
+        }
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
         client.post().uri("/api/project/{id}/complete", project)
                 .headers(headers -> headers.setBearerAuth(jwt.createAccessToken(owner, 0)))
@@ -191,7 +195,7 @@ class DocumentJobMultiRfpIntegrationTest {
                     Map<String, String> expected = new HashMap<>(Map.of(
                             "fileId", id, "fileType", row.get("file_type", String.class),
                             "embeddingJobId", row.get("job_id", String.class)));
-                    if (id.equals(versionedFileId)) {
+                    if (versionedStorage && id.equals(rfpFileId)) {
                         expected.put("docJsonKey", versionedRoot + "/file-jobs/v1/parsed/doc.json");
                     }
                     return expected;
@@ -232,9 +236,13 @@ class DocumentJobMultiRfpIntegrationTest {
         var body = mapper.readTree(storedBody);
         assertThat(body.path("jobId").asString()).isEqualTo(job.toString());
         assertThat(body.path("projectId").asString()).isEqualTo(Long.toString(project));
-        OffsetDateTime createdAt = database.sql("SELECT created_at FROM project_document_jobs WHERE job_id=:job")
-                .bind("job", job).mapValue(OffsetDateTime.class).one().block(TIMEOUT);
-        assertThat(java.time.Instant.parse(body.path("submittedAt").asString())).isEqualTo(createdAt.toInstant());
+        if (versionedStorage) {
+            OffsetDateTime createdAt = database.sql("SELECT created_at FROM project_document_jobs WHERE job_id=:job")
+                    .bind("job", job).mapValue(OffsetDateTime.class).one().block(TIMEOUT);
+            assertThat(java.time.Instant.parse(body.path("submittedAt").asString())).isEqualTo(createdAt.toInstant());
+        } else {
+            assertThat(body.has("submittedAt")).isFalse();
+        }
         assertThat(expectedFiles).hasSize(2);
         assertThat(body.path("files")).isEqualTo(mapper.valueToTree(expectedFiles));
         assertThat(body.path("options").path("requiredFields").size()).isEqualTo(5);

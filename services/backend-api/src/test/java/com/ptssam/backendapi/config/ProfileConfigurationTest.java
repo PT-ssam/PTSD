@@ -53,9 +53,14 @@ class ProfileConfigurationTest {
                 assertThat(environment.getProperty("app.dev-seed.enabled", Boolean.class)).isEqualTo(profile.equals("dev"));
                 assertThat(environment.getProperty("spring.sql.init.mode")).isEqualTo(mode);
                 assertThat(environment.getProperty("spring.sql.init.data-locations")).isNull();
+                assertThat(environment.getProperty("spring.flyway.enabled", Boolean.class))
+                        .isEqualTo(profile.equals("dev"));
                 if (profile.equals("dev")) {
-                    assertThat(environment.getProperty("spring.sql.init.schema-locations"))
-                            .isEqualTo("classpath:schema.sql");
+                    assertThat(environment.getProperty("spring.flyway.baseline-on-migrate")).isEqualTo("false");
+                    assertThat(environment.getProperty("spring.flyway.baseline-version")).isEqualTo("36");
+                    assertThat(environment.getProperty("spring.flyway.locations")).isEqualTo("classpath:db/migration");
+                    assertThat(environment.getProperty("aws.s3.versioned-storage-enabled")).isEqualTo("false");
+                    assertThat(environment.getProperty("aws.s3.storage-prefix")).isEqualTo("dev/2026.11.25");
                 }
             });
         }
@@ -87,6 +92,7 @@ class ProfileConfigurationTest {
                 assertThat(environment.getProperty("spring.sql.init.mode")).isEqualTo(mode);
                 assertThat(environment.getProperty("spring.sql.init.data-locations")).isNull();
                 assertThat(environment.getProperty("app.dev-seed.enabled", Boolean.class)).isEqualTo(seedExpected);
+                assertThat(environment.getProperty("spring.flyway.enabled", Boolean.class)).isFalse();
             });
         }
     }
@@ -137,7 +143,7 @@ class ProfileConfigurationTest {
 
     static Stream<Arguments> deploymentProfileCases() {
         return Stream.of(
-                Arguments.of(Named.of("개발 환경 · DB 초기화", "dev"), "always"),
+                Arguments.of(Named.of("개발 환경 · Flyway 적용", "dev"), "never"),
                 Arguments.of(Named.of("운영 환경 · DB 초기화 안 함", "prod"), "never"));
     }
 

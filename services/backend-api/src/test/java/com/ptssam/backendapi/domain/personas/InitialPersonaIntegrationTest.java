@@ -224,9 +224,13 @@ class InitialPersonaIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"DISPATCHED", "PENDING"})
-    @DisplayName("접수 완료 또는 네 번째 POST 응답 유실 후 GET만으로 최초 초안을 등록한다")
+    @DisplayName("구버전 AI 콜백 거절 또는 POST 응답 유실 후 GET으로 최초 초안을 등록한다")
     void reconcilesInitialDraftWithoutCallback(String status) {
         UUID job = seedInitialDraftJob(status);
+        if (status.equals("DISPATCHED")) {
+            postInitial("test-persona-worker", drafts).expectStatus().isEqualTo(409);
+            assertCounts(0, 0, 0, 0);
+        }
         withDraftLookup(job, dispatcher -> dispatcher.reconcileDueJobs().block(TIMEOUT));
         assertInitialDraftCompleted(job);
     }
