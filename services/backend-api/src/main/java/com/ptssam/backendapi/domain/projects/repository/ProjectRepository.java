@@ -232,12 +232,19 @@ public class ProjectRepository {
                 .one();
     }
 
-    public Flux<ProjectSearchResponse> findAllOwned(long userId) {
+    public Flux<ProjectSearchResponse> findAllOwned(long userId, boolean fileIndexingEnabled) {
         // 파일과 회차를 따로 집계해 여러 파일과 회차가 있는 프로젝트도 한 행으로 반환한다.
         // 회차 번호는 모드별 시작 순서, 점수 순서는 모드와 무관하게 평가 완료 시각을 기준으로 한다.
         return databaseClient.sql("""
             SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
-                   f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed,
+                   f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed, f.embedded, f.indexed,
+                   p.status = 'READY' AND EXISTS (
+                       SELECT 1
+                       FROM persona_sets ps
+                       JOIN persona_generation_jobs pg ON pg.persona_set_id = ps.persona_set_id
+                       WHERE ps.project_id = p.id AND ps.revision_key IS NOT NULL
+                         AND pg.status IN ('PENDING', 'DISPATCHED')
+                   ) AS persona_questions_generating,
                    s.*
             FROM projects p
             JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
@@ -247,9 +254,12 @@ public class ProjectRepository {
                        COUNT(*) FILTER (WHERE file_type = 'EXPECTED_QA') AS expected_qa,
                        COUNT(*) FILTER (WHERE file_type = 'ADDITIONAL') AS additional,
                        COUNT(*) FILTER (WHERE pf.status = 'UPLOADED') AS uploaded,
-                       COUNT(*) FILTER (WHERE j.status = 'SUCCEEDED') AS parsed
+                       COUNT(*) FILTER (WHERE j.status = 'SUCCEEDED') AS parsed,
+                       COUNT(*) FILTER (WHERE e.status = 'SUCCEEDED') AS embedded,
+                       COUNT(*) FILTER (WHERE e.index_status = 'SUCCEEDED') AS indexed
                 FROM project_files pf
                 LEFT JOIN project_file_parsing_jobs j ON j.file_id = pf.id
+                LEFT JOIN project_file_embedding_jobs e ON e.file_id = pf.id
                 WHERE pf.project_id = p.id AND pf.deleted_at IS NULL
             ) f
             CROSS JOIN LATERAL (
@@ -313,7 +323,7 @@ public class ProjectRepository {
             ORDER BY p.created_at DESC, p.id DESC
             """)
                 .bind("userId", userId)
-                .map((row, metadata) -> mapSummary(row))
+                .map((row, metadata) -> mapSummary(row, fileIndexingEnabled))
                 .all();
     }
 
@@ -366,7 +376,7 @@ public class ProjectRepository {
                 row.get("generation_status", String.class), row.get("generation_error", String.class));
     }
 
-    private static ProjectSearchResponse mapSummary(Row row) {
+    private static ProjectSearchResponse mapSummary(Row row, boolean fileIndexingEnabled) {
         Long scoringId = row.get("scoring_id", Long.class);
         return new ProjectSearchResponse(
                 row.get("id", Long.class).toString(),
@@ -378,6 +388,8 @@ public class ProjectRepository {
                         ProjectFileType.EXPECTED_QA, row.get("expected_qa", Long.class),
                         ProjectFileType.ADDITIONAL, row.get("additional", Long.class)),
                 row.get("uploaded", Long.class), row.get("parsed", Long.class),
+                row.get("embedded", Long.class), row.get("indexed", Long.class), fileIndexingEnabled,
+                Boolean.TRUE.equals(row.get("persona_questions_generating", Boolean.class)),
                 row.get("session_count", Long.class),
                 Map.of(SessionMode.PRACTICE, row.get("practice_session_count", Long.class),
                         SessionMode.REAL, row.get("real_session_count", Long.class)),
