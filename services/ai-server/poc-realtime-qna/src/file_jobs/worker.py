@@ -14,7 +14,7 @@ import httpx
 from ..ai_eval.documents import MAX_UPLOAD_BYTES
 from ..ai_eval.object_storage import S3Storage, SourceNotFoundError, SourceTooLargeError
 from . import store
-from .keys import artifact_key, document_key
+from .keys import DOCUMENT_SUFFIX, document_key
 from .scratch import job_directory, reclaim_abandoned
 from .parser import ParserTimeoutError, parse_file, parser_timeout_seconds
 
@@ -26,10 +26,11 @@ EMBED = 'file-embedding-jobs'
 def process(kind, request, root, *, lock_fd=None):
     storage = S3Storage()
     project, file = request['projectId'], request['fileId']
-    doc_key = document_key(project, file)
+    doc_key = request.get('docJsonKey') or document_key(project, file, request.get('storageKey'))
+    artifact_prefix = doc_key.removesuffix(DOCUMENT_SUFFIX)
     if kind == EMBED:
         from .embedding import embed_document
-        artifact = artifact_key(project, file, f'embeddings/{request["jobId"]}.json')
+        artifact = f'{artifact_prefix}embeddings/{request["jobId"]}.json'
         if storage.get_bytes(artifact) is None:
             doc = storage.get_bytes(doc_key)
             if doc is None:
@@ -59,7 +60,7 @@ def process(kind, request, root, *, lock_fd=None):
         if asset.is_file():
             if not asset.resolve().is_relative_to(doc.parent.resolve()):
                 raise ValueError('Asset outside parser output')
-            key = artifact_key(project, file, 'parsed/' + asset.relative_to(doc.parent).as_posix())
+            key = artifact_prefix + 'parsed/' + asset.relative_to(doc.parent).as_posix()
             body = asset.read_bytes()
             mime = mimetypes.guess_type(asset.name)[0] or 'application/octet-stream'
             if not storage.put_if_absent(key, body, mime) and storage.get_bytes(key) != body:

@@ -82,11 +82,12 @@ class InitialDraftTest(BeJobsBase):
             self.assertIn(d['affinityId'], valid['affinities'])
         tec = next(d for d in drafts if d['fieldId'] == '2')
         self.assertEqual((tec['positionId'], tec['genderId'], tec['affinityId']), ('13', '21', '33'))  # 산업계·남·공격
-        self.assertEqual(be_contract.validate('registerInitialPersonaSetRequest', {'personas': drafts}), [])
+        callback = {'jobId': request['jobId'], 'personas': drafts}
+        self.assertEqual(be_contract.validate('registerInitialPersonaSetRequest', callback), [])
         # callback to BE personas/initial with the same body
         [(url, body, headers)] = self.callbacks('/personas/initial')
         self.assertEqual(url, 'http://be.test/api/internal/project/42/personas/initial')
-        self.assertEqual(body, {'personas': drafts})
+        self.assertEqual(body, callback)
         self.assertEqual(headers, {'Authorization': 'Bearer cb-token'})
         self.assertEqual(be_registry.project_for('42')[0], pid)
 
@@ -156,6 +157,44 @@ class InitialDraftTest(BeJobsBase):
         self.client.post('/internal/persona-generation-jobs', json=persona_request())
         [(_, body, _)] = self.callbacks('persona-generation-jobs/0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10/result')
         self.assertEqual(body['status'], 'SUCCEEDED', body)
+
+    def test_versioned_artifacts_replace_the_mapping_for_a_reused_project_id(self):
+        old_project = self.analyzed_project()
+        request = draft_request()
+        root = Path(self.tmp.name) / 'docjson'
+        texts = {'101': P.RFP, '103': P.PROPOSAL, '104': P.QA}
+        for item in request['files']:
+            file_id = item['fileId']
+            item['docJsonKey'] = (f'dev/2026.11.25/projects/42/files/{file_id}/'
+                                  '9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10/file-jobs/v1/parsed/doc.json')
+            path = root / item['docJsonKey']
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc_json(texts[file_id]), ensure_ascii=False), encoding='utf-8')
+        with patch.dict(os.environ, {'PTSSAM_DOCJSON_DIR': str(root)}):
+            response = self.drafts.post('/internal/initial-persona-draft-jobs', json=request)
+        self.assertEqual(response.status_code, 202, response.text)
+        got = self.drafts.get(f"/internal/initial-persona-draft-jobs/{request['jobId']}").json()
+        self.assertEqual(got['status'], 'SUCCEEDED', got)
+        self.assertNotEqual(be_registry.project_for('42')[0], old_project)
+
+    def test_late_draft_cannot_replace_a_newer_project_mapping(self):
+        old_project = self.analyzed_project()
+        new_project = self.analyzed_project(link=False)
+        old = draft_request()
+        new = draft_request(job='9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f20')
+        old['submittedAt'] = '2026-11-25T02:00:00.000001Z'
+        new['submittedAt'] = '2026-11-25T02:00:00.000002Z'
+        with patch.object(D, '_submit'):
+            for request in (new, old):
+                self.assertEqual(self.drafts.post('/internal/initial-persona-draft-jobs', json=request).status_code, 202)
+
+        with patch.object(D, 'resolve_project', return_value=new_project):
+            self.assertEqual(D.run_draft_job(new['jobId'])['status'], 'SUCCEEDED')
+        with patch.object(D, 'resolve_project', return_value=old_project):
+            stale = D.run_draft_job(old['jobId'])
+        self.assertEqual((stale['status'], stale['errorCode']), ('FAILED', 'PERSONA_DRAFT_SUPERSEDED'))
+        self.assertEqual(be_registry.project_for('42')[0], new_project)
+        self.assertEqual([body['jobId'] for _, body, _ in self.callbacks('/personas/initial')], [new['jobId']])
 
     def test_failures(self):
         # nothing linked, no doc.json source → FAILED with a BE-valid error code, personas null

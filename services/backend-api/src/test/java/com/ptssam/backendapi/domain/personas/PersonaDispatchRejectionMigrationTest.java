@@ -23,11 +23,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
-@DisplayName("[DB] 최초 페르소나 작업 · 037 마이그레이션")
+@DisplayName("[DB] 최초 페르소나 작업 · V002 마이그레이션")
 class PersonaDispatchRejectionMigrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final ClassPathResource MIGRATION =
-            new ClassPathResource("db/migrations/037-recover-persona-dispatch-rejection.sql");
+            new ClassPathResource("db/migration/V002__recover_persona_dispatch_rejection.sql");
     private static final ClassPathResource RECONCILIATION =
             new ClassPathResource("db/maintenance/reconcile-initial-persona-project-status.sql");
     @Autowired ConnectionFactory connections;

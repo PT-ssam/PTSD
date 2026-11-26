@@ -2,4 +2,6 @@ package com.ptssam.backendapi.domain.personas.dto;
 
 import java.util.List;
 
-public record RegisterInitialPersonaSetRequest(List<PersonaDraft> personas) {}
+import java.util.UUID;
+
+public record RegisterInitialPersonaSetRequest(List<PersonaDraft> personas, UUID jobId) {}

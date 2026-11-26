@@ -1,5 +1,8 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
+import com.ptssam.backendapi.domain.projects.entity.DocumentFormat;
+import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
@@ -8,6 +11,7 @@ import com.ptssam.backendapi.domain.projects.service.FileEmbeddingCompletionHook
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingDispatcher;
 import com.ptssam.backendapi.domain.projects.service.FileParsingDispatcher;
 import com.ptssam.backendapi.domain.projects.service.FileParsingResultReconciler;
+import com.ptssam.backendapi.global.config.FileStoragePaths;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.AfterEach;
@@ -116,6 +120,37 @@ class FileEmbeddingLifecycleIntegrationTest {
         embedId = (UUID) state().get("job_id");
         assertThat(embedId).isNotNull().isNotEqualTo(parseId);
         assertState("PENDING", 0);
+    }
+
+    @Test
+    @DisplayName("저장 버전이 바뀌어도 업로드 재시도는 최초 원본 키를 유지한다")
+    void retryKeepsTheOriginalStorageVersion() {
+        var inspected = new InspectedFile(100, "a".repeat(64), DocumentFormat.PDF);
+        var first = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.25"))
+                .reserve(project, owner, ProjectFileType.PROPOSAL, "original.pdf", inspected).block(WAIT);
+        var retry = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.26"))
+                .reserve(project, owner, ProjectFileType.PROPOSAL, "retry.pdf", inspected).block(WAIT);
+        assertThat(first.storageKey()).matches(
+                "dev/2026[.]11[.]25/projects/" + project + "/files/" + first.fileId() + "/[0-9a-f-]{36}/source[.]pdf");
+        assertThat(retry).isEqualTo(first);
+    }
+
+    @Test
+    @DisplayName("임베딩 요청과 인덱스 저장은 원본 UUID 경로의 산출물을 사용한다")
+    void sendsAndIndexesUnderTheOriginalStorageDirectory() {
+        String root = "dev/2026.11.25/projects/%d/files/%d/%s".formatted(project, file, UUID.randomUUID());
+        db.sql("UPDATE project_files SET storage_key=:key WHERE id=:id")
+                .bind("key", root + "/source.pdf").bind("id", file).then().block(WAIT);
+        registerEmbedding();
+        var worker = mockAi((request, response) -> response.status(202).send().then());
+        worker.dispatchDueJobs().block(WAIT);
+        assertThat(requests).hasSize(1);
+        assertThat(requests.getFirst().body().path("docJsonKey").asString())
+                .isEqualTo(root + "/file-jobs/v1/parsed/doc.json");
+        callback(TOKEN, SUCCESS).expectStatus().isNoContent();
+        assertThat(db.sql("SELECT artifact_key FROM project_file_embedding_jobs WHERE job_id=:id")
+                .bind("id", embedId).mapValue(String.class).one().block(WAIT))
+                .isEqualTo(root + "/file-jobs/v1/embeddings/" + embedId + ".json");
     }
 
     @AfterEach

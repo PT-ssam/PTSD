@@ -204,7 +204,7 @@ class ProjectFileContentIdentityMigrationTest {
     }
 
     private static String migration() throws Exception {
-        try (var input = new ClassPathResource("db/migrations/014-add-project-file-content-identity.sql").getInputStream()) {
+        try (var input = new ClassPathResource("fixtures/legacy-db/014-add-project-file-content-identity.sql").getInputStream()) {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
     }

@@ -59,7 +59,7 @@ public class InternalController {
     @PostMapping("/project/{projectId}/personas/initial")
     public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> registerInitial(
             @PathVariable("projectId") long projectId, @RequestBody RegisterInitialPersonaSetRequest request) {
-        return documentJobService.registerDrafts(projectId, request.personas())
+        return documentJobService.registerDrafts(projectId, request.personas(), request.jobId())
                 .map(id -> ApiResponse.respond(HttpStatus.OK, "최초 심사위원 구성을 등록했습니다.",
                         new PersonaSetIdResponse(id.toString())));
     }

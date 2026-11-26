@@ -7,7 +7,7 @@ BE 흐름(develop 기준): 파일별 파싱(`file-parsing-jobs`) → 파일별 �
 성공 → 이 작업 → 초안 5명 등록 → BE가 `persona-generation-jobs`를 만든다.
 
 요청(BE `InitialDraftRequest`):
-  {jobId, projectId, files:[{fileId, fileType, embeddingJobId}],
+  {jobId, projectId, files:[{fileId, fileType, embeddingJobId, docJsonKey?}],
    options:{requiredFields:[{id,name}], positions:[{id,name}], genders:[{id,name}], affinities:[{id,name}],
             specialties:[{id,name,fieldId}]}}
 결과(BE `InitialDraftResult`): status QUEUED|RUNNING → personas·errorCode null / SUCCEEDED → personas 필수, errorCode null /
@@ -22,7 +22,7 @@ BE 흐름(develop 기준): 파일별 파싱(`file-parsing-jobs`) → 파일별 �
   1) be_registry에 연결된 PoC 프로젝트(이미 분석됨)
   2) 요청의 확장 필드 `pocProjectId`(로컬 실행용)
   3) 파싱 결과 doc.json → PoC 프로젝트를 새로 만들어 에이전트 분석(파일 kind별 md로 변환)
-     doc.json 위치: `projects/{projectId}/files/{fileId}/file-jobs/v1/parsed/doc.json`(조직 file_jobs.keys)
+     docJsonKey가 있으면 그 위치, 기존 작업은 `projects/{projectId}/files/{fileId}/file-jobs/v1/parsed/doc.json`.
      읽는 곳: PTSSAM_DOCJSON_DIR(로컬 폴더, 같은 상대 경로) → 없으면 S3(PTSSAM_S3_BUCKET, boto3 필요)
 """
 from __future__ import annotations
@@ -38,6 +38,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from ..file_jobs.keys import document_key, valid_document_key
 from . import be_contract, be_registry, lab_store
 from .be_jobs import (ACTIVE, JobFailed, _authorized, _db, _error, _json_body, _now, _sha, _submit, _wait_ready,
                       build_file_map, post_to_be)
@@ -55,7 +56,6 @@ PREFERENCE = {'TEC': (('산업', '전문가', '실무'), '남', ('공격', '압�
               'OPS': (('발주', '공무', '담당', '팀장'), '남', ('중립',), ('유지보수', '서비스 운영', '장애')),
               'QSS': (('산업', '전문가', '실무'), '여', ('공격', '압박', '도전'), ('정보보호', '개인정보', '인증')),
               'PRF': (('컨설', '연구', '임원'), '남', ('우호', '친화'), ('업무 프로세스', '현장', '정책'))}
-DOC_JSON = 'file-jobs/v1/parsed/doc.json'
 ERROR_CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 
 _SCHEMA = '''
@@ -104,6 +104,9 @@ async def accept(request: Request):
     errors = be_contract.validate('initialDraftJobRequest', body)
     if errors:
         return _error(422, 'INVALID_REQUEST', errors[:20])
+    for file in body['files']:
+        if 'docJsonKey' in file and not valid_document_key(body['projectId'], file['fileId'], file['docJsonKey']):
+            return _error(422, 'INVALID_DOC_KEY')
     job_id, digest = body['jobId'], _sha(body)
     try:
         existing = _row(job_id)
@@ -135,12 +138,12 @@ async def status(job_id: str, request: Request):
 # ---------------------------------------------------------------- doc.json → PoC project
 
 def doc_json_key(be_project_id: str, file_id: str) -> str:
-    return f'projects/{be_project_id}/files/{file_id}/{DOC_JSON}'
+    return document_key(be_project_id, file_id)
 
 
-def fetch_doc_json(be_project_id: str, file_id: str) -> dict:
+def fetch_doc_json(be_project_id: str, file_id: str, key: str | None = None) -> dict:
     """Local folder (PTSSAM_DOCJSON_DIR) first, then S3. Raises JobFailed PARSED_DOCUMENT_NOT_FOUND."""
-    key = doc_json_key(be_project_id, file_id)
+    key = key or doc_json_key(be_project_id, file_id)
     local = os.environ.get('PTSSAM_DOCJSON_DIR', '').strip()
     if local:
         path = Path(local).expanduser() / key
@@ -195,10 +198,10 @@ def materialize_project(body: dict, fetch: Callable[[str, str], dict] | None = N
     """Create a PoC proposal from the files' doc.json (one md per kind; several RFPs are joined) and start the
     agent analysis. Returns the PoC project id."""
     from .proposals import create_proposal
-    fetch = fetch or fetch_doc_json
     texts: dict[str, list[str]] = {}
     for item in body['files']:
-        doc = fetch(str(body['projectId']), str(item['fileId']))
+        project_id, file_id = str(body['projectId']), str(item['fileId'])
+        doc = fetch(project_id, file_id) if fetch else fetch_doc_json(project_id, file_id, item.get('docJsonKey'))
         texts.setdefault(item['fileType'], []).append(doc_to_markdown(doc))
     sources = {}
     for be_kind, parts in texts.items():
@@ -214,6 +217,9 @@ def materialize_project(body: dict, fetch: Callable[[str, str], dict] | None = N
 
 
 def resolve_project(body: dict) -> str:
+    # DB를 초기화하면 BE projectId가 재사용된다. 새 원본 경로가 있는 작업은 등록된 프로젝트의 분석을 가져오지 않는다.
+    if any(item.get('docJsonKey') for item in body['files']):
+        return materialize_project(body)
     linked = be_registry.project_for(str(body['projectId']))
     if linked:
         return linked[0]
@@ -269,17 +275,19 @@ def run_draft_job(job_id: str) -> dict:
     _set(job_id, status='RUNNING')
     body = json.loads(row['body_json'])
     try:
-        project_id = resolve_project(body)
+        project_id = row.get('poc_project_id') or resolve_project(body)
         file_map = build_file_map(body['files'], lab_store.list_project_files(project_id))
-        be_registry.link_project(str(body['projectId']), project_id, file_map)
         _set(job_id, poc_project_id=project_id)
         drafts = build_drafts(_wait_ready(project_id), body['options'])
-        errors = be_contract.validate('registerInitialPersonaSetRequest', {'personas': drafts})
+        callback = {'jobId': job_id, 'personas': drafts}
+        errors = be_contract.validate('registerInitialPersonaSetRequest', callback)
         if errors:
             raise JobFailed('PERSONA_DRAFT_INVALID', '; '.join(errors[:5]))
+        if not be_registry.link_project_for_draft(str(body['projectId']), job_id, project_id, file_map):
+            raise JobFailed('PERSONA_DRAFT_SUPERSEDED', 'newer draft already accepted')
         _set(job_id, status='SUCCEEDED', error_code=None, personas_json=json.dumps(drafts, ensure_ascii=False))
         if os.environ.get('PTSSAM_BE_DRAFT_CALLBACK', 'on').strip().lower() not in ('0', 'off', 'false', 'no'):
-            status_code = post_to_be(f"/internal/project/{body['projectId']}/personas/initial", {'personas': drafts})
+            status_code = post_to_be(f"/internal/project/{body['projectId']}/personas/initial", callback)
             _set(job_id, callback_status=str(status_code) if status_code is not None else 'SKIPPED')
             if status_code is not None and 400 <= status_code < 500 and status_code not in (408, 409, 429):
                 # BE rejected the drafts: GET would return the same rejected list, so fail the job instead.
