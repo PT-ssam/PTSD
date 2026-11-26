@@ -2,13 +2,13 @@
 import hmac
 import os
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..ai_eval.document_jobs import DocumentFile, InternalAuthError
-from .keys import document_key
+from .keys import document_key, valid_document_key
 from . import store
 
 ID = r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
@@ -64,8 +64,8 @@ def parse(request: ParsingRequest):
 
 @router.post('/file-embedding-jobs', status_code=202)
 def embed(request: EmbeddingRequest):
-    key = document_key(request.projectId, request.fileId)
-    if request.docJsonKey is not None and request.docJsonKey != key:
+    key = request.docJsonKey if request.docJsonKey is not None else document_key(request.projectId, request.fileId)
+    if not valid_document_key(request.projectId, request.fileId, key):
         return error(422, 'INVALID_DOC_KEY')
     return submit('file-embedding-jobs', request.model_copy(update={'docJsonKey': key}))
 
@@ -81,6 +81,11 @@ def status(kind, job_id):
 @router.get('/file-parsing-jobs/{job_id}')
 def parse_status(job_id: str):
     return status('file-parsing-jobs', job_id)
+
+
+@router.get('/file-embedding-jobs/storage-capability', status_code=204)
+def storage_capability():
+    return Response(status_code=204)
 
 
 @router.get('/file-embedding-jobs/{job_id}')

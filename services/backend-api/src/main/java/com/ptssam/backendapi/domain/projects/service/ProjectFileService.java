@@ -35,18 +35,20 @@ public class ProjectFileService {
     private final S3AsyncClient s3;
     private final String bucket;
     private final DocumentFileInspector fileInspector;
+    private final FileStorageRolloutGate rolloutGate;
 
     public ProjectFileService(
             ProjectFileRepository repository,
             ProjectRepository projects,
             S3AsyncClient s3,
             S3ClientConfiguration.S3Properties properties,
-            DocumentFileInspector fileInspector) {
+            DocumentFileInspector fileInspector, FileStorageRolloutGate rolloutGate) {
         this.repository = repository;
         this.projects = projects;
         this.s3 = s3;
         this.bucket = properties.bucket();
         this.fileInspector = fileInspector;
+        this.rolloutGate = rolloutGate;
     }
 
 
@@ -65,6 +67,7 @@ public class ProjectFileService {
                 .filter(ProjectStatus.UPLOADING.name()::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
+                .then(Mono.defer(rolloutGate::verify))
                 .then(Mono.usingWhen(
                         Mono.fromCallable(() -> Files.createTempFile("ptssam-upload-", ".upload"))
                                 .subscribeOn(Schedulers.boundedElastic()),

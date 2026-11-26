@@ -1790,6 +1790,10 @@
    ],
    "description": "BE InitialDraftRequest (develop PR #39). POST /internal/initial-persona-draft-jobs",
    "properties": {
+    "submittedAt": {
+     "type": "string",
+     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$"
+    },
     "jobId": {
      "$ref": "#/$defs/uuidish"
     },
@@ -1817,6 +1821,10 @@
          "string",
          "null"
         ]
+       },
+       "docJsonKey": {
+        "type": "string",
+        "minLength": 1
        }
       }
      }
@@ -1915,6 +1923,9 @@
    ],
    "description": "POST /api/internal/project/{projectId}/personas/initial",
    "properties": {
+    "jobId": {
+     "$ref": "#/$defs/uuidish"
+    },
     "personas": {
      "type": "array",
      "minItems": 1,

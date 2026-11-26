@@ -54,6 +54,19 @@ def link_project(be_project_id: str, project_id: str, file_map: dict[str, str] |
                    (str(be_project_id), project_id, json.dumps(file_map or {}), _now()))
 
 
+def link_project_for_draft(be_project_id: str, job_id: str, project_id: str, file_map: dict[str, str]) -> bool:
+    """HTTP 도착 순서가 뒤집혀도 BE에서 나중에 만든 초안만 프로젝트 매핑을 바꾼다."""
+    with _db() as db:
+        result = db.execute(
+            'INSERT OR REPLACE INTO ai_be_projects '
+            'SELECT project_id, ?, ?, ? FROM ai_be_draft_jobs WHERE job_id=? AND rowid=('
+            'SELECT rowid FROM ai_be_draft_jobs WHERE project_id=? '
+            "ORDER BY json_extract(body_json, '$.submittedAt') DESC, rowid DESC LIMIT 1) AND project_id=?",
+            (project_id, json.dumps(file_map), _now(), job_id, be_project_id, be_project_id),
+        )
+        return result.rowcount == 1
+
+
 def project_for(be_project_id: str) -> tuple[str, dict[str, str]] | None:
     with _db() as db:
         row = db.execute('SELECT project_id, file_map FROM ai_be_projects WHERE be_project_id=?',

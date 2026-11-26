@@ -286,6 +286,25 @@ class FileEmbeddingIndexIntegrationTest {
     }
 
     @Test
+    @DisplayName("버전 경로의 미적재 성공 건은 같은 파일 경로에서 벡터를 읽어 백필한다")
+    void backfillsVersionedArtifact() {
+        String root = "dev/2026.11.25/projects/%d/files/%d/%s".formatted(project, file, UUID.randomUUID());
+        String expectedKey = root + "/file-jobs/v1/embeddings/" + job + ".json";
+        db.sql("UPDATE project_files SET storage_key=:key WHERE id=:id")
+                .bind("key", root + "/source.pdf").bind("id", file).then().block(WAIT);
+        markPreviouslySucceeded();
+        serve(artifact(1));
+
+        indexer.indexDueJobs().block(WAIT);
+
+        assertThat(indexState()).containsEntry("index_status", "SUCCEEDED")
+                .containsEntry("artifact_key", expectedKey);
+        assertThat(chunkCount()).isEqualTo(1);
+        verify(s3).getObject(argThat((GetObjectRequest request) -> expectedKey.equals(request.key())),
+                org.mockito.ArgumentMatchers.<AsyncResponseTransformer<GetObjectResponse, ResponsePublisher<GetObjectResponse>>>any());
+    }
+
+    @Test
     @DisplayName("기존 구형 산출물은 파싱 원문과 대조해 생성 설명을 빼고 원문·좌표·벡터를 적재한다")
     void restoresLegacyCitationsWithoutReembedding() {
         markPreviouslySucceeded();

@@ -82,7 +82,7 @@ class PersonaFieldMigrationTest {
     }
 
     private String migration() throws IOException {
-        return new ClassPathResource("db/migrations/023-mark-initial-persona-fields.sql")
+        return new ClassPathResource("fixtures/legacy-db/023-mark-initial-persona-fields.sql")
                 .getContentAsString(StandardCharsets.UTF_8);
     }
 

@@ -236,11 +236,57 @@ class InitialPersonaIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"DISPATCHED", "PENDING"})
-    @DisplayName("접수 완료 또는 네 번째 POST 응답 유실 후 GET만으로 최초 초안을 등록한다")
+    @DisplayName("구버전 AI 콜백 거절 또는 POST 응답 유실 후 GET으로 최초 초안을 등록한다")
     void reconcilesInitialDraftWithoutCallback(String status) {
         UUID job = seedInitialDraftJob(status);
+        if (status.equals("DISPATCHED")) {
+            postInitial("test-persona-worker", drafts).expectStatus().isEqualTo(409);
+            assertCounts(0, 0, 0, 0);
+        }
         withDraftLookup(job, dispatcher -> dispatcher.reconcileDueJobs().block(TIMEOUT));
         assertInitialDraftCompleted(job);
+        if (status.equals("DISPATCHED")) {
+            long set = db.sql("SELECT persona_set_id FROM persona_sets WHERE project_id=:p")
+                    .bind("p", project).mapValue(Long.class).one().block(TIMEOUT);
+            var people = db.sql("SELECT persona_id FROM personas WHERE project_id=:p ORDER BY persona_id")
+                    .bind("p", project).mapValue(Long.class).all()
+                    .map(id -> new Member(id, "프롬프트 " + id, questions("질문 " + id)))
+                    .collectList().block(TIMEOUT);
+            createSession(Map.of("projectId", project)).expectStatus().isEqualTo(409);
+            callback(markPersonaJobSent(set), new PersonaGenerationResult(1, "SUCCEEDED", "v1", people, null),
+                    "test-persona-worker").expectStatus().isNoContent();
+            assertThat(projectDetail().path("status").asString()).isEqualTo("READY");
+            createSession(Map.of("projectId", project)).expectStatus().isCreated()
+                    .expectBody().jsonPath("$.data.sessionId").isNotEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("재사용한 프로젝트 ID의 이전 콜백은 거절하고 현재 작업만 한 번 등록한다")
+    void rejectsLateDraftAfterProjectIdReuse() {
+        UUID previousJob = seedInitialDraftJob("DISPATCHED");
+        var stale = new ArrayList<PersonaDraft>();
+        for (int i = 0; i < fields.size(); i++) {
+            stale.add(new PersonaDraft("초기화 전 위원" + i, position, field(i), null, gender, affinity));
+        }
+        db.sql("DELETE FROM project_document_jobs WHERE project_id=:p").bind("p", project).then().block(TIMEOUT);
+        db.sql("DELETE FROM project_persona_specialties WHERE project_id=:p").bind("p", project).then().block(TIMEOUT);
+        db.sql("DELETE FROM projects WHERE id=:p").bind("p", project).then().block(TIMEOUT);
+        db.sql("INSERT INTO projects(id,user_id,title,status) VALUES (:p,:u,'초기화 후','PROCESSING')")
+                .bind("p", project).bind("u", owner).then().block(TIMEOUT);
+        specialty = specialty(project, field(0));
+        drafts.set(0, new PersonaDraft("위원0", position, field(0), specialty, gender, affinity));
+        UUID currentJob = seedInitialDraftJob("DISPATCHED");
+
+        postInitial("test-persona-worker", stale, previousJob).expectStatus().isEqualTo(409);
+        postInitial("test-persona-worker", stale).expectStatus().isEqualTo(409);
+        assertCounts(0, 0, 0, 0);
+        assertThat(db.sql("SELECT status FROM project_document_jobs WHERE job_id=:job")
+                .bind("job", currentJob).mapValue(String.class).one().block(TIMEOUT)).isEqualTo("DISPATCHED");
+
+        postInitial("test-persona-worker", drafts, currentJob).expectStatus().isOk();
+        postInitial("test-persona-worker", drafts, currentJob).expectStatus().isOk();
+        assertInitialDraftCompleted(currentJob);
     }
 
     @Test
@@ -256,7 +302,7 @@ class InitialPersonaIntegrationTest {
                         .bind(0, project).execute())
                         .flatMap(result -> Mono.from(result.map((row, meta) -> row.get("pid", Integer.class))))
                         .block(TIMEOUT);
-                var callback = Mono.fromRunnable(() -> postInitial("test-persona-worker", drafts)
+                var callback = Mono.fromRunnable(() -> postInitial("test-persona-worker", drafts, job)
                                 .expectStatus().isOk()).subscribeOn(Schedulers.boundedElastic());
                 var both = Mono.when(dispatcher.reconcileDueJobs(), callback).toFuture();
                 try {
@@ -335,9 +381,14 @@ class InitialPersonaIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec postInitial(String token, List<PersonaDraft> personas) {
+        return postInitial(token, personas, null);
+    }
+
+    private WebTestClient.ResponseSpec postInitial(String token, List<PersonaDraft> personas, UUID jobId) {
         var request = client.post().uri(INTERNAL_INITIAL, project);
         if (token != null) request.headers(h -> h.setBearerAuth(token));
-        return request.bodyValue(Map.of("personas", personas)).exchange();
+        return request.bodyValue(jobId == null ? Map.of("personas", personas)
+                : Map.of("personas", personas, "jobId", jobId)).exchange();
     }
 
     @ParameterizedTest(name = "{0}에 유효한 ID보다 0.9 큰 수를 보내면 전체 등록을 거절한다")
@@ -971,7 +1022,6 @@ class InitialPersonaIntegrationTest {
         UUID initialJob = markPersonaJobSent(initialSet);
         callback(initialJob, new PersonaGenerationResult(1, "SUCCEEDED", "v1", original, null), "test-persona-worker")
                 .expectStatus().isNoContent();
-        db.sql("UPDATE projects SET status='READY' WHERE id=:p").bind("p", project).then().block(TIMEOUT);
 
         var input = new PersonaDraft("새 설정", position, field(0), specialty, gender, affinity);
         long sourcePersona = original.getFirst().personaId();
@@ -1119,12 +1169,16 @@ class InitialPersonaIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec createSessionFromSet(long setId) {
+        return createSession(Map.of("projectId", project, "personaSetId", setId));
+    }
+
+    private WebTestClient.ResponseSpec createSession(Map<String, Long> request) {
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
         var data = mapper.readTree(csrf.getResponseBody()).path("data");
         return client.post().uri("/api/sessions").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
                 .header(data.path("headerName").asString(), data.path("token").asString())
-                .bodyValue(Map.of("projectId", project, "personaSetId", setId)).exchange();
+                .bodyValue(request).exchange();
     }
 
     private UUID markPersonaJobSent(long setId) {
@@ -1301,6 +1355,25 @@ class InitialPersonaIntegrationTest {
         get(project, owner).expectStatus().isEqualTo(409);
         assertUnpublished();
         assertProjectStatus("PROCESSING");
+        // 질문과 작업 성공을 저장한 뒤 READY 갱신에서 실패하면 전체가 롤백된다.
+        String constraint = "test_reject_project_ready_" + project;
+        db.sql("ALTER TABLE projects ADD CONSTRAINT " + constraint
+                + " CHECK (id <> " + project + " OR status <> 'READY') NOT VALID").then().block(TIMEOUT);
+        try {
+            callback(job, success, "test-persona-worker").expectStatus().isEqualTo(500);
+            assertUnpublished();
+            assertProjectStatus("PROCESSING");
+            assertThat(db.sql("""
+                    SELECT status='PENDING' AND completed_at IS NULL AND base_prompt_version IS NULL
+                    FROM persona_generation_jobs WHERE persona_set_id=:s
+                    """).bind("s", set).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
+            assertThat(db.sql("""
+                    SELECT count(*) FROM personas p LEFT JOIN questions q ON q.persona_id=p.persona_id
+                    WHERE p.project_id=:p AND (p.prompt IS NOT NULL OR q.id IS NOT NULL)
+                    """).bind("p", project).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+        } finally {
+            db.sql("ALTER TABLE projects DROP CONSTRAINT " + constraint).then().block(TIMEOUT);
+        }
         callback(job, success, "test-persona-worker").expectStatus().isNoContent();
         callback(job, success, "test-persona-worker").expectStatus().isNoContent();
         failure(job, 1, "LATE_ERROR").expectStatus().isEqualTo(409);
