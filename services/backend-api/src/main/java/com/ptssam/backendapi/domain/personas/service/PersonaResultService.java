@@ -45,13 +45,21 @@ public class PersonaResultService {
                                 ? Mono.empty() : Mono.error(conflict());
                     }
                     if (job.initial() != (job.initialSetId() == null)) return Mono.error(conflict());
-                    if ("FAILED".equals(result.status())) return results.markFailed(jobId, result.errorCode());
-                    return saveAndPublish(jobId, job, result);
+                    if ("FAILED".equals(result.status())) return results.markFailed(job, result.errorCode());
+                    return saveAndPublish(job, result);
                 }), "페르소나 생성 결과를 잠시 후 다시 전송해 주세요.");
     }
 
+    // 작업 하나의 거절과 프로젝트 상태만 함께 갱신한다.
+    @Transactional
+    public Mono<Void> applyDispatchRejection(UUID jobId) {
+        return lockTimeout.apply(results.lockRejectedJob(jobId)
+                .flatMap(job -> results.markFailed(job, "AI_DISPATCH_REJECTED")),
+                "페르소나 생성 전송 결과를 잠시 후 다시 처리해 주세요.");
+    }
+
     // 커스텀 작업은 프롬프트가 비어 있는 새 위원만 대상으로 삼는다. 기존 위원과 질문은 그대로 둔다.
-    private Mono<Void> saveAndPublish(UUID jobId, Job job, PersonaGenerationResult result) {
+    private Mono<Void> saveAndPublish(Job job, PersonaGenerationResult result) {
         return results.lockTargets(job.setId()).collectList().flatMap(targets -> {
             var people = result.personas();
             if (targets.stream().anyMatch(t -> t.projectId() != job.projectId())) {
@@ -66,7 +74,7 @@ public class PersonaResultService {
                     results.savePrompt(person.personaId(), person.prompt())
                             .thenMany(Flux.fromIterable(person.questions())
                                     .concatMap(question -> results.addQuestion(person.personaId(), question))).then())
-                    .then(results.publish(jobId, job, result.basePromptVersion()));
+                    .then(results.publish(job, result.basePromptVersion()));
         });
     }
 

@@ -13,6 +13,7 @@ import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
+import com.ptssam.backendapi.global.config.FileEmbeddingIndexConfiguration;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -42,6 +43,7 @@ public class ProjectService {
 
     private final ProjectRepository projectRepository;
     private final ProjectFileRepository projectFileRepository;
+    private final FileEmbeddingIndexConfiguration fileEmbeddingIndex;
 
     // 프로젝트를 UPLOADING 상태로 만든다. 발표일이 있으면 한국시간 기준 해당 날짜의 정오를 저장한다.
     public Mono<Long> create(long userId, String title, OffsetDateTime presentationAt) {
@@ -125,7 +127,7 @@ public class ProjectService {
 
     // 삭제되지 않은 내 프로젝트의 상태와 발표일을 함께 조회한다.
     public Mono<List<ProjectSearchResponse>> list(long userId) {
-        return projectRepository.findAllOwned(userId).collectList();
+        return projectRepository.findAllOwned(userId, fileEmbeddingIndex.enabled()).collectList();
     }
 
     // 내 프로젝트의 기본 정보와 문서 분석 상태를 조회한다.
