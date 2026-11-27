@@ -35,15 +35,15 @@
       </div>
 
       <template v-else>
-        <!-- 추이(왼쪽) + 최근 회차 점수(오른쪽) -->
-        <div class="db-top">
+        <!-- 추이(왼쪽) + 최근 회차 점수(오른쪽). 회차가 15개를 넘으면 그래프를 한 줄 전체로, 점수 칸은 그 아래 가로로 -->
+        <div class="db-top" :class="{ many }">
         <section class="db-card">
           <div class="db-ch">
             <div><b>회차별 지표 추이</b></div>
           </div>
-          <TrendChart :series="series" :xs="xs" :draw-key="mode" />
+          <TrendChart :series="series" :xs="xs" :draw-key="mode + shownKey" :max-labels="many ? 30 : 15" />
           <div class="db-lg">
-            <span v-for="(m, i) in METRICS" :key="m"><i :style="{ background: COLORS[i] }" />{{ m }}</span>
+            <span v-for="(m, i) in METRICS" :key="m" :class="{ off: !isShown(i) }"><i :style="{ background: COLORS[i] }" />{{ m }}</span>
           </div>
         </section>
 
@@ -52,7 +52,8 @@
           <ul class="db-ms">
             <!-- 평균은 맨 위 한 줄(굵게)만, 따로 색칠하지 않음 -->
             <li class="avg"><span>평균</span><b>{{ lastAvg ?? '–' }}</b><em v-if="results.length > 1 && lastAvg != null && firstAvg != null" :class="cls(lastAvg - firstAvg)">{{ chg(lastAvg - firstAvg) }}</em></li>
-            <li v-for="(m, i) in METRICS" :key="m"><span><i :style="{ background: COLORS[i] }" />{{ m }}</span><b :class="{ lo: lastR.metrics[i] < LOW }">{{ lastR.metrics[i] }}</b><em v-if="results.length > 1" :class="cls(delta(i))">{{ chg(delta(i)) }}</em></li>
+            <!-- 지표 이름을 누르면 그래프에 그 지표만(여러 개 누르면 누른 것들만). 모두 풀면 4개 다 -->
+            <li v-for="(m, i) in METRICS" :key="m"><button type="button" class="db-mt" :class="{ on: picked.includes(i) }" :aria-pressed="picked.includes(i)" @click="togglePick(i)"><i :style="{ background: COLORS[i] }" />{{ m }}</button><b :class="{ lo: lastR.metrics[i] != null && lastR.metrics[i] < LOW }">{{ lastR.metrics[i] ?? '–' }}</b><em v-if="results.length > 1" :class="cls(delta(i))">{{ chg(delta(i)) }}</em></li>
           </ul>
           <p v-if="results.length > 1" class="db-cap">▲▼ 직전 회차와 비교</p>
         </section>
@@ -101,7 +102,7 @@
                 <td>{{ r.setup.cats.length ? r.setup.cats.join(' · ') : 'RFP 배점 기준' }}</td>
                 <td><span class="db-seats" :title="r.setup.panel.map((j) => `${seatName(r.setup.panel, j)} · ${j.rank} · ${affinityOf(j).k}`).join('\n')">
                   <i v-for="j in r.setup.panel" :key="j.id || j.key" :class="affinityOf(j).key" />{{ r.setup.panel.length }}명</span></td>
-                <td v-for="(v, i) in r.metrics" :key="i" class="n" :class="{ lo: v < LOW }">{{ v }}</td>
+                <td v-for="(v, i) in r.metrics" :key="i" class="n" :class="{ lo: v != null && v < LOW }">{{ v ?? '–' }}</td>
                 <td @click.stop><PlayChip text="녹음" /></td>
                 <td class="dl" aria-label="삭제" @click.stop="removing = r"><Icon n="x" :s="16" /></td>
               </tr>
@@ -153,6 +154,7 @@ const setMode = (m) => router.replace({ query: { mode: m } })
 const allRes = computed(() => modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) })))
 const results = allRes
 const lastR = computed(() => allRes.value.at(-1))
+const many = computed(() => results.value.length > 15) // 회차가 많으면 추이 그래프를 넓게
 // 평균 점수(지표 4개, 10점 만점). 정확성 '해당 없음'(null)은 빼고 평균
 const avg4 = (r) => { const m = meanOf(r.metrics); return m == null ? null : Math.round(m * 10) / 10 }
 const lastAvg = computed(() => avg4(lastR.value))
@@ -166,7 +168,12 @@ const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'dn' : '')
 // 둘 중 하나라도 '해당 없음'이면 비교하지 않음(0으로 표시)
 const delta = (i) => { const a = lastR.value.metrics[i], b = prevR.value.metrics[i]; return a == null || b == null ? 0 : a - b }
 
-const series = computed(() => METRICS.map((m, i) => ({ label: m, color: COLORS[i], values: results.value.map((r) => r.metrics[i]) })))
+// 그래프에 보일 지표: 오른쪽 점수 칸의 지표 이름을 눌러 고름(아무것도 안 고르면 4개 모두)
+const picked = ref([])
+const togglePick = (i) => (picked.value = picked.value.includes(i) ? picked.value.filter((x) => x !== i) : [...picked.value, i].sort())
+const isShown = (i) => !picked.value.length || picked.value.includes(i)
+const shownKey = computed(() => picked.value.join(''))
+const series = computed(() => METRICS.map((m, i) => ({ label: m, color: COLORS[i], values: results.value.map((r) => r.metrics[i]) })).filter((_, i) => isShown(i)))
 const xs = computed(() => results.value.map((r) => ({
   label: `${r.seq}회`, full: `${sessLabel(r)} · ${fmtMDHM(r.at)}`,
   sub: r.setup.cats.length ? `분야 ${r.setup.cats.join('·')}` : '',
@@ -240,13 +247,13 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 .db-avg small { font-size: 12px; font-weight: 700; opacity: .85 }
 .db-avg b { font-size: 34px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums }
 .db-avg em { font-style: normal; font-size: 12px; font-weight: 600; opacity: .9 }
-.db-ms { list-style: none; display: flex; flex-direction: column; flex: 1; justify-content: space-around }
-.db-ms li { display: grid; grid-template-columns: 1fr auto 52px; align-items: baseline; gap: 8px; padding: 8px 2px; border-top: 1px solid var(--line) }
+.db-ms { list-style: none; display: flex; flex-direction: column; flex: 1 }
+.db-ms li { flex: 1; display: grid; grid-template-columns: 1fr auto 52px; align-items: center; gap: 8px; padding: 8px 2px; border-top: 1px solid var(--line) } /* 지표 4칸은 같은 높이 */
 .db-ms li:first-child { border-top: 0 }
 .db-ms span { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink2) }
 .db-ms span i { width: 8px; height: 8px; border-radius: 50% }
 .db-ms b { font-size: 18px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums }
-.db-ms li.avg { border-bottom: 1px solid var(--line2); padding-bottom: 10px }
+.db-ms li.avg { flex: none; border-bottom: 1px solid var(--line2); padding-bottom: 10px }
 .db-ms li.avg span { color: var(--ink); font-weight: 800 }
 .db-ms li.avg b { font-size: 22px }
 .db-cap { margin-top: 6px; font-size: 11.5px; color: var(--ink4) }
@@ -283,6 +290,12 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 .btn.sm { height: 30px; padding: 0 10px; font-size: 12px }
 .db-lg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 6px; font-size: 12px; color: var(--ink2) }
 .db-lg i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px }
+.db-lg span { transition: opacity .15s }
+.db-lg span.off { opacity: .35 }
+.db-mt { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: -4px -8px; padding: 4px 8px; border: 0; border-radius: 7px; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); cursor: pointer }
+.db-mt:hover { background: var(--soft) }
+.db-mt.on { background: var(--chip); color: var(--chipT) }
+.db-mt i { width: 8px; height: 8px; border-radius: 50% }
 .db-lgn { margin-left: auto; color: var(--ink3) }
 .db-lgn em { font-style: normal; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px; background: var(--seg); color: var(--ink3); margin-right: 3px }
 .db-lgn em.low { background: var(--okBg); color: var(--ok) } .db-lgn em.high { background: var(--badBg); color: var(--bad) }
@@ -318,6 +331,12 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 @keyframes sp { to { stroke-dashoffset: 0 } }
 
 .db-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px }
+/* 회차가 많을 때: 추이 그래프 한 줄 전체, 최근 점수는 아래에 가로로 5칸 */
+.db-top.many { grid-template-columns: minmax(0, 1fr) }
+.db-top.many .db-ms { flex-direction: row }
+.db-top.many .db-ms li, .db-top.many .db-ms li.avg { flex: 1; grid-template-columns: 1fr; justify-items: center; gap: 4px; padding: 6px 8px; border: 0; border-left: 1px solid var(--line) }
+.db-top.many .db-ms li:first-child { border-left: 0 }
+.db-top.many .db-mt { justify-self: center }
 .db-bar + .db-bar { margin-top: 18px }
 .db-bh { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px }
 .db-bh b { font-size: 13px; color: var(--ink) } .db-bh small { font-size: 12px; color: var(--ink3) }

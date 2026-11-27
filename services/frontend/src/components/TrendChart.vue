@@ -1,6 +1,7 @@
 <!-- 회차별 지표 추이 (Astryx dashboard 템플릿의 'Active users' 그래프 참고)
      - 처음 그릴 때와 데이터가 바뀔 때 선이 왼쪽에서 오른쪽으로 그려짐
-     - 마우스를 올리면 세로선 + 그 회차의 지표 · 분야 · 질문 강도 -->
+     - 마우스를 올리면 세로선 + 그 회차의 지표 · 분야 · 질문 강도
+     - 선이 겹쳐도 보이게: 같은 회차에서 점수가 같은 선은 위아래로 조금씩 비켜 그림(값은 그대로) -->
 <template>
   <div class="tc">
     <div class="tc-y"><span v-for="v in [10, 8, 6, 4, 2]" :key="v" :style="{ top: (Y(v) / H) * 100 + '%' }">{{ v }}</span></div>
@@ -9,24 +10,26 @@
         <line v-for="v in [2, 4, 6, 8, 10]" :key="v" :x1="L" :x2="W - R" :y1="Y(v)" :y2="Y(v)" class="tc-grid" />
         <line v-if="hover >= 0" :x1="X(hover)" :x2="X(hover)" :y1="T" :y2="H - B" class="tc-cross" />
         <g :key="drawKey">
-          <path v-for="(s, si) in series" :key="s.label" :d="path(s.values)" fill="none" :stroke="s.color" stroke-width="2.2"
+          <path v-for="(s, si) in series" :key="s.label" :d="path(si)" fill="none" :stroke="s.color" stroke-width="2.2"
             stroke-linejoin="round" stroke-linecap="round" pathLength="1" class="tc-line" :style="{ animationDelay: si * 90 + 'ms' }" />
         </g>
       </svg>
       <!-- 점과 글자는 늘어나지 않게 HTML로 얹음 -->
       <div :key="'dots' + drawKey">
         <template v-for="(s, si) in series" :key="'d' + s.label">
-          <i v-for="(v, i) in s.values" :key="i" class="tc-dot" :class="{ on: hover === i, last: i === n - 1 }"
-            :style="{ left: (X(i) / W) * 100 + '%', top: (Y(v) / H) * 100 + '%', background: s.color, animationDelay: 600 + si * 90 + 'ms' }" />
+          <template v-for="(v, i) in s.values" :key="i">
+            <i v-if="v != null" class="tc-dot" :class="{ on: hover === i, last: i === n - 1 }"
+              :style="{ left: (X(i) / W) * 100 + '%', top: (py(si, i) / H) * 100 + '%', background: s.color, animationDelay: 600 + si * 90 + 'ms' }" />
+          </template>
         </template>
       </div>
       <div class="tc-x" :style="{ top: ((H - B + 8) / H) * 100 + '%' }">
-        <span v-for="(x, i) in xs" :key="i" :class="{ on: hover === i }" :style="{ left: (X(i) / W) * 100 + '%' }">{{ x.label }}<em v-if="x.tag" :class="x.tagKey">{{ x.tag }}</em></span>
+        <span v-for="(x, i) in xs" :key="i" :class="{ on: hover === i, skip: !showX(i) }" :style="{ left: (X(i) / W) * 100 + '%' }">{{ x.label }}<em v-if="x.tag" :class="x.tagKey">{{ x.tag }}</em></span>
       </div>
       <div v-if="hover >= 0" class="tc-tip" :style="tipStyle">
         <b>{{ xs[hover].full }}</b>
         <small v-if="xs[hover].sub">{{ xs[hover].sub }}</small>
-        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b>{{ s.values[hover] }}</b></div>
+        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b>{{ s.values[hover] ?? '–' }}</b></div>
       </div>
     </div>
   </div>
@@ -35,12 +38,45 @@
 <script setup>
 import { computed, ref } from 'vue'
 
-const props = defineProps({ series: Array, xs: Array, drawKey: { type: String, default: '' } })
+// maxLabels: 아래 회차 글자를 모두 보여 줄 최대 회차 수(넘으면 건너뛰며)
+const props = defineProps({ series: Array, xs: Array, drawKey: { type: String, default: '' }, maxLabels: { type: Number, default: 15 } })
 const W = 1000, H = 260, L = 34, R = 18, T = 10, B = 40
+const GAP = 5 // 겹친 선끼리 벌리는 간격(px)
 const n = computed(() => props.xs.length)
 const X = (i) => (n.value === 1 ? (L + W - R) / 2 : L + 14 + (i * (W - L - R - 28)) / (n.value - 1))
 const Y = (v) => T + ((10 - v) / 9) * (H - T - B)
-const path = (vs) => (vs.length === 1 ? `M${X(0) - 20},${Y(vs[0])} L${X(0) + 20},${Y(vs[0])}` : vs.map((v, i) => `${i ? 'L' : 'M'}${X(i)},${Y(v)}`).join(' '))
+
+// 같은 회차에서 같은 점수인 선들: 위아래로 GAP씩 벌린 위치
+const offs = computed(() => {
+  const o = props.series.map(() => Array(n.value).fill(0))
+  for (let i = 0; i < n.value; i++) {
+    const groups = new Map()
+    props.series.forEach((s, si) => {
+      const v = s.values[i]
+      if (v == null) return
+      const k = Math.round(v * 10)
+      if (!groups.has(k)) groups.set(k, [])
+      groups.get(k).push(si)
+    })
+    for (const g of groups.values()) if (g.length > 1) g.forEach((si, k) => (o[si][i] = (k - (g.length - 1) / 2) * GAP))
+  }
+  return o
+})
+const py = (si, i) => Y(props.series[si].values[i]) + offs.value[si][i]
+// 빈 값(정확성 해당 없음)은 선을 끊음
+function path(si) {
+  const vs = props.series[si].values
+  if (vs.length === 1) return vs[0] == null ? '' : `M${X(0) - 20},${py(si, 0)} L${X(0) + 20},${py(si, 0)}`
+  let d = '', pen = false
+  vs.forEach((v, i) => {
+    if (v == null) { pen = false; return }
+    d += `${pen ? 'L' : 'M'}${X(i)},${py(si, i)} `
+    pen = true
+  })
+  return d
+}
+// 회차가 maxLabels보다 많으면 아래 글자는 건너뛰며(처음 · 끝 · 마우스 올린 회차는 항상)
+const showX = (i) => { if (n.value <= props.maxLabels) return true; const step = Math.ceil(n.value / props.maxLabels); return i === 0 || i === n.value - 1 || hover.value === i || (i % step === 0 && n.value - 1 - i >= step / 2) }
 
 const wrap = ref(null)
 const hover = ref(-1)
@@ -73,6 +109,7 @@ const tipStyle = computed(() => {
 @keyframes pop { from { opacity: 0; scale: .4 } to { opacity: 1; scale: 1 } }
 .tc-x { position: absolute; left: 0; right: 0; height: 36px }
 .tc-x span { position: absolute; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--ink3); white-space: nowrap }
+.tc-x span.skip { visibility: hidden }
 .tc-x span.on { color: var(--ink); font-weight: 700 }
 .tc-x em { font-style: normal; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px; background: var(--seg); color: var(--ink3) }
 .tc-x em.low { background: var(--okBg); color: var(--ok) } .tc-x em.high { background: var(--badBg); color: var(--bad) }
