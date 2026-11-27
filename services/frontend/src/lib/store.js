@@ -620,17 +620,36 @@ export async function deleteProject(id) {
     return e.status === 404 || e.status === 405 ? '제안을 삭제하지 못했습니다.' : e.message || '제안을 삭제하지 못했습니다.' // 404 · 405: 서버에 삭제 기능이 아직 없음
   }
 }
+// 삭제 내역 한 줄: 제안(kind 없음) 또는 회차(kind 'session': 어느 제안의 몇 회차인지 + 회차 기록 통째로)
 export function restoreProposal(id) {
   const t = store.trash.find((x) => x.id === id)
   if (!t) return
+  if (t.kind === 'session') return restoreTrashSession(t)
   const { deletedAt, deletedBy, deletedByEmail, ...p } = t
   store.proposals.push(p)
   store.trash = store.trash.filter((x) => x.id !== id)
 }
 export function purgeProposal(id) { store.trash = store.trash.filter((x) => x.id !== id) }
+// 회차 삭제: 바로 지우지 않고 삭제 내역으로 (계정 정보 > 삭제 내역 > 회차에서 되돌리기 · 완전 삭제)
 export function deleteSession(id, no) {
   const p = getProposal(id)
-  p.sessions = p.sessions.filter((s) => s.no !== no)
+  const s = p.sessions.find((x) => x.no === no)
+  if (!s) return
+  store.trash.unshift({ kind: 'session', id: `s-${p.id}-${no}-${Date.now().toString(36)}`, pid: p.id, name: p.name, session: JSON.parse(JSON.stringify(s)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
+  p.sessions = p.sessions.filter((x) => x.no !== no)
+}
+// 회차 되돌리기: 제안이 남아 있을 때만 (제안도 지웠으면 제안을 먼저 되돌려야 함). 성공하면 null, 아니면 문구
+export function restoreTrashSession(t) {
+  const p = getProposal(t.pid)
+  if (!p) return '이 회차의 제안이 삭제되어 있습니다. 제안을 먼저 되돌려 주세요.'
+  // 그사이 같은 번호 · 같은 모드 회차 번호가 새로 생겼으면 맨 뒤 번호로 바꿔서 되돌림 (두 회차가 같은 번호가 되지 않게)
+  const s = { ...t.session }
+  if (p.sessions.some((x) => x.no === s.no)) s.no = Math.max(0, ...p.sessions.map((x) => x.no)) + 1
+  const same = p.sessions.filter((x) => x.mode === s.mode)
+  if (same.some((x) => x.seq === s.seq)) s.seq = Math.max(0, ...same.map((x) => x.seq || 0)) + 1
+  p.sessions = [...p.sessions, s].sort((a, b) => a.no - b.no)
+  store.trash = store.trash.filter((x) => x.id !== t.id)
+  return null
 }
 
 // ───────── 일정
