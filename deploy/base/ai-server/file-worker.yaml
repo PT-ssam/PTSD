@@ -1,0 +1,79 @@
+# 파일 파싱·임베딩 Celery worker(+beat). API(ai-server)와 같은 이미지·Redis 큐·ConfigMap·Secret 을 쓰고 명령만 다르다.
+#   파싱 → 그림·표 비전 분석(OpenAI) → S3 doc.json → BE 콜백 / 임베딩(원격 BGE-M3) → S3 embeddings → BE 콜백
+#   BE 가 콜백을 받아 project_file_chunks 에 적재하고, AI 는 BE 청크 검색으로 근거를 찾는다(이 파드는 DB 에 쓰지 않음).
+# PVC 없음: 작업 공간은 /tmp(emptyDir). 작업 상태는 Redis 에 있어서 파드가 바뀌어도 이어서 처리된다(소유권 90초 후 재시도).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-file-worker
+  labels: { app: ai-file-worker }
+spec:
+  replicas: 1 # beat 를 -B 로 함께 띄우므로 1개로 고정(beat 는 환경당 1개)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: ai-file-worker }
+  template:
+    metadata:
+      labels: { app: ai-file-worker }
+    spec:
+      serviceAccountName: s3-access # 원본 읽기 · doc.json/임베딩 결과 쓰기(S3)
+      terminationGracePeriodSeconds: 60 # 진행 중 작업은 끊겨도 Redis 소유권 만료 후 다시 처리된다
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ai-file-worker
+          image: ai-server # ai-server 와 같은 이미지(배포 workflow 가 ECR 경로·태그로 바꾼다)
+          command:
+            - /app/poc-realtime-qna/.venv/bin/celery
+            - -A
+            - src.file_jobs.worker:app
+            - worker
+            - -B
+            - -Q
+            - ptssam-file-jobs
+            - --concurrency=1
+            - --schedule=/tmp/ptssam-file-beat
+            - --loglevel=INFO
+          envFrom:
+            - configMapRef:
+                name: ai-server-config # overlays/dev/ai-server.env (파일 작업·비전 설정 포함)
+            - secretRef:
+                name: document-job-tokens # BE 콜백 토큰
+            - secretRef:
+                name: ai-api-secrets # OPENAI_API_KEY(그림·표 비전), FILE_EMBEDDING_URL/TOKEN(원격 BGE-M3)
+          env:
+            - name: PTSSAM_S3_BUCKET
+              valueFrom:
+                configMapKeyRef: { name: s3-config, key: S3_BUCKET }
+            - name: PTSSAM_S3_REGION
+              valueFrom:
+                configMapKeyRef: { name: s3-config, key: AWS_REGION }
+          livenessProbe: # 작업은 자식 프로세스에서 돌아서, 긴 파싱 중에도 본 프로세스는 ping 에 답한다
+            exec:
+              command:
+                - sh
+                - -c
+                - /app/poc-realtime-qna/.venv/bin/celery -A src.file_jobs.worker:app inspect ping -d celery@$HOSTNAME --timeout 15
+            initialDelaySeconds: 90
+            periodSeconds: 120
+            timeoutSeconds: 30
+            failureThreshold: 3
+          resources: # overlays/dev/ai-server/resources-file-worker.yaml 에서 환경별로 조정
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { cpu: 700m, memory: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp } # 원본 다운로드 · 파서 작업 공간 · beat 스케줄
+            - { name: home, mountPath: /home/app }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+        - name: home
+          emptyDir: { sizeLimit: 128Mi }

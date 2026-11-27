@@ -12,10 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1 ffm
 
 WORKDIR /app/poc-realtime-qna
 COPY poc-realtime-qna/pyproject.toml poc-realtime-qna/uv.lock ./
-# bge = sentence-transformers(BGE-M3), voice-lab = faster-whisper(답변 최종 STT)
+# bge = sentence-transformers(BGE-M3), voice-lab = faster-whisper(답변 최종 STT)·sherpa-onnx(SenseVoice·VAD),
+# file-jobs = celery(파일 worker), parser = pymupdf·hwp 파서(파일 worker). API 와 worker 가 같은 이미지를 쓴다
 # 클러스터 일반 노드는 GPU가 없고 Harbor 프로젝트 한도가 10GiB라, CUDA torch(이미지 10.8GB) 대신 CPU torch를 깐다.
 RUN uv venv .venv --python 3.12 \
-    && uv export --frozen --no-dev --extra bge --extra voice-lab --no-hashes --no-emit-project \
+    && uv export --frozen --no-dev --extra bge --extra voice-lab --extra file-jobs --extra parser --no-hashes --no-emit-project \
        | grep -vE '^(torch|triton|nvidia-)' > /tmp/req.txt \
     && TORCH=$(uv export --frozen --no-dev --extra bge --no-hashes --no-emit-project | grep -E '^torch==' | cut -d' ' -f1) \
     && uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "$TORCH" \

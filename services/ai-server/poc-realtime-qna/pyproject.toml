@@ -32,6 +32,8 @@ dependencies = [
 
 [project.optional-dependencies]
 file-jobs = ["celery[redis]>=5.4,<6", "openpyxl>=3.1,<4", "defusedxml>=0.7,<1"]
+# 파일 파서(src/ptssam_parser): PDF(pymupdf, AGPL) · HWP · 그림 처리. DOCX·PPTX(docling)는 이번 주 제외
+parser = ["pymupdf>=1.24", "psutil>=5.9", "pillow>=10", "hwp-hwpx-parser==1.0.0"]
 bge = ["sentence-transformers>=3.0"]
 voice-lab = [
     "faster-whisper>=1.2.1",

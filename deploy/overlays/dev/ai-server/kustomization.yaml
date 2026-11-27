@@ -1,4 +1,5 @@
-# ai-server 전용 overlay. 이 서비스의 Deployment·Service·PVC·ConfigMap 만 들어 있다.
+# ai-server 전용 overlay. API(ai-server)·파일 worker(ai-file-worker) Deployment, Service·PVC·ConfigMap 이 들어 있다.
+# 두 Deployment 는 같은 이미지(name: ai-server)라 아래 images 한 줄로 같은 태그가 적용된다.
 # 배포 workflow 는 공통(../common) 다음에 이 폴더만 적용하므로, 다른 서비스 이미지를 덮지 않는다.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -16,6 +17,8 @@ resources:
 patches:
   - path: resources.yaml
     target: { kind: Deployment, name: ai-server }
+  - path: resources-file-worker.yaml
+    target: { kind: Deployment, name: ai-file-worker }
 
 configMapGenerator:
   - name: ai-server-config

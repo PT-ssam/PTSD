@@ -62,7 +62,20 @@ spec:
             - { name: data, mountPath: /data } # AI 작업 상태 · 위원/질문 매핑 · 벡터 (SQLite)
             - { name: tmp, mountPath: /tmp }
             - { name: cache, mountPath: /home/app/.cache }
-            - { name: models, mountPath: /models } # HF_HOME. 로컬 모델은 쓰지 않음(임베딩은 원격)
+            # - { name: models, mountPath: /models } # HF_HOME. 로컬 모델은 쓰지 않음(임베딩은 원격)
+            # 공유 EFS 읽기 전용 (J-04): HF 캐시 · 음성 모델
+            - {
+                name: efs,
+                mountPath: /models/huggingface,
+                subPath: ptssam/hf-cache,
+                readOnly: true,
+              }
+            - {
+                name: efs,
+                mountPath: /models/voice,
+                subPath: ptssam/voice-models,
+                readOnly: true,
+              }
       volumes:
         - name: data
           persistentVolumeClaim: { claimName: ai-server-data }
@@ -70,5 +83,7 @@ spec:
           emptyDir: { sizeLimit: 1Gi }
         - name: cache
           emptyDir: { sizeLimit: 256Mi }
-        - name: models
-          emptyDir: { sizeLimit: 256Mi }
+        # - name: models
+        #  emptyDir: { sizeLimit: 256Mi }
+        - name: efs
+          persistentVolumeClaim: { claimName: shared-efs, readOnly: true }

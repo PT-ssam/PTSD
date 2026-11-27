@@ -112,11 +112,15 @@ jobs:
           out=$(kubectl apply -k "$OVERLAY/$SERVICE")
           echo "$out"
           # 같은 커밋을 다시 배포하면서 설정(ConfigMap)만 바뀐 경우, 재시작해야 새 설정을 읽는다
+          # 같은 이미지·ConfigMap 을 쓰는 보조 Deployment (ai-server → ai-file-worker)
+          extra=""; [ "$SERVICE" = ai-server ] && extra="ai-file-worker"
           if grep -q "configmap/${SERVICE}-config configured" <<<"$out" \
              && grep -q "deployment.apps/${SERVICE} unchanged" <<<"$out"; then
             kubectl -n "$NAMESPACE" rollout restart "deployment/$SERVICE"
+            if [ -n "$extra" ]; then kubectl -n "$NAMESPACE" rollout restart "deployment/$extra"; fi
           fi
           kubectl -n "$NAMESPACE" rollout status "deployment/$SERVICE" --timeout=10m
+          if [ -n "$extra" ]; then kubectl -n "$NAMESPACE" rollout status "deployment/$extra" --timeout=10m; fi
           kubectl -n "$NAMESPACE" rollout status deployment/redis --timeout=3m   # 공통 리소스도 확인
 
       - name: 접속 확인

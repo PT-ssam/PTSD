@@ -4,3 +4,4 @@ resources:
   - pvc.yaml
   - deployment.yaml
   - service.yaml
+  - file-worker.yaml # 파일 파싱·임베딩 worker (같은 이미지, 명령만 다름)
