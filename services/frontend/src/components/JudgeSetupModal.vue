@@ -28,17 +28,19 @@
     <div class="js-list">
       <template v-for="(group, gi) in groups" :key="gi">
         <div v-if="gi === 1 && group.length" class="js-div"><span>추가한 심사위원 {{ group.length }}명</span></div>
-        <div v-for="j in group" :key="j.id" class="js-line">
+        <div v-for="j in group" :key="j.id" class="js-line" :class="{ pick: facePick === j.id }">
           <div class="js-row" :class="{ dup: dupIds.has(j.id) }">
             <div class="js-fw">
-              <button class="js-face" :class="{ on: facePick === j.id }" aria-label="심사위원 프로필 바꾸기" @click.stop="facePick = facePick === j.id ? null : j.id"><span v-html="faceSvg(j)" /></button>
+              <button class="js-face" :class="{ on: facePick === j.id, empty: !j.avatarId && !j.face, miss: miss(j) && !j.avatarId && !j.face }" aria-label="심사위원 프로필 고르기" @click.stop="togglePick(j, $event)"><span v-if="j.avatarId || j.face" v-html="faceSvg(j)" /><template v-else><svg class="js-ring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="21" pathLength="112" /></svg><Icon n="user" :s="20" /></template></button>
               <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
-              <AvatarPicker v-if="facePick === j.id" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
+              <AvatarPicker v-if="facePick === j.id" :up="pickUp" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
             </div>
-            <SelectBox v-model="j.key" :options="fieldOpts" @change="j.sub = subs(j.key)[0] || ''" />
-            <SelectBox v-model="j.sub" :options="subs(j.key)" />
-            <SelectBox v-model="j.rank" :options="ranks" />
-            <div class="js-st" role="radiogroup" aria-label="우호도">
+            <SelectBox v-model="j.key" :options="fieldOpts" :invalid="miss(j) && !j.key" @change="j.sub = ''" />
+            <!-- 세부 분야는 고르지 않아도 됨: 고른 항목을 다시 누르면 해제. 분야를 고르기 전엔 세부 분야 목록 없음 (직책은 서버가 필수) -->
+            <SelectBox v-model="j.sub" :options="subs(j.key)" clearable />
+            <!-- 직책: 로컬(목업)은 다시 누르면 해제 · 비워도 됨. 백엔드 연결은 서버가 필수라 그대로 -->
+            <SelectBox v-model="j.rank" :options="ranks" :clearable="!LIVE" :invalid="LIVE && miss(j) && !j.rank" />
+            <div class="js-st" :class="{ miss: miss(j) && !affinityCodeOf(j) }" role="radiogroup" aria-label="우호도">
               <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
             </div>
             <p v-if="dupIds.has(j.id)" class="js-dupm"><Icon n="alert" :s="13" />같은 심사위원이 이미 있습니다.</p>
@@ -55,12 +57,13 @@
     <button class="js-add" :disabled="panel.length >= MAX_JUDGES || !fields.length" @click="add"><Icon n="plus" :s="14" />{{ panel.length >= MAX_JUDGES ? `최대 ${MAX_JUDGES}명까지` : '심사위원 추가' }}</button>
 
     <template #foot>
+      <p v-if="warn" class="js-req" role="alert"><Icon n="alert" :s="13" />{{ warn }}</p>
       <button class="btn" style="margin-left:auto" @click="emit('back')">이전</button>
       <button class="btn pri" :class="{ off: blocked }" :disabled="!!blocked" @click="ok">확인</button>
     </template>
   </Modal>
   <!-- 불러오기 창은 설정 창을 숨긴 채 위에 띄움 (설정 창을 지웠다 다시 그리지 않아 버벅임 · 깜빡임이 없음) -->
-  <PanelLibrary v-if="hist" :p="p" @close="hist = false" @load="load" />
+  <PanelLibrary v-if="hist" :p="p" @close="hist = false" @close-all="hist = false; emit('close')" @load="load" />
 </template>
 
 <script setup>
@@ -87,6 +90,18 @@ const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name
 const hist = ref(false)
 const facePick = ref(null)
 const closePick = () => { facePick.value = null; saveOpen.value = false }
+// 프로필 고르기: 열려 있는 다른 목록(분야 · 세부 분야 …)을 먼저 닫고 엶 (한 번에 하나만)
+const pickUp = ref(false) // 목록 아래쪽 줄이면 프로필 창을 위로 (목록 상자에 잘리지 않게)
+function togglePick(j, e) {
+  const opening = facePick.value !== j.id
+  document.dispatchEvent(new Event('click'))
+  if (opening) {
+    const list = e?.currentTarget?.closest('.js-list')?.getBoundingClientRect()
+    const row = e?.currentTarget?.getBoundingClientRect()
+    pickUp.value = !!(list && row && list.bottom - row.bottom < 240 && row.top - list.top > list.bottom - row.bottom)
+  }
+  facePick.value = opening ? j.id : null
+}
 // 구성 저장 창
 const saveOpen = ref(false)
 const saveName = ref(null)
@@ -115,7 +130,7 @@ onMounted(async () => {
   if (LIVE) loadSpecialties(props.p, personaOptionsData()).catch(() => toast('세부 분야 목록을 불러오지 못했습니다.'))
 })
 // 세부 분야 선택지: 목업은 고정 목록, 백엔드 연결 모드는 이 제안의 목록
-const subs = (key) => (LIVE ? liveSubs(props.p, key) : subsOf(key))
+const subs = (key) => (!key ? [] : LIVE ? liveSubs(props.p, key) : subsOf(key))
 onBeforeUnmount(() => document.removeEventListener('click', closePick))
 
 // 얼굴 → 성별 (목업은 얼굴 정보, 백엔드 연결 모드는 서버 아바타 목록)
@@ -143,7 +158,23 @@ const origin = clone(panel) // 처음 기본 구성 (지운 기본 위원과 똑
 const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) => j.added)])
 
 // 완전히 같은 위원이 앞에 이미 있으면 뒤의 것을 표시
-const dupIds = computed(() => new Set(panel.filter((j, i) => panel.slice(0, i).some((x) => sameJudge(x, j, genderOf))).map((j) => j.id)))
+// 다 고른 위원끼리만 비교 (아직 비어 있는 새 위원은 겹침으로 보지 않음)
+// 꼭 골라야 하는 것: 분야 · 직책 · 우호도 · 프로필 (세부 분야는 비워도 됨)
+const complete = (j) => !!(j.key && (j.rank || !LIVE) && affinityCodeOf(j) && (j.avatarId || j.face)) // face: 예전 기록의 얼굴 이름
+// '확인'을 눌렀을 때 비어 있던 위원만 표시 (그 뒤에 새로 추가한 위원은 빨갛게 시작하지 않음) + 목록 아래 안내 문구
+const marked = ref(new Set())
+const miss = (j) => marked.value.has(j.id)
+// 안내: 표시된 위원들에게서 아직 빈 항목만, 화면 왼쪽 칸 순서대로 ('프로필 · 우호도를 선택해야 진행할 수 있습니다.')
+const NEED = [['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['직책', (j) => j.rank || !LIVE], ['우호도', (j) => affinityCodeOf(j)]]
+const warn = computed(() => {
+  const left = panel.filter((j) => miss(j) && !complete(j))
+  const names = NEED.filter(([, ok]) => left.some((j) => !ok(j))).map(([n]) => n)
+  if (!names.length) return ''
+  const last = names.at(-1)
+  const josa = (last.charCodeAt(last.length - 1) - 0xac00) % 28 ? '을' : '를' // 받침 있으면 '을'
+  return `${names.join(' · ')}${josa} 선택해야 진행할 수 있습니다.`
+})
+const dupIds = computed(() => new Set(panel.filter((j, i) => complete(j) && panel.slice(0, i).some((x) => complete(x) && sameJudge(x, j, genderOf))).map((j) => j.id)))
 // 백엔드 연결 모드: 서버 구성은 5~10명 (연습에서 일부만 고르는 건 시작 창에서)
 const blocked = computed(() => !panel.length ? '심사위원을 한 명 이상 넣어 주세요.' : LIVE && panel.length < 5 ? '심사위원은 5명 이상이어야 합니다.' : dupIds.value.size ? '같은 심사위원이 겹쳐 있습니다.' : '')
 
@@ -156,13 +187,8 @@ function removeSeat(j) {
 }
 function add() {
   if (panel.length >= MAX_JUDGES) return
-  const seat = { ...addPanelSeat(panel.map((j) => j.avatarId)), added: true }
-  // 넣자마자 겹치지 않게: 같은 위원이 있으면 세부 분야 → 직책 순으로 바꿔 봄
-  const clash = () => panel.some((x) => sameJudge(x, seat, genderOf))
-  if (LIVE) seat.sub = subs(seat.key)[0] || ''
-  for (const sub of subs(seat.key)) { if (!clash()) break; seat.sub = sub }
-  for (const rank of ranks.value) { if (!clash()) break; seat.rank = rank }
-  panel.push(seat)
+  panel.push({ ...addPanelSeat(), added: true }) // 빈 자리로 추가 (분야 · 직책 · 우호도 · 프로필은 직접 고름)
+  nextTick(() => document.querySelector('.js-list .js-line:last-child')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) // 새 줄이 보이게
 }
 // 기본값 = 자료 분석 때 자동으로 만든 구성
 function reset() { panel.splice(0, panel.length, ...(props.p.base ? copyPanel(props.p.base) : defaultPanel(tpl).map((j) => ({ ...j, added: false })))) }
@@ -174,6 +200,8 @@ function load(k) {
 const saving = ref(false)
 async function ok() {
   if (saving.value || blocked.value) return
+  const empty = panel.filter((j) => !complete(j))
+  if (empty.length) { marked.value = new Set(empty.map((j) => j.id)); return }
   if (LIVE) return okLive()
   // 추가한 위원이 지운 기본 위원과 완전히 같으면 그 위원의 서버 정보를 이어 붙임 (서버가 그 위원 몫 질문을 다시 쓸 수 있게)
   const gone = origin.filter((o) => !panel.some((j) => j.id === o.id))
@@ -234,16 +262,24 @@ async function okLive() {
 .js-fw { position: relative }
 .js-face { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 50%; overflow: hidden; background: var(--seg); cursor: pointer; display: block }
 .js-face:hover, .js-face.on { border-color: var(--pri) }
+.js-face.empty { position: relative; display: flex; align-items: center; justify-content: center; border: 0; background: var(--soft); color: var(--ink4); --ring: var(--line2) } /* 아직 프로필을 안 고른 빈 얼굴: 촘촘한 점선 원 */
+.js-face.empty:hover, .js-face.empty.on { --ring: var(--pri); color: var(--pri) }
+.js-face.empty.miss { --ring: color-mix(in srgb, var(--bad) 55%, transparent) }
+.js-ring { position: absolute; inset: 0; width: 100%; height: 100% }
+.js-ring circle { fill: none; stroke: var(--ring); stroke-width: 1.8; stroke-dasharray: 2 2 }
+.js-st.miss, .js-face.miss { border-color: color-mix(in srgb, var(--bad) 55%, transparent) } .js-st.miss { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 45%, transparent) } /* 확인을 눌렀는데 비어 있는 칸 */
+.js-line.pick { position: relative; z-index: 20 } /* 프로필 고르기 창이 아래 줄에 가리지 않게 */
 /* 얼굴을 바꿀 수 있다는 표시: 오른쪽 아래 연필 */
 .js-fe { position: absolute; right: -3px; bottom: -3px; width: 18px; height: 18px; border-radius: 50%; background: var(--pri); color: #fff; border: 2px solid var(--card); display: flex; align-items: center; justify-content: center; pointer-events: none }
 .js-face span { display: block; width: 100%; height: 100% }
-.js-face :deep(svg) { width: 100%; height: 100% }
+.js-face span :deep(svg) { width: 100%; height: 100% } /* 고른 얼굴만 원을 꽉 채움 (빈 얼굴 아이콘은 작게) */
 /* 우호도: 회색 트랙 + 고른 칸만 흰 바탕. 색은 작은 점으로만 */
 .js-st { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; gap: 2px; border-radius: 9px; background: var(--seg) }
 .js-st button { height: 28px; border: 0; border-radius: 7px; background: transparent; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px }
 .js-st button:hover { color: var(--ink) }
 .js-st button i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .5 }
 .js-st button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(20, 10, 60, .12) }
+:global([data-theme=dark] .js-st button.on) { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .38) } /* 다크: 고른 우호도는 테두리만 */
 .js-st button.on i { opacity: 1 }
 .js-st button.friendly.on i { background: var(--ok) }
 .js-st button.neutral.on i { background: var(--ink3) }
@@ -251,6 +287,7 @@ async function okLive() {
 .js-x { width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center }
 .js-x:hover:not(:disabled) { background: var(--badBg); color: var(--bad) }
 .js-x:disabled { opacity: .3; cursor: default }
+.js-req { margin: 0; display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: color-mix(in srgb, var(--bad) 80%, var(--ink)) }
 .js-add { flex: none; margin-top: 10px; width: 100%; height: 40px; border: 1.5px dashed var(--line2); border-radius: 10px; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px }
 .js-add:hover:not(:disabled) { border-color: var(--pri); color: var(--pri) }
 .js-add:disabled { opacity: .5; cursor: default }

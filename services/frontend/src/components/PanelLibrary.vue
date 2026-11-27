@@ -2,7 +2,7 @@
      불러오면 지금 심사위원 설정에 복사됨(원본은 그대로). 내가 만든 구성만 지울 수 있음.
      같은 분야 위원은 한 칩으로 묶어 '재무 2'처럼 보여 줌(마우스를 올리면 세부 분야 · 직책). 목업 시안: 공유 API 연결 전 -->
 <template>
-  <Modal title="심사위원 구성 불러오기" :sub="p.name" icon="users" :width="980" body-class="jfix" @close="emit('close')">
+  <Modal title="심사위원 구성 불러오기" :sub="p.name" icon="users" :width="980" body-class="jfix" @close="emit('closeAll')"><!-- X: 설정 창까지 모두 닫기 / 이전: 심사위원 설정으로 -->
     <div class="pl-bar">
       <div class="pl-tabs" role="tablist">
         <button v-for="t in TABS" :key="t.v" role="tab" :aria-selected="tab === t.v" :class="{ on: tab === t.v }" @click="tab = t.v">
@@ -11,7 +11,8 @@
       </div>
       <label v-if="tab !== 'history'" class="pl-q"><Icon n="search" :s="14" /><input v-model="q" :placeholder="tab === 'mine' ? '제안 이름 검색' : '제안 이름 또는 만든 사람 검색'" aria-label="구성 검색" /></label>
       <span v-else class="pl-qsp" />
-      <div class="pl-sort"><SelectBox v-model="sort" :options="SORTS" /></div>
+      <!-- 고를 기록이 없으면 정렬도 숨김 -->
+      <div v-if="all(tab).length" class="pl-sort"><SelectBox v-model="sort" :options="SORTS" /></div>
     </div>
 
     <div class="pl-list">
@@ -39,6 +40,8 @@
         </ul>
       </div>
       <div v-if="!list.length" class="pl-none">
+        <!-- 비어 있음: 로고 + 빈 기록지(기록) / 빈 폴더(내 구성 · 공유 구성) -->
+        <EmptyArt v-if="!q.trim()" />
         <b>{{ q.trim() ? `'${q.trim()}'에 맞는 구성이 없습니다.` : EMPTY[tab] }}</b>
         <p v-if="!q.trim() && tab === 'mine'">심사위원 설정에서 '구성 저장'을 누르면 여기에 모입니다.</p>
       </div>
@@ -56,12 +59,13 @@ import { MODES, affinityOf, faceSvg } from '../lib/panel'
 import Modal from './Modal.vue'
 import SelectBox from './SelectBox.vue'
 import Icon from './Icon.vue'
+import EmptyArt from './EmptyArt.vue'
 
 const props = defineProps({ p: Object })
-const emit = defineEmits(['close', 'load'])
+const emit = defineEmits(['close', 'closeAll', 'load'])
 const TABS = [{ v: 'history', t: '기록' }, { v: 'mine', t: '내 구성' }, { v: 'shared', t: '공유 구성' }]
 const SORTS = [{ v: 'recent', t: '최근 순' }, { v: 'name', t: '제안 이름 순' }, { v: 'size', t: '인원 많은 순' }]
-const EMPTY = { history: '아직 이 제안의 회차 기록이 없습니다.', mine: '저장한 구성이 없습니다.', shared: '공유된 구성이 없습니다.' }
+const EMPTY = { history: '아직 심사 기록이 없습니다.', mine: '저장한 구성이 없습니다.', shared: '공유된 구성이 없습니다.' }
 const tab = ref(props.p.sessions?.length ? 'history' : 'shared')
 const q = ref('')
 const sort = ref('recent')
