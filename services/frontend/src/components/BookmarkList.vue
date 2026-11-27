@@ -21,7 +21,7 @@
         </footer>
       </article>
     </div>
-    <p v-else class="bmk-none">북마크한 질문이 없습니다.<br>회차 결과에서 북마크한 질문이 이곳에 모입니다.</p>
+    <div v-else class="bmk-none"><EmptyArt />북마크한 질문이 없습니다.<br>회차 결과에서 북마크한 질문이 이곳에 모입니다.</div>
   </section>
 </template>
 
@@ -32,6 +32,7 @@ import { fmtMD, sessLabel, toggleMark } from '../lib/store'
 import { TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult } from '../lib/scoring'
 import Icon from './Icon.vue'
+import EmptyArt from './EmptyArt.vue'
 
 const props = defineProps({ p: Object })
 const router = useRouter()
