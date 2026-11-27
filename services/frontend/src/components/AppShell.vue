@@ -13,6 +13,7 @@
       <main class="main" :class="{ fold: side && store.proposals.length && store.sideCollapsed }"><div class="page"><slot /></div></main>
     </div>
     <slot name="overlay" />
+    <GuideBot />
   </div>
 </template>
 
@@ -21,17 +22,18 @@ import { store } from '../lib/store'
 import AppHeader from './AppHeader.vue'
 import SideList from './SideList.vue'
 import Icon from './Icon.vue'
+import GuideBot from './GuideBot.vue'
 defineProps({ nav: { type: String, default: '홈' }, side: { type: Boolean, default: true }, active: { type: String, default: null } })
 const emit = defineEmits(['add'])
 </script>
 
 <style scoped>
-.sw { position: relative; flex: none; width: 280px; overflow: hidden; background: var(--panel); border-right: 1px solid var(--line); transition: width .34s cubic-bezier(.4, 0, .2, 1) }
+.sw { position: relative; flex: none; width: 280px; overflow: hidden; background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(8px); /* 뒤 그러데이션이 살짝 비치게 */ border-right: 1px solid var(--line); transition: width .34s cubic-bezier(.4, 0, .2, 1) }
 .sw.c { width: 60px }
 /* 목록을 접으면 접힌 줄(60px)만큼 왼쪽 여백을 줄여, 본문이 홈 · 일정과 같은 위치 · 폭이 되게 */
 .main { transition: padding-left .34s cubic-bezier(.4, 0, .2, 1) }
 .main.fold { padding-left: max(16px, calc(var(--gut) - 60px)) }
-.sw :deep(.side) { width: 280px; height: 100%; border-right: 0; transition: opacity .2s ease .1s }
+.sw :deep(.side) { width: 280px; height: 100%; border-right: 0; background: transparent; transition: opacity .2s ease .1s }
 .sw.c :deep(.side) { opacity: 0; transition-delay: 0s }
 .sw-rail { position: absolute; inset: 0 auto 0 0; width: 60px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 18px; opacity: 0; pointer-events: none; transition: opacity .15s ease }
 .sw.c .sw-rail { opacity: 1; pointer-events: auto; transition-delay: .18s }
