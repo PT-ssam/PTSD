@@ -20,7 +20,7 @@
 [data-theme=dark] .src mark{background:rgba(255,220,90,.85)}
 [data-theme=dark] .tip .ti{background:rgba(255,196,64,.15);color:#ffcc66}
 [data-theme=dark] .lgc{box-shadow:0 30px 70px -30px rgba(0,0,0,.8)}
-[data-theme=dark] .simb2{background:radial-gradient(800px 460px at 50% 38%,#211b4a 0%,var(--app) 70%)}
+[data-theme=dark] .simb2{background:radial-gradient(800px 460px at 50% 38%,#211b4a 0%,transparent 70%),radial-gradient(900px 600px at 0% 100%,rgba(124,92,255,.16),transparent 65%),radial-gradient(900px 600px at 100% 100%,rgba(91,46,230,.14),transparent 65%),#07060f}
 [data-theme=dark] .spot3{background:linear-gradient(180deg,rgba(124,92,255,.20),rgba(124,92,255,0))}
 [data-theme=dark] .spot3.o{background:linear-gradient(180deg,rgba(255,122,48,.18),rgba(255,122,48,0))}
 [data-theme=dark] .pav{box-shadow:0 10px 30px -14px rgba(0,0,0,.8)}
