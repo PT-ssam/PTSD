@@ -4,6 +4,7 @@
 //   심사위원 자리(seat): { id, key: 분야, rank: 직책, stance: 우호도, avatarId: 얼굴 }
 //   기본 5자리이지만 더하거나 뺄 수 있고, 얼굴은 무작위로 정해지며 바꿀 수 있습니다.
 import { FACE_EX, FACE_IDS, neutralFace } from './faces.js'
+import { portraitHtml } from './portraits.js'
 
 export { FACE_IDS }
 export const MAX_JUDGES = 10
@@ -75,7 +76,8 @@ export const faceSvg = (seat) => {
   const id = seat.avatarId ?? seat.face ?? seat.key
   if (!Object.hasOwn(FACE_EX, id)) return neutralFace
   const key = affinityOf(seat).key
-  return FACE_EX[id][key === 'friendly' || key === 'hostile' ? key : 'neutral']
+  const ex = key === 'friendly' || key === 'hostile' ? key : 'neutral'
+  return portraitHtml(id, ex) || FACE_EX[id][ex] // 사진 초상화가 있으면 사진 (lib/portraits.js)
 }
 // 같은 분야 위원이 여럿이면 '기술 위원 2'
 export function seatName(panel, seat) {
