@@ -54,7 +54,7 @@
                 </RouterLink>
                 <small v-if="r.delta" :class="r.delta.direction" :title="r.delta.label" :aria-label="r.delta.label">{{ r.delta.text }}</small>
               </div>
-              <span v-else class="mut">기록 없음</span>
+              <span v-else class="mut">-</span>
             </td>
             <td class="hm-act" @click.stop>
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
@@ -63,7 +63,7 @@
               <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': (r.percent ?? 0) + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span class="hm-progress-label">{{ analysisLabel(r.p, '분석 중') }}</span></button>
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
-                  {{ r.p.scoringSession?.progress == null ? '분석 중' : `분석 중 ${r.p.scoringSession.progress}%` }}
+                  {{ r.p.scoringSession?.progress == null ? '결과 분석 중' : `결과 분석 중 ${r.p.scoringSession.progress}%` }}
                 </RouterLink>
                 <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
               </template>

@@ -698,7 +698,7 @@ export const catCount = (id) => store.events.filter((e) => e.cat === id).length
 export const modeSessions = (p, mode) => p.sessions.filter((s) => s.mode === mode)
 export const nextSeq = (p, mode) => modeSessions(p, mode).length + 1
 export const sessLabel = (s) => `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차`
-export const nextNo = (p) => (p.sessions.at(-1)?.no || 0) + 1
+export const nextNo = (p) => (p.live ? (p.sessionCount || 0) : (p.sessions.at(-1)?.no || 0)) + 1
 export const generating = (p) => p.sessions.find((s) => s.report < 100)
 
 // 시작 화면에서 고른 모드 · 분야 · 심사위원. 질의응답 화면이 이 값을 씁니다.
