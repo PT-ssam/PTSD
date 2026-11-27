@@ -11,6 +11,23 @@ a { color: inherit; text-decoration: none }
 .lgf b, .lk, .wd, .umi, .kmenu div, .hnav span, .uchip, .clp, .kb, .pi, .seg span, .play, .ex, .x, .more, .se, .rfh .lk, .pz2 { cursor: pointer }
 
 .shell { height: 100vh; display: flex; flex-direction: column; background: var(--app); position: relative }
+/* 본문 배경: 은은한 보라 빛 번짐 (참고 서비스처럼 그러데이션) */
+.shell { background: /* 여러 곳에 크기 · 색이 다른 빛 번짐 (메시 그러데이션 느낌) */
+  radial-gradient(620px 460px at 8% 6%, rgba(167, 139, 250, .42), transparent 70%),
+  radial-gradient(760px 520px at 96% 4%, rgba(124, 92, 255, .40), transparent 68%),
+  radial-gradient(560px 480px at 38% 46%, rgba(196, 181, 253, .34), transparent 72%),
+  radial-gradient(640px 520px at 88% 58%, rgba(129, 140, 248, .30), transparent 70%),
+  radial-gradient(700px 520px at 18% 96%, rgba(91, 46, 230, .30), transparent 70%),
+  radial-gradient(620px 460px at 66% 104%, rgba(236, 160, 255, .24), transparent 70%),
+  linear-gradient(160deg, #f4f1fe, #ebe5fc) }
+[data-theme=dark] .shell { background:
+  radial-gradient(620px 460px at 8% 6%, rgba(124, 92, 255, .26), transparent 70%),
+  radial-gradient(760px 520px at 96% 4%, rgba(91, 46, 230, .34), transparent 68%),
+  radial-gradient(560px 480px at 38% 46%, rgba(124, 92, 255, .14), transparent 72%),
+  radial-gradient(640px 520px at 88% 58%, rgba(99, 102, 241, .18), transparent 70%),
+  radial-gradient(700px 520px at 18% 96%, rgba(91, 46, 230, .26), transparent 70%),
+  radial-gradient(620px 460px at 66% 104%, rgba(192, 132, 252, .14), transparent 70%),
+  linear-gradient(160deg, #0b0a16, #140f2a) }
 .main { overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-top: 32px; padding-bottom: 32px } /* 스크롤 자리를 늘 비워 둬서, 화면마다 스크롤이 있고 없고에 따라 가로 위치가 흔들리지 않음 */
 /* 화면 꽉 채우는 상자 높이: 헤더(64) + 위아래 여백(32 + 32). 홈 · 일정 모두 이 값을 써서 위아래 여백이 항상 같음 */
 :root { --fullH: max(480px, calc(100vh - 128px)) } /* 화면이 작아져도 페이지 스크롤 없이 안에서 줄어듦 */
@@ -177,3 +194,5 @@ select option { background: var(--panel); color: var(--ink) }
 .bdg { padding: 3.5px 8px 2.5px }
 .chip { padding: 5.5px 10px 4.5px }
 .stb2 { padding: 3.5px 10px 2.5px }
+/* 큰 카드는 살짝 비쳐서 뒤 그러데이션이 보이게 (글자는 그대로 또렷) */
+.main .card, .main .db-card, .main .ov-card { background: color-mix(in srgb, var(--card) 84%, transparent); backdrop-filter: blur(10px) }
