@@ -4,11 +4,12 @@
      - 선이 겹쳐도 보이게: 같은 회차에서 점수가 같은 선은 위아래로 조금씩 비켜 그림(값은 그대로) -->
 <template>
   <div class="tc">
-    <div class="tc-y"><span v-for="v in [10, 8, 6, 4, 2]" :key="v" :style="{ top: (Y(v) / H) * 100 + '%' }">{{ v }}</span></div>
+    <div class="tc-y"><span v-for="v in TICKS" :key="v" :style="{ top: (Y(v) / H) * 100 + '%' }">{{ v }}</span></div>
     <div ref="wrap" class="tc-area" @mousemove="move" @mouseleave="hover = -1">
       <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" class="tc-svg">
-        <line v-for="v in [2, 4, 6, 8, 10]" :key="v" :x1="L" :x2="W - R" :y1="Y(v)" :y2="Y(v)" class="tc-grid" />
+        <line v-for="v in TICKS" :key="v" :x1="L" :x2="W - R" :y1="Y(v)" :y2="Y(v)" class="tc-grid" />
         <line v-if="hover >= 0" :x1="X(hover)" :x2="X(hover)" :y1="T" :y2="H - B" class="tc-cross" />
+        <line v-if="fitLine" :x1="fitLine[0]" :y1="fitLine[1]" :x2="fitLine[2]" :y2="fitLine[3]" :stroke="series[0].color" class="tc-fit" />
         <g :key="drawKey">
           <path v-for="(s, si) in series" :key="s.label" :d="path(si)" fill="none" :stroke="s.color" stroke-width="2.2"
             stroke-linejoin="round" stroke-linecap="round" pathLength="1" class="tc-line" :style="{ animationDelay: si * 90 + 'ms' }" />
@@ -39,9 +40,11 @@
 import { computed, ref } from 'vue'
 
 // maxLabels: 아래 회차 글자를 모두 보여 줄 최대 회차 수(넘으면 건너뛰며)
-const props = defineProps({ series: Array, xs: Array, drawKey: { type: String, default: '' }, maxLabels: { type: Number, default: 15 } })
-const W = 1000, H = 260, L = 34, R = 18, T = 10, B = 40
-const GAP = 5 // 겹친 선끼리 벌리는 간격(px)
+// fit: 첫 선의 추세선(선형 회귀, 점선)을 함께 그림
+const props = defineProps({ series: Array, xs: Array, drawKey: { type: [String, Number], default: '' }, maxLabels: { type: Number, default: 15 }, fit: Boolean })
+const W = 1000, H = 310, L = 34, R = 18, T = 10, B = 40
+const TICKS = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1] // 세로축: 1~10 한 칸씩 (세로 공간을 촘촘히 씀)
+const GAP = 0 // 겹친 선끼리 벌리는 간격(px). 0 = 벌리지 않음(같은 점수가 다른 점수처럼 보이지 않게)
 const n = computed(() => props.xs.length)
 const X = (i) => (n.value === 1 ? (L + W - R) / 2 : L + 14 + (i * (W - L - R - 28)) / (n.value - 1))
 const Y = (v) => T + ((10 - v) / 9) * (H - T - B)
@@ -61,6 +64,18 @@ const offs = computed(() => {
     for (const g of groups.values()) if (g.length > 1) g.forEach((si, k) => (o[si][i] = (k - (g.length - 1) / 2) * GAP))
   }
   return o
+})
+// 추세선: 빈 값을 뺀 (회차 순서, 점수)로 최소제곱 직선. 점이 2개 미만이면 없음
+const fitLine = computed(() => {
+  if (!props.fit || !props.series[0]) return null
+  const pts = props.series[0].values.map((v, i) => [i, v]).filter(([, v]) => v != null)
+  if (pts.length < 2) return null
+  const m = pts.length, sx = pts.reduce((a, [x]) => a + x, 0), sy = pts.reduce((a, [, y]) => a + y, 0)
+  const sxx = pts.reduce((a, [x]) => a + x * x, 0), sxy = pts.reduce((a, [x, y]) => a + x * y, 0)
+  const k = (m * sxy - sx * sy) / (m * sxx - sx * sx || 1), c = (sy - k * sx) / m
+  const clamp = (v) => Math.max(1, Math.min(10, v))
+  const a = pts[0][0], b = pts.at(-1)[0]
+  return [X(a), Y(clamp(k * a + c)), X(b), Y(clamp(k * b + c))]
 })
 const py = (si, i) => Y(props.series[si].values[i]) + offs.value[si][i]
 // 빈 값(정확성 해당 없음)은 선을 끊음
@@ -94,14 +109,15 @@ const tipStyle = computed(() => {
 </script>
 
 <style scoped>
-.tc { position: relative; height: 270px; user-select: none }
-.tc-area { position: absolute; left: 26px; right: 0; top: 0; height: 260px; cursor: crosshair }
+.tc { position: relative; height: calc(var(--tc-h, 310px) + 10px); user-select: none } /* 높이는 부모가 --tc-h 로 정함 (그래프 · 점 · 글자는 비율로 따라감) */
+.tc-area { position: absolute; left: 26px; right: 0; top: 0; height: var(--tc-h, 310px); cursor: crosshair }
 .tc-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible }
 .tc-grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke }
+.tc-fit { stroke-width: 1.6; stroke-dasharray: 6 5; opacity: .45; vector-effect: non-scaling-stroke }
 .tc-cross { stroke: var(--line2); stroke-width: 1; vector-effect: non-scaling-stroke }
 .tc-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.1s cubic-bezier(.5, 0, .2, 1) forwards }
 @keyframes draw { to { stroke-dashoffset: 0 } }
-.tc-y { position: absolute; left: 0; top: 0; width: 20px; height: 260px }
+.tc-y { position: absolute; left: 0; top: 0; width: 20px; height: var(--tc-h, 310px) }
 .tc-y span { position: absolute; right: 0; transform: translateY(-50%); font-size: 11px; color: var(--ink4); font-variant-numeric: tabular-nums }
 .tc-dot { position: absolute; width: 7px; height: 7px; border-radius: 50%; translate: -50% -50%; box-shadow: 0 0 0 2px var(--card); opacity: 0; animation: pop .3s ease-out forwards; pointer-events: none; transition: width .12s, height .12s }
 .tc-dot.last { width: 9px; height: 9px }

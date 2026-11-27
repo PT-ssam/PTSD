@@ -12,33 +12,30 @@
         </div>
       </div>
 
-      <!-- 이번 회차 점수: 한 상자 안에 지표 4개(한 줄 띠) → RFP 평가 항목 표 -->
+      <!-- 이번 회차 점수: 지표 4개는 숫자 카드(직전 대비 ▲▼, 가장 낮은 지표 빨강), RFP 항목은 배점 · 득점 · 감점 표 (막대 없이 숫자로 바로 비교) -->
       <div class="card rs-sum">
         <div class="ct"><b>이번 회차 점수</b><span>10점 만점<template v-if="prev"> · ▲▼ 직전 회차와 비교</template></span></div>
-        <div class="rs-mets">
-          <!-- 누르면 그 지표의 1~10점 채점 기준 -->
-          <button v-for="(v, i) in res.metrics" :key="i" type="button" class="rs-m" :class="{ lo: i === lowIdx }" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">
+        <div class="rs-lr">
+        <div class="rs-mc">
+          <button v-for="(v, i) in res.metrics" :key="i" type="button" :class="{ lo: i === lowIdx }" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">
             <span>{{ METRICS[i] }}</span>
             <b>{{ v ?? '–' }}</b>
-            <em v-if="prev && v != null && prev.metrics[i] != null">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
+            <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
           </button>
         </div>
-        <table class="rs-it">
-            <thead><tr><th>RFP 평가 항목</th><th>배점</th><th>질문</th><th>점수</th><th>가장 낮은 지표</th></tr></thead>
-            <tbody>
-              <tr v-for="it in res.items.filter((x) => x.count)" :key="it.name"><!-- 이번 회차에 질문이 나온 항목만 -->
-                <td class="nm">{{ it.name }}</td>
-                <td>{{ it.pts }}점</td>
-                <td>{{ it.count }}개</td>
-                <template v-if="it.scores">
-                  <td><b class="sc" :class="heat(itemAvg(it))">{{ itemAvg(it) }}</b></td>
-                  <td :class="{ bad: minScore(it.scores) < LOW }">{{ minScore(it.scores) }} ({{ METRICS[minIdx(it.scores)] }})</td>
-                </template>
-                <td v-else colspan="2" class="mut">질문 없음</td>
-              </tr>
-            </tbody>
-          </table>
-        <div v-if="weakItem" class="wkb"><Icon n="alert" :s="15" /><span><b>{{ weakItem.name }}</b> 항목의 {{ weakText }}{{ ro(weakText) }} 이번 회차에서 가장 약합니다.</span></div>
+        <table class="rs-it2">
+          <thead><tr><th>RFP 평가 항목</th><th>배점</th><th>득점</th><th>감점</th></tr></thead>
+          <tbody>
+            <tr v-for="it in itemBars" :key="it.name">
+              <td><b>{{ it.name }}</b><span class="chip-m" :class="{ bad: it.min < LOW }">{{ METRICS[it.minI] }} {{ it.min }}</span></td>
+              <td>{{ it.pts }}</td>
+              <td><b :class="{ bad: it.avg < LOW }">{{ it.got.toFixed(1) }}</b></td>
+              <td class="loss" :class="{ bad: it.avg < LOW }">−{{ (it.pts - it.got).toFixed(1) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        </div>
+        <div v-if="weakItem" class="wkb"><Icon n="alert" :s="15" /><span>가장 약한 항목</span><b>{{ weakItem.name }}</b><span v-for="w in weakMs" :key="w.i" class="chip-m bad">{{ METRICS[w.i] }} {{ w.v }}</span></div>
       </div>
 
       <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
@@ -117,12 +114,13 @@ const weakItem = computed(() => {
   const xs = res.value.items.filter((i) => i.scores)
   return xs.sort((a, b) => meanOf(a.scores) - meanOf(b.scores))[0]
 })
-const weakText = computed(() => {
-  const sc = weakItem.value.scores
-  const idx = [0, 1, 2, 3].filter((i) => sc[i] != null).sort((a, b) => sc[a] - sc[b]).slice(0, 2).sort((a, b) => a - b)
-  return idx.map((i) => `${METRICS[i]} ${sc[i]}`).join(', ')
-})
+const weakMs = computed(() => { const sc = weakItem.value.scores; return [0, 1, 2, 3].filter((i) => sc[i] != null).sort((a, b) => sc[a] - sc[b]).slice(0, 2).sort((a, b) => a - b).map((i) => ({ i, v: sc[i] })) })
 const itemAvg = (it) => Math.round(meanOf(it.scores) * 10) / 10
+// 배점 대비 득점: 항목 평균(10점 만점)을 배점으로 환산. 많이 잃은 항목부터
+const itemBars = computed(() => res.value.items.filter((x) => x.count && x.scores).map((it) => {
+  const avg = itemAvg(it)
+  return { name: it.name, pts: it.pts, count: it.count, avg, got: (it.pts * avg) / 10, min: minScore(it.scores), minI: minIdx(it.scores) }
+}).sort((a, b) => (b.pts - b.got) - (a.pts - a.got)))
 const hhmm = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}/pdf`)
 // 숫자 뒤 조사: 3·6·10은 '으로', 나머지는 '로'
@@ -131,6 +129,30 @@ const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 
 <style scoped>
 .rs-sum { margin-bottom: 0 }
+.rs-lr { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 32px; align-items: start } /* 왼쪽 지표 카드 · 오른쪽 RFP 득점 표 */
+/* 지표 4개: 숫자 카드 2×2 */
+.rs-mc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.rs-mc button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); font: inherit; color: inherit; text-align: left; cursor: pointer }
+.rs-mc button:hover { border-color: var(--line2) } .rs-mc button:hover span { color: var(--pri); text-decoration: underline }
+.rs-mc span { font-size: 12.5px; font-weight: 700; color: var(--ink2) }
+.rs-mc b { font-size: 26px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.2 }
+.rs-mc em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--ink3) } .rs-mc em.up { color: var(--ok) } .rs-mc em.dn { color: var(--bad) }
+.rs-mc button.lo { border-color: var(--badLn); background: var(--badBg) } .rs-mc button.lo span, .rs-mc button.lo b { color: var(--bad) }
+/* RFP 항목: 배점 · 득점 · 감점 표 (감점이 큰 항목부터) */
+.rs-it2 { width: 100%; border-collapse: collapse; table-layout: fixed }
+.rs-it2 th { padding: 0 8px 8px; font-size: 12px; font-weight: 600; color: var(--ink3); text-align: right; border-bottom: 1px solid var(--line) }
+.rs-it2 th:first-child { text-align: left; width: 52% }
+.rs-it2 td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: right; font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums }
+.rs-it2 td:first-child { text-align: left; display: flex; align-items: center; gap: 8px; min-width: 0 }
+.rs-it2 td:first-child b { font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.rs-it2 td b { font-weight: 800; color: var(--ink) } .rs-it2 td b.bad, .rs-it2 td.loss.bad { color: var(--bad) }
+.rs-it2 td.loss { font-weight: 800; color: var(--ink2) }
+.rs-it2 tbody tr:last-child td { border-bottom: 0 }
+.chip-m { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--seg); color: var(--ink2); font-size: 11.5px; font-weight: 700; white-space: nowrap }
+.chip-m.bad { background: var(--badBg); color: var(--bad) }
+.wkb .chip-m { background: var(--card) } /* 빨간 띠 안에서는 흰 칩 */
+/* RFP 항목: 배점 대비 득점 막대 */
+@media (max-width: 1250px) { .rs-lr { grid-template-columns: 1fr } }
 /* 지표 4개: 같은 폭 네 칸, 칸 사이 세로선. 이름 · 점수 · 변화가 한 줄 */
 .rs-mets { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden }
 .rs-m { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 8px 10px; border: 0; border-left: 1px solid var(--line); background: none; font: inherit; color: inherit; cursor: pointer }
