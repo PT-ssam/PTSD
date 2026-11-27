@@ -68,7 +68,7 @@
                 <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
               </template>
               <button v-else-if="r.p.personaQuestionsGenerating" class="btn sm hm-wide off" disabled>질문 생성 중</button>
-              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
+              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>{{ genLabel(r.p) }}</span></button>
               <button v-else-if="r.p.live ? r.p.server === 'READY' : r.p.status === 'ready'" class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
@@ -121,7 +121,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, genLabel, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { LIVE } from '../lib/mode'
 import { documentProgress, fileStageLabel } from '../lib/projectProgress'

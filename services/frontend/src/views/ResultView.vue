@@ -8,7 +8,7 @@
         </div>
         <div class="mhr">
           <button class="btn" @click="print"><Icon n="pdf" :s="15" />{{ s.seq }}회차 보고서</button>
-          <button class="btn pri" @click="openStart(p)">{{ prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작' }}<Icon n="right" :s="15" /></button>
+          <button class="btn pri" @click="openStart(p)">{{ prepStep(p) === 'gen' ? genLabel(p) : '심사 시작' }}<Icon n="right" :s="15" /></button>
         </div>
       </div>
 
@@ -72,7 +72,7 @@
 import { difficulty, LEVELS } from '../lib/difficulty'
 import { computed, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getProposal, dday, nextSeq, openAdd, prepStep, openStart, isMarked, toggleMark, qRate } from '../lib/store'
+import { getProposal, dday, nextSeq, openAdd, prepStep, genLabel, openStart, isMarked, toggleMark, qRate } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
 import { sessionResult, heat, LOW, meanOf, minScore, minIdx } from '../lib/scoring'

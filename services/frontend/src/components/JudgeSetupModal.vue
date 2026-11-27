@@ -35,8 +35,8 @@
               <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
               <AvatarPicker v-if="facePick === j.id" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
             </div>
-            <SelectBox v-model="j.key" :options="fieldOpts" @change="j.sub = subsOf(j.key)[0]" />
-            <SelectBox v-model="j.sub" :options="subsOf(j.key)" />
+            <SelectBox v-model="j.key" :options="fieldOpts" @change="j.sub = subs(j.key)[0] || ''" />
+            <SelectBox v-model="j.sub" :options="subs(j.key)" />
             <SelectBox v-model="j.rank" :options="ranks" />
             <div class="js-st" role="radiogroup" aria-label="우호도">
               <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
@@ -72,7 +72,8 @@ import SelectBox from './SelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
 import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge } from '../lib/panel'
 import { FACE_META } from '../lib/faces'
-import { usePersonaOptions, refreshPersonaOptions } from '../lib/personaOptions'
+import { usePersonaOptions, refreshPersonaOptions, personaOptionsData } from '../lib/personaOptions'
+import { loadSpecialties, liveSubs, saveLivePanel } from '../lib/livePanel'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelLibrary from './PanelLibrary.vue'
@@ -107,7 +108,14 @@ function saveLib() {
   saveOpen.value = false
   toast(`'${k.name}' 구성을 저장했습니다.`)
 }
-onMounted(() => { document.addEventListener('click', closePick); refreshPersonaOptions() }) // 열 때마다 서버 선택지를 최신으로
+// 열 때마다 서버 선택지를 최신으로. 백엔드 연결 모드는 이 제안의 세부 분야 목록도 받음
+onMounted(async () => {
+  document.addEventListener('click', closePick)
+  await refreshPersonaOptions()
+  if (LIVE) loadSpecialties(props.p, personaOptionsData()).catch(() => toast('세부 분야 목록을 불러오지 못했습니다.'))
+})
+// 세부 분야 선택지: 목업은 고정 목록, 백엔드 연결 모드는 이 제안의 목록
+const subs = (key) => (LIVE ? liveSubs(props.p, key) : subsOf(key))
 onBeforeUnmount(() => document.removeEventListener('click', closePick))
 
 // 얼굴 → 성별 (목업은 얼굴 정보, 백엔드 연결 모드는 서버 아바타 목록)
@@ -124,7 +132,7 @@ const copyPanel = (list) => {
   return list.slice(0, MAX_JUDGES).map((j) => {
     const avatarId = j.avatarId ?? randomFace(used)
     used.push(avatarId)
-    return { ...j, id: newSeatId(), avatarId, added: false, sub: subsOf(j.key).includes(j.sub) ? j.sub : subsOf(j.key)[0] }
+    return { ...j, id: newSeatId(), avatarId, added: false, sub: LIVE ? j.sub : subs(j.key).includes(j.sub) ? j.sub : subs(j.key)[0] } // 백엔드 연결 모드: 서버 값 그대로(세부 분야가 없는 위원도 있음)
   })
 }
 // 처음 여는 구성(= 기본 구성): 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
@@ -136,7 +144,8 @@ const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) =
 
 // 완전히 같은 위원이 앞에 이미 있으면 뒤의 것을 표시
 const dupIds = computed(() => new Set(panel.filter((j, i) => panel.slice(0, i).some((x) => sameJudge(x, j, genderOf))).map((j) => j.id)))
-const blocked = computed(() => !panel.length ? '심사위원을 한 명 이상 넣어 주세요.' : dupIds.value.size ? '같은 심사위원이 겹쳐 있습니다.' : '')
+// 백엔드 연결 모드: 서버 구성은 5~10명 (연습에서 일부만 고르는 건 시작 창에서)
+const blocked = computed(() => !panel.length ? '심사위원을 한 명 이상 넣어 주세요.' : LIVE && panel.length < 5 ? '심사위원은 5명 이상이어야 합니다.' : dupIds.value.size ? '같은 심사위원이 겹쳐 있습니다.' : '')
 
 // 빼기: 기본 위원과 완전히 같은 '추가한 위원'이 있으면, 기본 위원 대신 그 추가한 위원을 뺌
 //   (기본 자리는 그대로 남고, 겹치던 추가 위원만 정리됨)
@@ -150,7 +159,8 @@ function add() {
   const seat = { ...addPanelSeat(panel.map((j) => j.avatarId)), added: true }
   // 넣자마자 겹치지 않게: 같은 위원이 있으면 세부 분야 → 직책 순으로 바꿔 봄
   const clash = () => panel.some((x) => sameJudge(x, seat, genderOf))
-  for (const sub of subsOf(seat.key)) { if (!clash()) break; seat.sub = sub }
+  if (LIVE) seat.sub = subs(seat.key)[0] || ''
+  for (const sub of subs(seat.key)) { if (!clash()) break; seat.sub = sub }
   for (const rank of ranks.value) { if (!clash()) break; seat.rank = rank }
   panel.push(seat)
 }
@@ -164,6 +174,7 @@ function load(k) {
 const saving = ref(false)
 async function ok() {
   if (saving.value || blocked.value) return
+  if (LIVE) return okLive()
   // 추가한 위원이 지운 기본 위원과 완전히 같으면 그 위원의 서버 정보를 이어 붙임 (서버가 그 위원 몫 질문을 다시 쓸 수 있게)
   const gone = origin.filter((o) => !panel.some((j) => j.id === o.id))
   const out = panel.map(({ added, ...j }) => {
@@ -186,6 +197,19 @@ async function ok() {
   prepare(props.p, out)
   emit('done')
   toast('바뀐 심사위원에 맞춰 질문을 다시 만듭니다.')
+}
+// 백엔드 연결 모드: 전체 명단을 한 번에 저장. 바뀐 위원이 있으면 서버가 질문을 다시 만듦
+async function okLive() {
+  saving.value = true
+  try {
+    const out = panel.map(({ added, ...j }) => j)
+    const regen = await saveLivePanel(props.p, out, personaOptionsData())
+    if (regen) { emit('done'); toast('바뀐 심사위원에 맞춰 질문을 다시 만듭니다.') } else emit('back')
+  } catch (error) {
+    toast(error.message || '심사위원 구성을 저장하지 못했습니다.')
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 

@@ -5,6 +5,7 @@ import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
 import { LIVE } from './mode.js'
 import { documentProgress } from './projectProgress.js'
+import { loadLivePrep } from './livePanel.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
@@ -493,7 +494,8 @@ export async function loadProjects() {
   const seq = ++loadSeq
   try {
     const list = (await projectApi.list()).map(fromServer)
-    if (seq === loadSeq) store.proposals = list
+    // 받아 둔 심사위원 구성(prep · base)은 목록을 새로 받아도 이어서 씀 (질문 생성 상태 확인이 같은 객체를 봄)
+    if (seq === loadSeq) store.proposals = list.map((np) => { const old = store.proposals.find((o) => o.id === np.id); return old?.prep ? { ...np, prep: old.prep, base: old.base } : np })
     return null
   } catch (e) { return seq === loadSeq ? e.message : null }
 }
@@ -771,17 +773,23 @@ export function autoPrep(p) {
 export const prepStep = (p) => (p.prep && p.prep.progress < 100 ? 'gen' : 'ready')
 export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(panel)), progress: 0 } }
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
-export function openStart(p, mode, cats) {
-  // 백엔드 연결 모드: 심사위원 구성 · 회차 시작 API 연결 전 (다음 작업). 목업 질문 틀이 없으므로 여기서 멈춤
-  if (LIVE && !p.template) return toast('아직 준비 중인 기능입니다.')
+export async function openStart(p, mode, cats) {
+  // 백엔드 연결 모드: 서버의 심사위원 구성을 받아 둔 뒤 시작 창 (최근 회차 구성, 없으면 최초 5명)
+  if (LIVE && p.live && !p.prep) {
+    try { await loadLivePrep(p) } catch (e) { return toast(e.message || '심사위원 구성을 불러오지 못했습니다.') }
+  }
   if (!p.prep && p.template) autoPrep(p)
-  if (prepStep(p) === 'gen') return toast(`질문을 만드는 중입니다. (${p.prep.progress}%)`)
+  if (!p.prep) return toast('심사위원 구성을 불러오지 못했습니다.')
+  if (p.prep.failed) toast('질문을 만들지 못했습니다. 심사위원 설정에서 다시 저장해 주세요.')
+  if (prepStep(p) === 'gen') return toast(p.live ? '질문을 만드는 중입니다.' : `질문을 만드는 중입니다. (${p.prep.progress}%)`)
   ui.start = { id: p.id, step: 'start', mode, cats }
 }
 export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
 export function startLabel(p) {
-  return prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작'
+  return prepStep(p) === 'gen' ? genLabel(p) : '심사 시작'
 }
+// 질문 생성 중 글자: 백엔드 연결 모드는 진행률이 없어 '질문 생성 중'만
+export const genLabel = (p) => (p.live ? '질문 생성 중' : `질문 생성 중 ${p.prep.progress}%`)
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
 // 질의응답이 끝나면 회차를 기록하고 보고서를 만들기 시작합니다.

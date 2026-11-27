@@ -10,7 +10,7 @@
         </div>
         <div class="mhr">
           <button class="btn" :class="{ off: !anyDone }" :disabled="!anyDone" @click="print"><Icon n="pdf" :s="15" />누적 보고서</button>
-          <button v-if="prepStep(p) === 'gen'" class="btn ldb" :style="{ '--pg': p.prep.progress + '%' }" @click="startNext"><i class="spin" /><span>질문 생성 중 {{ p.prep.progress }}%</span></button>
+          <button v-if="prepStep(p) === 'gen'" class="btn ldb" :style="{ '--pg': p.prep.progress + '%' }" @click="startNext"><i class="spin" /><span>{{ genLabel(p) }}</span></button>
           <button v-else class="btn pri" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
         </div>
       </div>
@@ -31,7 +31,7 @@
       <div v-else-if="!allRes.length" class="db-empty">
         <span class="hm-ei"><Icon :n="mode === 'real' ? 'flag' : 'target'" :s="24" /></span>
         <b>{{ MODES[mode].long }} 기록이 없습니다.</b>
-        <button class="btn pri lg" @click="startNext">{{ prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작' }}</button>
+        <button class="btn pri lg" @click="startNext">{{ prepStep(p) === 'gen' ? genLabel(p) : '심사 시작' }}</button>
       </div>
 
       <template v-else>
@@ -123,7 +123,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, openStart } from '../lib/store'
+import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, genLabel, openStart } from '../lib/store'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
 import { MODES, stanceCount, affinityOf, seatName } from '../lib/panel'

@@ -48,7 +48,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePersonaOptions } from '../lib/personaOptions'
 import { useRouter } from 'vue-router'
-import { nextSeq, setPending, startMode, rateSummary, skipTitles } from '../lib/store'
+import { nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
 import { MODES, affinityOf, faceSvg, seatName, panelText } from '../lib/panel'
 import Modal from './Modal.vue'
 import MicCheckModal from './MicCheckModal.vue'
@@ -95,6 +95,11 @@ function go() {
   if (!canStart.value) {
     confirm.value = false
     return
+  }
+  // 백엔드 연결 모드: 회차 만들기 · 음성 질의응답(웹소켓)은 다음 작업(PTSD-220). 빈 회차가 쌓이지 않게 여기서 멈춤
+  if (props.p.live) {
+    confirm.value = false
+    return toast('음성 질의응답 연결은 준비 중입니다.')
   }
   setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel.value, skip: skipTitles(props.p) })
   emit('started')
