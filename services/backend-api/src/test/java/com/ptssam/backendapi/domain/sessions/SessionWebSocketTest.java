@@ -8,14 +8,19 @@ import com.ptssam.backendapi.global.security.JwtService;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
+import io.netty.util.concurrent.PromiseCombiner;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -28,6 +33,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.transaction.ReactiveTransactionManager;
 import org.springframework.transaction.reactive.TransactionalOperator;
@@ -40,6 +46,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
+import reactor.netty.http.websocket.WebsocketOutbound;
 import reactor.netty.http.server.HttpServer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -62,6 +69,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -91,6 +100,8 @@ class SessionWebSocketTest {
     private static final String AI_RESUMED = "{\"v\":1,\"type\":\"session.resumed\",\"data\":{}}";
     private static final String AI_ENDED = """
             {"v":1,"type":"session.ended","data":{"reason":"USER","completedTurns":1,"mainAsked":1,"followupsAsked":0}}""";
+    private static final String AI_EXHAUSTED = """
+            {"v":1,"type":"session.ended","data":{"reason":"QUESTIONS_EXHAUSTED","completedTurns":1,"mainAsked":1,"followupsAsked":0}}""";
     private static final Queue<String> AI_TEXT = new ConcurrentLinkedQueue<>();
     private static final Queue<byte[]> AI_AUDIO = new ConcurrentLinkedQueue<>();
     private static final AtomicInteger AI_CONNECTIONS = new AtomicInteger();
@@ -99,6 +110,8 @@ class SessionWebSocketTest {
     private static final AtomicReference<String> REJECTED_AI_AUTH = new AtomicReference<>();
     private static final AtomicInteger AI_AUTH_REJECTIONS = new AtomicInteger();
     private static final AtomicReference<String> AI_END_REPLY = new AtomicReference<>();
+    private static final AtomicReference<List<String>> AI_ANSWER_REPLIES = new AtomicReference<>();
+    private static final AtomicReference<Sinks.One<Void>> AI_TERMINAL_BATCH_WRITTEN = new AtomicReference<>();
     private static final AtomicBoolean AI_ENDS_ON_START = new AtomicBoolean();
     private static final AtomicBoolean AI_CLOSES_AFTER_END = new AtomicBoolean();
     private static final AtomicReference<String> AI_RESUME_REPLY = new AtomicReference<>();
@@ -107,7 +120,8 @@ class SessionWebSocketTest {
     @Autowired DatabaseClient database;
     @Autowired ReactiveStringRedisTemplate redis;
     @Autowired JwtService jwtService;
-    @Autowired SessionService sessionService;
+    @MockitoSpyBean SessionService sessionService;
+    @MockitoSpyBean SessionWebSocketHandler webSocketHandler;
     @Autowired ObjectMapper mapper;
     @Autowired ReactiveTransactionManager transactionManager;
     @LocalServerPort int port;
@@ -132,7 +146,7 @@ class SessionWebSocketTest {
                                 (request, response) -> response.status(503).send())
                         .ws(AI_PATH, (in, out) -> {
                             AI_CONNECTIONS.incrementAndGet();
-                            var replies = in.receiveFrames().<WebSocketFrame>handle((frame, sink) -> {
+                            var replies = in.receiveFrames().<WebSocketFrame>concatMap(frame -> {
                                     if (frame instanceof TextWebSocketFrame text) {
                                         AI_TEXT.add(text.text());
                                         String response;
@@ -140,27 +154,61 @@ class SessionWebSocketTest {
                                             response = AI_RESUME_REPLY.get();
                                         } else if (FE_PAUSE.equals(text.text())) {
                                             response = AI_PAUSED;
+                                        } else if (FE_EVENT.equals(text.text())) {
+                                            var answers = AI_ANSWER_REPLIES.get();
+                                            var batchWritten = AI_TERMINAL_BATCH_WRITTEN.get();
+                                            if (batchWritten != null) {
+                                                return writeAiTerminalBatch(out, answers, batchWritten).then(Mono.empty());
+                                            }
+                                            return Flux.fromIterable(answers).map(TextWebSocketFrame::new);
                                         } else {
                                             response = AI_TEXT.size() == 1
                                                     ? (AI_ENDS_ON_START.get() ? AI_ENDED : AI_READY)
                                                     : (FE_END.equals(text.text()) ? AI_END_REPLY.get() : AI_ACK);
                                         }
-                                        sink.next(new TextWebSocketFrame(response));
+                                        return Mono.just(new TextWebSocketFrame(response));
                                     } else if (frame instanceof BinaryWebSocketFrame binary) {
                                         byte[] pcm = ByteBufUtil.getBytes(binary.content());
                                         AI_AUDIO.add(pcm);
-                                        sink.next(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(pcm)));
+                                        return Mono.just(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(pcm)));
                                     }
+                                    return Mono.empty();
                             });
                             return out.sendObject(replies.takeUntil(frame -> frame instanceof TextWebSocketFrame text
                                     && (AI_PAUSED.equals(text.text())
-                                    || (AI_CLOSES_AFTER_END.get() && AI_ENDED.equals(text.text())))))
+                                    || (AI_CLOSES_AFTER_END.get()
+                                        && text.text().contains("\"type\":\"session.ended\"")))))
                                     .then(out.sendClose());
                         }))
                 .bindNow(TIMEOUT);
         registry.add("app.ws.ai-url", () -> "ws://127.0.0.1:" + ai.port() + AI_PATH);
         registry.add("app.ws.allowed-origin", () -> ORIGIN);
         registry.add("app.document-jobs.dispatch.token", () -> DISPATCH_TOKEN);
+    }
+
+    private static Mono<Void> writeAiTerminalBatch(WebsocketOutbound out, List<String> answers,
+                                                    Sinks.One<Void> batchWritten) {
+        return Mono.create(sink -> out.withConnection(connection -> {
+            var channel = connection.channel();
+            // 모의 AI가 모든 종료 프레임을 한 번에 내보내 BE 응답 전에 순서를 확정한다.
+            var writes = new PromiseCombiner(channel.eventLoop());
+            answers.forEach(answer -> writes.add(channel.write(new TextWebSocketFrame(answer))));
+            if (AI_CLOSES_AFTER_END.get()) {
+                writes.add(channel.write(new CloseWebSocketFrame(1000, "AI_DONE")));
+            }
+            var batch = channel.newPromise();
+            writes.finish(batch);
+            channel.flush();
+            batch.addListener(result -> {
+                if (result.isSuccess()) {
+                    batchWritten.tryEmitEmpty();
+                    sink.success();
+                } else {
+                    batchWritten.tryEmitError(result.cause());
+                    sink.error(result.cause());
+                }
+            });
+        }));
     }
 
     @AfterAll
@@ -178,6 +226,8 @@ class SessionWebSocketTest {
         REJECTED_AI_AUTH.set(null);
         AI_AUTH_REJECTIONS.set(0);
         AI_END_REPLY.set(AI_ACK);
+        AI_ANSWER_REPLIES.set(List.of(AI_ACK));
+        AI_TERMINAL_BATCH_WRITTEN.set(null);
         AI_ENDS_ON_START.set(false);
         AI_CLOSES_AFTER_END.set(false);
         AI_RESUME_REPLY.set(AI_RESUMED);
@@ -538,6 +588,100 @@ class SessionWebSocketTest {
                     .containsEntry("session_status", "EVALUATING").containsEntry("ended", true);
         }
 
+        @ParameterizedTest(name = "AI가 종료 직후 닫는지 여부: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("마지막 답변 후 자동 종료는 최종 이벤트와 평가 작업을 한 건만 만든다")
+        void queuesOneEvaluationAfterQuestionsExhausted(boolean closesAfterEnd) {
+            long sessionId = createSession();
+            var handlerCompleted = Sinks.<Void>one();
+            doAnswer(invocation -> ((Mono<?>) invocation.callRealMethod()).then()
+                    .doOnSuccess(ignored -> handlerCompleted.tryEmitEmpty())
+                    .doOnError(handlerCompleted::tryEmitError))
+                    .when(webSocketHandler).handle(any(WebSocketSession.class));
+            var batchWritten = Sinks.<Void>one();
+            AI_TERMINAL_BATCH_WRITTEN.set(batchWritten);
+            AI_CLOSES_AFTER_END.set(closesAfterEnd);
+            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(AI_EXHAUSTED) : List.of(AI_EXHAUSTED, AI_EXHAUSTED));
+
+            assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
+                    .containsExactly(AI_READY, AI_EXHAUSTED);
+            batchWritten.asMono().block(TIMEOUT);
+            assertThat(AI_TEXT).contains(FE_EVENT).doesNotContain(FE_END);
+            // usingWhen의 비동기 정리까지 끝나야 종료 작업의 재실행 여부를 판단할 수 있다.
+            handlerCompleted.asMono().block(TIMEOUT);
+            verify(sessionService).endAndQueueEvaluation(sessionId);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+            http.get().uri("/api/sessions/{id}/report", sessionId)
+                    .headers(headers -> headers.setBearerAuth(jwtService.createAccessToken(ownerId(), 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.status").isEqualTo("EVALUATING");
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "직렬화 오류 한 번 뒤 복구, 40001, 1, 2, true",
+                "교착 상태 한 번 뒤 복구, 40P01, 1, 2, true",
+                "잠금 대기 오류 한 번 뒤 복구, 55P03, 1, 2, true",
+                "연결 단절 오류 한 번 뒤 복구, 08006, 1, 2, true",
+                "일시적 오류 재시도 소진, 40001, 3, 3, false",
+                "영구 오류 즉시 종료, 23514, 1, 1, false"
+        })
+        @DisplayName("자동 종료 평가 등록은 일시적인 PostgreSQL 오류만 제한적으로 재시도한다")
+        void retriesEvaluationOnlyOnTransientDatabaseErrors(String scenario, String sqlState, int failures,
+                                                             long expectedAttempts, boolean succeeds) {
+            long sessionId = createSession();
+            AI_ANSWER_REPLIES.set(List.of(AI_EXHAUSTED));
+
+            try {
+                failEvaluationInserts(sessionId, sqlState, failures);
+
+                var frames = exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS");
+                assertThat(frames).containsExactlyElementsOf(succeeds ? List.of(AI_READY, AI_EXHAUSTED) : List.of(AI_READY));
+                long attempts = database.sql("""
+                        SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM ws_evaluation_attempts
+                        """).mapValue(Long.class).one().block(TIMEOUT);
+                assertThat(attempts).isEqualTo(expectedAttempts);
+                assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(succeeds ? 1 : 0);
+                if (succeeds) {
+                    assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
+                } else {
+                    assertEnded(sessionId);
+                }
+            } finally {
+                database.sql("DROP TRIGGER IF EXISTS ws_fail_evaluation_insert ON evaluation_jobs").then()
+                        .then(database.sql("DROP FUNCTION IF EXISTS ws_fail_evaluation_insert()").then())
+                        .then(database.sql("DROP SEQUENCE IF EXISTS ws_evaluation_attempts").then())
+                        .block(TIMEOUT);
+            }
+        }
+
+        @ParameterizedTest(name = "완료 답변 수: {0}")
+        @ValueSource(strings = {"0", "\"1\""})
+        @DisplayName("완료 답변 수가 0이거나 문자열인 자동 종료는 평가를 등록하지 않는다")
+        void doesNotQueueEvaluationWithoutPositiveAnswerCount(String completedTurns) {
+            long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns);
+            AI_ANSWER_REPLIES.set(List.of(ended));
+            AI_CLOSES_AFTER_END.set(true);
+
+            assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
+                    .containsExactly(AI_READY, ended);
+            assertEnded(sessionId);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @Test
+        @DisplayName("일시정지 후 복원한 회차도 마지막 답변을 마치면 평가를 등록한다")
+        void queuesEvaluationAfterResumedSessionExhaustsQuestions() {
+            long sessionId = pauseSession();
+            AI_ANSWER_REPLIES.set(List.of(AI_EXHAUSTED));
+
+            assertThat(exchangeLifecycle(sessionId, AI_RESUMED, FE_EVENT, "IN_PROGRESS"))
+                    .containsExactly(AI_RESUMED, AI_EXHAUSTED);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+        }
+
         @Test
         @DisplayName("종료 요청 없이 소켓만 닫으면 기존처럼 종료되고 평가 작업은 없다")
         void disconnectWithoutEndDoesNotQueueEvaluation() {
@@ -562,8 +706,8 @@ class SessionWebSocketTest {
         }
 
         @Test
-        @DisplayName("AI가 종료를 보내도 FE 종료 요청이 없으면 평가 작업은 없다")
-        void unsolicitedAiEndDoesNotQueueEvaluation() {
+        @DisplayName("AI가 USER 종료를 보내도 FE 종료 요청이 없으면 평가 작업은 없다")
+        void unsolicitedAiUserEndDoesNotQueueEvaluation() {
             long sessionId = createSession();
             AI_ENDS_ON_START.set(true);
 
@@ -843,6 +987,26 @@ class SessionWebSocketTest {
                 .bind("sessionId", sessionId).mapValue(Long.class).one();
     }
 
+    private void failEvaluationInserts(long sessionId, String sqlState, int failures) {
+        // PostgreSQL 시퀀스는 INSERT가 롤백돼도 시도 횟수를 보존한다.
+        database.sql("CREATE SEQUENCE ws_evaluation_attempts").then()
+                .then(database.sql("""
+                        CREATE FUNCTION ws_fail_evaluation_insert() RETURNS trigger LANGUAGE plpgsql AS $test$
+                        BEGIN
+                            IF NEW.session_id = %d AND nextval('ws_evaluation_attempts') <= %d THEN
+                                RAISE EXCEPTION USING ERRCODE = '%s', MESSAGE = '평가 등록 테스트 오류';
+                            END IF;
+                            RETURN NEW;
+                        END;
+                        $test$
+                        """.formatted(sessionId, failures, sqlState)).then())
+                .then(database.sql("""
+                        CREATE TRIGGER ws_fail_evaluation_insert BEFORE INSERT ON evaluation_jobs
+                        FOR EACH ROW EXECUTE FUNCTION ws_fail_evaluation_insert()
+                        """).then())
+                .block(TIMEOUT);
+    }
+
     private long createSession() {
         return createSession(Map.of("projectId", 1));
     }
@@ -944,9 +1108,9 @@ class SessionWebSocketTest {
     }
 
     private void assertEnded(long sessionId) {
-        assertThat(Flux.interval(Duration.ZERO, Duration.ofMillis(25))
-                .concatMap(tick -> status(sessionId)).filter("ENDED"::equals)
-                .next().block(TIMEOUT)).isEqualTo("ENDED");
+        assertThat(status(sessionId).filter("ENDED"::equals)
+                .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25)))
+                .block(TIMEOUT)).isEqualTo("ENDED");
     }
 
     private WebTestClient.ResponseSpec upgrade(long sessionId, String ticket, String origin) {
