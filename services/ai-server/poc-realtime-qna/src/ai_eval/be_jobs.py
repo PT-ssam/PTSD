@@ -294,12 +294,33 @@ def _failed(attempt_no: int, code: str) -> dict:
             'personas': None}
 
 
+def recover_persona_jobs() -> None:
+    # 운영 API는 SQLite 볼륨을 한 프로세스에서 사용한다. 실행 중 끊긴 작업은 GET에 실패를 반환한다.
+    with _db() as db:
+        db.execute("""
+            UPDATE ai_be_persona_jobs SET status='FAILED', error_code='AI_JOB_INTERRUPTED', updated_at=?,
+                result_json=json_object('attemptNo', attempt_no, 'status', 'FAILED', 'errorCode', 'AI_JOB_INTERRUPTED',
+                                        'personas', NULL, 'basePromptVersion', NULL)
+            WHERE status='RUNNING'
+            """, (_now(),))
+        queued = db.execute("""
+            SELECT job_id, attempt_no FROM ai_be_persona_jobs WHERE status='QUEUED' ORDER BY created_at
+            """).fetchall()
+    for job in queued:
+        _submit(run_persona_job, job['job_id'], job['attempt_no'])
+
+
 def run_persona_job(job_id: str, attempt_no: int) -> dict:
     """Runner: build → validate → store → (unless superseded) callback. Returns the stored result body."""
+    # 재기동으로 큐에 다시 넣은 작업도 한 번만 실행한다.
+    with _db() as db:
+        claimed = db.execute("""
+            UPDATE ai_be_persona_jobs SET status='RUNNING', updated_at=?
+            WHERE job_id=? AND attempt_no=? AND status='QUEUED'
+            """, (_now(), job_id, attempt_no)).rowcount
     row = _persona_row(job_id, attempt_no)
-    if not row or row['status'] not in ACTIVE:
+    if not claimed:
         return json.loads(row['result_json']) if row and row.get('result_json') else {}
-    _set_persona(job_id, attempt_no, status='RUNNING')
     request = json.loads(row['body_json'])
     try:
         result = build_persona_result(request)
