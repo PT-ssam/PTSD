@@ -207,13 +207,17 @@ public class DocumentJobRepository {
         return database.sql("""
                 WITH due AS (
                     SELECT j.job_id FROM project_document_jobs j
-                    JOIN projects p ON p.id=j.project_id AND p.status='PROCESSING' AND p.deleted_at IS NULL
+                    JOIN projects p ON p.id=j.project_id AND p.deleted_at IS NULL
                     JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
                     WHERE j.initial_draft_request IS NOT NULL AND (
-                        (j.status='DISPATCHED' AND COALESCE(j.next_reconcile_at, now()) <= now())
-                        OR (j.status='PENDING' AND j.dispatch_attempts >= :attempts AND j.next_dispatch_at <= now())
+                        (p.status='PROCESSING' AND (
+                            (j.status='DISPATCHED' AND COALESCE(j.next_reconcile_at, now()) <= now())
+                            OR (j.status='PENDING' AND j.dispatch_attempts >= :attempts AND j.next_dispatch_at <= now())
+                        )) OR (p.status='FAILED' AND j.status='FAILED' AND j.error_code='AI_JOB_LOST'
+                               AND j.next_reconcile_at <= now())
                     )
-                    ORDER BY CASE WHEN j.status='PENDING' THEN j.next_dispatch_at ELSE j.next_reconcile_at END NULLS FIRST,
+                    ORDER BY (j.status='FAILED'),
+                             CASE WHEN j.status='PENDING' THEN j.next_dispatch_at ELSE j.next_reconcile_at END NULLS FIRST,
                              j.job_id LIMIT :limit FOR UPDATE OF j SKIP LOCKED
                 )
                 UPDATE project_document_jobs j SET next_reconcile_at = now() + :ms * interval '1 millisecond',
@@ -329,13 +333,35 @@ public class DocumentJobRepository {
                 .one();
     }
 
-    public Mono<Boolean> finishProject(long projectId, ProjectStatus status) {
+    // 호출자가 프로젝트를 먼저 잠근다. true는 조회상 미접수였던 작업에 실제 결과를 반영했음을 뜻한다.
+    public Mono<Boolean> finishDraftJob(UUID jobId, DocumentJobResult result) {
+        var update = database.sql("""
+                WITH current_job AS (
+                    SELECT job_id, status='FAILED' AS recovered FROM project_document_jobs
+                    WHERE job_id=:job AND (
+                        status='DISPATCHED' OR (status='PENDING' AND dispatch_attempts > 0)
+                        OR (status='FAILED' AND error_code='AI_JOB_LOST' AND NOT :missing)
+                    )
+                    FOR UPDATE
+                )
+                UPDATE project_document_jobs j
+                SET status=:status, error_code=:error,
+                    next_reconcile_at=CASE WHEN :missing THEN j.next_reconcile_at END
+                FROM current_job c WHERE j.job_id=c.job_id
+                RETURNING c.recovered
+                """).bind("job", jobId).bind("status", result.status().name())
+                .bind("missing", "AI_JOB_LOST".equals(result.errorCode()));
+        update = result.errorCode() == null ? update.bindNull("error", String.class) : update.bind("error", result.errorCode());
+        return update.mapValue(Boolean.class).one();
+    }
+
+    public Mono<Boolean> changeProjectStatus(long projectId, ProjectStatus from, ProjectStatus to) {
         return database.sql("""
                 UPDATE projects SET status = CAST(:status AS project_status), updated_at = CURRENT_TIMESTAMP
-                WHERE id = :projectId AND status = 'PROCESSING'
+                WHERE id = :projectId AND status = CAST(:from AS project_status)
                 """)
                 .bind("projectId", projectId)
-                .bind("status", status.name())
+                .bind("from", from.name()).bind("status", to.name())
                 .fetch().rowsUpdated().map(count -> count == 1);
     }
 

@@ -18,6 +18,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -130,6 +131,13 @@ public class PersonaDispatcher {
                             log.warn("페르소나 상태 조회 응답 본문 없음 jobId={} attemptNo={}", lookup.jobId(), lookup.attemptNo());
                             return Mono.empty();
                         }));
+                    }
+                    if (response.statusCode().value() == 404) {
+                        // AI가 현재 시도의 미존재를 확인했다. 성공 콜백과 동일한 작업 잠금으로 반영한다.
+                        return response.bodyToMono(JsonNode.class)
+                                .filter(body -> "JOB_NOT_FOUND".equals(body.path("error").path("code").asString()))
+                                .map(body -> new AiStatus(lookup.jobId(), lookup.attemptNo(), "FAILED",
+                                        null, null, "AI_JOB_LOST"));
                     }
                     log.warn("페르소나 결과 조회 미확인 jobId={} httpStatus={}", lookup.jobId(), response.statusCode().value());
                     return Mono.empty();

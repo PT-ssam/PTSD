@@ -114,9 +114,11 @@ public class PersonaDispatchRepository {
                     JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL
                          AND (s.revision_key IS NULL) = (p.initial_persona_set_id IS NULL)
                     JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
-                    WHERE (j.status='DISPATCHED' OR (j.status='PENDING' AND j.dispatch_attempts>=:max))
+                    WHERE (j.status='DISPATCHED' OR (j.status='PENDING' AND j.dispatch_attempts>=:max)
+                           OR (j.status='FAILED' AND j.error_code='AI_JOB_LOST'
+                               AND (s.revision_key IS NOT NULL OR p.status='FAILED')))
                       AND j.dispatch_rejection_retry_at IS NULL AND j.next_dispatch_at <= now()
-                    ORDER BY j.next_dispatch_at, j.persona_generation_job_id LIMIT :limit
+                    ORDER BY (j.status='FAILED'), j.next_dispatch_at, j.persona_generation_job_id LIMIT :limit
                     FOR UPDATE OF j SKIP LOCKED
                 )
                 UPDATE persona_generation_jobs j SET next_dispatch_at=now()+:delay * interval '1 millisecond'

@@ -74,10 +74,10 @@ public class PersonaResultRepository {
                 .bind("priority", question.priority()).bind("metadata", question.metadata().toString()).then();
     }
 
-    public Mono<Void> publish(Job job, String version) {
+    public Mono<Void> publish(Job job, String version, boolean recovering) {
         var complete = db.sql("""
                 UPDATE persona_generation_jobs SET status='SUCCEEDED', completed_at=now(),
-                       base_prompt_version=:version, dispatch_rejection_retry_at=NULL
+                       base_prompt_version=:version, error_code=NULL, dispatch_rejection_retry_at=NULL
                 WHERE persona_generation_job_id=:id
                 """).bind("id", job.id()).bind("version", version).then();
         if (!job.initial()) return complete;
@@ -85,10 +85,11 @@ public class PersonaResultRepository {
         return complete.then(db.sql("""
                 UPDATE projects
                 SET initial_persona_set_id=:set,
-                    status=CASE WHEN status='PROCESSING' THEN 'READY'::project_status ELSE status END,
+                    status=CASE WHEN status='PROCESSING' OR (:recovering AND status='FAILED')
+                                THEN 'READY'::project_status ELSE status END,
                     updated_at=CURRENT_TIMESTAMP
                 WHERE id=:project
-                """).bind("set", job.setId()).bind("project", job.projectId()).then());
+                """).bind("set", job.setId()).bind("project", job.projectId()).bind("recovering", recovering).then());
     }
 
     public Mono<Void> markFailed(Job job, String errorCode) {
