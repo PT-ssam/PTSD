@@ -152,6 +152,81 @@ class RegistryTests(unittest.TestCase):
             reg['dismissed_candidates'] = [c['key'] for c in result['candidates']]
             self.assertEqual(m.scan(root, reg, self.rules)['candidates'], [])
 
+    def test_file_change_dismiss_is_limited_to_that_file_revision(self):
+        """한 번 제외한 파일도 이후 수정은 다시 검토하고, 무관한 커밋에는 재표시하지 않는다."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', temp, *args], stderr=subprocess.DEVNULL).decode().strip()
+            def commit(message):
+                git('add', '.')
+                git('commit', '-m', message)
+                return git('rev-parse', 'HEAD')
+            git('init')
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.invalid')
+            (root / 'services').mkdir()
+            target = root / 'services/unmapped.py'
+            target.write_text('value = 0\n')
+            base = commit('base')
+            reg = copy.deepcopy(self.reg)
+            reg['reviewed_commit'] = base
+            def file_candidates():
+                return [c for c in m.scan(root, reg, self.rules)['candidates']
+                        if c['path'] == 'services/unmapped.py']
+
+            target.write_text('value = 1\n')
+            first_revision = commit('first change')
+            first = file_candidates()[0]
+            self.assertEqual(first['signature'], 'FILE_CHANGE')
+            self.assertEqual(first['file_revision'], first_revision)
+            self.assertIn(first['key'], m.report_markdown(m.scan(root, reg, self.rules)))
+            # 실제 apply 결정을 거쳐 제외 기록을 저장하는 경로까지 확인한다.
+            reg = m.apply_decisions(reg, self.rules,
+                [{'action': 'dismiss', 'key': first['key'], 'reason': '이번 내부 처리 변경만 제외'}], first_revision)
+            self.assertEqual(file_candidates(), [])
+            self.assertEqual(file_candidates(), [])  # 같은 변경 재실행은 제외 유지
+
+            (root / 'services/other.py').write_text('other = 1\n')
+            commit('unrelated file')
+            self.assertEqual(file_candidates(), [])  # 무관한 커밋으로 HEAD가 바뀌어도 재표시하지 않음
+
+            target.write_text('value = 2\n')
+            second_revision = commit('same file changed later')
+            second = file_candidates()[0]
+            self.assertNotEqual(second['key'], first['key'])
+            self.assertEqual(second['file_revision'], second_revision)
+            self.assertIn(second['key'], m.report_markdown(m.scan(root, reg, self.rules)))
+            reg = m.apply_decisions(reg, self.rules,
+                [{'action': 'dismiss', 'key': second['key'], 'reason': '두 번째 변경도 기능 추가 아님'}], second_revision)
+            self.assertEqual(file_candidates(), [])
+
+            # 과거에 제외한 내용으로 되돌린 경우도 새로운 변경이므로 다시 검토한다.
+            target.write_text('value = 1\n')
+            revert_revision = commit('return to previously dismissed content')
+            reverted = file_candidates()[0]
+            self.assertNotIn(reverted['key'], {first['key'], second['key']})
+            self.assertEqual(reverted['file_revision'], revert_revision)
+            # 검토 기준 커밋을 전진시킨 뒤 같은 파일을 수정해도 다시 감지한다.
+            reg['reviewed_commit'] = revert_revision
+            self.assertEqual(file_candidates(), [])
+            target.write_text('value = 3\n')
+            commit('change after checkpoint')
+            self.assertEqual(len(file_candidates()), 1)
+
+    def test_legacy_file_dismiss_does_not_hide_new_revision(self):
+        """구버전 제외 키가 남아 있어도 새 변경 후보를 조용히 숨기지 않는다."""
+        old_key = 'code.' + m.hashlib.sha256(b'services/unmapped.py\0FILE_CHANGE').hexdigest()[:24]
+        new = m.candidate('services/unmapped.py', 'FILE_CHANGE', self.rules, file_revision=SHA)
+        self.assertNotEqual(old_key, new['key'])
+        with self.assertRaises(ValueError):
+            m.candidate('services/unmapped.py', 'FILE_CHANGE', self.rules)
+
+    def test_api_candidate_key_is_unchanged_by_file_revision(self):
+        """이번 수정 대상이 아닌 API 후보 키와 기존 관리 번호는 변경하지 않는다."""
+        old = 'code.' + m.hashlib.sha256(b'services/api.py\0POST /example').hexdigest()[:24]
+        self.assertEqual(m.candidate('services/api.py', 'POST /example', self.rules)['key'], old)
+
 
 if __name__ == '__main__':
     unittest.main()

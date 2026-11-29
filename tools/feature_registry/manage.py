@@ -214,11 +214,25 @@ def entries(path, text):
     return found, warnings
 
 
-def candidate(path, signature, rules):
-    """같은 경로·진입점은 재실행해도 같은 후보 키를 갖는다. FR/NFR 번호와는 별개다."""
-    return {"key": "code." + hashlib.sha256((path + "\0" + signature).encode()).hexdigest()[:24],
-            "path": path, "signature": signature, "suggestion": classify(path, signature, rules),
-            "review_required": True}
+def candidate(path, signature, rules, file_revision=None):
+    """API 후보는 경로·진입점으로, FILE_CHANGE는 해당 파일의 변경 커밋까지 구분한다.
+
+    FILE_CHANGE에 파일 경로만 쓰면 dismiss가 그 파일의 미래 변경까지 숨긴다.
+    반대로 저장소 HEAD를 쓰면 무관한 파일의 커밋마다 제외한 후보가 다시 나타난다.
+    따라서 해당 파일을 마지막으로 변경한 커밋을 쓴다. 같은 변경의 재검토는 같은 키,
+    실제 파일 재수정·되돌리기는 새 키가 된다. FR/NFR 관리 번호 자체는 바꾸지 않는다.
+    """
+    parts = [path, signature]
+    if signature == 'FILE_CHANGE':
+        if not file_revision or not re.fullmatch(r'[0-9a-f]{40}', file_revision):
+            raise ValueError('FILE_CHANGE 후보에는 파일의 변경 커밋 SHA가 필요합니다.')
+        parts.append(file_revision)
+    result = {"key": "code." + hashlib.sha256("\0".join(parts).encode()).hexdigest()[:24],
+              "path": path, "signature": signature, "suggestion": classify(path, signature, rules),
+              "review_required": True}
+    if signature == 'FILE_CHANGE':
+        result['file_revision'] = file_revision
+    return result
 
 
 def scan(root, registry, rules, base=None, target="HEAD"):
@@ -265,7 +279,9 @@ def scan(root, registry, rules, base=None, target="HEAD"):
         removed.extend({"path": old, "signature": s, "review_required": True} for s in sorted(previous - current))
         # API가 없는 화면·처리 파일도 새 업무일 수 있다. 미연결 파일은 검토 후보로 남긴다.
         if not linked and not additions and status != "D":
-            candidates.append(candidate(new, "FILE_CHANGE", rules))
+            # HEAD 전체가 아니라 이 파일의 마지막 변경 시점에만 제외 결정을 묶는다.
+            revision = git(root, 'log', '-1', '--format=%H', target, '--', new).decode().strip()
+            candidates.append(candidate(new, "FILE_CHANGE", rules, file_revision=revision))
     dismissed = set(registry.get("dismissed_candidates", []))
     existing = {r["key"] for r in registry["requirements"]}
     candidates = [c for c in candidates if c["key"] not in dismissed | existing]
