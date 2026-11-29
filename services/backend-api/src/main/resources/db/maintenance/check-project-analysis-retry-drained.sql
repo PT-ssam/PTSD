@@ -1,4 +1,4 @@
--- 재시도 접수를 닫은 뒤 실행한다. 진행 중인 작업이 있으면 롤백 점검을 실패시킨다.
+-- 재시도 접수를 닫은 뒤 실행한다. 진행 중이거나 늦은 결과를 받을 수 있는 작업이 남으면 점검을 실패시킨다.
 DO $guard$
 DECLARE
     remaining text;
@@ -26,11 +26,14 @@ BEGIN
         SELECT 'draft' FROM project_document_jobs d
         JOIN retried_projects p ON p.id = d.project_id
         WHERE d.status IN ('PENDING', 'DISPATCHED')
+           OR (d.status = 'FAILED' AND d.error_code = 'AI_JOB_LOST')
         UNION ALL
         SELECT 'questions' FROM persona_generation_jobs j
         JOIN persona_sets s ON s.persona_set_id = j.persona_set_id
         JOIN retried_projects p ON p.id = s.project_id
-        WHERE s.revision_key IS NULL AND j.status IN ('PENDING', 'DISPATCHED')
+        WHERE s.revision_key IS NULL
+          AND (j.status IN ('PENDING', 'DISPATCHED')
+               OR (j.status = 'FAILED' AND j.error_code = 'AI_JOB_LOST'))
         UNION ALL
         SELECT 'parsing' FROM project_file_parsing_jobs j
         JOIN submitted_files f ON f.id = j.file_id
