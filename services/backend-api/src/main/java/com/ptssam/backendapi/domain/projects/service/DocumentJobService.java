@@ -65,9 +65,8 @@ public class DocumentJobService {
     @Transactional
     public Mono<List<InitialDraftDispatch>> claimInitialDrafts(int limit, int maxAttempts, Duration lease, Duration grace) {
         boolean requireEmbeddingIndex = embeddingIndex.enabled();
-        Mono<Void> failures = requireEmbeddingIndex
-                ? repository.failPendingDraftsWithFailedIndex(limit) : Mono.empty();
-        return withLockTimeout(failures
+        // 초안을 선점하기 전에 제출 파일의 최종 실패를 프로젝트에 반영한다.
+        return withLockTimeout(repository.failPendingDraftsWithFailedFiles(limit, requireEmbeddingIndex)
                 .thenMany(repository.claimInitialDrafts(limit, maxAttempts, lease, grace, requireEmbeddingIndex))
                 .concatMap(job -> draftRequestBody(job)
                         .map(body -> new InitialDraftDispatch(job.claim(), body)))

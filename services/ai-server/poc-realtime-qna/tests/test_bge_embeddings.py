@@ -54,7 +54,9 @@ class BGEEmbeddingTests(unittest.TestCase):
             factory.assert_called_once_with('/models/bge-m3', device='cpu', local_files_only=True)
             remote.assert_not_called()
             self.assertIs(file_embedding.embedding_provider(), worker)
-            remote.assert_called_once_with(base_url='https://file-worker.invalid', token='test-file-token')
+            remote.assert_called_once_with(
+                base_url='https://file-worker.invalid', token='test-file-token', embedding_retries=0,
+            )
 
     def test_query_embedding_defaults_to_the_cached_model_and_rejects_blank_path(self):
         """전용 경로를 생략하면 기본 BGE-M3 캐시를 사용하고 빈 문자열은 거절한다."""
