@@ -45,6 +45,9 @@ import java.time.Duration;
 import java.net.URI;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import reactor.netty.http.server.HttpServer;
 import reactor.core.scheduler.Schedulers;
 import java.util.ArrayList;
@@ -328,6 +331,196 @@ class InitialPersonaIntegrationTest {
             }
         });
         assertInitialDraftCompleted(job);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"PENDING", "DISPATCHED"})
+    @DisplayName("초안 조회에서 경로 404는 대기하고 작업 미존재는 실패로 확정한다")
+    void failsMissingInitialDraft(String status) {
+        UUID job = seedInitialDraftJob(status);
+        String path = "/internal/initial-persona-draft-jobs/" + job;
+        withMissingJobLookup(path, uri -> new DocumentJobDispatcher(jobs, mapper, uri,
+                        new DocumentJobDispatcher.DispatchProperties(
+                                "persona-test", Duration.ofMinutes(2), true, Duration.ofMinutes(1)))
+                .reconcileDueJobs().block(TIMEOUT), () -> {
+            assertProjectStatus("PROCESSING");
+            assertThat(db.sql("SELECT status FROM project_document_jobs WHERE job_id=:job")
+                    .bind("job", job).mapValue(String.class).one().block(TIMEOUT)).isEqualTo(status);
+            db.sql("UPDATE project_document_jobs SET next_dispatch_at=now(), next_reconcile_at=now() WHERE job_id=:job")
+                    .bind("job", job).then().block(TIMEOUT);
+        });
+        assertThat(db.sql("SELECT status, error_code FROM project_document_jobs WHERE job_id=:job")
+                .bind("job", job).fetch().one().block(TIMEOUT))
+                .containsEntry("status", "FAILED").containsEntry("error_code", "AI_JOB_LOST");
+        assertProjectStatus("FAILED");
+        assertCounts(0, 0, 0, 0);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"PENDING", "DISPATCHED"})
+    @DisplayName("질문 조회에서 경로 404는 대기하고 현재 시도의 작업 미존재는 실패로 확정한다")
+    void failsMissingPersonaJob(String status) {
+        long set = registerInitialSet();
+        UUID job = markPersonaJobSent(set);
+        db.sql("""
+                UPDATE persona_generation_jobs
+                SET status=CAST(:status AS persona_generation_job_status),
+                    attempt_no=2, dispatch_attempts=:dispatches, next_dispatch_at=now()
+                WHERE persona_generation_job_id=:job
+                """).bind("status", status).bind("job", job).bind("dispatches", status.equals("PENDING") ? 4 : 1)
+                .then().block(TIMEOUT);
+        String path = "/internal/persona-generation-jobs/" + job + "?attemptNo=2";
+        withMissingJobLookup(path, uri -> personaDispatcher(uri.getPort()).runDueJobs().block(TIMEOUT), () -> {
+            assertProjectStatus("PROCESSING");
+            assertThat(jobStatus(set)).isEqualTo(status);
+            forceLookup(set);
+        });
+        assertGeneration(set, "FAILED", "AI_JOB_LOST");
+        assertProjectStatus("FAILED");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"콜백", "상태 조회"})
+    @DisplayName("마지막 초안 요청이 늦게 접수돼도 다섯 번째 전송 없이 최초 구성을 등록한다")
+    void recoversLateInitialDraft(String recovery) {
+        UUID job = seedInitialDraftJob("PENDING");
+        db.sql("UPDATE project_document_jobs SET dispatch_attempts=3 WHERE job_id=:job")
+                .bind("job", job).then().block(TIMEOUT);
+        byte[] success = mapper.writeValueAsBytes(Map.of("status", "SUCCEEDED", "projectId", Long.toString(project),
+                "jobId", job, "personas", drafts));
+        String path = "/internal/initial-persona-draft-jobs";
+        withLateAcceptance(path, path + "/" + job, job, success, (port, accept) -> {
+            var dispatcher = new DocumentJobDispatcher(jobs, mapper, URI.create("ws://127.0.0.1:" + port),
+                    new DocumentJobDispatcher.DispatchProperties("persona-test", Duration.ofMinutes(2), true, Duration.ofMinutes(1)));
+            dispatcher.dispatchDueJobs().block(TIMEOUT);
+            forceDraftLookup(job);
+            dispatcher.runDueJobs().block(TIMEOUT);
+            assertProjectStatus("FAILED");
+            assertThat(draftState(job)).containsEntry("status", "FAILED")
+                    .containsEntry("error_code", "AI_JOB_LOST").containsEntry("dispatch_attempts", 4);
+
+            accept.run();
+            if (recovery.equals("콜백")) {
+                postInitial("test-persona-worker", drafts, job).expectStatus().isOk();
+            } else {
+                forceDraftLookup(job);
+                dispatcher.runDueJobs().block(TIMEOUT);
+            }
+            assertInitialDraftCompleted(job);
+            postInitial("test-persona-worker", drafts, job).expectStatus().isOk();
+            assertCounts(5, 1, 5, 1);
+            assertThat(draftState(job)).containsEntry("error_code", null).containsEntry("dispatch_attempts", 4);
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"콜백", "상태 조회"})
+    @DisplayName("마지막 질문 요청이 늦게 접수돼도 다섯 번째 전송 없이 질문을 한 번만 저장한다")
+    void recoversLatePersonaJob(String recovery) {
+        long set = registerInitialSet();
+        db.sql("INSERT INTO project_document_jobs(project_id,status,files) VALUES (:p,'SUCCEEDED','[]')")
+                .bind("p", project).then().block(TIMEOUT);
+        UUID job = db.sql("""
+                UPDATE persona_generation_jobs SET attempt_no=2, dispatch_attempts=3, next_dispatch_at=now()
+                WHERE persona_set_id=:set RETURNING persona_generation_job_id
+                """).bind("set", set).mapValue(UUID.class).one().block(TIMEOUT);
+        var people = db.sql("SELECT persona_id FROM persona_set_members WHERE persona_set_id=:set")
+                .bind("set", set).mapValue(Long.class).all()
+                .map(id -> new Member(id, "프롬프트 " + id, questions("늦게 받은 질문 " + id))).collectList().block(TIMEOUT);
+        var success = new PersonaGenerationResult(2, "SUCCEEDED", "v1", people, null);
+        String path = "/internal/persona-generation-jobs";
+        withLateAcceptance(path, path + "/" + job + "?attemptNo=2", job, personaLookupPayload(job, success),
+                (port, accept) -> {
+                    var dispatcher = personaDispatcher(port);
+                    dispatcher.runDueJobs().block(TIMEOUT);
+                    forceLookup(set);
+                    dispatcher.runDueJobs().block(TIMEOUT);
+                    assertProjectStatus("FAILED");
+                    assertGeneration(set, "FAILED", "AI_JOB_LOST");
+
+                    accept.run();
+                    if (recovery.equals("콜백")) {
+                        callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+                    } else {
+                        forceLookup(set);
+                        dispatcher.runDueJobs().block(TIMEOUT);
+                    }
+                    assertProjectStatus("READY");
+                    assertGeneration(set, "SUCCEEDED", null);
+                    callback(job, success, "test-persona-worker").expectStatus().isNoContent();
+                    assertThat(db.sql("""
+                            SELECT attempt_no, dispatch_attempts FROM persona_generation_jobs WHERE persona_set_id=:set
+                            """).bind("set", set).fetch().one().block(TIMEOUT))
+                            .containsEntry("attempt_no", 2).containsEntry("dispatch_attempts", 4);
+                    assertThat(db.sql("""
+                            SELECT question_text FROM questions JOIN persona_set_members USING (persona_id)
+                            WHERE persona_set_id=:set
+                            """).bind("set", set).mapValue(String.class).all().collectList().block(TIMEOUT))
+                            .containsExactlyInAnyOrderElementsOf(people.stream()
+                                    .map(person -> "늦게 받은 질문 " + person.personaId()).toList());
+                });
+    }
+
+    private void withLateAcceptance(String postPath, String getPath, UUID job, byte[] success,
+                                    BiConsumer<Integer, Runnable> verify) {
+        var requests = new CopyOnWriteArrayList<String>();
+        var posted = new AtomicReference<String>();
+        var completed = new AtomicReference<byte[]>();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            if ("POST".equals(req.method().name()) && postPath.equals(req.uri())) {
+                requests.add("POST");
+                return req.receive().aggregate().asString().doOnNext(posted::set).then(Mono.never());
+            }
+            if ("GET".equals(req.method().name()) && getPath.equals(req.uri())) {
+                requests.add("GET");
+                byte[] body = completed.get();
+                res.header("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+                return body == null ? res.status(404).sendString(Mono.just("{\"error\":{\"code\":\"JOB_NOT_FOUND\"}}"))
+                        : res.sendByteArray(Mono.just(body));
+            }
+            return res.status(404).send();
+        }).bindNow(TIMEOUT);
+        try {
+            verify.accept(server.port(), () -> {
+                assertThat(requests).containsExactly("POST", "GET");
+                assertThat(mapper.readTree(posted.get()).path("jobId").asString()).isEqualTo(job.toString());
+                completed.set(success);
+            });
+            assertThat(requests.stream().filter("POST"::equals)).hasSize(1);
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private void forceDraftLookup(UUID job) {
+        db.sql("UPDATE project_document_jobs SET next_dispatch_at=now(), next_reconcile_at=now() WHERE job_id=:job")
+                .bind("job", job).then().block(TIMEOUT);
+    }
+
+    private Map<String, Object> draftState(UUID job) {
+        return db.sql("SELECT status, error_code, dispatch_attempts FROM project_document_jobs WHERE job_id=:job")
+                .bind("job", job).fetch().one().block(TIMEOUT);
+    }
+
+    private void withMissingJobLookup(String path, Consumer<URI> lookup, Runnable checkAndReschedule) {
+        var requests = new CopyOnWriteArrayList<String>();
+        var replies = new AtomicInteger();
+        var server = HttpServer.create().host("127.0.0.1").port(0).handle((req, res) -> {
+            requests.add(req.method().name() + " " + req.uri());
+            if (!"GET".equals(req.method().name()) || !path.equals(req.uri())) return res.status(500).send();
+            String body = replies.getAndIncrement() == 0 ? "{\"detail\":\"Not Found\"}"
+                    : "{\"error\":{\"code\":\"JOB_NOT_FOUND\"}}";
+            return res.status(404).header("Content-Type", MediaType.APPLICATION_JSON_VALUE).sendString(Mono.just(body));
+        }).bindNow(TIMEOUT);
+        try {
+            var uri = URI.create("ws://127.0.0.1:" + server.port());
+            lookup.accept(uri);
+            checkAndReschedule.run();
+            lookup.accept(uri);
+            assertThat(requests).containsExactly("GET " + path, "GET " + path);
+        } finally {
+            server.disposeNow(TIMEOUT);
+        }
     }
 
     private UUID seedInitialDraftJob(String status) {

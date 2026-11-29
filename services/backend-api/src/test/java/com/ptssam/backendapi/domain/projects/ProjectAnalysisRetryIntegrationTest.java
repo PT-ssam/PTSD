@@ -414,7 +414,7 @@ class ProjectAnalysisRetryIntegrationTest {
         }
 
         @Test
-        @DisplayName("롤백 점검은 질문만 재시도하는 작업이 대기 또는 접수 중이면 실패한다")
+        @DisplayName("롤백 점검은 질문만 재시도하는 작업에 늦은 결과가 올 수 있으면 실패한다")
         void waitsForQuestionOnlyRetryBeforeRollback() throws java.io.IOException {
             var guard = new ClassPathResource("db/maintenance/check-project-analysis-retry-drained.sql")
                     .getContentAsString(StandardCharsets.UTF_8);
@@ -436,8 +436,41 @@ class ProjectAnalysisRetryIntegrationTest {
                     .hasStackTraceContaining("Pending project analysis retries: questions=1");
 
             database.sql("""
-                    UPDATE persona_generation_jobs SET status='SUCCEEDED', completed_at=now()
+                    UPDATE persona_generation_jobs
+                    SET status='FAILED', error_code='AI_JOB_LOST', completed_at=now(),
+                        dispatch_attempts=4, next_dispatch_at=now() + interval '1 minute'
                     WHERE persona_generation_job_id=:job
+                    """).bind("job", job).then().block(TIMEOUT);
+            assertThatThrownBy(() -> database.sql(guard).then().block(TIMEOUT))
+                    .hasStackTraceContaining("Pending project analysis retries: questions=1");
+
+            database.sql("""
+                    UPDATE persona_generation_jobs SET status='SUCCEEDED', error_code=NULL, completed_at=now()
+                    WHERE persona_generation_job_id=:job
+                    """).bind("job", job).then().block(TIMEOUT);
+            database.sql(guard).then().block(TIMEOUT);
+        }
+
+        @Test
+        @DisplayName("롤백 점검은 초안 미접수 후 늦은 결과가 올 수 있으면 실패하고 실제 실패가 확정되면 통과한다")
+        void waitsForLateDraftBeforeRollback() throws java.io.IOException {
+            var guard = new ClassPathResource("db/maintenance/check-project-analysis-retry-drained.sql")
+                    .getContentAsString(StandardCharsets.UTF_8);
+            addFile("RFP");
+            UUID job = draft("FAILED", 4);
+            database.sql("UPDATE projects SET analysis_attempt=2 WHERE id=:project")
+                    .bind("project", project).then().block(TIMEOUT);
+            database.sql("""
+                    UPDATE project_document_jobs
+                    SET error_code='AI_JOB_LOST', next_reconcile_at=now() + interval '1 minute'
+                    WHERE job_id=:job
+                    """).bind("job", job).then().block(TIMEOUT);
+            assertThatThrownBy(() -> database.sql(guard).then().block(TIMEOUT))
+                    .hasStackTraceContaining("Pending project analysis retries: draft=1");
+
+            database.sql("""
+                    UPDATE project_document_jobs SET error_code='AI_JOB_INTERRUPTED', next_reconcile_at=NULL
+                    WHERE job_id=:job
                     """).bind("job", job).then().block(TIMEOUT);
             database.sql(guard).then().block(TIMEOUT);
         }
