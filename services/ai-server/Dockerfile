@@ -5,7 +5,9 @@
 # 모델 가중치(BGE-M3, faster-whisper)는 이미지에 넣지 않는다. 처음 실행 때 HF_HOME 볼륨에 내려받고 이후 재사용한다.
 FROM python:3.12-slim
 
+# libreoffice-* = DOC·PPT → DOCX·PPTX 변환(파일 worker), libgl1·libglib2.0-0 = docling(opencv) 런타임
 RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1 ffmpeg curl \
+        libreoffice-writer libreoffice-impress libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv==0.12.19 \
     && useradd --create-home --uid 10001 app
@@ -13,13 +15,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1 ffm
 WORKDIR /app/poc-realtime-qna
 COPY poc-realtime-qna/pyproject.toml poc-realtime-qna/uv.lock ./
 # bge = sentence-transformers(BGE-M3), voice-lab = faster-whisper(답변 최종 STT)·sherpa-onnx(SenseVoice·VAD),
-# file-jobs = celery(파일 worker), parser = pymupdf·hwp 파서(파일 worker). API 와 worker 가 같은 이미지를 쓴다
+# file-jobs = celery(파일 worker), parser = pymupdf·hwp·docling 파서(파일 worker). API 와 worker 가 같은 이미지를 쓴다
 # 클러스터 일반 노드는 GPU가 없고 Harbor 프로젝트 한도가 10GiB라, CUDA torch(이미지 10.8GB) 대신 CPU torch를 깐다.
+# torchvision(docling)도 torch 와 짝이 맞는 CPU 빌드를 같은 인덱스에서 받는다(아래 grep 이 req.txt 에서 둘 다 뺀다).
 RUN uv venv .venv --python 3.12 \
     && uv export --frozen --no-dev --extra bge --extra voice-lab --extra file-jobs --extra parser --no-hashes --no-emit-project \
        | grep -vE '^(torch|triton|nvidia-)' > /tmp/req.txt \
-    && TORCH=$(uv export --frozen --no-dev --extra bge --no-hashes --no-emit-project | grep -E '^torch==' | cut -d' ' -f1) \
-    && uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "$TORCH" \
+    && TORCH=$(uv export --frozen --no-dev --extra bge --extra parser --no-hashes --no-emit-project | grep -E '^(torch|torchvision)==' | cut -d' ' -f1) \
+    && uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu $TORCH \
     && uv pip install --python .venv/bin/python -r /tmp/req.txt \
     && rm -rf /root/.cache /tmp/req.txt
 
