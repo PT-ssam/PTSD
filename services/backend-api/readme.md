@@ -109,6 +109,37 @@ DB 없이 프로필 설정만 확인하려면 다음 테스트를 실행한다.
 ./gradlew test --tests com.ptssam.backendapi.config.ProfileConfigurationTest
 ```
 
+## 프로젝트 분석 재시도
+
+프로젝트 상세 조회 `GET /api/project/{projectId}`의 `canRetry`가 켜져 있으면 같은 상세의 `analysisAttempt`를 보낸다.
+
+```http
+POST /api/project/42/retry
+Content-Type: application/json
+
+{"analysisAttempt":1}
+```
+
+소유자 인증과 기존 CSRF 헤더·쿠키를 사용한다. 접수되면 `202`로 `data.projectId`, `data.status`, `data.analysisAttempt`를 반환한다. 같은 실패 회차로 다시 보내면 이미 시작한 회차를 돌려준다. 완료 상태라면 `200`, 재시도할 수 없는 상태나 오래된 회차는 `409`다. 프로젝트가 없거나 타인 소유·휴지통 상태면 `404`다.
+
+원본 파일과 성공한 결과는 보존한다. 재파싱이 필요한 경우에만 해당 파일의 새 작업 ID 아래에 결과를 저장한다. 처리 상태는 기존 프로젝트 상세와 파일 목록으로 확인한다.
+
+적재가 켜진 환경에서 제출 파일의 임베딩 결과가 크기 한도를 초과하면 상세의 `canRetry`는 `false`다. 같은 회차로 직접 호출하면 `409`를 반환한다. 이 경우 파일을 줄여 새 프로젝트에 제출한다.
+
+`PROJECT_ANALYSIS_RETRY_ENABLED`는 기본 `false`다. 이때 상세의 `canRetry`는 `false`이고 요청은 `503`이다. V003을 적용한 뒤 AI API·파일 워커와 BE 파드를 모두 새 버전으로 교체하고 플래그를 켠다.
+
+### 수동 재시도 배포 롤백
+
+1. 모든 BE 파드에서 `PROJECT_ANALYSIS_RETRY_ENABLED=false`가 적용될 때까지 기다린다. 기존 BE·AI 워커는 계속 실행한다.
+2. 레포 루트에서 운영 PostgreSQL 주 서버 접속 정보(`PTSSAM_PRIMARY_DB`)를 지정하고 아래 점검을 실행한다. 복제본에서는 점검이 실패한다. 파싱·임베딩·적재·초안과 **질문만 다시 만드는 작업**이 모두 끝나야 통과한다. 탈퇴 계정의 작업은 집계에서 제외한다.
+3. 종료 코드가 0이면 구버전으로 교체한다. 실패 메시지에 남은 단계별 작업 수가 나오면 현재 버전에서 처리한 뒤 다시 점검한다.
+
+```bash
+psql -X --dbname="${PTSSAM_PRIMARY_DB:?운영 PostgreSQL 주 서버 접속 정보가 필요합니다}" -v ON_ERROR_STOP=1 -f services/backend-api/src/main/resources/db/maintenance/check-project-analysis-retry-drained.sql
+```
+
+청크 적재를 사용하지 않는 환경에서는 명령 앞에 `PGOPTIONS='-c ptssam.rollback_check_embedding_index=off'`를 붙인다.
+
 ## prod 최초 운영자 등록
 
 `schema.sql` 기준 기존 회원과 신규 가입의 기본 역할은 `USER`다.
