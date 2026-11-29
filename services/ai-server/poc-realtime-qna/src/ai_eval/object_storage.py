@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 
+_MISSING_OBJECT_CODES = {'NoSuchKey', '404', 'NotFound'}
+
+
 class StorageConfigurationError(RuntimeError):
     pass
 
@@ -74,7 +77,7 @@ class S3Storage:
             response = self._client.get_object(Bucket=self.bucket, Key=key)
         except ClientError as exc:
             code = self._code(exc)
-            if code in {'NoSuchKey', '404', 'NotFound'}:
+            if code in _MISSING_OBJECT_CODES:
                 raise SourceNotFoundError(key) from exc
             if code in {'AccessDenied', '403', 'Forbidden'}:
                 raise SourceAccessError(key) from exc
@@ -101,9 +104,20 @@ class S3Storage:
         try:
             return self._client.get_object(Bucket=self.bucket, Key=key)['Body'].read()
         except ClientError as exc:
-            if self._code(exc) in {'NoSuchKey', '404', 'NotFound'}:
+            if self._code(exc) in _MISSING_OBJECT_CODES:
                 return None
             raise
+
+    def object_exists(self, key: str) -> bool:
+        """Check the final object without downloading its contents."""
+        from botocore.exceptions import ClientError
+        try:
+            self._client.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            if self._code(exc) in _MISSING_OBJECT_CODES:
+                return False
+            raise
+        return True
 
     def put_if_absent(self, key: str, data: bytes, content_type: str) -> bool:
         """Publish an immutable artifact. False means another PUT already succeeded."""

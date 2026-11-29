@@ -8,6 +8,8 @@ from redis import Redis
 PREFIX = 'ptssam:file-jobs:'
 DUE = PREFIX + 'due'
 LEASE = 90
+MAX_EXECUTION_ATTEMPTS = 4
+CLAIM_EXHAUSTED = 2
 
 
 def redis_url():
@@ -63,18 +65,27 @@ def reserve_deliveries(limit=32):
 
 
 def claim(key, owner):
-    # Even duplicate broker deliveries must acquire ownership. Redis time also governs callback backoff.
+    # 콜백 전달은 실행 횟수에 포함하지 않는다. 소유권과 실행 횟수는 함께 갱신한다.
     return client().eval("""
         local now = tonumber(redis.call('TIME')[1])
         if redis.call('ZSCORE', KEYS[2], KEYS[1]) == false then return 0 end
         if tonumber(redis.call('HGET', KEYS[1], 'lease') or 0) > now then return 0 end
         if tonumber(redis.call('HGET', KEYS[1], 'retry_at') or 0) > now then return 0 end
         local status = redis.call('HGET', KEYS[1], 'status')
-        if status == 'QUEUED' then redis.call('HSET', KEYS[1], 'status', 'RUNNING') end
+        local claimed = 1
+        if status == 'QUEUED' or status == 'RUNNING' then
+            local executions = tonumber(redis.call('HGET', KEYS[1], 'execution_attempts') or 0)
+            if executions >= tonumber(ARGV[3]) then
+                claimed = 2
+            else
+                redis.call('HINCRBY', KEYS[1], 'execution_attempts', 1)
+                redis.call('HSET', KEYS[1], 'status', 'RUNNING')
+            end
+        end
         redis.call('HSET', KEYS[1], 'owner', ARGV[1], 'lease', now + ARGV[2])
         redis.call('ZADD', KEYS[2], now + ARGV[2], KEYS[1])
-        return 1
-    """, 2, key, DUE, owner, LEASE)
+        return claimed
+    """, 2, key, DUE, owner, LEASE, MAX_EXECUTION_ATTEMPTS)
 
 
 def renew(key, owner):

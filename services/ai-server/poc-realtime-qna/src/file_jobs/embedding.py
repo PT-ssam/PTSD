@@ -25,7 +25,8 @@ def embedding_provider():
         token = os.environ.get("FILE_EMBEDDING_TOKEN", "").strip()
         if not url or not token:
             raise EmbeddingConfigurationError("remote requires FILE_EMBEDDING_URL and FILE_EMBEDDING_TOKEN")
-        return InferenceClient(base_url=url, token=token)
+        # 원격 호출 실패는 워커에서 파일 단위로 재시도한다.
+        return InferenceClient(base_url=url, token=token, embedding_retries=0)
     raise EmbeddingConfigurationError(f"Unknown FILE_EMBEDDING_PROVIDER: {mode}")
 
 

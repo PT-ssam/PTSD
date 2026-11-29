@@ -32,7 +32,8 @@ def _shared_client(base_url: str, token: str, timeout: float, proxy: str | None)
 
 class InferenceClient:
     def __init__(self, *, base_url: str | None = None, token: str | None = None,
-                 transport: httpx.BaseTransport | None = None, timeout: float = 300, proxy: str | None = None) -> None:
+                 transport: httpx.BaseTransport | None = None, timeout: float = 300, proxy: str | None = None,
+                 embedding_retries: int | None = None) -> None:
         url = (base_url or os.environ.get('PTSSAM_INFERENCE_URL', '')).rstrip('/')
         token = token or os.environ.get('PTSSAM_INFERENCE_TOKEN', '')
         parsed = urlparse(url)
@@ -41,6 +42,7 @@ class InferenceClient:
         if len(token) < 32:
             raise GatewayConfigurationError('PTSSAM_INFERENCE_TOKEN must have at least 32 characters')
         self._base_url, self._token, self._timeout, self._transport = url, token, timeout, transport
+        self._embedding_retries = embedding_retries
         # e.g. the Tailscale sidecar's HTTP proxy (http://127.0.0.1:1056) to reach a tailnet-only host
         self._proxy = proxy if proxy is not None else (os.environ.get('PTSSAM_EMBED_PROXY', '').strip() or None)
         self.model_id = SELECTED_EMBEDDING_MODEL
@@ -87,7 +89,10 @@ class InferenceClient:
 
     def embed(self, texts: Sequence[str]) -> list[EmbeddedText]:
         # Embeddings are idempotent and short: retry brief network/tunnel hiccups (PTSSAM_EMBED_RETRIES, default 2).
-        response = self._post('/v1/embed', {'texts': list(texts)}, retries=int(os.environ.get('PTSSAM_EMBED_RETRIES', '2')))
+        retries = self._embedding_retries
+        if retries is None:
+            retries = int(os.environ.get('PTSSAM_EMBED_RETRIES', '2'))
+        response = self._post('/v1/embed', {'texts': list(texts)}, retries=retries)
         response.raise_for_status()
         items = response.json()['data']
         if len(items) != len(texts):
