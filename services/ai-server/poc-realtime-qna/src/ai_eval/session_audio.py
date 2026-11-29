@@ -462,7 +462,10 @@ class AudioSession:
 
     async def drain(self) -> None:
         while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            batch = tuple(self._tasks)
+            await asyncio.gather(*batch, return_exceptions=True)
+            # 이미 끝난 태스크만 있으면 gather가 콜백 실행 전에 반환할 수 있다.
+            self._tasks.difference_update(batch)
 
     # ------------------------------------------------------------ 내부
 

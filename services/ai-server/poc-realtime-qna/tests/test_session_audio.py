@@ -2,6 +2,7 @@
 
 턴 로직 결합(박준형 TurnLogic)은 수요일 11:30에 실제로 붙여 본다. 여기서는 SessionTransport · WS 경로 · 턴 종료 규칙만 본다.
 """
+import asyncio
 import json
 import os
 import time
@@ -15,6 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 from src.ai_eval import be_contract as C
 from src.ai_eval import session_audio as SA
 from src.ai_eval.interfaces import OutgoingQuestion
+from src.ai_eval.session_turns import TurnLogic
 
 SPEECH = b'\x10\x00' * 320          # 640 B, 가짜 VAD에서 "말"
 SILENCE = bytes(640)                # 640 B, "무음"
@@ -90,6 +92,112 @@ class Engines:
 def start_message(**data):
     return json.dumps({'v': 1, 'type': 'session.start', 'seq': 0, 'ts': '2026-11-25T02:30:00Z',
                        'data': {'sessionId': '1', **data}})
+
+
+class SessionDrainTest(unittest.IsolatedAsyncioTestCase):
+    def owners(self):
+        return (SA.AudioSession(mock.AsyncMock(), mock.AsyncMock(),
+                                handler_factory=FakeTurns, engines=Engines().build()),
+                TurnLogic(mock.AsyncMock()))
+
+    def observe_gathers(self, observed):
+        gather = asyncio.gather
+        seen = set()
+
+        def checked_gather(*tasks, **kwargs):
+            batch = frozenset(tasks)
+            # 같은 그룹을 반복 대기하면 타임아웃에 맡기지 않고 즉시 실패시킨다.
+            self.assertNotIn(batch, seen, '이미 기다린 태스크 그룹을 다시 기다렸습니다.')
+            seen.add(batch)
+            observed.put_nowait(batch)
+            return gather(*tasks, **kwargs)
+
+        return mock.patch.object(asyncio, 'gather', side_effect=checked_gather)
+
+    async def next_gather(self, observed, drain):
+        batch_ready = asyncio.create_task(observed.get())
+        try:
+            done, _ = await asyncio.wait({batch_ready, drain}, timeout=2,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if drain in done:
+                drain.result()
+                self.fail('다음 태스크 그룹을 기다리기 전에 drain이 끝났습니다.')
+            self.assertIn(batch_ready, done, '제한 시간 안에 다음 대기를 확인하지 못했습니다.')
+            return batch_ready.result()
+        finally:
+            if not batch_ready.done():
+                batch_ready.cancel()
+                await asyncio.wait({batch_ready})
+
+    async def test_drains_already_completed_tracked_task(self):
+        """완료됐지만 추적 목록에 남아 있는 태스크도 정리한다."""
+        for owner in self.owners():
+            with self.subTest(owner=type(owner).__name__):
+                task = asyncio.create_task(asyncio.sleep(0))
+                await task
+                owner._tasks.add(task)
+                task.add_done_callback(owner._tasks.discard)
+                observed = asyncio.Queue()
+                with self.observe_gathers(observed):
+                    await owner.drain()
+                self.assertEqual(observed.get_nowait(), {task})
+                self.assertTrue(observed.empty())
+                self.assertFalse(owner._tasks)
+
+    async def test_drains_tasks_added_while_waiting(self):
+        """먼저 기다리던 태스크가 새 작업을 등록하면 그 작업도 마칠 때까지 기다린다."""
+        gather = asyncio.gather
+        for owner in self.owners():
+            with self.subTest(owner=type(owner).__name__):
+                allow_spawn = asyncio.Event()
+                allow_finish = asyncio.Event()
+                completed = asyncio.Event()
+                observed = asyncio.Queue()
+                followup_task = None
+
+                async def followup():
+                    await allow_finish.wait()
+                    completed.set()
+
+                async def first():
+                    nonlocal followup_task
+                    await allow_spawn.wait()
+                    owner._spawn(followup())
+                    followup_task, = owner._tasks - {first_task}
+
+                owner._spawn(first())
+                first_task, = owner._tasks
+                with self.observe_gathers(observed):
+                    drain = asyncio.create_task(owner.drain())
+                    failure = None
+                    try:
+                        first_batch = await self.next_gather(observed, drain)
+                        self.assertEqual(first_batch, {first_task})
+                        allow_spawn.set()
+                        second_batch = await self.next_gather(observed, drain)
+                        self.assertIsNotNone(followup_task)
+                        self.assertEqual(second_batch, {followup_task})
+                        self.assertFalse(followup_task.done())
+                        self.assertFalse(drain.done())
+                    except BaseException as error:
+                        failure = error
+                        drain.cancel()
+                        raise
+                    finally:
+                        allow_spawn.set()
+                        allow_finish.set()
+                        # drain이 목록을 잘못 비워도 테스트가 등록한 태스크는 직접 기다린다.
+                        try:
+                            await asyncio.wait_for(gather(first_task, return_exceptions=True), timeout=2)
+                            tasks = [drain] if followup_task is None else [drain, followup_task]
+                            await asyncio.wait_for(gather(*tasks, return_exceptions=True), timeout=2)
+                        except TimeoutError:
+                            if failure is None:
+                                raise
+                            failure.add_note('최초 실패 뒤 태스크를 정리하는 중에도 시간 제한을 초과했습니다.')
+                drain.result()
+                self.assertTrue(completed.is_set())
+                self.assertFalse(owner._tasks)
 
 
 class SessionAudioTest(unittest.TestCase):
