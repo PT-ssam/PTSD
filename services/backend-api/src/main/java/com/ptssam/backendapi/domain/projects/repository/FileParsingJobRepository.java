@@ -38,13 +38,14 @@ public class FileParsingJobRepository {
                     updated_at = CURRENT_TIMESTAMP
                 FROM due WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.dispatch_attempts, j.next_dispatch_at,
-                          due.project_id, due.file_id, due.file_type, due.storage_key
+                          due.project_id, due.file_id, due.file_type, due.storage_key, j.doc_json_key
                 """).bind("limit", limit).bind("maxAttempts", maxAttempts).bind("leaseMs", lease.toMillis())
                 .map((row, metadata) -> new FileParsingDispatch(
                         new DocumentJobClaim(row.get("job_id", UUID.class), row.get("dispatch_attempts", Integer.class),
                                 row.get("next_dispatch_at", OffsetDateTime.class)),
                         row.get("project_id", Long.class), row.get("file_id", Long.class),
-                        row.get("file_type", String.class), row.get("storage_key", String.class))).all();
+                        row.get("file_type", String.class), row.get("storage_key", String.class),
+                        row.get("doc_json_key", String.class))).all();
     }
 
     public record ParsingLookup(FileParsingDispatch file, boolean processing) {}
@@ -68,14 +69,15 @@ public class FileParsingJobRepository {
                 SET next_dispatch_at = CURRENT_TIMESTAMP + LEAST(INTERVAL '10 minutes',
                         GREATEST(INTERVAL '1 minute', (CURRENT_TIMESTAMP - j.updated_at) / 2))
                 FROM due WHERE j.job_id = due.job_id
-                RETURNING j.job_id, due.project_id, j.file_id, due.file_type, due.storage_key,
+                RETURNING j.job_id, due.project_id, j.file_id, due.file_type, due.storage_key, j.doc_json_key,
                           j.dispatch_attempts, j.next_dispatch_at, j.status = 'PROCESSING' AS processing
                 """).bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .map((row, metadata) -> new ParsingLookup(new FileParsingDispatch(
                         new DocumentJobClaim(row.get("job_id", UUID.class), row.get("dispatch_attempts", Integer.class),
                                 row.get("next_dispatch_at", OffsetDateTime.class)),
                         row.get("project_id", Long.class), row.get("file_id", Long.class),
-                        row.get("file_type", String.class), row.get("storage_key", String.class)),
+                        row.get("file_type", String.class), row.get("storage_key", String.class),
+                        row.get("doc_json_key", String.class)),
                         row.get("processing", Boolean.class))).all();
     }
 

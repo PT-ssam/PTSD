@@ -125,12 +125,13 @@ public class DocumentJobRepository {
     public Flux<InitialDraftFile> findDraftFiles(UUID jobId) {
         return database.sql("""
                 SELECT f->>'fileId' AS file_id, f->>'fileType' AS file_type, e.job_id,
-                       %s || '/file-jobs/v1/parsed/doc.json' AS doc_json_key
+                       %s AS doc_json_key
                 FROM project_document_jobs j
                 CROSS JOIN LATERAL jsonb_array_elements(j.files) WITH ORDINALITY submitted(f, ord)
                 JOIN project_file_embedding_jobs e ON e.file_id = (f->>'fileId')::bigint
+                JOIN project_file_parsing_jobs parsing ON parsing.file_id = e.file_id
                 WHERE j.job_id = :job ORDER BY ord
-                """.formatted(FileArtifactPaths.versionedDirectory("f->>'storageKey'"))).bind("job", jobId)
+                """.formatted(FileArtifactPaths.documentKey("parsing.doc_json_key", "f->>'storageKey'"))).bind("job", jobId)
                 .map((row, metadata) -> new InitialDraftFile(row.get("file_id", String.class),
                         row.get("file_type", String.class), row.get("job_id", UUID.class),
                         row.get("doc_json_key", String.class))).all();

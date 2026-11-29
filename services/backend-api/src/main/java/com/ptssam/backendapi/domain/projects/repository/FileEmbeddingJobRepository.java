@@ -72,8 +72,8 @@ public class FileEmbeddingJobRepository {
         return database.sql("""
                 WITH due AS (
                     SELECT j.job_id, f.project_id,
-                           %s || '/file-jobs/v1/parsed/doc.json' AS doc_json_key
-                    FROM project_file_embedding_jobs j, %s
+                           %s AS doc_json_key
+                    FROM project_file_embedding_jobs j JOIN project_file_parsing_jobs parsing USING (file_id), %s
                     WHERE %s AND %s AND j.next_dispatch_at <= CURRENT_TIMESTAMP
                     ORDER BY j.next_dispatch_at, j.job_id
                     -- 파일 취소는 파일을 잠근 뒤 작업을 삭제한다. 선점은 작업 행만 잠근다.
@@ -84,7 +84,8 @@ public class FileEmbeddingJobRepository {
                 FROM due WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.dispatch_attempts, j.next_dispatch_at,
                           due.project_id, j.file_id, j.status = 'PROCESSING' AS processing, due.doc_json_key
-                """.formatted(FileArtifactPaths.versionedDirectory("f.storage_key"), FILES, ACTIVE_FILE, due, increment))
+                """.formatted(FileArtifactPaths.documentKey("parsing.doc_json_key", "f.storage_key"),
+                        FILES, ACTIVE_FILE, due, increment))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts).bind("leaseMs", lease.toMillis())
                 .map((row, metadata) -> new EmbeddingDispatch(
                         new DocumentJobClaim(row.get("job_id", UUID.class),

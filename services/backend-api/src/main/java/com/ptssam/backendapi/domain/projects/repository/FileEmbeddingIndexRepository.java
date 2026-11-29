@@ -16,14 +16,16 @@ import java.util.UUID;
 public class FileEmbeddingIndexRepository {
     private final DatabaseClient database;
 
-    private static final String EMBEDDING_KEY = FileArtifactPaths.directory("f.storage_key", "f.project_id", "f.id")
-            + " || '/file-jobs/v1/embeddings/' || j.job_id || '.json'";
+    private static final String EMBEDDING_KEY = "COALESCE("
+            + "regexp_replace(parsing.doc_json_key, '/parsed/doc[.]json$', ''), "
+            + FileArtifactPaths.directory("f.storage_key", "f.project_id", "f.id")
+            + " || '/file-jobs/v1') || '/embeddings/' || j.job_id || '.json'";
 
     public Mono<Void> enqueue(UUID jobId, long fileId, long projectId) {
         return database.sql("""
                 UPDATE project_file_embedding_jobs j
                 SET artifact_key = %s, index_status = 'PENDING', next_index_at = CURRENT_TIMESTAMP
-                FROM project_files f
+                FROM project_files f JOIN project_file_parsing_jobs parsing ON parsing.file_id = f.id
                 WHERE j.job_id = :job AND j.status = 'SUCCEEDED' AND j.index_status IS NULL
                   AND j.file_id = f.id AND f.id = :file AND f.project_id = :project
                 """.formatted(EMBEDDING_KEY)).bind("job", jobId).bind("file", fileId).bind("project", projectId)
@@ -37,6 +39,7 @@ public class FileEmbeddingIndexRepository {
                     SELECT j.job_id, f.project_id, f.content_sha256, %s AS inferred_artifact_key
                     FROM project_file_embedding_jobs j
                     JOIN project_files f ON f.id = j.file_id
+                    JOIN project_file_parsing_jobs parsing ON parsing.file_id = f.id
                     JOIN projects p ON p.id = f.project_id
                     JOIN users u ON u.id = p.user_id
                     WHERE f.deleted_at IS NULL AND f.status = 'UPLOADED'
