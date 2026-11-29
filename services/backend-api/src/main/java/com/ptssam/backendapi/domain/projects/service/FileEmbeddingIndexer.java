@@ -112,7 +112,7 @@ public class FileEmbeddingIndexer {
                         .map(DefaultDataBufferFactory.sharedInstance::wrap), MAX_ARTIFACT_BYTES))
                 .timeout(READ_TIMEOUT)
                 .onErrorMap(DataBufferLimitException.class,
-                        cause -> new IndexFailure("EMBEDDING_ARTIFACT_TOO_LARGE", false))
+                        cause -> new IndexFailure(FileEmbeddingIndexRepository.ARTIFACT_TOO_LARGE, false))
                 .onErrorMap(error -> !(error instanceof IndexFailure), FileEmbeddingIndexer::readFailure)
                 .switchIfEmpty(Mono.error(new IndexFailure("INVALID_EMBEDDING_ARTIFACT", false)))
                 .publishOn(Schedulers.boundedElastic())

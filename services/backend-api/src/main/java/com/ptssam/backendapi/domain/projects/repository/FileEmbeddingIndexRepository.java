@@ -14,6 +14,8 @@ import java.util.UUID;
 @Repository
 @RequiredArgsConstructor
 public class FileEmbeddingIndexRepository {
+    public static final String ARTIFACT_TOO_LARGE = "EMBEDDING_ARTIFACT_TOO_LARGE";
+
     private final DatabaseClient database;
 
     private static final String EMBEDDING_KEY = "COALESCE("
@@ -82,22 +84,36 @@ public class FileEmbeddingIndexRepository {
 
     public Mono<Long> recordFailure(FileEmbeddingIndexClaim claim, String errorCode, Duration retryDelay,
                                     boolean retry) {
+        // 크기 초과 확정은 수동 재시도와 같은 프로젝트 행 잠금으로 직렬화한다.
+        boolean lockProject = !retry && ARTIFACT_TOO_LARGE.equals(errorCode);
         return fenced(claim, """
                 index_status = CASE WHEN :retry THEN 'PENDING' ELSE 'FAILED' END,
                 index_attempts = index_attempts + 1,
                 index_error_code = CASE WHEN :retry THEN NULL ELSE :error END,
                 next_index_at = CASE WHEN :retry
                     THEN CURRENT_TIMESTAMP + :delayMs * INTERVAL '1 millisecond' ELSE NULL END
-                """).bind("retry", retry).bind("error", errorCode).bind("delayMs", retryDelay.toMillis())
+                """, lockProject).bind("retry", retry).bind("error", errorCode).bind("delayMs", retryDelay.toMillis())
                 .fetch().rowsUpdated();
     }
 
     private DatabaseClient.GenericExecuteSpec fenced(FileEmbeddingIndexClaim claim, String assignments) {
-        return database.sql("""
+        return fenced(claim, assignments, false);
+    }
+
+    private DatabaseClient.GenericExecuteSpec fenced(FileEmbeddingIndexClaim claim, String assignments,
+                                                       boolean lockProject) {
+        String update = """
                 UPDATE project_file_embedding_jobs SET %s
                 WHERE job_id = :job AND index_status = 'PENDING'
                   AND index_attempts = :attempts AND next_index_at = :leaseUntil
-                """.formatted(assignments)).bind("job", claim.jobId())
+                """.formatted(assignments);
+        var query = lockProject ? database.sql("""
+                WITH locked_project AS MATERIALIZED (
+                    SELECT id FROM projects WHERE id = :project FOR NO KEY UPDATE
+                )
+                """ + update + " AND EXISTS (SELECT 1 FROM locked_project)").bind("project", claim.projectId())
+                : database.sql(update);
+        return query.bind("job", claim.jobId())
                 .bind("attempts", claim.completedAttempts()).bind("leaseUntil", claim.leaseUntil());
     }
 

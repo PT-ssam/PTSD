@@ -12,7 +12,9 @@ public record ProjectDetailResponse(
         String presentationAt,
         DocumentJobStatus jobStatus,
         String errorCode,
-        InitialPersonaGeneration initialPersonaGeneration
+        InitialPersonaGeneration initialPersonaGeneration,
+        long analysisAttempt,
+        boolean canRetry
 ) {
     public record InitialPersonaGeneration(String personaSetId, String generationStatus, String errorCode) {}
 }
