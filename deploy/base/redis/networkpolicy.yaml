@@ -14,5 +14,7 @@ spec:
             matchLabels: { app: backend-api }
         - podSelector:
             matchLabels: { app: ai-server }
+        - podSelector:
+            matchLabels: { app: ai-file-worker }
       ports:
         - { protocol: TCP, port: 6379 }
