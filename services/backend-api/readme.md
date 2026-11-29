@@ -134,6 +134,8 @@ Content-Type: application/json
 2. 레포 루트에서 운영 PostgreSQL 주 서버 접속 정보(`PTSSAM_PRIMARY_DB`)를 지정하고 아래 점검을 실행한다. 복제본에서는 점검이 실패한다. 파싱·임베딩·적재·초안과 **질문만 다시 만드는 작업**이 모두 끝나야 통과한다. 탈퇴 계정의 작업은 집계에서 제외한다.
 3. 종료 코드가 0이면 구버전으로 교체한다. 실패 메시지에 남은 단계별 작업 수가 나오면 현재 버전에서 처리한 뒤 다시 점검한다.
 
+초안·질문 작업이 `FAILED / AI_JOB_LOST`면 같은 시도의 늦은 결과를 받을 수 있어 점검이 실패한다. 실제 결과가 확정될 때까지 현재 버전의 워커를 유지한다.
+
 ```bash
 psql -X --dbname="${PTSSAM_PRIMARY_DB:?운영 PostgreSQL 주 서버 접속 정보가 필요합니다}" -v ON_ERROR_STOP=1 -f services/backend-api/src/main/resources/db/maintenance/check-project-analysis-retry-drained.sql
 ```
