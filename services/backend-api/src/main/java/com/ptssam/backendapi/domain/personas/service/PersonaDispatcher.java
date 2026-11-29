@@ -71,11 +71,11 @@ public class PersonaDispatcher {
                 .flatMapMany(Flux::fromIterable).flatMap(this::finishRejection, BATCH_SIZE).then());
     }
 
-    private Mono<Void> finishRejection(UUID jobId) {
-        return results.applyDispatchRejection(jobId).onErrorResume(error -> {
-            log.warn("페르소나 접수 거절 반영 실패 jobId={}", jobId, error);
-            return jobs.retryRejectionAfter(jobId, REJECTION_RETRY).onErrorResume(retryError -> {
-                log.warn("페르소나 접수 거절 재시도 예약 실패 jobId={}", jobId, retryError);
+    private Mono<Void> finishRejection(Lookup lookup) {
+        return results.applyDispatchRejection(lookup.jobId(), lookup.attemptNo()).onErrorResume(error -> {
+            log.warn("페르소나 접수 거절 반영 실패 jobId={}", lookup.jobId(), error);
+            return jobs.retryRejectionAfter(lookup, REJECTION_RETRY).onErrorResume(retryError -> {
+                log.warn("페르소나 접수 거절 재시도 예약 실패 jobId={}", lookup.jobId(), retryError);
                 return Mono.empty();
             });
         });
@@ -103,7 +103,7 @@ public class PersonaDispatcher {
                     // 재전송의 거절은 앞선 요청의 접수 여부를 확정하지 못한다.
                     if (claim.dispatchNo() == 1 && status >= 400 && status < 500 && status != 408 && status != 429) {
                         return jobs.recordRejection(claim).filter(Boolean.TRUE::equals)
-                                .flatMap(recorded -> finishRejection(claim.jobId()));
+                                .flatMap(recorded -> finishRejection(new Lookup(claim.jobId(), claim.attemptNo())));
                     }
                     if (claim.dispatchNo() > DELAYS.size()) return Mono.empty();
                     return jobs.retryAfter(claim, DELAYS.get(claim.dispatchNo() - 1));

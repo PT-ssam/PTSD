@@ -35,12 +35,12 @@ public class PersonaResultRepository {
     }
 
     // 후보 조회 후 다른 파드나 콜백이 먼저 처리했는지 다시 확인한다.
-    public Mono<Job> lockRejectedJob(UUID jobId) {
+    public Mono<Job> lockRejectedJob(UUID jobId, int attemptNo) {
         return db.sql(ACTIVE_JOB + """
-                WHERE j.persona_generation_job_id=:job AND j.status='PENDING'
+                WHERE j.persona_generation_job_id=:job AND j.attempt_no=:attempt AND j.status='PENDING'
                   AND j.dispatch_rejection_retry_at <= now()
                 FOR UPDATE OF p, j SKIP LOCKED FOR SHARE OF u SKIP LOCKED
-                """).bind("job", jobId).map((row, meta) -> mapJob(row)).one();
+                """).bind("job", jobId).bind("attempt", attemptNo).map((row, meta) -> mapJob(row)).one();
     }
 
     private static Job mapJob(Row row) {

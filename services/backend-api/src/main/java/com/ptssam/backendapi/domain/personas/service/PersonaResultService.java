@@ -52,8 +52,8 @@ public class PersonaResultService {
 
     // 작업 하나의 거절과 프로젝트 상태만 함께 갱신한다.
     @Transactional
-    public Mono<Void> applyDispatchRejection(UUID jobId) {
-        return lockTimeout.apply(results.lockRejectedJob(jobId)
+    public Mono<Void> applyDispatchRejection(UUID jobId, int attemptNo) {
+        return lockTimeout.apply(results.lockRejectedJob(jobId, attemptNo)
                 .flatMap(job -> results.markFailed(job, "AI_DISPATCH_REJECTED")),
                 "페르소나 생성 전송 결과를 잠시 후 다시 처리해 주세요.");
     }

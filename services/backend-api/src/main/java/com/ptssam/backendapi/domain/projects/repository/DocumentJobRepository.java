@@ -87,7 +87,7 @@ public class DocumentJobRepository {
                                                        Duration grace, String eligibility) {
         return database.sql("""
                 WITH due AS (
-                    SELECT j.job_id
+                    SELECT j.job_id, p.analysis_attempt
                     FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
@@ -104,13 +104,13 @@ public class DocumentJobRepository {
                 FROM due
                 WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at,
-                          j.files::text AS files_json, j.created_at
+                          j.files::text AS files_json, j.created_at, due.analysis_attempt
                 """.formatted(eligibility))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
                 .map((row, metadata) -> new DocumentJobDispatch(
                         mapClaim(row), row.get("project_id", Long.class), row.get("files_json", String.class),
-                        row.get("created_at", OffsetDateTime.class)))
+                        row.get("created_at", OffsetDateTime.class), row.get("analysis_attempt", Long.class)))
                 .all();
     }
 

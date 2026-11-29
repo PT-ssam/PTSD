@@ -79,8 +79,9 @@ public class DocumentJobService {
         return repository.findDraftRequest(jobId).switchIfEmpty(Mono.defer(() ->
                 repository.findDraftFiles(jobId).collectList().flatMap(files ->
                         repository.findDraftOptions(job.projectId()).collectList().flatMap(rows -> {
-                            // 기존 경로만 있는 작업은 구버전 AI의 요청 형식을 유지한다.
-                            String submittedAt = files.stream().anyMatch(file -> file.docJsonKey() != null)
+                            // 수동 재시도는 기존 경로를 사용해도 이전 요청보다 나중에 만든 작업임을 전달한다.
+                            String submittedAt = job.analysisAttempt() > 1
+                                    || files.stream().anyMatch(file -> file.docJsonKey() != null)
                                     ? DRAFT_SUBMITTED_AT.format(job.createdAt()) : null;
                             var request = new InitialDraftRequest(jobId, Long.toString(job.projectId()), files,
                                     options(rows), submittedAt);
