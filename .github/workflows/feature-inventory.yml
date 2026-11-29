@@ -1,0 +1,65 @@
+# 팀원 개발 방식은 그대로 둔다. 이 workflow는 검토 자료만 생성하며 번호를 확정하지 않는다.
+name: Feature inventory review
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'services/**'
+      - 'requirements/**'
+      - 'tools/feature_registry/**'
+      - 'tests/feature_registry/**'
+      - '.github/workflows/feature-*.yml'
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'services/**'
+      - 'requirements/**'
+      - 'tools/feature_registry/**'
+      - 'tests/feature_registry/**'
+      - '.github/workflows/feature-*.yml'
+  workflow_dispatch:
+
+# PR 코드가 실행되는 작업에는 저장소 쓰기 권한이나 외부 API 비밀키를 주지 않는다.
+permissions:
+  contents: read
+
+# 같은 PR/브랜치에 새 커밋이 오면 오래된 검토 실행을 취소해 불필요한 사용량을 줄인다.
+concurrency:
+  group: feature-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Validate and test registry
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python tools/feature_registry/manage.py validate
+          # 최초 도입 전 커밋에 원장 파일이 없으면 validate가 초기 등록으로 처리한다.
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != '0000000000000000000000000000000000000000' ]; then
+            python tools/feature_registry/manage.py validate --against "$BASE_SHA"
+          fi
+          python -m unittest discover -s tests/feature_registry -v
+      - name: Find changes since last reviewed commit
+        run: |
+          python tools/feature_registry/manage.py scan --out feature-review
+          python tools/feature_registry/manage.py export --out feature-review/inventory
+          # Actions 실행 화면에서 바로 읽고, 상세 JSON/CSV는 아래 산출물로 다운로드한다.
+          cat feature-review/REVIEW.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: feature-review-${{ github.run_id }}
+          path: feature-review/
+          retention-days: 7
+          if-no-files-found: error
