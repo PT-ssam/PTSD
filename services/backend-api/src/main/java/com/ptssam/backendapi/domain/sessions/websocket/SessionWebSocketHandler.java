@@ -201,9 +201,9 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .<WebSocketMessage>handle((message, sink) -> {
                     JsonNode event = event(message);
                     String type = event.path("type").asString();
-                    if (resumed.get() && endRequested.get() && "session.ended".equals(type)
-                            && "USER".equals(event.path("data").path("reason").asString())) {
-                        // 수신 버퍼에서 문자열만 꺼내고, 첫 ACK에서 AI 중계를 끝낸다.
+                    if (resumed.get() && "session.ended".equals(type)
+                            && shouldQueueEvaluation(event.path("data"), endRequested.get())) {
+                        // 평가 작업을 저장한 뒤 종료 이벤트를 보낼 수 있도록 수신 버퍼에서 문자열만 꺼낸다.
                         String ack = message.getPayloadAsText();
                         terminalEvent.compareAndSet(null,
                                 Mono.defer(() -> sessionService.endAndQueueEvaluation(sessionId))
@@ -257,6 +257,19 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .then(Mono.defer(() -> closeIfOpen(ai, CloseStatus.NORMAL)))
                 .onErrorResume(error -> closeIfOpen(ai, CloseStatus.SERVER_ERROR)
                         .then(Mono.error(error)));
+    }
+
+    private static boolean shouldQueueEvaluation(JsonNode data, boolean endRequested) {
+        return switch (data.path("reason").asString()) {
+            case "USER" -> endRequested;
+            case "QUESTIONS_EXHAUSTED" -> {
+                // 자동 종료는 FE 요청 없이 오므로 실제 답변이 한 건 이상 있을 때만 평가한다.
+                JsonNode completedTurns = data.path("completedTurns");
+                yield completedTurns.isIntegralNumber() && completedTurns.canConvertToInt()
+                        && completedTurns.intValue() > 0;
+            }
+            default -> false;
+        };
     }
 
     private JsonNode event(WebSocketMessage message) {
