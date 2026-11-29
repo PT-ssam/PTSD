@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import be_contract, be_initial_drafts as D, be_registry, lab_store
+from src.ai_eval import be_contract, be_initial_drafts as D, be_jobs, be_registry, lab_store
 from tests import test_proposals as P
 from tests.test_be_jobs import BeJobsBase, persona_request
 
@@ -63,6 +63,57 @@ class InitialDraftTest(BeJobsBase):
 
     def assert_valid_result(self, body):
         self.assertEqual(be_contract.validate('initialDraftJobResult', body), [], body)
+
+    def test_ai_startup_recovers_draft_and_persona_jobs(self):
+        """기동 시 대기 작업은 다시 실행하고, 끊긴 작업은 같은 ID·시도로 실패 상태를 조회한다."""
+        from src import service_app
+
+        draft_path = '/internal/initial-persona-draft-jobs'
+        persona_path = '/internal/persona-generation-jobs'
+        completed_draft = draft_request(job='completed-draft')
+        completed_persona = persona_request(job='completed-persona')
+        self.analyzed_project()
+        self.assertEqual(self.drafts.post(draft_path, json=completed_draft).status_code, 202)
+        self.assertEqual(self.client.post(persona_path, json=completed_persona).status_code, 202)
+        self.posts.clear()
+
+        # 이전 프로세스가 접수 후 큐를 비우지 못한 상태를 SQLite에만 남긴다.
+        with patch.object(D, '_submit', lambda *_args: None):
+            self.assertEqual(self.drafts.post(draft_path, json=draft_request(job='queued-draft')).status_code, 202)
+            self.assertEqual(self.drafts.post(draft_path, json=draft_request(
+                job='running-draft', project='43')).status_code, 202)
+        self.defer = True
+        for job in ('queued-persona', 'running-persona'):
+            self.assertEqual(self.client.post(persona_path, json=persona_request(job=job, attempt=2)).status_code, 202)
+        D._set('running-draft', status='RUNNING')
+        be_jobs._set_persona('running-persona', 2, status='RUNNING')
+        self.deferred.clear()
+        self.defer = False
+
+        with (patch.object(service_app, 'legacy', False), patch.object(service_app, 'validate_file_config'),
+              TestClient(service_app.app) as client):
+            queued_draft = client.get(f'{draft_path}/queued-draft').json()
+            self.assert_valid_result(queued_draft)
+            self.assertEqual(queued_draft['status'], 'SUCCEEDED')
+            running_draft = client.get(f'{draft_path}/running-draft').json()
+            self.assert_valid_result(running_draft)
+            self.assertEqual(running_draft, {'jobId': 'running-draft', 'projectId': '43',
+                                           'status': 'FAILED', 'errorCode': 'AI_JOB_INTERRUPTED', 'personas': None})
+            queued_persona = client.get(f'{persona_path}/queued-persona?attemptNo=2').json()
+            self.assertEqual((queued_persona['status'], queued_persona['attemptNo']), ('SUCCEEDED', 2))
+            running_persona = client.get(f'{persona_path}/running-persona?attemptNo=2').json()
+            self.assertEqual(be_contract.validate('personaGenerationJobStatus', running_persona), [])
+            self.assertEqual(running_persona, {'jobId': 'running-persona', 'attemptNo': 2, 'status': 'FAILED',
+                                              'errorCode': 'AI_JOB_INTERRUPTED', 'personas': None,
+                                              'basePromptVersion': None})
+            self.assertEqual(client.get(f'{draft_path}/completed-draft').json()['status'], 'SUCCEEDED')
+            self.assertEqual(client.get(f'{persona_path}/completed-persona').json()['status'], 'SUCCEEDED')
+        [(draft_url, draft_result, _)] = self.callbacks('/personas/initial')
+        self.assertTrue(draft_url.endswith('/project/42/personas/initial'))
+        self.assertEqual(draft_result['jobId'], 'queued-draft')
+        [(persona_url, persona_result, _)] = self.callbacks('/result')
+        self.assertTrue(persona_url.endswith('/queued-persona/result'))
+        self.assertEqual(persona_result['attemptNo'], 2)
 
     def test_linked_project_drafts_with_option_ids(self):
         pid = self.analyzed_project()
@@ -182,17 +233,19 @@ class InitialDraftTest(BeJobsBase):
         new_project = self.analyzed_project(link=False)
         old = draft_request()
         new = draft_request(job='9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f20')
+        legacy = draft_request(job='9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f30')
         old['submittedAt'] = '2026-11-25T02:00:00.000001Z'
         new['submittedAt'] = '2026-11-25T02:00:00.000002Z'
         with patch.object(D, '_submit'):
-            for request in (new, old):
+            for request in (new, old, legacy):
                 self.assertEqual(self.drafts.post('/internal/initial-persona-draft-jobs', json=request).status_code, 202)
 
         with patch.object(D, 'resolve_project', return_value=new_project):
             self.assertEqual(D.run_draft_job(new['jobId'])['status'], 'SUCCEEDED')
         with patch.object(D, 'resolve_project', return_value=old_project):
-            stale = D.run_draft_job(old['jobId'])
-        self.assertEqual((stale['status'], stale['errorCode']), ('FAILED', 'PERSONA_DRAFT_SUPERSEDED'))
+            for request in (old, legacy):
+                stale = D.run_draft_job(request['jobId'])
+                self.assertEqual((stale['status'], stale['errorCode']), ('FAILED', 'PERSONA_DRAFT_SUPERSEDED'))
         self.assertEqual(be_registry.project_for('42')[0], new_project)
         self.assertEqual([body['jobId'] for _, body, _ in self.callbacks('/personas/initial')], [new['jobId']])
 

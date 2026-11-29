@@ -14,16 +14,20 @@ import java.util.UUID;
 @Repository
 @RequiredArgsConstructor
 public class FileEmbeddingIndexRepository {
+    public static final String ARTIFACT_TOO_LARGE = "EMBEDDING_ARTIFACT_TOO_LARGE";
+
     private final DatabaseClient database;
 
-    private static final String EMBEDDING_KEY = FileArtifactPaths.directory("f.storage_key", "f.project_id", "f.id")
-            + " || '/file-jobs/v1/embeddings/' || j.job_id || '.json'";
+    private static final String EMBEDDING_KEY = "COALESCE("
+            + "regexp_replace(parsing.doc_json_key, '/parsed/doc[.]json$', ''), "
+            + FileArtifactPaths.directory("f.storage_key", "f.project_id", "f.id")
+            + " || '/file-jobs/v1') || '/embeddings/' || j.job_id || '.json'";
 
     public Mono<Void> enqueue(UUID jobId, long fileId, long projectId) {
         return database.sql("""
                 UPDATE project_file_embedding_jobs j
                 SET artifact_key = %s, index_status = 'PENDING', next_index_at = CURRENT_TIMESTAMP
-                FROM project_files f
+                FROM project_files f JOIN project_file_parsing_jobs parsing ON parsing.file_id = f.id
                 WHERE j.job_id = :job AND j.status = 'SUCCEEDED' AND j.index_status IS NULL
                   AND j.file_id = f.id AND f.id = :file AND f.project_id = :project
                 """.formatted(EMBEDDING_KEY)).bind("job", jobId).bind("file", fileId).bind("project", projectId)
@@ -37,6 +41,7 @@ public class FileEmbeddingIndexRepository {
                     SELECT j.job_id, f.project_id, f.content_sha256, %s AS inferred_artifact_key
                     FROM project_file_embedding_jobs j
                     JOIN project_files f ON f.id = j.file_id
+                    JOIN project_file_parsing_jobs parsing ON parsing.file_id = f.id
                     JOIN projects p ON p.id = f.project_id
                     JOIN users u ON u.id = p.user_id
                     WHERE f.deleted_at IS NULL AND f.status = 'UPLOADED'
@@ -79,22 +84,36 @@ public class FileEmbeddingIndexRepository {
 
     public Mono<Long> recordFailure(FileEmbeddingIndexClaim claim, String errorCode, Duration retryDelay,
                                     boolean retry) {
+        // 크기 초과 확정은 수동 재시도와 같은 프로젝트 행 잠금으로 직렬화한다.
+        boolean lockProject = !retry && ARTIFACT_TOO_LARGE.equals(errorCode);
         return fenced(claim, """
                 index_status = CASE WHEN :retry THEN 'PENDING' ELSE 'FAILED' END,
                 index_attempts = index_attempts + 1,
                 index_error_code = CASE WHEN :retry THEN NULL ELSE :error END,
                 next_index_at = CASE WHEN :retry
                     THEN CURRENT_TIMESTAMP + :delayMs * INTERVAL '1 millisecond' ELSE NULL END
-                """).bind("retry", retry).bind("error", errorCode).bind("delayMs", retryDelay.toMillis())
+                """, lockProject).bind("retry", retry).bind("error", errorCode).bind("delayMs", retryDelay.toMillis())
                 .fetch().rowsUpdated();
     }
 
     private DatabaseClient.GenericExecuteSpec fenced(FileEmbeddingIndexClaim claim, String assignments) {
-        return database.sql("""
+        return fenced(claim, assignments, false);
+    }
+
+    private DatabaseClient.GenericExecuteSpec fenced(FileEmbeddingIndexClaim claim, String assignments,
+                                                       boolean lockProject) {
+        String update = """
                 UPDATE project_file_embedding_jobs SET %s
                 WHERE job_id = :job AND index_status = 'PENDING'
                   AND index_attempts = :attempts AND next_index_at = :leaseUntil
-                """.formatted(assignments)).bind("job", claim.jobId())
+                """.formatted(assignments);
+        var query = lockProject ? database.sql("""
+                WITH locked_project AS MATERIALIZED (
+                    SELECT id FROM projects WHERE id = :project FOR NO KEY UPDATE
+                )
+                """ + update + " AND EXISTS (SELECT 1 FROM locked_project)").bind("project", claim.projectId())
+                : database.sql(update);
+        return query.bind("job", claim.jobId())
                 .bind("attempts", claim.completedAttempts()).bind("leaseUntil", claim.leaseUntil());
     }
 

@@ -40,7 +40,7 @@ from fastapi.responses import JSONResponse
 
 from ..file_jobs.keys import document_key, valid_document_key
 from . import be_contract, be_registry, lab_store
-from .be_jobs import (ACTIVE, JobFailed, _authorized, _db, _error, _json_body, _now, _sha, _submit, _wait_ready,
+from .be_jobs import (JobFailed, _authorized, _db, _error, _json_body, _now, _sha, _submit, _wait_ready,
                       build_file_map, post_to_be)
 
 logger = logging.getLogger('ptssam.be_initial_drafts')
@@ -268,11 +268,26 @@ def build_drafts(analysis: dict, options: dict) -> list[dict]:
     return drafts
 
 
+def recover_draft_jobs() -> None:
+    with _ddb() as db:
+        db.execute("""
+            UPDATE ai_be_draft_jobs SET status='FAILED', error_code='AI_JOB_INTERRUPTED',
+                personas_json=NULL, updated_at=?
+            WHERE status='RUNNING'
+            """, (_now(),))
+        queued = db.execute("SELECT job_id FROM ai_be_draft_jobs WHERE status='QUEUED' ORDER BY created_at").fetchall()
+    for job in queued:
+        _submit(run_draft_job, job['job_id'])
+
+
 def run_draft_job(job_id: str) -> dict:
+    with _ddb() as db:
+        claimed = db.execute("""
+            UPDATE ai_be_draft_jobs SET status='RUNNING', updated_at=? WHERE job_id=? AND status='QUEUED'
+            """, (_now(), job_id)).rowcount
     row = _row(job_id)
-    if not row or row['status'] not in ACTIVE:
+    if not claimed:
         return status_body(row) if row else {}
-    _set(job_id, status='RUNNING')
     body = json.loads(row['body_json'])
     try:
         project_id = row.get('poc_project_id') or resolve_project(body)

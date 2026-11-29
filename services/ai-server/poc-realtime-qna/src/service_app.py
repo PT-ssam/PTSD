@@ -32,7 +32,13 @@ else:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # 재시작으로 끊긴 작업 정리 + QUEUED 재투입 + 못 보낸 콜백 재전송
+    if not legacy:
+        validate_file_config()
+    if ai_jobs_enabled:
+        recover_draft_jobs()
+        recover_persona_jobs()
+
+    # 기존 문서 분석 작업의 미전송 콜백과 큐를 복구한다.
     if legacy:
         runner.start()
         try:
@@ -40,7 +46,6 @@ async def lifespan(_app: FastAPI):
         finally:
             runner.stop()
     else:
-        validate_file_config()
         yield
 
 
@@ -54,8 +59,8 @@ app.include_router(router)
 ai_jobs_enabled = False
 if os.environ.get('PTSSAM_AI_JOBS', 'on').strip().lower() not in {'off', '0', 'false'}:
     try:
-        from .ai_eval.be_initial_drafts import router as be_initial_drafts_router
-        from .ai_eval.be_jobs import router as be_jobs_router
+        from .ai_eval.be_initial_drafts import recover_draft_jobs, router as be_initial_drafts_router
+        from .ai_eval.be_jobs import recover_persona_jobs, router as be_jobs_router
         from .ai_eval.evaluation_jobs import router as evaluation_jobs_router
     except ImportError as exc:
         print(f'AI job routes disabled (missing dependency: {exc.name})', flush=True)

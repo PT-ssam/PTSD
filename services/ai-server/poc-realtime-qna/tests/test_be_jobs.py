@@ -319,6 +319,7 @@ class BeJobsTest(BeJobsBase):
         fn, args = self.deferred[0]
         fn(*args)
         self.assertEqual(self.callbacks('/result'), [])
+        self.assertEqual(be_registry.personas_for(be_registry.project_for('42')[0]), {})
         fn, args = self.deferred[1]
         fn(*args)
         [(_, body, _)] = self.callbacks('/result')
@@ -327,6 +328,27 @@ class BeJobsTest(BeJobsBase):
         stale = copy.deepcopy(request)
         stale['personaSetId'] = '9'
         self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=stale).status_code, 409)
+
+    def test_new_persona_attempt_does_not_reuse_questions_from_failed_attempt(self):
+        """질문 캐시를 만든 뒤 실패해도 다음 시도는 새 질문 ID를 발급한다."""
+        self.analyzed_project()
+        request = persona_request()
+        tech = next(persona for persona in request['personas'] if persona['field'] == 'TECHNOLOGY')
+        request['personas'] = [{**tech, 'specialty': '클라우드'}]
+        path = '/internal/persona-generation-jobs'
+        with patch.object(be_jobs, 'slim_for_be', side_effect=be_jobs.JobFailed('QUESTION_VALIDATION_FAILED', '실패')):
+            self.assertEqual(self.client.post(path, json=request).status_code, 202)
+        old = be_registry.persona_questions(request['jobId'], tech['personaId'], 1)
+        self.assertTrue(old)
+        self.assertEqual(self.callbacks('/result')[-1][1]['status'], 'FAILED')
+
+        newer = {**request, 'attemptNo': 2}
+        self.assertEqual(self.client.post(path, json=newer).status_code, 202)
+        current = be_registry.persona_questions(request['jobId'], tech['personaId'], 2)
+        self.assertTrue(current)
+        self.assertEqual(self.callbacks('/result')[-1][1]['status'], 'SUCCEEDED')
+        self.assertFalse({item['id'] for item in old} & {item['id'] for item in current})
+        self.assertNotIn('_be_attempt_no', be_registry.persona_question(current[0]['id']))
 
     def test_invalid_request_and_unknown_job(self):
         bad = persona_request()
@@ -484,7 +506,7 @@ class BeJobsTest(BeJobsBase):
                 patch.object(be_jobs, '_generate_for_persona', return_value=[new_question]) as generate:
             self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
             generate.assert_called_once_with('poc', analysis, analysis['judges'][0], custom, 311,
-                                             request['jobId'], [base_question])
+                                             request['jobId'], request['attemptNo'], [base_question])
 
         [(_, result, _)] = self.callbacks('/result')
         self.assertEqual(result['status'], 'SUCCEEDED', result)

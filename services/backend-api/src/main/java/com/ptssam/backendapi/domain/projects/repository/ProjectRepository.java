@@ -328,11 +328,16 @@ public class ProjectRepository {
     }
 
     // 최초 공개 전에는 등록 서비스와 동일하게 프로젝트의 유일한 구성만 후보로 인정한다.
-    public Mono<ProjectDetailResponse> findOwnedDetail(long projectId, long userId) {
+    public Mono<ProjectDetailResponse> findOwnedDetail(long projectId, long userId, boolean retryEnabled, boolean requireIndex) {
         return databaseClient.sql("""
                 SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
                        j.status AS job_status, j.error_code, pg.persona_set_id, candidates.candidate_count, p.initial_persona_set_id,
-                       pg.status::text AS generation_status, pg.error_code AS generation_error
+                       pg.status::text AS generation_status, pg.error_code AS generation_error,
+                       p.analysis_attempt, COALESCE(
+                           :retryEnabled AND p.status = 'FAILED' AND p.initial_persona_set_id IS NULL AND (%s)
+                           AND ((j.status = 'FAILED' AND NOT (%s))
+                               OR (j.status = 'SUCCEEDED' AND pg.status = 'FAILED')),
+                           false) AS can_retry
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 LEFT JOIN project_document_jobs j ON j.project_id = p.id
@@ -348,7 +353,10 @@ public class ProjectRepository {
                 LEFT JOIN persona_generation_jobs pg ON candidates.candidate_count = 1
                         AND pg.persona_set_id = candidates.set_id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
-                """)
+                """.formatted(ProjectAnalysisRetryRepository.FILE_JOB_SNAPSHOT,
+                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT))
+                .bind("retryEnabled", retryEnabled)
+                .bind("requireIndex", requireIndex)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .map((row, metadata) -> {
@@ -359,7 +367,8 @@ public class ProjectRepository {
                             createdAt(row), utc(row, "presentation_at"),
                             jobStatus == null ? null : DocumentJobStatus.valueOf(jobStatus),
                             row.get("error_code", String.class),
-                            initialGeneration(row));
+                            initialGeneration(row), row.get("analysis_attempt", Long.class),
+                            Boolean.TRUE.equals(row.get("can_retry", Boolean.class)));
                 })
                 .one();
     }

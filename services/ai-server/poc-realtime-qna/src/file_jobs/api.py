@@ -1,6 +1,7 @@
 """Internal per-file dispatch and status endpoints."""
 import hmac
 import os
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
@@ -8,7 +9,7 @@ from redis.exceptions import RedisError
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..ai_eval.document_jobs import DocumentFile, InternalAuthError
-from .keys import document_key, valid_document_key
+from .keys import document_key, retry_document_key, valid_document_key
 from . import store
 
 ID = r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
@@ -33,6 +34,7 @@ router = APIRouter(prefix='/internal', dependencies=[Depends(authorize)])
 class ParsingRequest(DocumentFile):
     jobId: str = Field(pattern=ID)
     projectId: str = Field(pattern=ID)
+    docJsonKey: str | None = None
 
 
 class EmbeddingRequest(BaseModel):
@@ -49,7 +51,9 @@ def error(status, code):
 
 def submit(kind, request):
     try:
-        row, duplicate, conflict = store.enqueue(kind, request.model_dump())
+        # 기존 Redis의 파싱 접수 본문에는 이 필드가 없다. 재전송 시 같은 본문으로 비교한다.
+        exclude = {'docJsonKey'} if request.docJsonKey is None else None
+        row, duplicate, conflict = store.enqueue(kind, request.model_dump(exclude=exclude))
     except RedisError:
         return error(503, 'JOB_STORE_UNAVAILABLE')
     if conflict:
@@ -59,6 +63,13 @@ def submit(kind, request):
 
 @router.post('/file-parsing-jobs', status_code=202)
 def parse(request: ParsingRequest):
+    if request.docJsonKey is not None:
+        try:
+            job_id = str(UUID(request.jobId))
+        except ValueError:
+            return error(422, 'INVALID_DOC_KEY')
+        if request.docJsonKey != retry_document_key(request.projectId, request.fileId, request.storageKey, job_id):
+            return error(422, 'INVALID_DOC_KEY')
     return submit('file-parsing-jobs', request)
 
 

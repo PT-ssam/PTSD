@@ -82,23 +82,25 @@ public class PersonaDispatchRepository {
     }
 
     // 삭제·잠금 여부는 처리 트랜잭션에서 다시 확인한다. 오래 기다린 작업부터 조회한다.
-    public Flux<UUID> findDueRejections(int limit) {
+    public Flux<Lookup> findDueRejections(int limit) {
         return db.sql("""
-                SELECT j.persona_generation_job_id FROM persona_generation_jobs j
+                SELECT j.persona_generation_job_id, j.attempt_no FROM persona_generation_jobs j
                 JOIN persona_sets s USING (persona_set_id)
                 JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL
                 JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
                 WHERE j.status='PENDING' AND j.dispatch_rejection_retry_at <= now()
                 ORDER BY j.dispatch_rejection_retry_at, j.persona_generation_job_id LIMIT :limit
                 FOR UPDATE OF p, j SKIP LOCKED FOR SHARE OF u SKIP LOCKED
-                """).bind("limit", limit).mapValue(UUID.class).all();
+                """).bind("limit", limit).map((row, metadata) -> new Lookup(
+                        row.get("persona_generation_job_id", UUID.class), row.get("attempt_no", Integer.class))).all();
     }
 
-    public Mono<Void> retryRejectionAfter(UUID jobId, Duration delay) {
+    public Mono<Void> retryRejectionAfter(Lookup lookup, Duration delay) {
         return db.sql("""
                 UPDATE persona_generation_jobs SET dispatch_rejection_retry_at=now()+:delay * interval '1 millisecond'
-                WHERE persona_generation_job_id=:id AND status='PENDING' AND dispatch_rejection_retry_at <= now()
-                """).bind("id", jobId).bind("delay", delay.toMillis()).then();
+                WHERE persona_generation_job_id=:id AND attempt_no=:attempt AND status='PENDING'
+                    AND dispatch_rejection_retry_at <= now()
+                """).bind("id", lookup.jobId()).bind("attempt", lookup.attemptNo()).bind("delay", delay.toMillis()).then();
     }
 
     public record Lookup(UUID jobId, int attemptNo) {}
@@ -112,9 +114,11 @@ public class PersonaDispatchRepository {
                     JOIN projects p ON p.id=s.project_id AND p.deleted_at IS NULL
                          AND (s.revision_key IS NULL) = (p.initial_persona_set_id IS NULL)
                     JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
-                    WHERE (j.status='DISPATCHED' OR (j.status='PENDING' AND j.dispatch_attempts>=:max))
+                    WHERE (j.status='DISPATCHED' OR (j.status='PENDING' AND j.dispatch_attempts>=:max)
+                           OR (j.status='FAILED' AND j.error_code='AI_JOB_LOST'
+                               AND (s.revision_key IS NOT NULL OR p.status='FAILED')))
                       AND j.dispatch_rejection_retry_at IS NULL AND j.next_dispatch_at <= now()
-                    ORDER BY j.next_dispatch_at, j.persona_generation_job_id LIMIT :limit
+                    ORDER BY (j.status='FAILED'), j.next_dispatch_at, j.persona_generation_job_id LIMIT :limit
                     FOR UPDATE OF j SKIP LOCKED
                 )
                 UPDATE persona_generation_jobs j SET next_dispatch_at=now()+:delay * interval '1 millisecond'

@@ -294,12 +294,33 @@ def _failed(attempt_no: int, code: str) -> dict:
             'personas': None}
 
 
+def recover_persona_jobs() -> None:
+    # 운영 API는 SQLite 볼륨을 한 프로세스에서 사용한다. 실행 중 끊긴 작업은 GET에 실패를 반환한다.
+    with _db() as db:
+        db.execute("""
+            UPDATE ai_be_persona_jobs SET status='FAILED', error_code='AI_JOB_INTERRUPTED', updated_at=?,
+                result_json=json_object('attemptNo', attempt_no, 'status', 'FAILED', 'errorCode', 'AI_JOB_INTERRUPTED',
+                                        'personas', NULL, 'basePromptVersion', NULL)
+            WHERE status='RUNNING'
+            """, (_now(),))
+        queued = db.execute("""
+            SELECT job_id, attempt_no FROM ai_be_persona_jobs WHERE status='QUEUED' ORDER BY created_at
+            """).fetchall()
+    for job in queued:
+        _submit(run_persona_job, job['job_id'], job['attempt_no'])
+
+
 def run_persona_job(job_id: str, attempt_no: int) -> dict:
     """Runner: build → validate → store → (unless superseded) callback. Returns the stored result body."""
+    # 재기동으로 큐에 다시 넣은 작업도 한 번만 실행한다.
+    with _db() as db:
+        claimed = db.execute("""
+            UPDATE ai_be_persona_jobs SET status='RUNNING', updated_at=?
+            WHERE job_id=? AND attempt_no=? AND status='QUEUED'
+            """, (_now(), job_id, attempt_no)).rowcount
     row = _persona_row(job_id, attempt_no)
-    if not row or row['status'] not in ACTIVE:
+    if not claimed:
         return json.loads(row['result_json']) if row and row.get('result_json') else {}
-    _set_persona(job_id, attempt_no, status='RUNNING')
     request = json.loads(row['body_json'])
     try:
         result = build_persona_result(request)
@@ -449,9 +470,9 @@ def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict]) -> b
 
 
 def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona: dict, pid, job_id: str,
-                          pool: list[dict]) -> list[dict]:
+                          attempt_no: int, pool: list[dict]) -> list[dict]:
     """위원 설정을 반영한 새 질문(위원 에이전트 1회). 같은 작업으로 이미 만든 게 있으면 그대로 쓴다(재실행·재전송)."""
-    saved = be_registry.persona_questions(job_id, pid)
+    saved = be_registry.persona_questions(job_id, pid, attempt_no)
     if saved:
         return saved
     from . import agents
@@ -481,7 +502,7 @@ def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona:
                     'category': {**(item.get('category') or {}), 'name': persona.get('name') or ''}})
     if not out:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'persona {pid}: no new questions beyond the base pool')
-    be_registry.save_persona_questions(project_id, pid, job_id, out)
+    be_registry.save_persona_questions(project_id, pid, job_id, attempt_no, out)
     return out
 
 
@@ -543,8 +564,8 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
             pool.append(item)
         if not pool:
             raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
-        own = _needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid))
-        source = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, pool) if own else pool
+        own = _needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+        source = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool) if own else pool
         questions = []
         for item in source:
             # 기본·커스텀 모두 실제 반환할 질문의 인용을 원본 파일에서 확인한다.
@@ -585,9 +606,8 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
         result = slim_for_be(result)
     else:
         result = _strings_fallback(result)
-    for pid, key, field, voice in persona_links:
-        be_registry.link_persona(pid, project_id, key, field, voice)
-    be_registry.link_questions(project_id, links)
+    if not be_registry.link_persona_result(job_id, attempt_no, project_id, persona_links, links):
+        raise JobFailed('PERSONA_JOB_SUPERSEDED', f'persona job {job_id}/{attempt_no} superseded')
     return result
 
 

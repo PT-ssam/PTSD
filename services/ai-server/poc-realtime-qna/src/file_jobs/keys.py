@@ -22,7 +22,13 @@ def document_key(project_id: str, file_id: str, source_key: str | None = None) -
     return artifact_key(project_id, file_id, DOCUMENT_SUFFIX)
 
 
+def retry_document_key(project_id: str, file_id: str, source_key: str, job_id: str) -> str:
+    prefix = document_key(project_id, file_id, source_key).removesuffix(DOCUMENT_SUFFIX)
+    return f"{prefix}retries/{job_id}/{DOCUMENT_SUFFIX}"
+
+
 def valid_document_key(project_id: str, file_id: str, key: str) -> bool:
-    return key == document_key(project_id, file_id) or re.fullmatch(
-        _versioned_dir(project_id, file_id) + "/file-jobs/v1/" + re.escape(DOCUMENT_SUFFIX), key,
+    directories = rf"(?:{re.escape(file_prefix(project_id, file_id).rstrip('/'))}|{_versioned_dir(project_id, file_id)})"
+    return re.fullmatch(
+        directories + rf"/file-jobs/v1/(?:retries/{_UUID}/)?" + re.escape(DOCUMENT_SUFFIX), key,
     ) is not None

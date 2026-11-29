@@ -117,6 +117,7 @@ CREATE TABLE projects (
     user_id BIGINT NOT NULL REFERENCES users (id),
     title VARCHAR(255) NOT NULL,
     status project_status NOT NULL DEFAULT 'UPLOADING',
+    analysis_attempt BIGINT NOT NULL DEFAULT 1 CHECK (analysis_attempt >= 1),
     presentation_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -414,6 +415,8 @@ CREATE INDEX project_files_project_type_id_idx
 CREATE TABLE project_file_parsing_jobs (
     job_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     file_id BIGINT NOT NULL UNIQUE REFERENCES project_files (id),
+    -- 수동 재파싱 결과는 기존 doc.json과 다른 키에 게시한다.
+    doc_json_key TEXT CHECK (doc_json_key ~ '[^[:space:]]'),
     status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED')),
     error_code VARCHAR(64),

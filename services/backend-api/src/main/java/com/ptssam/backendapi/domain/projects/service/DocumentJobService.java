@@ -79,8 +79,9 @@ public class DocumentJobService {
         return repository.findDraftRequest(jobId).switchIfEmpty(Mono.defer(() ->
                 repository.findDraftFiles(jobId).collectList().flatMap(files ->
                         repository.findDraftOptions(job.projectId()).collectList().flatMap(rows -> {
-                            // 기존 경로만 있는 작업은 구버전 AI의 요청 형식을 유지한다.
-                            String submittedAt = files.stream().anyMatch(file -> file.docJsonKey() != null)
+                            // 수동 재시도는 기존 경로를 사용해도 이전 요청보다 나중에 만든 작업임을 전달한다.
+                            String submittedAt = job.analysisAttempt() > 1
+                                    || files.stream().anyMatch(file -> file.docJsonKey() != null)
                                     ? DRAFT_SUBMITTED_AT.format(job.createdAt()) : null;
                             var request = new InitialDraftRequest(jobId, Long.toString(job.projectId()), files,
                                     options(rows), submittedAt);
@@ -115,7 +116,7 @@ public class DocumentJobService {
         return withLockTimeout(target.flatMap(id -> personas.registerInitialSet(id, drafts))
                 .flatMap(set -> repository.findDraftJob(projectId)
                         .flatMap(job -> job.equals(expectedJob)
-                                ? finishOrReplay(job, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
+                                ? finishDraftOrReplay(projectId, job, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
                                         .thenReturn(set)
                                 : Mono.error(draftJobConflict()))
                         .switchIfEmpty(Mono.defer(() -> expectedJob == null
@@ -141,17 +142,25 @@ public class DocumentJobService {
                 if (!failure.validTerminalResult() || result.personas() != null) yield Mono.error(invalidResult());
                 yield withLockTimeout(repository.lockProjectForJob(lookup.jobId())
                         .filter(project -> project == lookup.projectId())
-                        .flatMap(project -> repository.finishJob(lookup.jobId(), failure)
-                                .flatMap(updated -> updated ? transitionProject(project, ProjectStatus.FAILED)
-                                        : requireSameResult(lookup.jobId(), failure))));
+                        .flatMap(project -> finishDraftOrReplay(project, lookup.jobId(), failure)));
             }
             case null, default -> Mono.error(invalidResult());
         };
     }
 
-    private Mono<Void> finishOrReplay(UUID jobId, DocumentJobResult result) {
-        return repository.finishJob(jobId, result)
-                .flatMap(updated -> updated ? Mono.empty() : requireSameResult(jobId, result));
+    // 늦은 초안으로 복구한 프로젝트는 질문 생성을 기다리는 PROCESSING으로 돌린다.
+    private Mono<Void> finishDraftOrReplay(long projectId, UUID jobId, DocumentJobResult result) {
+        return repository.finishDraftJob(jobId, result)
+                .flatMap(recovered -> {
+                    if (recovered && result.status() == DocumentJobStatus.SUCCEEDED) {
+                        return transitionProject(projectId, ProjectStatus.FAILED, ProjectStatus.PROCESSING).thenReturn(true);
+                    }
+                    if (!recovered && result.status() == DocumentJobStatus.FAILED) {
+                        return transitionProject(projectId, ProjectStatus.FAILED).thenReturn(true);
+                    }
+                    return Mono.just(true);
+                })
+                .switchIfEmpty(Mono.defer(() -> requireSameResult(jobId, result).thenReturn(false))).then();
     }
 
     private Mono<Void> requireSameResult(UUID jobId, DocumentJobResult result) {
@@ -267,7 +276,11 @@ public class DocumentJobService {
     }
 
     private Mono<Void> transitionProject(long projectId, ProjectStatus status) {
-        return repository.finishProject(projectId, status)
+        return transitionProject(projectId, ProjectStatus.PROCESSING, status);
+    }
+
+    private Mono<Void> transitionProject(long projectId, ProjectStatus from, ProjectStatus to) {
+        return repository.changeProjectStatus(projectId, from, to)
                 .filter(Boolean.TRUE::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "문서 처리 중인 프로젝트가 아닙니다.")))
