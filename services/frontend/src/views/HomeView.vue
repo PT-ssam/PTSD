@@ -17,7 +17,7 @@
       </header>
 
       <div v-if="!store.proposals.length" class="hm-empty">
-        <span class="hm-ei"><Icon n="file" :s="26" :w="1.6" /></span>
+        <EmptyArt />
         <b>제안을 추가해 주세요.</b>
         <p>RFP와 제안서를 올리면 AI 심사위원이 질문을 준비합니다.</p>
       </div>
@@ -52,9 +52,8 @@
                   <span class="mdb" :class="r.latest.mode">{{ MODES[r.latest.mode].label }}</span>
                   <b>{{ r.latest.average.toFixed(1) }}</b>
                 </RouterLink>
-                <small v-if="r.delta" :class="r.delta.direction" :title="r.delta.label" :aria-label="r.delta.label">{{ r.delta.text }}</small>
               </div>
-              <span v-else class="mut">기록 없음</span>
+              <span v-else class="mut">-</span>
             </td>
             <td class="hm-act" @click.stop>
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
@@ -63,12 +62,12 @@
               <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': (r.percent ?? 0) + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span class="hm-progress-label">{{ analysisLabel(r.p, '분석 중') }}</span></button>
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
-                  {{ r.p.scoringSession?.progress == null ? '분석 중' : `분석 중 ${r.p.scoringSession.progress}%` }}
+                  {{ r.p.scoringSession?.progress == null ? '결과 분석 중' : `결과 분석 중 ${r.p.scoringSession.progress}%` }}
                 </RouterLink>
                 <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
               </template>
               <button v-else-if="r.p.personaQuestionsGenerating" class="btn sm hm-wide off" disabled>질문 생성 중</button>
-              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>질문 생성 {{ r.p.prep.progress }}%</span></button>
+              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>{{ genLabel(r.p) }}</span></button>
               <button v-else-if="r.p.live ? r.p.server === 'READY' : r.p.status === 'ready'" class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
@@ -121,18 +120,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, genLabel, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { LIVE } from '../lib/mode'
 import { documentProgress, fileStageLabel } from '../lib/projectProgress'
 import { analysisLabel, loadProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
-import { reportLocation, scoreDelta } from '../lib/homeReports'
+import { reportLocation } from '../lib/homeReports'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
 import EditProposalModal from '../components/EditProposalModal.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
+import EmptyArt from '../components/EmptyArt.vue'
 
 const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
 const router = useRouter()
@@ -177,14 +177,13 @@ const rows = computed(() => sorted().filter(hit).map((p) => {
   const latest = p.live ? p.latestScore && {
     ...p.latestScore, mode: p.latestScore.mode.toLowerCase(), to: reportLocation(p.latestScore.sessionId),
   } : mockScores.at(-1)
-  const previous = p.live ? p.previousScore : mockScores.at(-2)
   const scoringTo = p.live
     ? p.scoringSession && reportLocation(p.scoringSession.sessionId)
     : generating(p) && `/proposals/${p.id}/report`
   const icon = p.run ? 'pause' : p.status === 'nofiles' ? 'upload' : p.status === 'analyzing' ? 'clock' : counts.length ? 'chart' : 'file'
   return {
     p, icon, kind: p.status === 'ready' ? (counts.length ? 'has' : 'new') : 'wait',
-    dd: dday(p.date), counts, latest, scoringTo, delta: scoreDelta(latest, previous),
+    dd: dday(p.date), counts, latest, scoringTo, // 이전 회차와의 점수 차는 홈에 표시하지 않음
     files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.'
       : p.live && p.status === 'analyzing' ? fileStageLabel(p) : '',
     percent: p.live ? documentProgress(p).percent : p.progress,
@@ -342,11 +341,12 @@ async function doRemove() {
 /* 발표일 · 기록 · 최근 점수는 가운데 정렬 */
 .hm-t th:nth-child(2), .hm-t th:nth-child(3), .hm-t th:nth-child(4), .hm-t td:nth-child(2), .hm-t td:nth-child(3), .hm-t td:nth-child(4) { text-align: center }
 .hm-cnt { display: flex; justify-content: center; gap: 14px; white-space: nowrap; color: var(--ink3); font-size: 13px }
-.hm-cnt b { color: var(--ink); font-size: 14px; margin-left: 1px }
+.hm-cnt span { display: inline-flex; align-items: center; gap: 4px }
+.hm-cnt b { color: var(--ink); font-size: 14px; line-height: 1; position: relative; top: -.5px } /* 숫자는 한글보다 낮아 보여서 0.5px 올림 */
 .hm-cnt .real b { color: var(--pri) }
 .hm-sc { display: flex; align-items: center; justify-content: center; gap: 10px }
 .hm-sc .mdb { margin-right: 0 }
-.hm-sc b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 34px }
+.hm-sc b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 34px; line-height: 1; position: relative; top: 1px }
 .hm-score-link { display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none }
 .hm-score-link:hover b { text-decoration: underline }
 .hm-sc small { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink3) }

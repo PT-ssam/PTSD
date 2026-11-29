@@ -14,7 +14,7 @@ import StartModal from './StartModal.vue'
 
 const p = computed(() => {
   const x = ui.start && getProposal(ui.start.id)
-  if (!x?.template) return null
+  if (!x?.template && !x?.live) return null // 목업은 질문 틀, 백엔드 연결 모드는 서버 구성이 있어야 열림
   if (ui.start.step === 'start' && !x.prep) return null
   return x
 })

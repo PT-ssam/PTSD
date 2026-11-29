@@ -5,12 +5,13 @@ import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
 import { LIVE } from './mode.js'
 import { documentProgress } from './projectProgress.js'
+import { loadLivePrep } from './livePanel.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 42 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 43 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
@@ -98,12 +99,22 @@ const fixEvent = (e) => (e.start ? e : { id: e.id, pid: e.pid || '', title: e.ti
 
 function seed() {
   // 우호도는 회차마다 다르게 (모드별로 쌓인 우호도가 대시보드에 모두 나옴)
+  // 연습 12회 · 실전 3회를 3주 동안 쌓은 기록 (회차가 지날수록 점수가 오름)
   const p1s = mk('A', [
-    ['practice', ago(9, 15, 10), 1668],
-    ['practice', ago(8, 9, 30), 1210, ['보안', '재무'], { 보안: '공격' }],
-    ['practice', ago(6, 16, 40), 1745, [], { 보안: '공격', 재무: '공격', 기술: '우호' }],
-    ['real', ago(4, 10, 5), 1840, [], { 보안: '공격', 기술: '우호', 운영: '우호' }],
-    ['practice', ago(3, 14, 20), 980, ['보안'], { 보안: '공격', 재무: '공격', 기술: '우호' }],
+    ['practice', ago(20, 15, 10), 1668],
+    ['practice', ago(19, 9, 30), 1210, ['보안', '재무'], { 보안: '공격' }],
+    ['practice', ago(18, 16, 40), 1745, [], { 기술: '우호' }],
+    ['practice', ago(16, 14, 0), 1520],
+    ['real', ago(15, 10, 5), 1840, [], { 보안: '공격', 기술: '우호', 운영: '우호' }],
+    ['practice', ago(14, 11, 20), 1630, [], { 재무: '공격' }],
+    ['practice', ago(12, 16, 10), 1702],
+    ['practice', ago(11, 9, 40), 1588, [], { 보안: '공격', 기술: '우호' }],
+    ['practice', ago(9, 14, 30), 1690],
+    ['real', ago(8, 10, 0), 1810, [], { 보안: '공격', 재무: '공격', 기술: '우호' }],
+    ['practice', ago(7, 15, 0), 1655, [], { 도메인: '우호' }],
+    ['practice', ago(5, 10, 30), 1720],
+    ['practice', ago(4, 14, 20), 1610, [], { 보안: '공격' }],
+    ['practice', ago(2, 16, 0), 1580],
     ['real', ago(1, 10, 0), 1790, [], { 보안: '공격', 재무: '공격', 기술: '우호', 도메인: '우호' }],
   ])
   const p2s = mk('B', [['practice', ago(3, 14, 0), 1790]])
@@ -483,7 +494,8 @@ export async function loadProjects() {
   const seq = ++loadSeq
   try {
     const list = (await projectApi.list()).map(fromServer)
-    if (seq === loadSeq) store.proposals = list
+    // 받아 둔 심사위원 구성(prep · base)은 목록을 새로 받아도 이어서 씀 (질문 생성 상태 확인이 같은 객체를 봄)
+    if (seq === loadSeq) store.proposals = list.map((np) => { const old = store.proposals.find((o) => o.id === np.id); return old?.prep ? { ...np, prep: old.prep, base: old.base } : np })
     return null
   } catch (e) { return seq === loadSeq ? e.message : null }
 }
@@ -608,17 +620,36 @@ export async function deleteProject(id) {
     return e.status === 404 || e.status === 405 ? '제안을 삭제하지 못했습니다.' : e.message || '제안을 삭제하지 못했습니다.' // 404 · 405: 서버에 삭제 기능이 아직 없음
   }
 }
+// 삭제 내역 한 줄: 제안(kind 없음) 또는 회차(kind 'session': 어느 제안의 몇 회차인지 + 회차 기록 통째로)
 export function restoreProposal(id) {
   const t = store.trash.find((x) => x.id === id)
   if (!t) return
+  if (t.kind === 'session') return restoreTrashSession(t)
   const { deletedAt, deletedBy, deletedByEmail, ...p } = t
   store.proposals.push(p)
   store.trash = store.trash.filter((x) => x.id !== id)
 }
 export function purgeProposal(id) { store.trash = store.trash.filter((x) => x.id !== id) }
+// 회차 삭제: 바로 지우지 않고 삭제 내역으로 (계정 정보 > 삭제 내역 > 회차에서 되돌리기 · 완전 삭제)
 export function deleteSession(id, no) {
   const p = getProposal(id)
-  p.sessions = p.sessions.filter((s) => s.no !== no)
+  const s = p.sessions.find((x) => x.no === no)
+  if (!s) return
+  store.trash.unshift({ kind: 'session', id: `s-${p.id}-${no}-${Date.now().toString(36)}`, pid: p.id, name: p.name, session: JSON.parse(JSON.stringify(s)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
+  p.sessions = p.sessions.filter((x) => x.no !== no)
+}
+// 회차 되돌리기: 제안이 남아 있을 때만 (제안도 지웠으면 제안을 먼저 되돌려야 함). 성공하면 null, 아니면 문구
+export function restoreTrashSession(t) {
+  const p = getProposal(t.pid)
+  if (!p) return '이 회차의 제안이 삭제되어 있습니다. 제안을 먼저 되돌려 주세요.'
+  // 그사이 같은 번호 · 같은 모드 회차 번호가 새로 생겼으면 맨 뒤 번호로 바꿔서 되돌림 (두 회차가 같은 번호가 되지 않게)
+  const s = { ...t.session }
+  if (p.sessions.some((x) => x.no === s.no)) s.no = Math.max(0, ...p.sessions.map((x) => x.no)) + 1
+  const same = p.sessions.filter((x) => x.mode === s.mode)
+  if (same.some((x) => x.seq === s.seq)) s.seq = Math.max(0, ...same.map((x) => x.seq || 0)) + 1
+  p.sessions = [...p.sessions, s].sort((a, b) => a.no - b.no)
+  store.trash = store.trash.filter((x) => x.id !== t.id)
+  return null
 }
 
 // ───────── 일정
@@ -698,7 +729,7 @@ export const catCount = (id) => store.events.filter((e) => e.cat === id).length
 export const modeSessions = (p, mode) => p.sessions.filter((s) => s.mode === mode)
 export const nextSeq = (p, mode) => modeSessions(p, mode).length + 1
 export const sessLabel = (s) => `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차`
-export const nextNo = (p) => (p.sessions.at(-1)?.no || 0) + 1
+export const nextNo = (p) => (p.live ? (p.sessionCount || 0) : (p.sessions.at(-1)?.no || 0)) + 1
 export const generating = (p) => p.sessions.find((s) => s.report < 100)
 
 // 시작 화면에서 고른 모드 · 분야 · 심사위원. 질의응답 화면이 이 값을 씁니다.
@@ -761,17 +792,23 @@ export function autoPrep(p) {
 export const prepStep = (p) => (p.prep && p.prep.progress < 100 ? 'gen' : 'ready')
 export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(panel)), progress: 0 } }
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
-export function openStart(p, mode, cats) {
-  // 백엔드 연결 모드: 심사위원 구성 · 회차 시작 API 연결 전 (다음 작업). 목업 질문 틀이 없으므로 여기서 멈춤
-  if (LIVE && !p.template) return toast('아직 준비 중인 기능입니다.')
+export async function openStart(p, mode, cats) {
+  // 백엔드 연결 모드: 서버의 심사위원 구성을 받아 둔 뒤 시작 창 (최근 회차 구성, 없으면 최초 5명)
+  if (LIVE && p.live && !p.prep) {
+    try { await loadLivePrep(p) } catch (e) { return toast(e.message || '심사위원 구성을 불러오지 못했습니다.') }
+  }
   if (!p.prep && p.template) autoPrep(p)
-  if (prepStep(p) === 'gen') return toast(`질문을 만드는 중입니다. (${p.prep.progress}%)`)
+  if (!p.prep) return toast('심사위원 구성을 불러오지 못했습니다.')
+  if (p.prep.failed) toast('질문을 만들지 못했습니다. 심사위원 설정에서 다시 저장해 주세요.')
+  if (prepStep(p) === 'gen') return toast(p.live ? '질문을 만드는 중입니다.' : `질문을 만드는 중입니다. (${p.prep.progress}%)`)
   ui.start = { id: p.id, step: 'start', mode, cats }
 }
 export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
 export function startLabel(p) {
-  return prepStep(p) === 'gen' ? `질문 생성 중 ${p.prep.progress}%` : '심사 시작'
+  return prepStep(p) === 'gen' ? genLabel(p) : '심사 시작'
 }
+// 질문 생성 중 글자: 백엔드 연결 모드는 진행률이 없어 '질문 생성 중'만
+export const genLabel = (p) => (p.live ? '질문 생성 중' : `질문 생성 중 ${p.prep.progress}%`)
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
 // 질의응답이 끝나면 회차를 기록하고 보고서를 만들기 시작합니다.

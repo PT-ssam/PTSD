@@ -36,6 +36,7 @@ function rng(seed) {
 }
 
 const cache = new Map()
+const SLOPE = [0.34, 0.26, 0.38, 0.2] // 지표별 회차당 오르는 정도(정확성 · 논리성 · 설득력 · 대응태도)
 
 // 회차 결과. 실제 서비스에서는 서버가 내려 주는 값입니다.
 // 우호도는 질문의 세기를 바꿉니다. 공격적인 위원의 질문은 답하기 어려워 점수가 조금 낮게, 우호적인 위원의 질문은 조금 높게 나옵니다.
@@ -53,7 +54,9 @@ export function sessionResult(p, no) {
     ...seat, affinityLevel: affinityOf({ affinityCode, stance }).level,
   }))
   const r = rng(`${p.id}:${no}:${p.template}:${JSON.stringify({ cats: setup.cats, panel: seedPanel, skip: setup.skip })}`)
-  const trend = Math.min(1, Math.floor((no - 1) / 3))
+  // 연습할수록 오름: 첫 회차는 기본보다 2점 낮게 시작해 회차마다 지표별로 조금씩 오름(최대 +2).
+  //   지표마다 오르는 빠르기가 달라 선이 서로 겹치지 않게
+  const trend = METRICS.map((_, m) => Math.min(2, Math.floor(-2 + (no - 1) * SLOPE[m])))
   // 대부분은 ±1 안에서 비슷하게 주고, 가끔 한 명이 크게 벗어납니다. 이런 극단값을 빼려고 최고·최저를 제외합니다.
   const noise = () => (r() < 0.15 ? (r() < 0.5 ? -1 : 1) * (2 + Math.floor(r() * 2)) : Math.floor(r() * 3) - 1)
   const judgeKeys = setup.panel.map((j) => j.key)
@@ -67,7 +70,7 @@ export function sessionResult(p, no) {
     const base = tpl.items.find((i) => i.name === q.item).base
     // judges[j][m]: 심사위원 j가 지표 m에 준 점수
     const judges = judgeKeys.map(() =>
-      base.map((b) => Math.max(1, Math.min(MAX, b + trend + noise() - (q.focus ? 1 : 0) + scoreShift(q.judge)))),
+      base.map((b, m) => Math.max(1, Math.min(MAX, b + trend[m] + noise() - (q.focus ? 1 : 0) + scoreShift(q.judge)))),
     )
     const per = METRICS.map((_, m) => trimmed(judges.map((js) => js[m])))
     if (q.noFact) per[0] = { value: null, hi: -1, lo: -1 } // 사실 주장이 없는 답변: 정확성 N/A

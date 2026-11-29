@@ -1,5 +1,6 @@
 <!-- 시작: 모드를 고르고 심사위원을 확인한 뒤 장치 점검 후 시작.
-     연습: 구성 중 일부 위원만 골라서 할 수 있음 / 실전: 구성한 위원 전원이 참여, 5명 이상이어야 시작 (둘 다 심사위원 설정으로 바꿀 수 있음) -->
+     연습: 내가 꾸린 구성 중 일부 위원만 골라서 / 실전(시안 · 목업): 늘 RFP 기본 구성 위원 전원 → 회차마다 조건이 같아 실전 추이로 실력을 비교할 수 있음.
+     백엔드 연결 모드의 실전은 아직 저장된 구성 그대로 (기본 구성으로 회차를 만드는 백엔드 규칙이 필요) -->
 <template>
   <Modal v-if="!check && !confirm" title="심사 시작" :sub="p.name" icon="play" :width="720" @close="emit('close')">
     <div class="sm-modes">
@@ -15,7 +16,7 @@
     </div>
 
     <div class="sm-pick">
-      <b class="sm-lab">심사위원 정보<em>{{ mode === 'practice' ? '연습할 위원을 골라 주세요.' : '모든 위원이 참여합니다.' }}</em></b>
+      <b class="sm-lab">심사위원 정보<em>{{ mode === 'practice' ? '연습할 위원을 골라 주세요.' : fixedReal ? 'RFP 기본 구성 위원이 모두 참여합니다.' : '모든 위원이 참여합니다.' }}</em></b>
       <div class="sm-js" :class="{ ro: mode !== 'practice' }">
         <button v-for="j in panel" :key="j.id" :class="{ on: mode !== 'practice' || picked.includes(j.id) }" :tabindex="mode === 'practice' ? 0 : -1" @click="mode === 'practice' && toggle(j.id)">
           <span class="sm-f" v-html="faceSvg(j)" /><span class="sm-ck"><Icon n="check" :s="8" :w="3.4" /></span>
@@ -34,8 +35,9 @@
     </dl>
 
     <template #foot>
-      <button class="btn sm-re" @click="emit('resetup')">심사위원 설정</button>
-      <button class="btn pri" :class="{ off: !canStart }" :disabled="!canStart" @click="check = true">장치 점검 후 시작<Icon n="right" :s="15" /></button>
+      <!-- 실전은 기본 구성으로 고정이라 연습에서만 설정 -->
+      <button v-if="!fixedReal" class="btn sm-re" @click="emit('resetup')">심사위원 설정</button>
+      <button class="btn pri" :class="{ off: !canStart }" :style="fixedReal ? 'margin-left: auto' : null" :disabled="!canStart" @click="check = true">장치 점검 후 시작<Icon n="right" :s="15" /></button>
     </template>
   </Modal>
   <MicCheckModal v-if="check" @close="check = false" @done="check = false; confirm = true" />
@@ -48,8 +50,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePersonaOptions } from '../lib/personaOptions'
 import { useRouter } from 'vue-router'
-import { nextSeq, setPending, startMode, rateSummary, skipTitles } from '../lib/store'
-import { MODES, affinityOf, faceSvg, seatName, panelText } from '../lib/panel'
+import { nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
+import { MODES, affinityOf, faceSvg, seatName, panelText, defaultPanel } from '../lib/panel'
+import { TEMPLATES } from '../lib/templates'
+import { LIVE } from '../lib/mode'
 import Modal from './Modal.vue'
 import MicCheckModal from './MicCheckModal.vue'
 import Confirm from './Confirm.vue'
@@ -60,18 +64,21 @@ const emit = defineEmits(['close', 'resetup', 'started'])
 const router = useRouter()
 const MODE_CARDS = [
   { key: 'practice', icon: 'target', desc: '원하는 위원만 골라 연습' },
-  { key: 'real', icon: 'flag', desc: '모든 위원이 참여하는 실전형 질의응답' },
+  { key: 'real', icon: 'flag', desc: LIVE ? '모든 위원이 참여하는 실전형 질의응답' : 'RFP 기본 구성 위원 전원과 실전형 질의응답' },
 ]
 // 실전은 위원 5명 이상일 때만
 const REAL_MIN = 5
-const mode = ref(props.mode === 'real' && props.p.prep.panel.length < REAL_MIN ? 'practice' : props.mode || startMode(props.p))
+const mode = ref(props.mode === 'real' && LIVE && props.p.prep.panel.length < REAL_MIN ? 'practice' : props.mode || startMode(props.p))
 const check = ref(false)
 const confirm = ref(false)
-const panel = computed(() => props.p.prep.panel)
+// 실전(목업): 늘 RFP 기본 구성(p.base). 없으면 한 번 만들어 둠
+if (!LIVE && !props.p.base) props.p.base = JSON.parse(JSON.stringify(defaultPanel(TEMPLATES[props.p.template])))
+const fixedReal = computed(() => !LIVE && mode.value === 'real')
+const panel = computed(() => (fixedReal.value ? props.p.base : props.p.prep.panel))
 const realShort = computed(() => mode.value === 'real' && panel.value.length < REAL_MIN)
 const realWarn = ref(false)
 function pickMode(m) {
-  realWarn.value = m === 'real' && panel.value.length < REAL_MIN
+  realWarn.value = m === 'real' && LIVE && props.p.prep.panel.length < REAL_MIN // 목업 실전은 기본 구성(5명)이라 모자랄 일 없음
   if (!realWarn.value) mode.value = m
 }
 // 경고 밖을 누르면 닫힘
@@ -95,6 +102,11 @@ function go() {
   if (!canStart.value) {
     confirm.value = false
     return
+  }
+  // 백엔드 연결 모드: 회차 만들기 · 음성 질의응답(웹소켓)은 다음 작업(PTSD-220). 빈 회차가 쌓이지 않게 여기서 멈춤
+  if (props.p.live) {
+    confirm.value = false
+    return toast('음성 질의응답 연결은 준비 중입니다.')
   }
   setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel.value, skip: skipTitles(props.p) })
   emit('started')

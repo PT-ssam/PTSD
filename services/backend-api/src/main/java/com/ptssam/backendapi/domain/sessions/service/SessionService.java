@@ -10,8 +10,11 @@ import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
+import io.r2dbc.spi.R2dbcException;
+import io.r2dbc.spi.R2dbcTransientException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -20,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.retry.Retry;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
@@ -241,9 +245,21 @@ public class SessionService {
         throw new ResponseStatusException(HttpStatus.CONFLICT, "평가 결과를 조회할 수 없는 세션 상태입니다.");
     }
 
-    // AI가 사용자 종료를 확인한 회차를 평가 대기로 바꾸고 평가 작업을 등록한다.
+    // 정상 종료 후 평가를 등록한다. 일시적인 DB 오류가 나면 상태 전환과 작업 등록을 함께 재시도한다.
     public Mono<Void> endAndQueueEvaluation(long sessionId) {
-        return sessionRepository.endAndQueueEvaluation(sessionId);
+        return Mono.defer(() -> sessionRepository.endAndQueueEvaluation(sessionId))
+                .retryWhen(Retry.backoff(2, Duration.ofMillis(100))
+                        .filter(SessionService::isTransientEvaluationDatabaseError)
+                        .onRetryExhaustedThrow((spec, signal) -> signal.failure()));
+    }
+
+    private static boolean isTransientEvaluationDatabaseError(Throwable error) {
+        Throwable databaseError = error instanceof R2dbcException ? error : error.getCause();
+        // 드라이버의 트랜잭션 오류, 잠금 대기 초과, 연결 단절은 Spring 분류에서 빠질 수 있다.
+        return error instanceof TransientDataAccessException
+                || databaseError instanceof R2dbcException r2dbc
+                && (r2dbc instanceof R2dbcTransientException
+                    || "55P03".equals(r2dbc.getSqlState()) || "08006".equals(r2dbc.getSqlState()));
     }
 
     // 종료 확인 전에 중계가 끝나면 회차 종료 시각만 기록한다.
