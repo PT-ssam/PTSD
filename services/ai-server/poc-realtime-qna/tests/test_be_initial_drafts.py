@@ -182,17 +182,19 @@ class InitialDraftTest(BeJobsBase):
         new_project = self.analyzed_project(link=False)
         old = draft_request()
         new = draft_request(job='9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f20')
+        legacy = draft_request(job='9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f30')
         old['submittedAt'] = '2026-11-25T02:00:00.000001Z'
         new['submittedAt'] = '2026-11-25T02:00:00.000002Z'
         with patch.object(D, '_submit'):
-            for request in (new, old):
+            for request in (new, old, legacy):
                 self.assertEqual(self.drafts.post('/internal/initial-persona-draft-jobs', json=request).status_code, 202)
 
         with patch.object(D, 'resolve_project', return_value=new_project):
             self.assertEqual(D.run_draft_job(new['jobId'])['status'], 'SUCCEEDED')
         with patch.object(D, 'resolve_project', return_value=old_project):
-            stale = D.run_draft_job(old['jobId'])
-        self.assertEqual((stale['status'], stale['errorCode']), ('FAILED', 'PERSONA_DRAFT_SUPERSEDED'))
+            for request in (old, legacy):
+                stale = D.run_draft_job(request['jobId'])
+                self.assertEqual((stale['status'], stale['errorCode']), ('FAILED', 'PERSONA_DRAFT_SUPERSEDED'))
         self.assertEqual(be_registry.project_for('42')[0], new_project)
         self.assertEqual([body['jobId'] for _, body, _ in self.callbacks('/personas/initial')], [new['jobId']])
 

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from src.ai_eval.document_jobs import InternalAuthError, internal_auth_error_handler
 from src.file_jobs.api import router
-from src.file_jobs.keys import document_key, valid_document_key
+from src.file_jobs.keys import document_key, retry_document_key, valid_document_key
 
 
 def test_reused_ids_do_not_reuse_old_artifacts(monkeypatch, tmp_path):
@@ -57,6 +57,53 @@ def test_reused_ids_do_not_reuse_old_artifacts(monkeypatch, tmp_path):
     assert not valid_document_key('42', '8', key)
     assert not valid_document_key('42', '7', '../' + key)
     assert document_key('42', '7', 'projects/42/legacy-hash.pdf') == 'projects/42/files/7/file-jobs/v1/parsed/doc.json'
+
+    # 수동 재파싱은 같은 원본을 쓰면서 손상된 이전 결과를 덮거나 재사용하지 않는다.
+    job_id = '33333333-3333-4333-8333-333333333333'
+    retry_key = retry_document_key('42', '7', request['storageKey'], job_id)
+    objects[key] = b'{'
+    retry = {**request, 'jobId': job_id, 'docJsonKey': retry_key}
+    retry_dir = tmp_path / 'retry'
+    retry_dir.mkdir()
+    assert worker.process(worker.PARSE, retry, retry_dir) == retry_key
+    assert objects[key] == b'{'
+    assert json.loads(objects[retry_key])['text'] == 'new'
+    assert valid_document_key('42', '7', retry_key)
+    assert not valid_document_key('42', '8', retry_key)
+    embedding = worker.process(worker.EMBED, {**retry, 'jobId': 'retry-embedding'}, retry_dir)
+    assert embedding == retry_key.removesuffix('parsed/doc.json') + 'embeddings/retry-embedding.json'
+    assert json.loads(objects[embedding])['text'] == 'new'
+
+
+def test_parsing_only_accepts_retry_key_for_current_job(monkeypatch):
+    """같은 작업의 재전송 본문을 보존하고 다른 작업의 산출물 키는 거절한다."""
+    from src.file_jobs import store
+
+    monkeypatch.setenv('DOCUMENT_JOB_DISPATCH_TOKEN', 'test-token')
+    accepted = []
+
+    def enqueue(kind, request):
+        accepted.append(request)
+        return {'request': json.dumps(request), 'job_id': request['jobId'], 'status': 'QUEUED', 'attempts': '0'}, False, False
+
+    monkeypatch.setattr(store, 'enqueue', enqueue)
+    app = FastAPI()
+    app.include_router(router)
+    job_id = '33333333-3333-4333-8333-333333333333'
+    request = {'jobId': job_id, 'projectId': '42', 'fileId': '7', 'fileType': 'RFP',
+               'storageKey': 'projects/42/files/7/source.pdf'}
+    retry = retry_document_key('42', '7', request['storageKey'], job_id)
+    with TestClient(app, headers={'Authorization': 'Bearer test-token'}) as client:
+        uri = '/internal/file-parsing-jobs'
+        assert client.post(uri, json=request).status_code == 202
+        assert 'docJsonKey' not in accepted[0]
+        assert accepted[0]['originalName'] is None
+        assert client.post(uri, json={**request, 'docJsonKey': retry}).status_code == 202
+        assert client.post(uri, json={**request, 'docJsonKey': retry}).status_code == 202
+        wrong_key = retry.replace(job_id, '44444444-4444-4444-8444-444444444444')
+        assert client.post(uri, json={**request, 'docJsonKey': wrong_key}).json()['error']['code'] == 'INVALID_DOC_KEY'
+        assert accepted[1] == accepted[2]
+        assert len(accepted) == 3
 
 
 def test_storage_capability_is_authenticated_and_uses_the_embedding_route_prefix(monkeypatch):
