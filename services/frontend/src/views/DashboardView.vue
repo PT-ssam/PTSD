@@ -30,15 +30,25 @@
         </button>
       </div>
 
+      <!-- 서버 조회 중 / 실패 상태 -->
+      <div v-if="LIVE && scoresLoading" class="db-empty">
+        <i class="spin" />
+        <b>회차 점수를 불러오는 중입니다.</b>
+      </div>
+      <div v-else-if="LIVE && scoresError" class="db-empty">
+        <b>{{ scoresError }}</b>
+        <button class="btn pri lg" @click="reloadScores">다시 시도</button>
+      </div>
+
       <!-- 연습 · 실전 · 북마크 모두 비어 있으면 탭은 전부 비활성, 아래에 안내만 (심사 시작은 오른쪽 위 버튼 하나) -->
-      <div v-if="none" class="db-empty">
+      <div v-else-if="none" class="db-empty">
         <EmptyArt />
         <b>아직 심사 기록이 없습니다.</b>
         <p>심사를 시작하면 회차별 점수와 추이가 이곳에 쌓입니다.</p>
       </div>
 
       <BookmarkList v-else-if="marksTab" :p="p" />
-      <DashboardOverview v-else-if="allTab" :p="p" />
+      <DashboardOverview v-else-if="allTab" :p="p" :server-scores="LIVE ? liveScores : null" />
 
       <div v-else-if="!allRes.length" class="db-empty">
         <EmptyArt />
@@ -64,13 +74,13 @@
           <section class="db-card db-recs">
             <div class="db-ch"><div><b>{{ MODES[mode].label }} 기록</b></div></div>
             <ul>
-              <li v-for="r in [...allRes].reverse()" :key="r.no" tabindex="0" role="link" :aria-label="`${r.seq}회차 결과 보기`" @click="router.push(`/proposals/${p.id}/sessions/${r.no}`)" @keydown.enter.self="router.push(`/proposals/${p.id}/sessions/${r.no}`)">
-                <div><b>{{ r.seq }}회차</b><small>{{ fmtMDHM(r.at) }} · {{ r.setup.cats.length ? r.setup.cats.join(' · ') : '전체 분야' }}</small>
+              <li v-for="r in [...allRes].reverse()" :key="r.sessionId || r.no" tabindex="0" role="link" :aria-label="`${r.seq}회차 결과 보기`" @click="openSessionReport(r)" @keydown.enter.self="openSessionReport(r)">
+                <div><b>{{ r.seq }}회차</b><small>{{ fmtMDHM(r.at) }}<template v-if="r.setup?.cats"> · {{ r.setup.cats.length ? r.setup.cats.join(' · ') : '전체 분야' }}</template><template v-else-if="r.questionCount != null"> · 질문 {{ r.questionCount }}개</template></small>
                   <!-- 그 회차의 구성: 위원 우호도 점 + 고른 분야 (연습은 회차마다 달라서 점수와 같이 봐야 함) -->
-                  <span class="cond" :title="r.setup.panel.map((j) => `${j.key} · ${affinityOf(j).k}`).join('\n')"><i v-for="j in r.setup.panel" :key="j.id || j.key" :class="affinityOf(j).key" /></span>
+                  <span v-if="r.setup?.panel?.length" class="cond" :title="r.setup.panel.map((j) => `${j.key} · ${affinityOf(j).k}`).join('\n')"><i v-for="j in r.setup.panel" :key="j.id || j.key" :class="affinityOf(j).key" /></span>
                 </div>
-                <em :class="{ lo: avg4(r) != null && avg4(r) < LOW }">{{ avg4(r)?.toFixed(1) ?? '–' }}</em>
-                <button class="dl" aria-label="기록 삭제" @click.stop="removing = r"><Icon n="x" :s="14" /></button>
+                <em :class="{ lo: avg4(r) != null && avg4(r) < LOW }">{{ avg4(r)?.toFixed(1) ?? '해당 없음' }}</em>
+                <button v-if="!LIVE" class="dl" aria-label="기록 삭제" @click.stop="removing = r"><Icon n="x" :s="14" /></button>
               </li>
             </ul>
           </section>
@@ -88,9 +98,12 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, genLabel, openStart } from '../lib/store'
+import { LIVE } from '../lib/mode'
+import { projects as projectApi } from '../lib/api'
+import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
 import { METRICS, TEMPLATES } from '../lib/templates'
 import { sessionResult, LOW, meanOf, nn } from '../lib/scoring'
 import { MODES, affinityOf } from '../lib/panel'
@@ -112,22 +125,70 @@ const gen = computed(() => generating(p.value))
 const tpl = computed(() => TEMPLATES[p.value.template])
 const others = computed(() => store.proposals.filter((x) => x.sessions.some((s) => s.report >= 100)))
 
+// LIVE 모드: 서버 session-scores 조회 (프로젝트 전환 시 늦은 응답 무시)
+const liveScores = ref([])
+const scoresLoading = ref(false)
+const scoresError = ref('')
+const scoreLoader = createScoreLoader((id) => projectApi.sessionScores(id))
+async function reloadScores() {
+  if (!LIVE || !p.value?.id) return
+  const cached = getCachedScores(p.value.id)
+  if (cached) {
+    liveScores.value = cached
+    scoresLoading.value = false
+  } else {
+    scoresLoading.value = true
+  }
+  scoresError.value = ''
+  try {
+    const res = await scoreLoader.load(p.value.id)
+    if (res.stale) return
+    liveScores.value = res.rows || []
+  } catch (e) {
+    if (!cached) {
+      scoresError.value = e?.message || '회차 점수를 불러오지 못했습니다.'
+      liveScores.value = []
+    }
+  } finally {
+    scoresLoading.value = false
+  }
+}
+watch(() => p.value?.id, (id) => {
+  if (!LIVE) return
+  liveScores.value = id ? (getCachedScores(id) || []) : []
+  if (id) reloadScores()
+}, { immediate: true })
+onBeforeUnmount(() => scoreLoader.cancel())
+
 // 모드: 주소의 ?mode= 를 따르고, 없으면 기록이 있는 쪽(최근 기록 모드)
-const modeDone = (m) => p.value.sessions.filter((s) => s.mode === m && s.report >= 100)
+const modeDone = (m) => (LIVE
+  ? liveScores.value.filter((s) => s.mode === m)
+  : p.value.sessions.filter((s) => s.mode === m && s.report >= 100))
 const marksTab = computed(() => route.query.mode === 'marks')
 const allTab = computed(() => route.query.mode === 'all' || !route.query.mode)
 const sideTab = computed(() => marksTab.value || allTab.value)
 // 끝난 회차도 북마크도 하나도 없는 제안
 const none = computed(() => !modeDone('practice').length && !modeDone('real').length && !p.value.marks?.length) // 연습 · 실전이 아닌 탭 (질문 평가 탭은 없앰 2026-11-20)
-const mode = computed(() => (['practice', 'real'].includes(route.query.mode) ? route.query.mode : p.value?.sessions.filter((s) => s.report >= 100).at(-1)?.mode || 'practice'))
+const mode = computed(() => (['practice', 'real'].includes(route.query.mode) ? route.query.mode : (LIVE ? liveScores.value.at(-1)?.mode : p.value?.sessions.filter((s) => s.report >= 100).at(-1)?.mode) || 'practice'))
 // 대시보드를 그냥 열면(?mode 없음) 종합 탭
 const setMode = (m) => router.replace({ query: { mode: m } })
 
-const allRes = computed(() => modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) })))
+const allRes = computed(() => (LIVE
+  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber }))
+  : modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) }))))
+const openSessionReport = (r) => {
+  if (LIVE && r.sessionId) return router.push({ name: 'server-report', params: { sessionId: r.sessionId } })
+  return router.push(`/proposals/${p.value.id}/sessions/${r.no}`)
+}
 const results = allRes
 const lastR = computed(() => allRes.value.at(-1))
 // 평균 점수(지표 4개, 10점 만점). 정확성 '해당 없음'(null)은 빼고 평균
-const avg4 = (r) => { const m = meanOf(r.metrics); return m == null ? null : Math.round(m * 10) / 10 }
+const avg4 = (r) => {
+  if (!r) return null
+  if (LIVE && r.average != null) return r.average
+  const m = meanOf(r.metrics)
+  return m == null ? null : Math.round(m * 10) / 10
+}
 const lastAvg = computed(() => avg4(lastR.value))
 // 비교 기준 = 직전 회차 (같은 모드)
 const prevR = computed(() => results.value.at(-2))
@@ -145,8 +206,8 @@ const TREND_C = computed(() => [store.theme === 'dark' ? '#f2f0f8' : '#1f1b2e', 
 const tPick = ref(0)
 const series = computed(() => [{ label: TREND_KEYS[tPick.value], color: TREND_C.value[tPick.value], values: results.value.map((r) => (tPick.value ? r.metrics[tPick.value - 1] : avg4(r))) }])
 const xs = computed(() => results.value.map((r) => ({
-  label: `${r.seq}회`, full: `${sessLabel(r)} · ${fmtMDHM(r.at)}`,
-  sub: r.setup.cats.length ? `분야 ${r.setup.cats.join('·')}` : '',
+  label: `${r.seq}회`, full: `${LIVE ? `${MODES[r.mode].label} ${r.seq}회차` : sessLabel(r)} · ${fmtMDHM(r.at)}`,
+  sub: r.setup?.cats?.length ? `분야 ${r.setup.cats.join('·')}` : '',
 })))
 function spark(vs) {
   vs = nn(vs); if (!vs.length) return ''
@@ -168,7 +229,7 @@ function startNext() {
 }
 // 누적 보고서: 지금 보고 있는 모드만 정리
 // 누적 보고서는 연습 · 실전을 한 문서에 함께 담습니다
-const anyDone = computed(() => p.value.sessions.some((s) => s.report >= 100))
+const anyDone = computed(() => (LIVE ? liveScores.value.length > 0 : p.value.sessions.some((s) => s.report >= 100)))
 const print = () => router.push(`/proposals/${p.value.id}/summary`)
 </script>
 
