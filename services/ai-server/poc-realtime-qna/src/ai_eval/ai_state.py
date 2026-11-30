@@ -296,7 +296,8 @@ class BeStateStore:
 
 # ------------------------------------------------------------------ 선택
 
-_store: StateStore | None = None
+_stores: dict[tuple, StateStore] = {}
+_override: StateStore | None = None
 _store_lock = threading.Lock()
 
 
@@ -307,21 +308,38 @@ def backend() -> str:
     return value
 
 
+def local_path() -> Path:
+    """PTSSAM_STATE_DB_PATH, 없으면 PTSSAM_LAB_DB_PATH 와 같은 폴더의 ai-state.sqlite3 (파드: /data/ai-state.sqlite3)."""
+    explicit = os.environ.get('PTSSAM_STATE_DB_PATH', '').strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    lab = Path(os.environ.get('PTSSAM_LAB_DB_PATH', '~/.local/share/ptssam/ai-lab.sqlite3')).expanduser()
+    return lab.parent / 'ai-state.sqlite3'
+
+
 def configured_store() -> StateStore:
-    global _store
+    """설정(백엔드·경로·주소)마다 하나씩 만들어 재사용한다. 테스트가 환경 변수를 바꾸면 다른 저장소를 쓴다."""
     with _store_lock:
-        if _store is None:
-            if backend() == 'be':
-                token = (os.environ.get('DOCUMENT_JOB_CALLBACK_TOKEN', '').strip()
-                         or os.environ.get('PTSSAM_BE_CALLBACK_TOKEN', '').strip())
-                _store = BeStateStore(os.environ.get('PTSSAM_BE_BASE_URL', '').strip(), token)
-            else:
-                _store = LocalStateStore(os.environ.get('PTSSAM_STATE_DB_PATH', '~/.local/share/ptssam/ai-state.sqlite3'))
-        return _store
+        if _override is not None:
+            return _override
+        if backend() == 'be':
+            token = (os.environ.get('DOCUMENT_JOB_CALLBACK_TOKEN', '').strip()
+                     or os.environ.get('PTSSAM_BE_CALLBACK_TOKEN', '').strip())
+            base = os.environ.get('PTSSAM_BE_BASE_URL', '').strip()
+            key = ('be', base, token)
+            if key not in _stores:
+                _stores[key] = BeStateStore(base, token)
+        else:
+            path = local_path()
+            key = ('local', str(path))
+            if key not in _stores:
+                _stores[key] = LocalStateStore(path)
+        return _stores[key]
 
 
 def reset_store(store: StateStore | None = None) -> None:
-    """테스트용: 설정을 다시 읽게 하거나 가짜 저장소를 끼운다."""
-    global _store
+    """테스트용: store 를 주면 그 저장소만 쓰고, None 이면 설정을 다시 읽는다."""
+    global _override
     with _store_lock:
-        _store = store
+        _override = store
+        _stores.clear()

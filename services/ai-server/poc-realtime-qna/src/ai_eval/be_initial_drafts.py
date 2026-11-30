@@ -40,7 +40,8 @@ from fastapi.responses import JSONResponse
 
 from ..file_jobs.keys import document_key, valid_document_key
 from . import be_contract, be_registry, lab_store
-from .be_jobs import (JobFailed, _authorized, _db, _error, _json_body, _now, _sha, _submit, _wait_ready,
+from .ai_records import Table, key, now_seq
+from .be_jobs import (JobFailed, _authorized, _error, _json_body, _now, _sha, _submit, _wait_ready,
                       build_file_map, post_to_be)
 
 logger = logging.getLogger('ptssam.be_initial_drafts')
@@ -58,32 +59,16 @@ PREFERENCE = {'TEC': (('산업', '전문가', '실무'), '남', ('공격', '압�
               'PRF': (('컨설', '연구', '임원'), '남', ('우호', '친화'), ('업무 프로세스', '현장', '정책'))}
 ERROR_CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 
-_SCHEMA = '''
-CREATE TABLE IF NOT EXISTS ai_be_draft_jobs (
-    job_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body_sha256 TEXT NOT NULL, body_json TEXT NOT NULL,
-    status TEXT NOT NULL, error_code TEXT, personas_json TEXT, poc_project_id TEXT, callback_status TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-'''
-
-
-def _ddb():
-    db = _db()
-    db.executescript(_SCHEMA)
-    return db
+# 초안 작업 기록 (ai_records → ai_state 문서, PTSD-254). tag = status (재기동 복구 때 QUEUED·RUNNING 을 찾는다)
+DRAFT_JOBS = Table('be_draft_jobs')
 
 
 def _row(job_id: str) -> dict | None:
-    with _ddb() as db:
-        row = db.execute('SELECT * FROM ai_be_draft_jobs WHERE job_id=?', (job_id,)).fetchone()
-    return dict(row) if row else None
+    return DRAFT_JOBS.get(key(job_id))
 
 
 def _set(job_id: str, **fields) -> None:
-    fields['updated_at'] = _now()
-    with _ddb() as db:
-        db.execute(f"UPDATE ai_be_draft_jobs SET {','.join(f'{k}=?' for k in fields)} WHERE job_id=?",
-                   (*fields.values(), job_id))
+    DRAFT_JOBS.set(key(job_id), updated_at=_now(), **fields)
 
 
 def status_body(row: dict) -> dict:
@@ -114,10 +99,16 @@ async def accept(request: Request):
             if existing['body_sha256'] != digest:
                 return _error(409, 'JOB_ID_CONFLICT')
             return JSONResponse(status_body(existing), 202)
-        with _ddb() as db:
-            db.execute('INSERT INTO ai_be_draft_jobs (job_id, project_id, body_sha256, body_json, status, created_at, '
-                       'updated_at) VALUES (?,?,?,?,?,?,?)',
-                       (job_id, body['projectId'], digest, json.dumps(body, ensure_ascii=False), 'QUEUED', _now(), _now()))
+        row = {'job_id': job_id, 'project_id': str(body['projectId']), 'body_sha256': digest,
+               'body_json': json.dumps(body, ensure_ascii=False), 'status': 'QUEUED', 'error_code': None,
+               'personas_json': None, 'poc_project_id': None, 'callback_status': None, 'seq': now_seq(),
+               'created_at': _now(), 'updated_at': _now()}
+        if not DRAFT_JOBS.insert(key(job_id), row):          # 같은 jobId 가 동시에 두 번 오면 먼저 넣은 쪽이 이긴다
+            existing = _row(job_id)
+            if existing and existing['body_sha256'] != digest:
+                return _error(409, 'JOB_ID_CONFLICT')
+            return JSONResponse(status_body(existing), 202)
+        be_registry.record_draft(str(body['projectId']), job_id, body.get('submittedAt'))
     except Exception:
         logger.exception('draft job store unavailable')
         return _error(503, 'UNAVAILABLE')
@@ -269,22 +260,16 @@ def build_drafts(analysis: dict, options: dict) -> list[dict]:
 
 
 def recover_draft_jobs() -> None:
-    with _ddb() as db:
-        db.execute("""
-            UPDATE ai_be_draft_jobs SET status='FAILED', error_code='AI_JOB_INTERRUPTED',
-                personas_json=NULL, updated_at=?
-            WHERE status='RUNNING'
-            """, (_now(),))
-        queued = db.execute("SELECT job_id FROM ai_be_draft_jobs WHERE status='QUEUED' ORDER BY created_at").fetchall()
-    for job in queued:
-        _submit(run_draft_job, job['job_id'])
+    # 실행 중에 끊긴 작업은 실패로 둔다(BE 가 다시 보낸다). 아직 시작 전인 작업은 다시 큐에 넣는다.
+    for row in DRAFT_JOBS.list(tag='RUNNING'):
+        DRAFT_JOBS.set(key(row['job_id']), when=lambda r: r['status'] == 'RUNNING', status='FAILED',
+                       error_code='AI_JOB_INTERRUPTED', personas_json=None, updated_at=_now())
+    for row in sorted(DRAFT_JOBS.list(tag='QUEUED'), key=lambda r: r.get('seq') or 0):
+        _submit(run_draft_job, row['job_id'])
 
 
 def run_draft_job(job_id: str) -> dict:
-    with _ddb() as db:
-        claimed = db.execute("""
-            UPDATE ai_be_draft_jobs SET status='RUNNING', updated_at=? WHERE job_id=? AND status='QUEUED'
-            """, (_now(), job_id)).rowcount
+    claimed = DRAFT_JOBS.set(key(job_id), when=lambda r: r['status'] == 'QUEUED', status='RUNNING', updated_at=_now())
     row = _row(job_id)
     if not claimed:
         return status_body(row) if row else {}
