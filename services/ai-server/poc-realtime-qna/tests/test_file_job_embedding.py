@@ -200,6 +200,143 @@ class FileJobEmbeddingTests(unittest.TestCase):
         self.assertEqual(len(result["chunks"]), 33)
         self.assertEqual(list(map(len, self.batches)), [32, 1])
 
+    @patch.dict("os.environ", {"FILE_EMBEDDING_CHUNKING": "merge"})
+    def test_pdf_merges_paragraphs_of_same_section(self):
+        """PDF 문단은 같은 섹션끼리 묶고, 섹션이 바뀌거나 표가 나오면 새 청크를 연다. 원문 구간은 문단마다 정확하다."""
+        result = self.run_embedding(
+            "pdf",
+            element("e01", "첫 문단", {"page": 1}, sections=("개요",)),
+            element("e02", "둘째 문단", {"page": 2}, sections=("개요",)),
+            element("e03", "| a | b |", {"page": 2}, kind="table", sections=("개요",)),
+            element("e04", "셋째 문단", {"page": 3}, sections=("개요",)),
+            element("e05", "다른 섹션", {"page": 3}, sections=("일정",)),
+        )
+        texts = [chunk["text"] for chunk in result["chunks"]]
+        self.assertEqual(texts, ["첫 문단\n둘째 문단", "| a | b |", "셋째 문단", "다른 섹션"])
+        merged = result["chunks"][0]
+        self.assertEqual(merged["chunkId"], "10:e01#0")
+        self.assertEqual([ref["loc"]["page"] for ref in merged["sourceRefs"]], [1, 2])
+        for ref, expected in zip(merged["sourceRefs"], ("첫 문단", "둘째 문단"), strict=True):
+            span = ref["textRange"]
+            self.assertEqual(merged["text"][span["start"]:span["end"]], expected)
+
+    @patch.dict("os.environ", {"FILE_EMBEDDING_CHUNKING": "merge"})
+    def test_merged_chunk_stays_within_merge_length(self):
+        """묶음은 FILE_EMBEDDING_MERGE_CHARS(기본 1200자)를 넘지 않는다."""
+        result = self.run_embedding(
+            "pdf", *[element(f"e{i:02d}", "가" * 500, {"page": i}, sections=("본문",)) for i in range(5)])
+        self.assertEqual([len(chunk["text"]) for chunk in result["chunks"]], [1001, 1001, 500])
+
+    def test_artifact_is_split_into_parts_with_base64_vectors(self):
+        """v3 산출물: 청크를 part 파일로 나누고 벡터는 float32 base64로 담는다. manifest 에 part 목록과 개수가 있다."""
+        import base64, json, struct
+        from src.file_jobs import embedding
+        result = self.run_embedding("xlsx", *[element(f"e{i}", f"원문 {i}", {"row": i}) for i in range(5)])
+        with patch.object(embedding, "PART_CHUNKS", 2):
+            parts, manifest = embedding.artifact_files(result, "projects/7/files/10/file-jobs/v1/embeddings/j.json")
+        manifest = json.loads(manifest)
+        self.assertEqual(manifest["schema"], "ptssam.embedding/v3")
+        self.assertEqual(manifest["vectorEncoding"], "f32le-base64")
+        self.assertEqual(manifest["chunkCount"], 5)
+        self.assertEqual([p["count"] for p in manifest["parts"]], [2, 2, 1])
+        self.assertEqual([key for key, _ in parts], [p["key"] for p in manifest["parts"]])
+        self.assertTrue(parts[0][0].startswith("projects/7/files/10/file-jobs/v1/embeddings/j/part-0000"))
+        first = json.loads(parts[0][1])["chunks"][0]
+        self.assertNotIn("vector", first)
+        vector = struct.unpack("<1024f", base64.b64decode(first["vectorB64"]))
+        self.assertAlmostEqual(vector[0], 0.5)
+        self.assertEqual(first["chunkId"], "10:e0#0")
+
+class SemanticChunkTests(unittest.TestCase):
+    """이웃 문단의 임베딩 유사도로 자르는 시맨틱 청킹."""
+
+    @staticmethod
+    def topic_embed(texts):
+        # 텍스트 앞 글자로 주제를 나눈다: '가'로 시작하면 주제 A, '나'면 주제 B.
+        def vec(text):
+            v = [0.0] * 1024
+            v[0 if text.startswith("가") else 1] = 1.0
+            return v
+        return [SimpleNamespace(vector=vec(t)) for t in texts]
+
+    def chunks(self, *elements, **kw):
+        from src.file_jobs.semantic_chunks import semantic_chunks
+        doc = {"source": {"format": "pdf", "sha256": "a" * 64}, "elements": list(elements)}
+        return semantic_chunks(doc, "10", self.topic_embed, **kw)
+
+    def test_cuts_where_topic_changes(self):
+        result = self.chunks(
+            element("e1", "가" * 120, {"page": 1}, sections=("s",)),
+            element("e2", "가" * 120, {"page": 1}, sections=("s",)),
+            element("e3", "나" * 120, {"page": 2}, sections=("s",)),
+            element("e4", "나" * 120, {"page": 2}, sections=("s",)),
+            min_chars=100, max_chars=1000, percentile=50)
+        self.assertEqual([[r["elementId"] for r in c["sourceRefs"]] for c in result], [["e1", "e2"], ["e3", "e4"]])
+
+    def test_keeps_short_chunk_growing_even_at_topic_change(self):
+        """min_chars 미만이면 주제가 바뀌어도 이어 붙인다(너무 짧은 조각 방지)."""
+        result = self.chunks(
+            element("e1", "가" * 30, {"page": 1}, sections=("s",)),
+            element("e2", "나" * 30, {"page": 1}, sections=("s",)),
+            min_chars=100, max_chars=1000, percentile=50)
+        self.assertEqual(len(result), 1)
+
+    def test_section_table_and_max_length_always_cut(self):
+        result = self.chunks(
+            element("e1", "가" * 300, {"page": 1}, sections=("s1",)),
+            element("e2", "가" * 300, {"page": 1}, sections=("s1",)),
+            element("t1", "| a | b |", {"page": 1}, kind="table", sections=("s1",)),
+            element("e3", "가" * 50, {"page": 2}, sections=("s1",)),
+            element("e4", "가" * 50, {"page": 2}, sections=("s2",)),
+            min_chars=100, max_chars=400, percentile=30)
+        self.assertEqual([[r["elementId"] for r in c["sourceRefs"]] for c in result],
+                         [["e1"], ["e2"], ["t1"], ["e3"], ["e4"]])
+
+    def test_source_ranges_point_to_each_paragraph(self):
+        result = self.chunks(
+            element("e1", "가나다 첫 문단", {"page": 3, "bbox": [1, 2, 3, 4]}, sections=("s",)),
+            element("e2", "가 둘째 문단", {"page": 4}, sections=("s",)),
+            min_chars=100, max_chars=1000)
+        chunk, = result
+        self.assertEqual(chunk["chunkId"], "10:e1#0")
+        for ref, expected in zip(chunk["sourceRefs"], ("가나다 첫 문단", "가 둘째 문단"), strict=True):
+            self.assertEqual(chunk["text"][ref["textRange"]["start"]:ref["textRange"]["end"]], expected)
+        self.assertEqual(chunk["sourceRefs"][0]["loc"], {"page": 3, "bbox": [1, 2, 3, 4]})
+
+    def test_long_table_split_on_rows_and_figure_values_in_search_only(self):
+        """조직 규칙(element_parts): 긴 표는 행 경계로 나누고 뒤 조각의 검색 입력에 헤더를 다시 붙인다.
+        그림은 비전 분석 제목·설명·읽은 값을 검색 입력에만 붙이고 인용 원문은 캡션 그대로."""
+        from src.file_jobs import embedding
+        rows = "\n".join(f"| 항목{i} | {'값' * 40} |" for i in range(60))
+        table = "| 항목 | 값 |\n| --- | --- |\n" + rows
+        figure = {"asset": "assets/f.png", "analysis": {"title": "처리 흐름", "description": "3단계 구성",
+                                                         "data": {"key_values": [{"key": "목표", "value": "30분"}]}}}
+        result = self.chunks(
+            element("t1", table, {"page": 1}, kind="table", sections=("s",)),
+            element("f1", "그림 2. 흐름", {"page": 2}, kind="figure", sections=("s",), figure=figure),
+            min_chars=100, max_chars=400)
+        tables = [c for c in result if c["sourceRefs"][0]["elementId"] == "t1"]
+        self.assertGreater(len(tables), 1)
+        self.assertTrue(all(len(c["text"]) <= 2000 for c in tables))
+        self.assertNotIn("| 항목 | 값 |", tables[1]["text"])                    # 인용 원문에는 헤더 반복 없음
+        self.assertTrue(tables[1]["_search"][0].startswith("| 항목 | 값 |"))      # 검색 입력에는 헤더
+        fig, = [c for c in result if c["sourceRefs"][0]["elementId"] == "f1"]
+        self.assertEqual(fig["text"], "그림 2. 흐름")
+        self.assertIn("[그림에서 읽은 값]\n목표: 30분", embedding.search_input(fig))
+        self.assertIn("처리 흐름", embedding.search_input(fig))
+
+    def test_embed_all_batches_and_keeps_order(self):
+        from src.file_jobs.semantic_chunks import embed_all
+        calls = []
+
+        def embed(texts):
+            calls.append(len(texts))
+            return [SimpleNamespace(vector=[float(t)]) for t in texts]
+        out = embed_all(embed, [str(i) for i in range(130)], batch=64, workers=2)
+        self.assertEqual([item.vector[0] for item in out], [float(i) for i in range(130)])
+        self.assertEqual(sorted(calls), [2, 64, 64])
+
+
 
 if __name__ == "__main__":
     unittest.main()

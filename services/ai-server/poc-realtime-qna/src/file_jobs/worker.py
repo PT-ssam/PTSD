@@ -54,14 +54,21 @@ def process(kind, request, root, *, lock_fd=None):
     project, file = request['projectId'], request['fileId']
     doc_key, artifact = result_keys(kind, request)
     if kind == EMBED:
-        from .embedding import embed_document
+        from .embedding import artifact_files, artifact_version, embed_document, legacy_artifact
         if storage.get_bytes(artifact) is None:
             doc = storage.get_bytes(doc_key)
             if doc is None:
                 raise SourceNotFoundError(doc_key)
-            vectors = embed_document(json.loads(doc), project_id=project, file_id=file)
-            data = json.dumps(vectors, ensure_ascii=False, allow_nan=False).encode()
-            storage.put_if_absent(artifact, data, 'application/json')
+            result = embed_document(json.loads(doc), project_id=project, file_id=file)
+            if artifact_version() == 'v3':
+                # part 를 모두 쓴 뒤 manifest 를 마지막에 쓴다. manifest 가 보이면 part 는 이미 다 있다.
+                parts, manifest = artifact_files(result, artifact)
+                for key, body in parts:
+                    if not storage.put_if_absent(key, body, 'application/json') and storage.get_bytes(key) != body:
+                        raise ValueError('Existing embedding part differs')
+                storage.put_if_absent(artifact, manifest, 'application/json')
+            else:
+                storage.put_if_absent(artifact, legacy_artifact(result), 'application/json')
         return artifact
 
     previous = storage.get_bytes(doc_key)
