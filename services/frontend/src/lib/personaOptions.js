@@ -2,7 +2,7 @@ import { computed, watch } from 'vue'
 import { request } from './api.js'
 import { LIVE } from './mode.js'
 import { store } from './store.js'
-import { MAX_JUDGES, RANKS, STANCES, affinityOf, selectAffinity, newSeat } from './panel.js'
+import { MAX_JUDGES, RANKS, STANCES, affinityOf, newSeatId } from './panel.js'
 import { FACE_IDS, FACE_META } from './faces.js'
 import { createPersonaOptionsCache, groupAvatars, validPanel } from './personaOptionsCache.js'
 
@@ -33,18 +33,9 @@ export function usePersonaOptions(mockFields = () => []) {
   const groups = computed(() => LIVE
     ? groupAvatars(cache.data.value?.avatars ?? [], cache.data.value?.genders ?? [])
     : groupAvatars(mockAvatars, mockGenders))
-  function addPanelSeat(used) {
-    const seat = newSeat(fields.value[0], used)
-    if (LIVE) {
-      if (!ranks.value.includes(seat.rank)) seat.rank = ranks.value[0] ?? ''
-      const affinity = stances.value.find(option => option.code === seat.affinityCode)
-        ?? stances.value.find(option => option.code === 'DEV_SEED') ?? stances.value[0]
-      selectAffinity(seat, affinity ?? { code: null, k: '' })
-      const avatars = cache.data.value?.avatars ?? []
-      const choice = avatars.find(avatar => !used.includes(avatar.avatarId)) ?? avatars[0]
-      seat.avatarId = choice?.avatarId ?? null
-    }
-    return seat
+  // 새로 추가하는 위원은 아무것도 고르지 않은 빈 자리 (프로필도 빈 얼굴). 사용자가 직접 고름
+  function addPanelSeat() {
+    return { id: newSeatId(), key: '', sub: '', rank: '', stance: '', affinityCode: null, avatarId: null }
   }
   function isPanelValid(panel) {
     if (!LIVE) return panel?.length > 0 && panel.length <= MAX_JUDGES

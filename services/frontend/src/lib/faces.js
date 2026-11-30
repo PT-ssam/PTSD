@@ -11,15 +11,32 @@ const HAIR = {
   swept: { front: 'M40 49 C35 26 52 17 67 20 C81 23 87 34 80 49 C78 39 71 32 57 32 C49 33 43 40 40 49Z' },
   curly: { front: 'M40 48 C37 30 46 22 54 22 C57 18 66 18 69 22 C78 23 84 31 80 48 C78 40 72 34 60 34 C50 34 43 40 40 48Z', dots: [[44, 33, 6], [51, 26, 6], [60, 24, 6.5], [69, 26, 6], [76, 33, 6]] },
   thin: { side: true },
+  // 한국식: 이마를 덮는 댄디컷 · 쉼표머리(앞머리 끝이 살짝 말림) · 가르마 펌
+  dandy: { front: 'M39 51 C34 26 50 18 62 19 C77 20 87 30 81 51 C80 45 78 41 75 39 C69 44 58 46 50 44 C46 43 42 46 39 51Z' },
+  comma: { front: 'M39 51 C34 25 52 17 64 19 C78 21 87 32 81 51 C79 44 76 40 72 38 C70 44 64 47 58 46 C61 43 62 40 61 38 C55 41 47 43 39 51Z' },
+  perm: { front: 'M39 52 C33 27 48 17 61 18 C77 19 88 30 81 52 C80 44 77 38 72 35 C67 37 62 37 58 34 C53 39 46 42 39 52Z' },
   // 여성
   bob: { back: 'M36 50 C34 22 86 22 84 50 L86 78 C78 82 70 80 68 76 L52 76 C50 80 42 82 34 78 Z', front: 'M40 50 C40 30 52 25 62 25 C75 26 82 35 80 50 C75 41 66 36 57 37 C49 38 43 43 40 50Z' },
   bun: { back: 'M60 15 m-10 0 a10 9 0 1 0 20 0 a10 9 0 1 0 -20 0', front: 'M40 52 C38 30 50 23 61 23 C74 23 83 31 80 52 C78 42 72 34 60 34 C50 34 43 41 40 52Z' },
   long: { back: 'M35 48 C33 21 87 21 85 48 L89 100 C81 104 73 101 71 94 L49 94 C47 101 39 104 31 100 Z', front: 'M40 52 C39 30 50 24 60 24 C72 24 82 31 80 52 C78 41 70 35 58 36 C50 38 44 44 40 52Z' },
   wave: { back: 'M34 50 C30 23 90 23 86 50 C91 62 84 72 89 84 C81 92 72 88 70 82 L50 82 C48 88 39 92 31 84 C36 72 29 62 34 50Z', front: 'M40 50 C40 30 52 25 62 25 C75 26 82 35 80 50 C75 41 66 36 57 37 C49 38 43 43 40 50Z' },
   pony: { back: 'M77 30 C93 33 96 60 87 80 C85 62 83 46 75 38Z', front: 'M40 52 C38 30 50 23 61 23 C74 23 83 31 80 52 C78 42 72 34 60 34 C50 34 43 41 40 52Z' },
+  // 여성 한국식: 시스루뱅 긴머리 · 시스루뱅 단발
+  seethru: { back: 'M35 48 C33 21 87 21 85 48 L88 100 C80 104 72 101 70 94 L50 94 C48 101 40 104 32 100 Z', front: 'M40 50 C38 29 50 23 61 23 C74 23 83 31 80 50 C79 44 77 41 75 39 C74 43 72 45 70 46 C70 43 68 41 66 40 C65 43 63 45 60 46 C60 43 58 41 56 40 C55 43 53 45 50 46 C50 43 48 41 46 41 C44 44 42 47 40 50Z' },
+  seebob: { back: 'M36 50 C34 22 86 22 84 50 L85 76 C78 80 71 79 69 75 L51 75 C49 79 42 80 35 76 Z', front: 'M40 50 C38 29 50 23 61 23 C74 23 83 31 80 50 C79 44 77 41 75 39 C74 43 72 45 70 46 C70 43 68 41 66 40 C65 43 63 45 60 46 C60 43 58 41 56 40 C55 43 53 45 50 46 C50 43 48 41 46 41 C44 44 42 47 40 50Z' },
+  // 중년 여성 짧은 볼륨 파마 · 어깨 길이 레이어드컷(옆머리를 귀 뒤로) · 남성 2:8 가르마(윗머리 볼륨)
+  shortperm: { back: 'M33 54 C29 28 46 17 60 17 C76 17 91 28 87 54 C88 62 84 68 80 70 L40 70 C36 68 32 62 33 54Z', front: 'M40 50 C38 32 48 25 60 25 C72 25 82 32 80 50 C77 41 70 36 60 36 C50 36 43 41 40 50Z', dots: [[40, 40, 6], [46, 30, 6.5], [55, 24, 7], [66, 24, 7], [75, 30, 6.5], [80, 40, 6]] },
+  layered: { back: 'M35 48 C33 21 87 21 85 48 L86 84 C80 88 73 86 71 82 L49 82 C47 86 40 88 34 84 Z', front: 'M40 52 C38 29 51 22 63 23 C76 24 84 33 80 50 C76 43 70 38 64 37 C58 42 48 45 40 52Z' },
+  twoeight: { front: 'M40 50 C36 27 50 18 63 19 C78 20 87 31 81 50 C80 43 78 38 75 35 C68 36 60 35 54 31 C52 36 46 40 42 44 C41 46 40 48 40 50Z' },
   pixie: { front: 'M39 51 C35 28 50 20 62 21 C77 22 85 32 80 49 C76 40 70 35 63 34 C57 40 47 42 39 51Z' },
 }
 
+// 색 밝기 조절 (#rrggbb, amt: -1 어둡게 ~ 1 밝게) — 음영용
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16)
+  const ch = (v) => Math.round(amt < 0 ? v * (1 + amt) : v + (255 - v) * amt)
+  return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((v) => ch(v).toString(16).padStart(2, '0')).join('')
+}
 // ex: 표정 = 우호도. friendly 웃음 · neutral 보통 · hostile 정색(눈썹 안쪽이 내려가고 입꼬리가 처짐)
 function face({ g, skin, hair, style, suit, bg, glasses, tie, shirt = '#eef0f4', lines = false, lips }, ex = 'neutral') {
   const k = ++fid
@@ -49,40 +66,52 @@ function face({ g, skin, hair, style, suit, bg, glasses, tie, shirt = '#eef0f4',
   }
   const mouth = `<path d="${MOUTH[ex] || MOUTH.neutral}" stroke="${mc}" stroke-width="${g === '여' ? 2 : 1.9}" fill="none" stroke-linecap="round" opacity="${g === '여' ? 1 : .8}"/>`
   const [bl, br] = BROW[ex] || BROW.neutral
+  // 눈: 또렷하게 뜬 눈(동그란 눈동자 + 반짝임). 표정은 눈썹 · 입으로만 (눈을 가늘게 그리지 않음)
+  const eyes = '<g fill="#26222e"><ellipse cx="50.5" cy="52.6" rx="2.5" ry="2.9"/><ellipse cx="69.5" cy="52.6" rx="2.5" ry="2.9"/></g><g fill="#fff"><circle cx="51.4" cy="51.5" r=".9"/><circle cx="70.4" cy="51.5" r=".9"/></g>'
   // 여성: 둥근 목선 블라우스, 남성: V넥 셔츠 + 재킷
   const top = g === '여'
-    ? `<path d="M4 124 C8 93 30 81 60 81 C90 81 112 93 116 124Z" fill="${suit}"/><path d="M47 81 C50 92 70 92 73 81Z" fill="${shirt}"/>`
+    ? `<path d="M4 124 C8 93 30 81 60 81 C90 81 112 93 116 124Z" fill="${suit}"/><path d="M49 81 L60 99 L71 81Z" fill="${shirt}"/>
+<path d="M49 81 L60 99 L53 106 L42 86Z" fill="${suit}"/><path d="M71 81 L60 99 L67 106 L78 86Z" fill="${suit}"/><path d="M49 81 L60 99 L53 106 L42 86Z" fill="#ffffff14"/>`
     : `<path d="M4 124 C8 93 30 81 60 81 C90 81 112 93 116 124Z" fill="${suit}"/><path d="M48 81 L60 102 L72 81Z" fill="${shirt}"/>${tt}
 <path d="M48 81 L60 102 L51 109 L40 86Z" fill="${suit}"/><path d="M72 81 L60 102 L69 109 L80 86Z" fill="${suit}"/><path d="M48 81 L60 102 L51 109 L40 86Z" fill="#ffffff14"/>`
-  return `<svg viewBox="0 0 120 120" width="100%" height="100%"><defs><clipPath id="fc${k}"><circle cx="60" cy="60" r="60"/></clipPath></defs>
-<g clip-path="url(#fc${k})"><rect width="120" height="120" fill="${bg}"/>${back}${top}
-<rect x="52.5" y="64" width="15" height="19" rx="5" fill="${skin}"/>
-<ellipse cx="41" cy="54" rx="4" ry="5.5" fill="${skin}"/><ellipse cx="79" cy="54" rx="4" ry="5.5" fill="${skin}"/>
-<path d="M41 50 C41 33 49 27 60 27 C71 27 79 33 79 50 C79 63 71 73 60 73 C49 73 41 63 41 50Z" fill="${skin}"/>${front}${ln}
+  // 사실감: 빛이 위 왼쪽에서 오는 음영 (피부 · 머리 · 옷), 턱 아래 그림자
+  const defs = `<clipPath id="fc${k}"><circle cx="60" cy="60" r="60"/></clipPath>`
+    + `<radialGradient id="sk${k}" cx="42%" cy="38%" r="70%"><stop offset="0" stop-color="${shade(skin, .18)}"/><stop offset=".65" stop-color="${skin}"/><stop offset="1" stop-color="${shade(skin, -.16)}"/></radialGradient>`
+    + `<linearGradient id="hr${k}" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="${shade(hair, .22)}"/><stop offset=".45" stop-color="${hair}"/><stop offset="1" stop-color="${shade(hair, -.25)}"/></linearGradient>`
+    + `<linearGradient id="st${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(suit, .12)}"/><stop offset="1" stop-color="${shade(suit, -.2)}"/></linearGradient>`
+    + `<radialGradient id="bg${k}" cx="50%" cy="35%" r="75%"><stop offset="0" stop-color="${shade(bg, .35)}"/><stop offset="1" stop-color="${shade(bg, -.06)}"/></radialGradient>`
+  const S = `url(#sk${k})`, H = `url(#hr${k})`
+  return `<svg viewBox="0 0 120 120" width="100%" height="100%"><defs>${defs}</defs>
+<g clip-path="url(#fc${k})"><rect width="120" height="120" fill="url(#bg${k})"/>${back.replaceAll(`fill="${hair}"`, `fill="${H}"`)}${top.replace(`fill="${suit}"`, `fill="url(#st${k})"`)}
+<rect x="52.5" y="64" width="15" height="19" rx="5" fill="${shade(skin, -.12)}"/>
+<path d="M52.5 70 Q60 76 67.5 70 V74 Q60 80 52.5 74Z" fill="#00000018"/>
+<ellipse cx="41.5" cy="54" rx="3.4" ry="4.8" fill="${shade(skin, -.06)}"/><ellipse cx="78.5" cy="54" rx="3.4" ry="4.8" fill="${shade(skin, -.06)}"/>
+<path d="M41 50 C41 33 49 27 60 27 C71 27 79 33 79 50 C79 60 70 72 60 74 C50 72 41 60 41 50Z" fill="${S}"/>${front.replaceAll(`fill="${hair}"`, `fill="${H}"`)}${ln}
 <g stroke="${browC}" stroke-width="${brow}" stroke-linecap="round" fill="none"><path d="${bl}"/><path d="${br}"/></g>
-<g fill="#26222e"><ellipse cx="50.5" cy="52.5" rx="2.1" ry="1.7"/><ellipse cx="69.5" cy="52.5" rx="2.1" ry="1.7"/></g>
-<path d="M60 54 L58.5 61 L61.5 61" stroke="#0000002e" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+<ellipse cx="48" cy="60" rx="3.6" ry="2" fill="#f08a8a" opacity=".28"/><ellipse cx="72" cy="60" rx="3.6" ry="2" fill="#f08a8a" opacity=".28"/>
+${eyes}
+<path d="M60 55 L59 60.5 L61 60.5" stroke="#0000002a" stroke-width="1.3" fill="none" stroke-linecap="round"/>
 ${mouth}${gl}</g></svg>`
 }
 
 // id: { 성별, 나이대, 그림 }
 const LIST = [
-  ['m1', '남', '중년', { skin: '#e3b892', hair: '#1b1920', style: 'short', suit: '#3c414d', bg: '#dbe4f3', glasses: '#2b2733', shirt: '#dfe3ea' }],
-  ['m2', '남', '장년', { skin: '#e9c3a0', hair: '#9a97a3', style: 'thin', suit: '#232b45', bg: '#efe2d3', glasses: '#2b2733', tie: '#5c2333', lines: true }],
-  ['m3', '남', '청년', { skin: '#f0cfae', hair: '#2a1f1a', style: 'swept', suit: '#1f2f50', bg: '#d6eee2', tie: '#2c3f72' }],
-  ['m4', '남', '중년', { skin: '#ddb08a', hair: '#24202a', style: 'part', suit: '#30283f', bg: '#e6ddf5', tie: '#3e2f58' }],
-  ['m5', '남', '청년', { skin: '#e6bc95', hair: '#3b2a22', style: 'curly', suit: '#4a4f3c', bg: '#f3ebcd' }],
-  ['m6', '남', '장년', { skin: '#d9a882', hair: '#d4d1d9', style: 'crop', suit: '#2f3a40', bg: '#d4e8ef', glasses: '#4a4550', lines: true, tie: '#3a4a52' }],
-  ['m7', '남', '중년', { skin: '#c99a74', hair: '#141217', style: 'crop', suit: '#5a2f2f', bg: '#f2d9d9', tie: '#2a1a1a' }],
-  ['m8', '남', '청년', { skin: '#efcaa8', hair: '#6b4a2e', style: 'part', suit: '#2d4a3e', bg: '#e5e5e8', glasses: '#2b2733' }],
-  ['f1', '여', '중년', { skin: '#efcaa8', hair: '#16141b', style: 'bob', suit: '#26242f', bg: '#f4dbe5' }],
-  ['f2', '여', '장년', { skin: '#e6bc95', hair: '#aba7b1', style: 'bun', suit: '#5e5446', bg: '#e2eedb', glasses: '#4a4550', lines: true, shirt: '#f1ede6' }],
-  ['f3', '여', '청년', { skin: '#f2d2b4', hair: '#2b1d16', style: 'long', suit: '#3a3f58', bg: '#dce6f7' }],
-  ['f4', '여', '중년', { skin: '#e3b892', hair: '#5a3a26', style: 'wave', suit: '#6a2e45', bg: '#f6e4d2', lips: '#a8404e' }],
-  ['f5', '여', '청년', { skin: '#f0cfae', hair: '#1a1719', style: 'pony', suit: '#1f3b4d', bg: '#d8efeb' }],
-  ['f6', '여', '장년', { skin: '#e9c3a0', hair: '#d6d2da', style: 'pixie', suit: '#3b2f4f', bg: '#e9e2f6', glasses: '#4a4550', lines: true }],
-  ['f7', '여', '중년', { skin: '#c99a74', hair: '#1b1716', style: 'bun', suit: '#2f4a3a', bg: '#f1ead3' }],
-  ['f8', '여', '청년', { skin: '#efcaa8', hair: '#8a5a36', style: 'bob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733' }],
+  ['m1', '남', '중년', { skin: '#f1d0b2', hair: '#1c1a20', style: 'twoeight', suit: '#2f3542', bg: '#dbe4f3', glasses: '#2b2733', shirt: '#f4f5f8', tie: '#2c3f72' }],
+  ['m2', '남', '장년', { skin: '#efcaa8', hair: '#8e8b96', style: 'part', suit: '#232b45', bg: '#efe2d3', glasses: '#2b2733', tie: '#5c2333', lines: true, shirt: '#f4f5f8' }],
+  ['m3', '남', '청년', { skin: '#f6dcc4', hair: '#1f1b1d', style: 'dandy', suit: '#1f2f50', bg: '#d6eee2', shirt: '#f4f5f8', tie: '#2c3f72' }],
+  ['m4', '남', '중년', { skin: '#efcaa8', hair: '#24202a', style: 'perm', suit: '#30283f', bg: '#e6ddf5', shirt: '#f4f5f8', tie: '#3e2f58' }],
+  ['m5', '남', '청년', { skin: '#f4d6bc', hair: '#2a2220', style: 'comma', suit: '#3a3f4a', bg: '#f3ebcd', shirt: '#f4f5f8' }],
+  ['m6', '남', '장년', { skin: '#ecc5a2', hair: '#c9c6cf', style: 'crop', suit: '#2f3a40', bg: '#d4e8ef', glasses: '#4a4550', lines: true, tie: '#3a4a52', shirt: '#f4f5f8' }],
+  ['m7', '남', '중년', { skin: '#eac19d', hair: '#141217', style: 'short', suit: '#26303f', bg: '#f2d9d9', shirt: '#f4f5f8', tie: '#5c2333' }],
+  ['m8', '남', '청년', { skin: '#f6dcc4', hair: '#2e2420', style: 'dandy', suit: '#2d4a3e', bg: '#e5e5e8', glasses: '#2b2733', shirt: '#f4f5f8' }],
+  ['f1', '여', '중년', { skin: '#f4d6bc', hair: '#16141b', style: 'bob', suit: '#26242f', bg: '#f4dbe5', shirt: '#f6f4f2' }],
+  ['f2', '여', '장년', { skin: '#efcaa8', hair: '#3a3438', style: 'shortperm', suit: '#5e5446', bg: '#e2eedb', glasses: '#4a4550', lines: true, shirt: '#f6f4f2' }],
+  ['f3', '여', '청년', { skin: '#f8e0ca', hair: '#1e1715', style: 'seethru', suit: '#3a3f58', bg: '#dce6f7', shirt: '#f6f4f2' }],
+  ['f4', '여', '중년', { skin: '#f1d0b2', hair: '#3e2a20', style: 'wave', suit: '#6a2e45', bg: '#f6e4d2', lips: '#c25a66', shirt: '#f6f4f2' }],
+  ['f5', '여', '청년', { skin: '#f6dcc4', hair: '#1a1719', style: 'layered', suit: '#1f3b4d', bg: '#d8efeb', lips: '#d06a72', shirt: '#f6f4f2' }],
+  ['f6', '여', '장년', { skin: '#efcaa8', hair: '#6b6670', style: 'pixie', suit: '#3b2f4f', bg: '#e9e2f6', glasses: '#4a4550', lines: true, shirt: '#f6f4f2' }],
+  ['f7', '여', '중년', { skin: '#eec7a6', hair: '#1b1716', style: 'layered', suit: '#2f4a3a', bg: '#f1ead3', shirt: '#f6f4f2' }],
+  ['f8', '여', '청년', { skin: '#f8e0ca', hair: '#33241c', style: 'seebob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733', lips: '#d06a72', shirt: '#f6f4f2' }],
 ]
 
 export const FACE = {} // 보통 표정 (프로필 고르기 · 파일로 꺼낼 때)

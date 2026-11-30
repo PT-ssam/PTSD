@@ -6,7 +6,9 @@ test('built-in faces follow the affinity: friendly smiles, challenging frowns', 
   const friendly = faceSvg({ avatarId: 'm1', affinityCode: 'FRIENDLY' })
   const neutral = faceSvg({ avatarId: 'm1', affinityCode: 'NEUTRAL' })
   const hostile = faceSvg({ avatarId: 'm1', affinityCode: 'CHALLENGING' })
-  assert.match(neutral, /^<svg/)
+  assert.match(neutral, /m1-neutral\.jpg/) // 11/30부터 16명 × 표정 3개 모두 사진
+  assert.match(friendly, /m1-friendly\.jpg/)
+  assert.match(hostile, /m1-hostile\.jpg/)
   assert.notEqual(friendly, neutral)
   assert.notEqual(hostile, neutral)
   assert.equal(faceSvg({ avatarId: 'm1' }), neutral) // 우호도가 없으면(프로필 고르기) 보통 표정

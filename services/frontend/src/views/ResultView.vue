@@ -12,31 +12,45 @@
         </div>
       </div>
 
-      <!-- 이번 회차 점수: 지표 4개는 숫자 카드(직전 대비 ▲▼, 가장 낮은 지표 빨강), RFP 항목은 배점 · 득점 · 감점 표 (막대 없이 숫자로 바로 비교) -->
-      <div class="card rs-sum">
-        <div class="ct"><b>이번 회차 점수</b><span>10점 만점<template v-if="prev"> · ▲▼ 직전 회차와 비교</template></span></div>
-        <div class="rs-lr">
-        <div class="rs-mc">
-          <button v-for="(v, i) in res.metrics" :key="i" type="button" :class="{ lo: i === lowIdx }" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">
-            <span>{{ METRICS[i] }}</span>
-            <b>{{ v ?? '–' }}</b>
-            <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''">{{ v > prev.metrics[i] ? `▲ ${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼ ${prev.metrics[i] - v}` : '-' }}</em>
-          </button>
-        </div>
-        <table class="rs-it2">
-          <thead><tr><th>RFP 평가 항목</th><th>배점</th><th>득점</th><th>감점</th></tr></thead>
-          <tbody>
-            <tr v-for="it in itemBars" :key="it.name">
-              <td><b>{{ it.name }}</b><span class="chip-m" :class="{ bad: it.min < LOW }">{{ METRICS[it.minI] }} {{ it.min }}</span></td>
-              <td>{{ it.pts }}</td>
-              <td><b :class="{ bad: it.avg < LOW }">{{ it.got.toFixed(1) }}</b></td>
-              <td class="loss" :class="{ bad: it.avg < LOW }">−{{ (it.pts - it.got).toFixed(1) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        </div>
-        <div v-if="weakItem" class="wkb"><Icon n="alert" :s="15" /><span>가장 약한 항목</span><b>{{ weakItem.name }}</b><span v-for="w in weakMs" :key="w.i" class="chip-m bad">{{ METRICS[w.i] }} {{ w.v }}</span></div>
+      <!-- 카드 세 개: 이번 회차 점수 · RFP 평가 항목 · 심사위원 구성. 위원이 7명 이상이면 심사위원 카드는 아래 줄 전체 폭(여러 칸) -->
+      <div class="rs-cards" :class="{ many: judges.length > 6 }">
+        <section class="card rs-c">
+          <div class="ct"><b>이번 회차 점수</b><span>10점 만점</span></div>
+          <ul class="rs-mets">
+            <li v-for="(v, i) in res.metrics" :key="i" :class="{ lo: i === lowIdx }">
+              <button type="button" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">{{ METRICS[i] }}</button>
+              <b>{{ v ?? '–' }}</b>
+              <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''" :title="`직전 회차 ${prev.metrics[i]}`">{{ v > prev.metrics[i] ? `▲${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼${prev.metrics[i] - v}` : '-' }}</em>
+              <em v-else />
+            </li>
+          </ul>
+        </section>
+        <section class="card rs-c">
+          <div class="ct"><b>RFP 평가 항목</b><span>배점 · 득점</span></div>
+          <table class="rs-it2">
+            <colgroup><col /><col style="width:56px" /><col style="width:64px" /></colgroup>
+            <tbody>
+              <tr v-for="it in itemBars" :key="it.name">
+                <td><div class="nm"><b :title="it.name">{{ it.name }}</b><span class="chip-m" :class="{ bad: it.min < LOW }">{{ METRICS[it.minI] }} {{ it.min }}</span></div></td>
+                <td>{{ it.pts }}</td>
+                <td><b :class="{ bad: it.avg < LOW }">{{ it.got.toFixed(1) }}</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+        <section class="card rs-c rs-jd">
+          <div class="ct"><b>심사위원 구성</b><span>{{ judges.length }}명</span></div>
+          <ul>
+            <li v-for="j in judges" :key="j.id" :title="`우호도 ${affinityOf(j).k}`">
+              <i class="sdot" :class="affinityOf(j).key" />
+              <b>{{ j.key }} 위원</b>
+              <small>{{ [j.sub || '분야 전체', j.rank].join(' · ') }}</small>
+            </li>
+          </ul>
+          <p class="rs-lg"><span><i class="sdot friendly" />우호</span><span><i class="sdot neutral" />중립</span><span><i class="sdot hostile" />공격</span></p>
+        </section>
       </div>
+      <div v-if="weakItem" class="wkb rs-wk"><Icon n="alert" :s="15" /><span>가장 약한 항목</span><b>{{ weakItem.name }}</b><span v-for="w in weakMs" :key="w.i" class="chip-m bad">{{ METRICS[w.i] }} {{ w.v }}</span></div>
 
       <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
       <!-- 낮은 점수 순 · 질문 순 모두 닫힌 목록으로 시작 -->
@@ -70,7 +84,7 @@ import { difficulty, LEVELS } from '../lib/difficulty'
 import { computed, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getProposal, dday, nextSeq, openAdd, prepStep, genLabel, openStart, isMarked, toggleMark, qRate } from '../lib/store'
-import { MODES } from '../lib/panel'
+import { MODES, faceSvg, affinityOf } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
 import { sessionResult, heat, LOW, meanOf, minScore, minIdx } from '../lib/scoring'
 import { fmtFull, durText } from '../lib/format'
@@ -121,6 +135,8 @@ const itemBars = computed(() => res.value.items.filter((x) => x.count && x.score
   const avg = itemAvg(it)
   return { name: it.name, pts: it.pts, count: it.count, avg, got: (it.pts * avg) / 10, min: minScore(it.scores), minI: minIdx(it.scores) }
 }).sort((a, b) => (b.pts - b.got) - (a.pts - a.got)))
+// 이 회차에 참여한 심사위원 (연습에서 일부만 골랐으면 고른 위원만)
+const judges = computed(() => res.value.setup.panel)
 const hhmm = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}/pdf`)
 // 숫자 뒤 조사: 3·6·10은 '으로', 나머지는 '로'
@@ -129,7 +145,32 @@ const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 
 <style scoped>
 .rs-sum { margin-bottom: 0 }
-.rs-lr { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 32px; align-items: start } /* 왼쪽 지표 카드 · 오른쪽 RFP 득점 표 */
+.rs-cards { display: grid; grid-template-columns: 210px minmax(0, 1fr) 300px; gap: 16px; align-items: stretch }
+.rs-cards.many { grid-template-columns: 210px minmax(0, 1fr) }
+.rs-cards.many .rs-jd { grid-column: 1 / -1 }
+.rs-c { min-width: 0; margin: 0; display: flex; flex-direction: column }
+.rs-c .ct { margin-bottom: 8px }
+/* 지표 4개 */
+.rs-mets { flex: 1; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column } /* 카드 높이에 맞춰 네 줄이 고르게 나눠 가짐 */
+.rs-mets li { flex: 1; min-height: 40px; display: grid; grid-template-columns: minmax(0, 1fr) 26px 32px; align-items: center; gap: 4px; border-top: 1px solid var(--line) }
+.rs-mets button { padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); text-align: left; cursor: pointer }
+.rs-mets button:hover { color: var(--pri); text-decoration: underline }
+.rs-mets b { font-size: 16px; font-weight: 800; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums }
+.rs-mets em { font-style: normal; font-size: 11.5px; font-weight: 700; color: var(--ink3); text-align: right } .rs-mets em.up { color: var(--ok) } .rs-mets em.dn { color: var(--bad) }
+.rs-mets li.lo button, .rs-mets li.lo b { color: var(--bad) }
+/* 심사위원: 글자만 + 우호도는 색 점 (아래 범례) */
+.rs-jd ul { flex: 1; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column } /* 카드 높이에 맞춰 줄이 고르게 늘어남 */
+.rs-cards.many .rs-jd ul { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); column-gap: 24px }
+.rs-jd li { flex: 1; min-height: 40px; display: grid; grid-template-columns: 9px auto minmax(0, 1fr); align-items: center; gap: 8px; border-top: 1px solid var(--line) }
+.rs-jd li b { font-size: 13px; color: var(--ink); white-space: nowrap }
+.rs-jd li small { min-width: 0; font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.sdot { display: block; flex: none; width: 9px; height: 9px; padding: 0; border-radius: 50%; background: var(--ink4) } /* 우호도 점: 늘 동그라미 (다른 .st 규칙과 겹치지 않게 이름 따로) */
+.sdot.friendly { background: var(--ok) } .sdot.hostile { background: var(--bad) }
+.rs-lg { margin: 10px 0 0; display: flex; gap: 12px; font-size: 11.5px; color: var(--ink3) }
+.rs-lg span { display: inline-flex; align-items: center; gap: 5px }
+.rs-wk { margin-top: 12px }
+/* RFP 표도 카드 높이를 채움: 남는 높이를 줄마다 고르게 */
+.rs-c .rs-it2 { flex: 1; height: 100% }
 /* 지표 4개: 숫자 카드 2×2 */
 .rs-mc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
 .rs-mc button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); font: inherit; color: inherit; text-align: left; cursor: pointer }
@@ -140,11 +181,12 @@ const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 .rs-mc button.lo { border-color: var(--badLn); background: var(--badBg) } .rs-mc button.lo span, .rs-mc button.lo b { color: var(--bad) }
 /* RFP 항목: 배점 · 득점 · 감점 표 (감점이 큰 항목부터) */
 .rs-it2 { width: 100%; border-collapse: collapse; table-layout: fixed }
-.rs-it2 th { padding: 0 8px 8px; font-size: 12px; font-weight: 600; color: var(--ink3); text-align: right; border-bottom: 1px solid var(--line) }
-.rs-it2 th:first-child { text-align: left; width: 52% }
-.rs-it2 td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: right; font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums }
-.rs-it2 td:first-child { text-align: left; display: flex; align-items: center; gap: 8px; min-width: 0 }
-.rs-it2 td:first-child b { font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.rs-it2 th { height: 26px; padding: 0 8px 6px; font-size: 12px; font-weight: 600; color: var(--ink3); text-align: right; border-bottom: 1px solid var(--line) }
+.rs-it2 th:first-child { text-align: left; width: 64% }
+.rs-it2 td { height: 40px; padding: 0 8px; border-top: 1px solid var(--line); text-align: right; font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums }
+.rs-it2 td:first-child { text-align: left }
+.rs-it2 td .nm { display: flex; align-items: center; gap: 8px; min-width: 0 } /* 칸 자체는 표 칸으로 두고 안쪽만 가로 배치 (그래야 줄 높이가 늘어남) */
+.rs-it2 td .nm b { font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .rs-it2 td b { font-weight: 800; color: var(--ink) } .rs-it2 td b.bad, .rs-it2 td.loss.bad { color: var(--bad) }
 .rs-it2 td.loss { font-weight: 800; color: var(--ink2) }
 .rs-it2 tbody tr:last-child td { border-bottom: 0 }
@@ -152,16 +194,8 @@ const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 .chip-m.bad { background: var(--badBg); color: var(--bad) }
 .wkb .chip-m { background: var(--card) } /* 빨간 띠 안에서는 흰 칩 */
 /* RFP 항목: 배점 대비 득점 막대 */
-@media (max-width: 1250px) { .rs-lr { grid-template-columns: 1fr } }
-/* 지표 4개: 같은 폭 네 칸, 칸 사이 세로선. 이름 · 점수 · 변화가 한 줄 */
-.rs-mets { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden }
-.rs-m { display: flex; align-items: baseline; justify-content: center; gap: 10px; padding: 8px 10px; border: 0; border-left: 1px solid var(--line); background: none; font: inherit; color: inherit; cursor: pointer }
-.rs-m:hover span { color: var(--pri); text-decoration: underline } /* 눌러서 채점 기준 보기 */
-.rs-m:first-child { border-left: 0 }
-.rs-m span { font-size: 13px; font-weight: 600; color: var(--ink2) }
-.rs-m b { font-size: 20px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums }
-.rs-m em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--ink3); min-width: 26px }
-.rs-m.lo { background: var(--badBg) } .rs-m.lo span, .rs-m.lo b { color: var(--bad) }
+@media (max-width: 1200px) { .rs-cards { grid-template-columns: 210px minmax(0, 1fr) } .rs-jd { grid-column: 1 / -1 } .rs-jd ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); column-gap: 24px } }
+@media (max-width: 760px) { .rs-cards { grid-template-columns: 1fr } }
 /* 나머지 질문 줄: 칸 위치를 모든 줄에서 같게 */
 .qr { display: grid !important; grid-template-columns: 34px 84px minmax(0, 1fr) auto 30px 18px; /* 평가 항목 칩 · 재생 버튼은 빼고(재생은 펼치면 있음) 남는 폭은 질문 글에 */ align-items: center; column-gap: 10px }
 .qr .qi { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -182,7 +216,6 @@ const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 .rs-ms li.lo b, .rs-ms li.lo span { color: var(--bad) }
 .rs-ms li em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--ink3); text-align: right }
 /* 변화 표시는 색 없이 같은 회색 */
-.rs-cap { margin-top: 6px; font-size: 11.5px; color: var(--ink4) }
 .rs-hm { table-layout: fixed; width: 100% }
 .qr :deep(.play) { justify-self: center; padding: 0; width: 28px; height: 28px; justify-content: center; font-size: 0; gap: 0 } /* 재생은 아이콘만 가운데 */
 .rs-it { margin-top: 18px; width: 100%; border-collapse: collapse; table-layout: fixed }
