@@ -5,7 +5,9 @@ import { onExpire } from './lib/api'
 
 const routes = [
   { path: '/splash', name: 'splash', component: () => import('./views/SplashView.vue'), meta: { public: true } },
-  { path: '/login', name: 'login', meta: { t: '로그인', public: true }, component: () => import('./views/LoginView.vue') },
+  // 서비스 소개 (시안): 로그인 전 한 장짜리 소개
+  { path: '/intro', name: 'intro', meta: { t: '서비스 소개', public: true }, component: () => import('./views/IntroView.vue') },
+  { path: '/login', name: 'login', meta: { t: '로그인', public: true }, component: () => import('./views/LoginView.vue') }, // 로그인 · 회원가입 모두 AuthCard(반으로 나눈 카드)
   // 계정 발급은 회원가입부터 (가입하면 일반 사용자, 권한 변경 · 비밀번호 초기화는 관리자)
   { path: '/signup', name: 'signup', meta: { t: '회원가입', public: true }, component: () => import('./views/SignupView.vue') },
   { path: '/admin/users', name: 'admin-users', meta: { t: '계정 관리', admin: true }, component: () => import('./views/AdminUsersView.vue') },

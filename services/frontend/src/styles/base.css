@@ -234,7 +234,7 @@
 .ja.pt{background:none;overflow:hidden;width:44px;height:44px}
 .chip.jc2{gap:6px;padding:3px 10px 3px 3px}.chip .mini{width:22px;height:22px;border-radius:50%;overflow:hidden;display:block;flex:none}
 /* 시뮬레이션 v12 */
-.simb2{flex:1;position:relative;background:radial-gradient(800px 460px at 50% 38%,#ffffff 0%,var(--app) 70%)}
+.simb2{flex:1;position:relative;background:radial-gradient(800px 460px at 50% 38%,rgba(255,255,255,.9) 0%,transparent 70%),radial-gradient(900px 600px at 0% 100%,rgba(124,92,255,.34),transparent 65%),radial-gradient(900px 600px at 100% 100%,rgba(91,46,230,.28),transparent 65%),linear-gradient(180deg,#f3f0fd,#e4dcfb)} /* 질의응답 화면도 은은한 보라 그러데이션 */
 .spot3{position:absolute;left:50%;top:0;width:500px;height:600px;transform:translateX(-50%);background:linear-gradient(180deg,rgba(91,46,230,.10),rgba(91,46,230,0));clip-path:polygon(40% 0,60% 0,100% 100%,0 100%)}
 .spot3.o{left:calc(50% - 512px);background:linear-gradient(180deg,rgba(232,89,12,.10),rgba(232,89,12,0))}
 .jury2{position:absolute;left:0;right:0;top:130px;display:flex;justify-content:center;gap:36px;z-index:2}
