@@ -107,6 +107,8 @@ class AudioEngines:
     # 턴마다 여는 스트리밍 전사(on_partial) → send(pcm) · await finish() → 최종 글자 · await aclose().
     # 있으면 턴 종료 때 finish() 결과를 쓰고, 실패하면 transcribe(턴 전체 PCM)로 다시 전사한다.
     stream_factory: Callable[[Callable[[str], Awaitable[None]] | None], Any] | None = None
+    # (글자, 목소리, 연출) → 24 kHz PCM. 있으면 먼저 쓰고, 실패하면 synthesize로 대체한다(PTSSAM_TTS_PROVIDER=elevenlabs)
+    synthesize_directed: Callable[[str, str | None, dict | None], bytes | None] | None = None
 
 
 def voice_models_dir() -> Path:
@@ -216,6 +218,22 @@ def deepgram_transcribe(pcm: bytes) -> str:
         return sensevoice_transcribe(pcm)
 
 
+def elevenlabs_tts(text: str, voice: str | None, delivery: dict | None) -> bytes | None:
+    """ElevenLabs 한국어 목소리 + 마스터 오케스트레이터 연출(감정 태그 · 속도 · 안정도) → 24 kHz PCM s16le.
+
+    목소리: ELEVENLABS_VOICE_MAP(위원 키 → BE 목소리 이름 → default 순). 감정이 있는 발화는
+    ELEVENLABS_EMOTION_MODEL(예: eleven_v3, 태그 지원), 중립은 ELEVENLABS_MODEL(기본 flash, 태그 제거)."""
+    from .. import elevenlabs_tts as el
+    delivery = delivery or {}
+    mood = delivery.get('mood') or None
+    voice_id = el.voice_for(voice, delivery.get('judge_key'))
+    model = el.model_for(mood if mood != 'neutral' else None)
+    settings = {'stability': float(delivery.get('stability') or 0.5), 'similarity_boost': 0.75,
+                'speed': max(0.7, min(1.2, float(delivery.get('speed') or 1.0)))}
+    return el.synthesize(text, voice_id=voice_id, model=model, mood=mood, output_format=f'pcm_{OUT_RATE}',
+                         voice_settings=settings).audio
+
+
 def default_engines() -> AudioEngines:
     tts_on = os.environ.get('PTSSAM_TTS', 'on').strip().lower() not in {'off', '0', 'false'}
     transcribe, stream_factory = sensevoice_transcribe, None
@@ -223,9 +241,15 @@ def default_engines() -> AudioEngines:
         from . import deepgram_stt
         transcribe = deepgram_transcribe
         stream_factory = deepgram_stt.open_stream if deepgram_stt.streaming_enabled() else None
+    directed = None
+    if tts_on and os.environ.get('PTSSAM_TTS_PROVIDER', 'openai').strip().lower() == 'elevenlabs':
+        from .. import elevenlabs_tts as el
+        directed = elevenlabs_tts if el.configured() else None
+        if directed is None:
+            logger.warning('PTSSAM_TTS_PROVIDER=elevenlabs but no ElevenLabs key; using OpenAI TTS')
     return AudioEngines(vad_factory=silero_vad_factory(), transcribe=transcribe,
                         turn_probability=smart_turn_probability, synthesize=openai_tts if tts_on else None,
-                        stream_factory=stream_factory)
+                        synthesize_directed=directed, stream_factory=stream_factory)
 
 
 # ---------------------------------------------------------------- 턴 수집기 (동기 · 프레임 단위)
@@ -381,8 +405,14 @@ class AudioSession:
         self._listening = None                     # 질문을 말하는 동안은 듣지 않는다
         started = time.perf_counter()
         pcm = None
-        if self.engines.synthesize is not None:
-            voice = self.voices.get(str(question.persona_id))
+        voice = self.voices.get(str(question.persona_id))
+        if self.engines.synthesize_directed is not None:
+            try:
+                pcm = await asyncio.to_thread(self.engines.synthesize_directed, question.text, voice,
+                                              getattr(question, 'delivery', None))
+            except Exception:
+                logger.warning('directed TTS failed for turn %s; falling back', question.turn_id, exc_info=True)
+        if not pcm and self.engines.synthesize is not None:
             try:
                 pcm = await asyncio.to_thread(self.engines.synthesize, question.text, voice)
             except Exception:
