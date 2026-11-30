@@ -111,7 +111,14 @@ def _system_status() -> dict:
     models = {task: os.environ.get(env, '').strip() or default for task, (env, default) in OPENAI_TASK_MODELS.items()}
     backend = os.environ.get('PTSSAM_VECTOR_BACKEND', 'sqlite').strip().lower()
     vectors: dict = {'backend': backend}
-    if backend == 'mariadb':
+    if backend in ('pgvector', 'postgres', 'postgresql'):
+        try:
+            from .pg_vector_store import counts_by_kind
+            vectors['counts'] = counts_by_kind()
+            vectors['ok'] = True
+        except Exception as exc:  # status page must render even when the DB is down
+            vectors.update(ok=False, error=type(exc).__name__)
+    elif backend == 'mariadb':
         try:
             from .mariadb_vector_store import MariaDBVectorStore
             store = MariaDBVectorStore(namespace='admin:status', model_id='status', dimensions=1024)
@@ -187,7 +194,7 @@ def list_projects():
                 SUM(CASE WHEN r.session_id IS NOT NULL THEN 1 ELSE 0 END) report_count
             FROM lab_projects p LEFT JOIN lab_users u ON u.id=p.owner_id
             LEFT JOIN lab_sessions s ON s.project_id=p.id LEFT JOIN lab_reports r ON r.session_id=s.id
-            WHERE p.deleted_at IS NULL GROUP BY p.id ORDER BY COALESCE(MAX(s.updated_at), p.updated_at) DESC''').fetchall()
+            WHERE p.deleted_at IS NULL GROUP BY p.id, u.email ORDER BY COALESCE(MAX(s.updated_at), p.updated_at) DESC''').fetchall()
     return {'projects': [dict(row) for row in rows]}
 
 

@@ -10,6 +10,10 @@ from .service_profile import profile
 
 def main():
     import uvicorn
+    from .ai_eval.dbconn import prepare_schema_on_start
+    message = prepare_schema_on_start()  # PTSSAM_PG_PREPARE_ON_START=1 일 때만. 실패해도 계속 뜬다
+    if message:
+        print(message, flush=True)
     if profile() == 'legacy' and os.environ.get('PTSSAM_WARM_EMBEDDING', '1') != '0':
         from .ai_eval.embeddings import configured_embedding_provider
         started = time.perf_counter()

@@ -41,7 +41,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import doc_elements
+from . import dbconn, doc_elements
 from .documents import MAX_UPLOAD_BYTES, SUPPORTED_EXTENSIONS, UnsupportedDocumentError
 from .embeddings import configured_embedding_provider
 from .object_storage import (S3Storage, SourceAccessError, SourceNotFoundError, SourceTooLargeError,
@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS document_jobs (
     finished_at TEXT,
     updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS document_chunks (
+CREATE TABLE IF NOT EXISTS {chunks} (
     job_id TEXT NOT NULL,
     project_id TEXT NOT NULL,
     file_id TEXT NOT NULL,
@@ -195,18 +195,24 @@ _db_lock = threading.RLock()
 _schema_paths: set[str] = set()
 
 
+def _chunks_table() -> str:
+    """PostgreSQL(ai 스키마)에서는 document_job_chunks. ai.document_chunks 는 만들지 않기로 했다(근거 청크는 BE 소유)."""
+    return 'document_job_chunks' if dbconn.is_postgres() else 'document_chunks'
+
+
 @contextmanager
 def _db():
     path = _db_path()
     with _db_lock:
         if str(path) not in _schema_paths:
             path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(path, timeout=10)
+        db = dbconn.connect(path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
-            if str(path) not in _schema_paths:
-                db.executescript(_SCHEMA)
-                _schema_paths.add(str(path))
+            key = f'{dbconn.backend()}:{dbconn.schema_for(path) if dbconn.is_postgres() else path}'
+            if key not in _schema_paths:
+                db.executescript(_SCHEMA.replace('{chunks}', _chunks_table()))
+                _schema_paths.add(key)
             yield db
             db.commit()
         finally:
@@ -245,15 +251,15 @@ def _update_job(job_id: str, *, expect_status: str | None = None, **fields) -> b
 
 def _replace_chunks(job_id: str, file_id: str, rows: list[tuple]) -> None:
     with _db() as db:
-        db.execute('DELETE FROM document_chunks WHERE job_id=? AND file_id=?', (job_id, file_id))
-        db.executemany('''INSERT INTO document_chunks (job_id, project_id, file_id, file_type, element_id, chunk_index,
+        db.execute(f'DELETE FROM {_chunks_table()} WHERE job_id=? AND file_id=?', (job_id, file_id))
+        db.executemany(f'''INSERT INTO {_chunks_table()} (job_id, project_id, file_id, file_type, element_id, chunk_index,
                           char_start, char_end, namespace, vector_id, text_preview)
                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', rows)
 
 
 def list_chunks(job_id: str) -> list[dict]:
     with _db() as db:
-        rows = db.execute('''SELECT * FROM document_chunks WHERE job_id=?
+        rows = db.execute(f'''SELECT * FROM {_chunks_table()} WHERE job_id=?
                              ORDER BY rowid''', (job_id,)).fetchall()
     return [{'chunkId': f'{row["file_id"]}:{row["element_id"]}#{row["chunk_index"]}', 'fileId': row['file_id'],
              'fileType': row['file_type'], 'elementId': row['element_id'], 'chunkIndex': row['chunk_index'],

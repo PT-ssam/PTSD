@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.web_demo import app
-from src.ai_eval import lab_admin, lab_auth
+from src.ai_eval import dbconn, lab_admin, lab_auth
 
 PASSWORD = 'correct horse battery staple'
 
@@ -82,6 +82,7 @@ class LabAdminTest(unittest.TestCase):
         self.assertEqual(self.login(TestClient(app), 'user@example.com', temp).status_code, 200)
 
 
+@unittest.skipIf(dbconn.is_postgres(), 'SQLite 전용: CHECK 제약을 바꾸려고 테이블을 다시 만드는 경로(PostgreSQL은 ALTER 로 처리)')
 class UserTableMigrationTest(unittest.TestCase):
     def test_two_role_table_is_rebuilt_without_losing_users_or_sessions(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'PTSSAM_LAB_DB_PATH': tmp + '/lab.sqlite3'}):

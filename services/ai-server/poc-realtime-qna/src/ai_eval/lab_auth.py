@@ -41,7 +41,14 @@ _USERS_DDL = '''CREATE TABLE lab_users(id TEXT PRIMARY KEY,email TEXT NOT NULL U
 
 def _migrate_users(db) -> None:
     """Bring lab_users to the 3-role schema (FR-01: 사용자·운영진·서비스 관리자), keeping all rows."""
-    ddl = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='lab_users'").fetchone()['sql']
+    if getattr(db, 'dialect', 'sqlite') == 'postgres':
+        # PostgreSQL은 CHECK 가 있는 컬럼을 ALTER 로 더할 수 있어 테이블을 다시 만들 필요가 없다(이미 있으면 건너뛴다).
+        db.execute("ALTER TABLE lab_users ADD COLUMN role TEXT NOT NULL DEFAULT 'USER' "
+                   "CHECK(role IN ('USER','REVIEWER','ADMIN'))")
+        db.execute('ALTER TABLE lab_users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1))')
+        db.execute('ALTER TABLE lab_users ADD COLUMN last_login_at TEXT')
+        return
+    ddl =db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='lab_users'").fetchone()['sql']
     if "'REVIEWER'" in ddl and 'last_login_at' in ddl:
         return
     columns = {r['name'] for r in db.execute('PRAGMA table_info(lab_users)')}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from . import dbconn
 from pathlib import Path
 
 
@@ -22,7 +23,7 @@ class SessionStore:
             ''')
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
+        db = dbconn.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         return db
 

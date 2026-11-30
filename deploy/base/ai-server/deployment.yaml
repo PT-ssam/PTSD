@@ -40,6 +40,21 @@ spec:
             - name: PTSSAM_S3_REGION
               valueFrom:
                 configMapKeyRef: { name: s3-config, key: AWS_REGION }
+            # AI 저장소 PostgreSQL(ai 스키마, PTSD-251): BE 와 같은 RDS·같은 강사 제공 Secret 을 쓴다.
+            # libpq 가 PG* 환경 변수를 읽으므로 PTSSAM_PG_DSN 에는 비밀값 없이 sslmode 만 둔다(ai-server.env).
+            # PTSSAM_DB_BACKEND=sqlite 인 동안에는 쓰이지 않는다.
+            - name: PGHOST
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGHOST }
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGDATABASE }
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGUSER }
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: { name: rds-credentials, key: PGPASSWORD }
           startupProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5

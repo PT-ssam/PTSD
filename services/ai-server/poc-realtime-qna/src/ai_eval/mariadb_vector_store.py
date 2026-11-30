@@ -134,8 +134,12 @@ class MariaDBVectorStore:
 
 def open_vector_store(*, namespace: str, model_id: str, dimensions: int, kind: str = 'DOCUMENT',
                       project_id: str | None = None, session_id: str | None = None):
-    """Persistent store chosen by PTSSAM_VECTOR_BACKEND (mariadb | sqlite). No silent fallback."""
+    """Persistent store chosen by PTSSAM_VECTOR_BACKEND (pgvector | mariadb | sqlite). No silent fallback."""
     backend = os.environ.get('PTSSAM_VECTOR_BACKEND', 'sqlite').strip().lower()
+    if backend in ('pgvector', 'postgres', 'postgresql'):
+        from .pg_vector_store import PgVectorStore
+        return PgVectorStore(namespace=namespace, model_id=model_id, dimensions=dimensions, kind=kind,
+                             project_id=project_id, session_id=session_id)
     if backend == 'mariadb':
         return MariaDBVectorStore(namespace=namespace, model_id=model_id, dimensions=dimensions, kind=kind,
                                   project_id=project_id, session_id=session_id)
@@ -143,7 +147,7 @@ def open_vector_store(*, namespace: str, model_id: str, dimensions: int, kind: s
         from .local_vector_store import LocalVectorStore
         path = Path(os.environ.get('PTSSAM_VECTOR_DB_PATH', '~/.local/share/ptssam/vectors.sqlite3')).expanduser()
         return LocalVectorStore(path, namespace=namespace, model_id=model_id, dimensions=dimensions)
-    raise VectorStoreConfigurationError("PTSSAM_VECTOR_BACKEND must be 'mariadb' or 'sqlite'.")
+    raise VectorStoreConfigurationError("PTSSAM_VECTOR_BACKEND must be 'pgvector', 'mariadb' or 'sqlite'.")
 
 
 class CompositeVectorStore:

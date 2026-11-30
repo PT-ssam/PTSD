@@ -505,6 +505,11 @@ def _delete_vectors(*, namespaces: list[str] = (), prefixes: list[str] = (), pro
                 if 'no such table' not in str(exc):
                     raise
         return
+    if backend in ('pgvector', 'postgres', 'postgresql'):
+        from .pg_vector_store import delete_vectors
+        delete_vectors(namespaces=namespaces, like_patterns=[_like_prefix(prefix) for prefix in prefixes],
+                       project_id=project_id, session_id=session_id)
+        return
     if backend == 'mariadb':
         import pymysql
         from .mariadb_vector_store import _connection_settings
