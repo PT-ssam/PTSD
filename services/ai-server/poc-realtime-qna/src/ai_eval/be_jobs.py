@@ -8,7 +8,7 @@
 콜백 본문은 contracts/be_ai_v1_1.json(계약 v1.2)으로 검증한 뒤 보낸다. 조직 develop BE의 콜백 DTO가
 질문을 객체 `{text, priority, ...}`로 받는다(PR #42, 나머지 필드는 questions.metadata JSONB). **질문 객체가 기본**이고
 (be_contract.generated_question = 02 5.4 + meta), 새 형식이 배포되지 않은 BE면 PTSSAM_BE_QUESTIONS_AS_OBJECTS=off 로
-문자열만 보내고 객체는 로컬 `ai_question_meta`에 (personaId, sha256(text))로 둔다.
+문자열만 보내고 객체는 작업 기록 저장소 `question_meta`에 (personaId, sha256(text))로 둔다.
 최초 위원 초안은 새 BE 흐름의 `initial-persona-draft-jobs`(be_initial_drafts.py)가 맡는다. document-jobs는 옛 흐름
 (파일 id 없는 프로젝트 작업)용으로 남겨 두고 분석 완료 콜백만 보낸다.
 
@@ -48,6 +48,7 @@ from fastapi.responses import JSONResponse
 
 from . import be_chunk_search, be_contract, be_registry, lab_store
 from .agent_loop import flag_on
+from .ai_records import Table, key, now_seq
 
 logger = logging.getLogger('ptssam.be_jobs')
 router = APIRouter()
@@ -59,22 +60,14 @@ VOICES = {'MALE': ('ash', 'cedar'), 'FEMALE': ('marin', 'coral', 'sage')}
 ATTITUDES = ('FRIENDLY', 'NEUTRAL', 'CHALLENGING')
 ACTIVE = ('QUEUED', 'RUNNING')
 
-_SCHEMA = '''
-CREATE TABLE IF NOT EXISTS ai_be_persona_jobs (
-    job_id TEXT NOT NULL, attempt_no INTEGER NOT NULL, body_sha256 TEXT NOT NULL, body_json TEXT NOT NULL,
-    status TEXT NOT NULL, error_code TEXT, result_json TEXT, callback_status TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (job_id, attempt_no)
-);
-CREATE TABLE IF NOT EXISTS ai_be_document_jobs (
-    job_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body_sha256 TEXT NOT NULL, body_json TEXT NOT NULL,
-    status TEXT NOT NULL, error_code TEXT, poc_project_id TEXT, persona_set_id TEXT, callback_status TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS ai_question_meta (
-    persona_id TEXT NOT NULL, text_sha256 TEXT NOT NULL, question_ref TEXT NOT NULL UNIQUE,
-    question_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (persona_id, text_sha256)
-);
-'''
+# 작업 기록 (ai_records → ai_state 문서, PTSD-254). tag = status (재기동 복구 때 QUEUED·RUNNING 을 찾는다)
+PERSONA_JOBS = Table('be_persona_jobs')          # key = jobId:attemptNo(6자리) → 같은 작업의 시도가 순서대로 나열된다
+DOCUMENT_JOBS = Table('be_document_jobs')
+QUESTION_META = Table('question_meta', tag_of=lambda row: None)
+
+
+def _persona_key(job_id: str, attempt_no: int) -> str:
+    return key(job_id, f'{int(attempt_no):06d}')
 
 
 class JobFailed(Exception):
@@ -87,12 +80,6 @@ class JobFailed(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-
-
-def _db():
-    db = lab_store._connect()
-    db.executescript(_SCHEMA)
-    return db
 
 
 _executor: ThreadPoolExecutor | None = None
@@ -218,29 +205,28 @@ def _sha(body: Any) -> str:
 
 # ---------------------------------------------------------------- persona-generation-jobs (02 5)
 
+def _attempts(job_id: str) -> list[dict]:
+    rows = PERSONA_JOBS.list(prefix=key(job_id) + ':')
+    return sorted((row for row in rows if row['job_id'] == job_id), key=lambda row: row['attempt_no'])
+
+
 def _persona_row(job_id: str, attempt_no: int | None = None) -> dict | None:
-    with _db() as db:
-        if attempt_no is None:
-            row = db.execute('SELECT * FROM ai_be_persona_jobs WHERE job_id=? ORDER BY attempt_no DESC LIMIT 1',
-                             (job_id,)).fetchone()
-        else:
-            row = db.execute('SELECT * FROM ai_be_persona_jobs WHERE job_id=? AND attempt_no=?',
-                             (job_id, attempt_no)).fetchone()
-    return dict(row) if row else None
+    if attempt_no is None:
+        attempts = _attempts(job_id)
+        return attempts[-1] if attempts else None
+    return PERSONA_JOBS.get(_persona_key(job_id, attempt_no))
 
 
-def _latest_attempt(job_id: str) -> int:
-    with _db() as db:
-        row = db.execute('SELECT MAX(attempt_no) AS n FROM ai_be_persona_jobs WHERE job_id=?', (job_id,)).fetchone()
-    return int(row['n'] or 0)
+def latest_attempt(job_id: str) -> int:
+    attempts = _attempts(job_id)
+    return int(attempts[-1]['attempt_no']) if attempts else 0
+
+
+_latest_attempt = latest_attempt
 
 
 def _set_persona(job_id: str, attempt_no: int, **fields) -> None:
-    fields['updated_at'] = _now()
-    assignments = ','.join(f'{k}=?' for k in fields)
-    with _db() as db:
-        db.execute(f'UPDATE ai_be_persona_jobs SET {assignments} WHERE job_id=? AND attempt_no=?',
-                   (*fields.values(), job_id, attempt_no))
+    PERSONA_JOBS.set(_persona_key(job_id, attempt_no), updated_at=_now(), **fields)
 
 
 def persona_status_body(row: dict) -> dict:
@@ -268,10 +254,14 @@ async def accept_persona_job(request: Request):
             return JSONResponse({'jobId': job_id, 'attemptNo': attempt_no, 'status': existing['status']}, 202)
         if attempt_no < _latest_attempt(job_id):        # an older attempt arriving late: never re-run it
             return _error(409, 'JOB_ID_CONFLICT')
-        with _db() as db:
-            db.execute('INSERT INTO ai_be_persona_jobs (job_id, attempt_no, body_sha256, body_json, status, created_at, '
-                       'updated_at) VALUES (?,?,?,?,?,?,?)',
-                       (job_id, attempt_no, digest, json.dumps(body, ensure_ascii=False), 'QUEUED', _now(), _now()))
+        row = {'job_id': job_id, 'attempt_no': attempt_no, 'body_sha256': digest,
+               'body_json': json.dumps(body, ensure_ascii=False), 'status': 'QUEUED', 'error_code': None,
+               'result_json': None, 'callback_status': None, 'seq': now_seq(), 'created_at': _now(), 'updated_at': _now()}
+        if not PERSONA_JOBS.insert(_persona_key(job_id, attempt_no), row):   # 같은 시도가 동시에 두 번 오면 먼저 넣은 쪽
+            existing = _persona_row(job_id, attempt_no)
+            if existing and existing['body_sha256'] != digest:
+                return _error(409, 'JOB_ID_CONFLICT')
+            return JSONResponse({'jobId': job_id, 'attemptNo': attempt_no, 'status': existing['status']}, 202)
     except Exception:
         logger.exception('persona job store unavailable')
         return _error(503, 'UNAVAILABLE')
@@ -295,19 +285,15 @@ def _failed(attempt_no: int, code: str) -> dict:
 
 
 def recover_persona_jobs() -> None:
-    # 운영 API는 SQLite 볼륨을 한 프로세스에서 사용한다. 실행 중 끊긴 작업은 GET에 실패를 반환한다.
-    with _db() as db:
-        db.execute("""
-            UPDATE ai_be_persona_jobs SET status='FAILED', error_code='AI_JOB_INTERRUPTED', updated_at=?,
-                result_json=json_object('attemptNo', attempt_no, 'status', 'FAILED', 'errorCode', 'AI_JOB_INTERRUPTED',
-                                        'personas', NULL, 'basePromptVersion', NULL)
-            WHERE status='RUNNING'
-            """, (_now(),))
-        queued = db.execute("""
-            SELECT job_id, attempt_no FROM ai_be_persona_jobs WHERE status='QUEUED' ORDER BY created_at
-            """).fetchall()
-    for job in queued:
-        _submit(run_persona_job, job['job_id'], job['attempt_no'])
+    # 실행 중에 끊긴 작업은 GET 에 실패를 반환한다. 아직 시작 전인 작업은 다시 큐에 넣는다.
+    for row in PERSONA_JOBS.list(tag='RUNNING'):
+        failed = {'attemptNo': row['attempt_no'], 'status': 'FAILED', 'errorCode': 'AI_JOB_INTERRUPTED',
+                  'personas': None, 'basePromptVersion': None}
+        PERSONA_JOBS.set(_persona_key(row['job_id'], row['attempt_no']), when=lambda r: r['status'] == 'RUNNING',
+                         status='FAILED', error_code='AI_JOB_INTERRUPTED', updated_at=_now(),
+                         result_json=json.dumps(failed, ensure_ascii=False))
+    for row in sorted(PERSONA_JOBS.list(tag='QUEUED'), key=lambda r: r.get('seq') or 0):
+        _submit(run_persona_job, row['job_id'], row['attempt_no'])
 
 
 def persona_affinities(persona_ids) -> dict[str, str]:
@@ -320,8 +306,7 @@ def persona_affinities(persona_ids) -> dict[str, str]:
     found: dict[str, str] = {}
     if not wanted:
         return found
-    with _db() as db:
-        rows = db.execute('SELECT body_json FROM ai_be_persona_jobs ORDER BY created_at DESC').fetchall()
+    rows = sorted(PERSONA_JOBS.list(), key=lambda r: r.get('seq') or 0, reverse=True)
     for row in rows:
         try:
             personas = json.loads(row['body_json']).get('personas') or []
@@ -340,11 +325,8 @@ def persona_affinities(persona_ids) -> dict[str, str]:
 def run_persona_job(job_id: str, attempt_no: int) -> dict:
     """Runner: build → validate → store → (unless superseded) callback. Returns the stored result body."""
     # 재기동으로 큐에 다시 넣은 작업도 한 번만 실행한다.
-    with _db() as db:
-        claimed = db.execute("""
-            UPDATE ai_be_persona_jobs SET status='RUNNING', updated_at=?
-            WHERE job_id=? AND attempt_no=? AND status='QUEUED'
-            """, (_now(), job_id, attempt_no)).rowcount
+    claimed = PERSONA_JOBS.set(_persona_key(job_id, attempt_no), when=lambda r: r['status'] == 'QUEUED',
+                               status='RUNNING', updated_at=_now())
     row = _persona_row(job_id, attempt_no)
     if not claimed:
         return json.loads(row['result_json']) if row and row.get('result_json') else {}
@@ -679,26 +661,23 @@ def slim_for_be(result: dict) -> dict:
 
 
 def _strings_fallback(result: dict) -> dict:
-    """02 5.4 폴백: 문자열 질문만 보내고 객체는 ai_question_meta에 (personaId, sha256(text))로 보관."""
-    rows = []
+    """02 5.4 폴백: 문자열 질문만 보내고 객체는 question_meta 기록에 (personaId, sha256(text))로 보관."""
     for member in result['personas']:
         texts = []
         for question in member['questions']:
             text = question['text']
             texts.append(text)
-            rows.append((str(member['personaId']), hashlib.sha256(text.encode('utf-8')).hexdigest(),
-                         question['questionRef'], json.dumps(question, ensure_ascii=False), _now()))
+            persona_id, digest = str(member['personaId']), hashlib.sha256(text.encode('utf-8')).hexdigest()
+            QUESTION_META.put(key(persona_id, digest), {'persona_id': persona_id, 'text_sha256': digest,
+                                                        'question_ref': question['questionRef'], 'question': question,
+                                                        'created_at': _now()})
         member['questions'] = texts
-    with _db() as db:
-        db.executemany('INSERT OR REPLACE INTO ai_question_meta VALUES (?,?,?,?,?)', rows)
     return result
 
 
 def question_meta_fallback(persona_id, text: str) -> dict | None:
-    with _db() as db:
-        row = db.execute('SELECT question_json FROM ai_question_meta WHERE persona_id=? AND text_sha256=?',
-                         (str(persona_id), hashlib.sha256(text.encode('utf-8')).hexdigest())).fetchone()
-    return json.loads(row['question_json']) if row else None
+    row = QUESTION_META.get(key(str(persona_id), hashlib.sha256(text.encode('utf-8')).hexdigest()))
+    return row['question'] if row else None
 
 
 # ---------------------------------------------------------------- document-jobs = 프로젝트 분석 (02 2.5 · 2.6)
@@ -732,16 +711,11 @@ def _file_set_errors(body: Any) -> list[str]:
 
 
 def _document_row(job_id: str) -> dict | None:
-    with _db() as db:
-        row = db.execute('SELECT * FROM ai_be_document_jobs WHERE job_id=?', (job_id,)).fetchone()
-    return dict(row) if row else None
+    return DOCUMENT_JOBS.get(key(job_id))
 
 
 def _set_document(job_id: str, **fields) -> None:
-    fields['updated_at'] = _now()
-    assignments = ','.join(f'{k}=?' for k in fields)
-    with _db() as db:
-        db.execute(f'UPDATE ai_be_document_jobs SET {assignments} WHERE job_id=?', (*fields.values(), job_id))
+    DOCUMENT_JOBS.set(key(job_id), updated_at=_now(), **fields)
 
 
 @router.post('/internal/document-jobs')
@@ -759,11 +733,15 @@ async def accept_document_job(request: Request):
             if existing['body_sha256'] != digest:
                 return _error(409, 'JOB_ID_CONFLICT')
             return JSONResponse({'jobId': job_id, 'projectId': body['projectId'], 'status': existing['status']}, 202)
-        with _db() as db:
-            db.execute('INSERT INTO ai_be_document_jobs (job_id, project_id, body_sha256, body_json, status, '
-                       'created_at, updated_at) VALUES (?,?,?,?,?,?,?)',
-                       (job_id, body['projectId'], digest, json.dumps(body, ensure_ascii=False), 'QUEUED',
-                        _now(), _now()))
+        row = {'job_id': job_id, 'project_id': str(body['projectId']), 'body_sha256': digest,
+               'body_json': json.dumps(body, ensure_ascii=False), 'status': 'QUEUED', 'error_code': None,
+               'poc_project_id': None, 'persona_set_id': None, 'callback_status': None, 'seq': now_seq(),
+               'created_at': _now(), 'updated_at': _now()}
+        if not DOCUMENT_JOBS.insert(key(job_id), row):
+            existing = _document_row(job_id)
+            if existing and existing['body_sha256'] != digest:
+                return _error(409, 'JOB_ID_CONFLICT')
+            return JSONResponse({'jobId': job_id, 'projectId': body['projectId'], 'status': existing['status']}, 202)
     except Exception:
         logger.exception('document job store unavailable')
         return _error(503, 'UNAVAILABLE')

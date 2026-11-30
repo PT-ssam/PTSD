@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse
 
 from . import be_chunk_search, be_contract, be_registry, lab_store
 from .agent_loop import flag_on
+from .ai_records import RecordStoreUnavailable, Table, key
 
 if TYPE_CHECKING:
     from .round_reports import ClaimRetriever
@@ -46,15 +47,8 @@ CRITERIA = {'accuracy': 'ACCURACY', 'logic': 'LOGIC', 'persuasion': 'PERSUASIVEN
 TURN_KIND = {'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}
 TERMINAL = ('SUCCEEDED', 'FAILED')
 
-_SCHEMA = '''
-CREATE TABLE IF NOT EXISTS ai_be_evaluation_jobs (
-    job_id TEXT PRIMARY KEY, attempt_no INTEGER NOT NULL, body_sha TEXT NOT NULL, body_json TEXT NOT NULL,
-    session_id TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, heartbeat_at TEXT,
-    progress_done INTEGER NOT NULL DEFAULT 0, progress_total INTEGER NOT NULL DEFAULT 0, error_code TEXT,
-    result_json TEXT, callback_status TEXT, self_started INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-'''
+# 평가 작업 기록 (ai_records → ai_state 문서, PTSD-254). 작업 하나에 현재 시도 하나(새 시도가 오면 덮는다).
+EVALUATION_JOBS = Table('be_evaluation_jobs')
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='eval-job')
 
@@ -94,29 +88,20 @@ def _now() -> str:
 
 # ---------------------------------------------------------------- job store
 
-def _db():
-    try:
-        db = lab_store._connect()
-        db.executescript(_SCHEMA)
-        return db
-    except Exception as exc:  # disk/locking problems → 503 (BE retries)
-        raise StoreUnavailable(str(exc)) from exc
-
-
 def _get(job_id: str) -> dict | None:
-    with _db() as db:
-        row = db.execute('SELECT * FROM ai_be_evaluation_jobs WHERE job_id=?', (job_id,)).fetchone()
-    return dict(row) if row else None
+    try:
+        return EVALUATION_JOBS.get(key(job_id))
+    except RecordStoreUnavailable as exc:   # 저장소 문제 → 503 (BE 가 다시 보낸다)
+        raise StoreUnavailable(str(exc)) from exc
 
 
 def _update(job_id: str, attempt_no: int, **fields) -> bool:
     """Write only while `attempt_no` is still the job's current attempt (a newer attempt wins)."""
-    fields['updated_at'] = _now()
-    cols = ', '.join(f'{key}=?' for key in fields)
-    with _db() as db:
-        cur = db.execute(f'UPDATE ai_be_evaluation_jobs SET {cols} WHERE job_id=? AND attempt_no=?',
-                         (*fields.values(), job_id, attempt_no))
-        return cur.rowcount > 0
+    try:
+        return EVALUATION_JOBS.set(key(job_id), when=lambda row: row['attempt_no'] == attempt_no,
+                                   updated_at=_now(), **fields)
+    except RecordStoreUnavailable as exc:
+        raise StoreUnavailable(str(exc)) from exc
 
 
 def _sha(body: dict) -> str:
@@ -130,25 +115,32 @@ def accept(body: dict, *, self_started: bool = False) -> tuple[int, dict, bool]:
         return 422, {'error': {'code': 'INVALID_REQUEST', 'details': errors[:20]}}, False
     job_id, attempt = str(body['jobId']), int(body['attemptNo'])
     sha, now = _sha(body), _now()
-    with _db() as db:
-        row = db.execute('SELECT * FROM ai_be_evaluation_jobs WHERE job_id=?', (job_id,)).fetchone()
+    decision: dict = {}
+
+    def change(row):
+        decision.clear()
         if row is not None:
-            row = dict(row)
             if attempt == row['attempt_no']:
                 if row['body_sha'] != sha:
-                    return 409, {'error': {'code': 'JOB_ID_CONFLICT'}}, False
-                return 202, {'jobId': job_id, 'attemptNo': attempt, 'status': row['status']}, False
+                    decision['reply'] = (409, {'error': {'code': 'JOB_ID_CONFLICT'}}, False)
+                else:
+                    decision['reply'] = (202, {'jobId': job_id, 'attemptNo': attempt, 'status': row['status']}, False)
+                return None
             if attempt < row['attempt_no']:
-                return 409, {'error': {'code': 'JOB_ID_CONFLICT'}}, False
-            db.execute('UPDATE ai_be_evaluation_jobs SET attempt_no=?, body_sha=?, body_json=?, session_id=?, '
-                       "status='QUEUED', started_at=NULL, heartbeat_at=NULL, progress_done=0, progress_total=0, "
-                       'error_code=NULL, result_json=NULL, callback_status=NULL, updated_at=? WHERE job_id=?',
-                       (attempt, sha, json.dumps(body, ensure_ascii=False), str(body['sessionId']), now, job_id))
-        else:
-            db.execute('INSERT INTO ai_be_evaluation_jobs (job_id, attempt_no, body_sha, body_json, session_id, status, '
-                       "self_started, created_at, updated_at) VALUES (?,?,?,?,?,'QUEUED',?,?,?)",
-                       (job_id, attempt, sha, json.dumps(body, ensure_ascii=False), str(body['sessionId']),
-                        int(self_started), now, now))
+                decision['reply'] = (409, {'error': {'code': 'JOB_ID_CONFLICT'}}, False)
+                return None
+        base = row or {'job_id': job_id, 'self_started': int(self_started), 'created_at': now}
+        return {**base, 'attempt_no': attempt, 'body_sha': sha, 'body_json': json.dumps(body, ensure_ascii=False),
+                'session_id': str(body['sessionId']), 'status': 'QUEUED', 'started_at': None, 'heartbeat_at': None,
+                'progress_done': 0, 'progress_total': 0, 'error_code': None, 'result_json': None,
+                'callback_status': None, 'updated_at': now}
+
+    try:
+        EVALUATION_JOBS.update(key(job_id), change)
+    except RecordStoreUnavailable as exc:
+        raise StoreUnavailable(str(exc)) from exc
+    if 'reply' in decision:
+        return decision['reply']
     return 202, {'jobId': job_id, 'attemptNo': attempt, 'status': 'QUEUED'}, True
 
 
@@ -488,9 +480,7 @@ def self_evaluate(be_session_id: str) -> str | None:
 
 def _project_links() -> list[tuple[str, str]]:
     try:
-        with be_registry._db() as db:
-            return [(row['be_project_id'], row['project_id'])
-                    for row in db.execute('SELECT be_project_id, project_id FROM ai_be_projects')]
+        return be_registry.project_links()
     except Exception:
         return []
 

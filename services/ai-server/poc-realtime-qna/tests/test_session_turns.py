@@ -132,10 +132,9 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         body = {'jobId': 'j-aff', 'attemptNo': 1, 'projectId': '42', 'personaSetId': '7', 'files': [],
                 'personas': [{'personaId': '312', 'affinity': 'CHALLENGING'}, {'personaId': '315', 'affinity': 'FRIENDLY'},
                              {'personaId': '313', 'affinity': 'NEUTRAL'}]}
-        with be_jobs._db() as db:
-            db.execute('INSERT INTO ai_be_persona_jobs (job_id, attempt_no, body_sha256, body_json, status, created_at, '
-                       'updated_at) VALUES (?,?,?,?,?,?,?)', ('j-aff', 1, 'x', _json.dumps(body), 'SUCCEEDED',
-                                                             '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z'))
+        be_jobs.PERSONA_JOBS.put(be_jobs._persona_key('j-aff', 1), {
+            'job_id': 'j-aff', 'attempt_no': 1, 'body_sha256': 'x', 'body_json': _json.dumps(body), 'status': 'SUCCEEDED',
+            'seq': 1, 'created_at': '2026-11-27T00:00:00Z', 'updated_at': '2026-11-27T00:00:00Z'})
         self.assertEqual(be_jobs.persona_affinities(['312', '315', '999']), {'312': 'CHALLENGING', '315': 'FRIENDLY'})
         await self.logic.on_session_start(self.ctx)
         state = rounds.get_round(self.logic.round_id, None)['state']
