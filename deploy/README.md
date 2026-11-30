@@ -42,7 +42,7 @@ deploy/
 
 | Secret                  | 키                                                           | 사용                                                       | 만드는 사람             |
 | ----------------------- | ------------------------------------------------------------ | ---------------------------------------------------------- | ----------------------- |
-| `rds-credentials`       | `PGUSER`, `PGPASSWORD` 등                                    | backend-api DB 접속, ai-server `ai` 스키마(PTSD-251)        | 강사 제공 (만들지 않음) |
+| `rds-credentials`       | `PGUSER`, `PGPASSWORD` 등                                    | backend-api DB 접속                                        | 강사 제공 (만들지 않음) |
 | `team-tls`              | 인증서                                                       | Ingress HTTPS                                              | 강사 제공 (만들지 않음) |
 | `harbor-cred`           | 레지스트리 인증                                              | 이미지 pull (default ServiceAccount 에 연결됨)             | 강사 제공 (만들지 않음) |
 | `backend-api-secrets`   | `JWT_SECRET`, `JWT_REFRESH_SECRET`                           | backend-api 토큰 서명                                      | 인프라 담당             |
@@ -94,23 +94,9 @@ BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 limits 는 CPU 
 2. develop → main 병합 시 `Deploy ai-server` workflow 가 빌드·배포 (`services/ai-server/VERSION`)
 3. 확인: `kubectl -n u1-6 get pod -l app=ai-server`, `kubectl -n u1-6 exec deploy/ai-server -- curl -s localhost:8000/health/ready`
 
-### AI 저장소 PostgreSQL 전환 (PTSD-251)
+### AI 작업 상태 저장 (PTSD-254)
 
-AI 작업 상태(BE↔AI ID 연결, 분석 원본, 작업 기록, 회차 상태, 질문 벡터)를 PVC 의 SQLite 에서 BE 와 같은 RDS 의 `ai` 스키마로 옮긴다. BE 담당 승인 완료. BE 테이블(`public`)은 건드리지 않는다.
-
-- 접속: `rds-credentials` 의 `PGHOST`·`PGDATABASE`·`PGUSER`·`PGPASSWORD` 를 환경 변수로 받고, `PTSSAM_PG_DSN=sslmode=require` 만 ConfigMap 에 둔다. 새 Secret 은 만들지 않는다.
-- 스키마: `PTSSAM_PG_PREPARE_ON_START=1` 이라 **배포 때 서버가 시작하면서** `migrations/postgres/037_ai_schema.sql` 을 멱등 적용한다(`CREATE SCHEMA IF NOT EXISTS ai` 포함). 백엔드가 아직 sqlite여도 돈다. Flyway 밖에서 관리한다.
-  - 확인: 파드 로그 첫 줄 `PostgreSQL schema 'ai' ready: N tables`. 실패하면 `PostgreSQL schema prepare skipped: …` 경고만 남기고 서버는 SQLite 로 정상 기동한다.
-- 켜는 순서 (SQLite 데이터를 잃지 않게):
-  1. 이 설정이 들어간 이미지가 main 으로 배포된 상태에서(아직 `PTSSAM_DB_BACKEND=sqlite`) 옮길 내용을 확인한다(dry-run, 쓰지 않음)
-     `kubectl -n u1-6 exec deploy/ai-server -- .venv/bin/python tools/migrate_sqlite_to_pg.py`
-  2. 실제로 옮긴다. 다시 돌려도 이미 있는 행은 건너뛴다
-     `kubectl -n u1-6 exec deploy/ai-server -- .venv/bin/python tools/migrate_sqlite_to_pg.py --apply`
-  3. `ai-server.env` 의 `PTSSAM_DB_BACKEND=postgres`, `PTSSAM_VECTOR_BACKEND=pgvector` 로 바꾸는 PR → main 배포
-  4. 배포 직전·직후 사이에 생긴 SQLite 변경분을 한 번 더 옮긴다: 새 파드에서 2번을 다시 실행(PVC 의 SQLite 파일은 그대로 남아 있다)
-  5. 확인: `/health/ready`, 기존 프로젝트로 회차 시작·질문 생성이 되는지
-- 되돌리기: `PTSSAM_DB_BACKEND=sqlite` 로 되돌리면 PVC 의 SQLite 로 돌아간다(전환 뒤 PG 에만 쓴 데이터는 빠진다).
-- 전환 뒤에도 당분간 `replicas: 1`, `Recreate` 를 유지한다. 서버 시작 시 미완료 작업 복구(`recover_*_jobs`)가 파드 하나를 가정한다.
+AI 서버는 DB 에 직접 접근하지 않는다. 작업 상태(BE↔AI ID 연결, 작업 기록, 분석 원본, 회차 상태)는 BE 내부 API `/internal/ai-states` 로 저장한다(`PTSSAM_STATE_BACKEND=be`). 전환 전까지는 PVC 의 SQLite 를 쓴다. AI 파드에는 `rds-credentials` 를 연결하지 않는다.
 
 ## 배포 · 롤백
 
