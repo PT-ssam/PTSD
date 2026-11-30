@@ -147,21 +147,38 @@ def make_analysis(prefix=''):
 
 
 class TrimmingTest(unittest.TestCase):
-    def test_expert_scores_are_never_trimmed(self):
+    def test_expert_guard_on_keeps_expert(self):
         scores = {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5}
-        agg = aggregate_indicator_scores(scores, expert_keys=['J5'])
+        agg = aggregate_indicator_scores(scores, expert_keys=['J5'], expert_guard=True)
         self.assertEqual(agg.excluded, ('J1', 'J4'))   # highest non-expert is J4, not the expert J5
         self.assertEqual(agg.protected, ('J5',))
         self.assertEqual(agg.avg, 3.33)
-        agg = aggregate_indicator_scores(scores, expert_keys=['J1', 'J5'])
+        agg = aggregate_indicator_scores(scores, expert_keys=['J1', 'J5'], expert_guard=True)
         self.assertEqual((agg.excluded, agg.avg), (('J2', 'J4'), 3.0))
-        agg = aggregate_indicator_scores(scores, expert_keys=[])
-        self.assertEqual((agg.excluded, agg.protected, agg.avg), (('J1', 'J5'), (), 3.0))
-        agg = aggregate_indicator_scores(scores, expert_keys=['J1', 'J2', 'J3', 'J4'])
+        agg = aggregate_indicator_scores(scores, expert_keys=['J1', 'J2', 'J3', 'J4'], expert_guard=True)
         self.assertEqual((agg.excluded, agg.avg), ((), 3.0))
+
+    def test_d1_default_trims_experts_too(self):
+        # 06 D1: 전문가 보호는 PTSSAM_SCORE_EXPERT_GUARD 로만 켠다(기본 off)
+        scores = {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5}
+        agg = aggregate_indicator_scores(scores, expert_keys=['J5'], expert_guard=False)
+        self.assertEqual((agg.excluded, agg.protected, agg.avg), (('J1', 'J5'), (), 3.0))
+        with patch.dict(os.environ, {'PTSSAM_SCORE_EXPERT_GUARD': ''}):
+            self.assertEqual(aggregate_indicator_scores(scores, expert_keys=['J5']).excluded, ('J1', 'J5'))
+        with patch.dict(os.environ, {'PTSSAM_SCORE_EXPERT_GUARD': 'on'}):
+            self.assertEqual(aggregate_indicator_scores(scores, expert_keys=['J5']).protected, ('J5',))
         # ties: lowest picks the smaller key, highest the larger key (reproducible)
         agg = aggregate_indicator_scores({'J1': 3, 'J2': 3, 'J3': 3, 'J4': 3, 'J5': 3}, expert_keys=[])
         self.assertEqual(agg.excluded, ('J1', 'J5'))
+
+    def test_d1_three_or_four_judges_plain_mean(self):
+        agg = aggregate_indicator_scores({'J1': 2, 'J2': 6, 'J3': 10}, expert_guard=False)
+        self.assertEqual((agg.excluded, agg.avg), ((), 6.0))
+        agg = aggregate_indicator_scores({'J1': 2, 'J2': 6, 'J3': 10, 'J4': 4}, expert_guard=False)
+        self.assertEqual((agg.excluded, agg.avg), ((), 5.5))
+        from src.evaluation import InsufficientJudges
+        with self.assertRaises(InsufficientJudges):
+            aggregate_indicator_scores({'J1': 5, 'J2': 5}, expert_guard=False)
 
     def test_korean_particles(self):
         self.assertEqual(round_reports._ro(2.3), '2.3으로')
@@ -450,9 +467,9 @@ class RoundApiTest(unittest.TestCase):
         self.assertEqual(q2['interruption_count'], 1)
         self.assertEqual([e['kind'] for e in q2['thread']], ['QUESTION', 'ANSWER', 'INTERRUPTION', 'ANSWER', 'ANSWER'])
         accuracy = q2['scores']['accuracy']
-        # q2's asker/expert is J3: protected; excluded are the extreme NON-expert scores J1 and J5.
+        # 06 D1(전문가 보호 기본 off): 5명이면 최저 J1·최고 J5를 1개씩 제외. 이유는 평균에 가장 가까운 J3의 것.
         self.assertEqual(accuracy['by_judge'], {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5})
-        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), (['J1', 'J5'], ['J3'], 3.0))
+        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), (['J1', 'J5'], [], 3))
         self.assertEqual(accuracy['reason'], 'J3 accuracy 이유')
         self.assertEqual(q2['audit'], {'status': 'PASSED', 'revisions': 0})
         self.assertEqual(q2['title'], '망분리 LLM 호출 경로')
@@ -816,8 +833,28 @@ class RoundApiTest(unittest.TestCase):
         self.assertEqual((latest['round_id'], latest['lowest']['key'], latest['lowest']['value'], latest['lowest']['delta']),
                          (rid3, 'accuracy', 4, 0))
 
+    def test_insufficient_judges_falls_back_to_plain_mean(self):
+        # 06 D1은 응답 위원 3명 미만을 채점 실패로 본다. 위원 1~2명 연습 회차의 보고서는 실패시키지 않고 단순 평균을 쓴다.
+        from src.evaluation import InsufficientJudges
+
+        def insufficient(*args, **kwargs):
+            raise InsufficientJudges('fewer than three judges')
+
+        with patch.object(round_reports, 'aggregate_indicator_scores', insufficient):
+            _, report = self.run_round({'accuracy': {'J1': 3, 'J2': 10, 'J3': 6, 'J4': 7, 'J5': 9},
+                                        'logic': 6, 'persuasion': 6, 'attitude': 8})
+        accuracy = report['questions'][0]['scores']['accuracy']
+        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), ([], [], 7))   # 35/5=7
+
+    def test_ten_point_integer_scores_default_trims_expert(self):
+        # 06 D1 기본(보호 off): 전문가 J2의 최고점 10도 제외 대상 → 제외 J1(3)·J2(10), (6+7+9)/3=7.33 → 7
+        _, report = self.run_round({'accuracy': {'J1': 3, 'J2': 10, 'J3': 6, 'J4': 7, 'J5': 9}})
+        accuracy = report['questions'][0]['scores']['accuracy']
+        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), (['J1', 'J2'], [], 7))
+
+    @patch.dict(os.environ, {'PTSSAM_SCORE_EXPERT_GUARD': 'on'})
     def test_ten_point_integer_scores_keep_expert_protection(self):
-        # q1: asker/expert J2 gives the top score 10; trimmed are the extreme NON-experts J1 (3) and J5 (9).
+        # PTSSAM_SCORE_EXPERT_GUARD=on: asker/expert J2 gives the top score 10; trimmed are the extreme NON-experts J1 (3) and J5 (9).
         _, report = self.run_round({'accuracy': {'J1': 3, 'J2': 10, 'J3': 6, 'J4': 7, 'J5': 9}})
         accuracy = report['questions'][0]['scores']['accuracy']
         self.assertEqual((accuracy['excluded'], accuracy['protected']), (['J1', 'J5'], ['J2']))

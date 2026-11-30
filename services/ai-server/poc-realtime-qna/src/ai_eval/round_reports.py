@@ -15,7 +15,8 @@ from typing import Any, Callable
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from ..evaluation import (AuditStatus, FeedbackAudit, aggregate_indicator_scores, cap_audit_revisions, round_half_up,
+from ..evaluation import (AuditStatus, FeedbackAudit, InsufficientJudges, aggregate_indicator_scores,
+                          cap_audit_revisions, plain_indicator_mean, round_half_up,
                           round_half_up_int)
 from . import rfp_score
 from . import rounds as R
@@ -505,8 +506,13 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
             exact[ind] = None
             continue
         by_judge = {key: int(value[ind]['score']) for key, value in voters.items()}
-        agg = aggregate_indicator_scores(by_judge, expert_keys=[k for k in experts if k in by_judge],
-                                         score_min=SCORE_MIN, score_max=SCORE_MAX, decimals=6)
+        try:
+            agg = aggregate_indicator_scores(by_judge, expert_keys=[k for k in experts if k in by_judge],
+                                             score_min=SCORE_MIN, score_max=SCORE_MAX, decimals=6)
+        except InsufficientJudges:
+            # 06 D1은 응답 위원 3명 미만을 채점 실패로 본다. 연습 회차는 위원 1~2명으로도 진행하므로
+            # 보고서를 실패시키지 않고 제외 없이 단순 평균을 쓴다.
+            agg = plain_indicator_mean(by_judge, decimals=6)
         value = round_half_up_int(agg.avg)   # stored/returned: integer 1–10; exact mean kept only internally
         reasons = {key: value_[ind]['reason'] for key, value_ in sorted(scored.items())}
         # The shown reason: the (first) protected expert's; otherwise the judge closest to the average.

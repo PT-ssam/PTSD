@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from enum import StrEnum
 from math import isfinite
+import os
 from typing import Iterable
 
 
@@ -144,36 +145,59 @@ class IndicatorAggregate:
     included_count: int
 
 
+class InsufficientJudges(ValueError):
+    """응답 위원이 3명 미만이라 집계할 수 없다(D1)."""
+
+
+def expert_guard_enabled() -> bool:
+    """`PTSSAM_SCORE_EXPERT_GUARD=on`이면 전문가 점수를 절사 대상에서 뺀다. 기본 off(06 D1)."""
+    return os.environ.get('PTSSAM_SCORE_EXPERT_GUARD', '').strip().lower() in {'1', 'on', 'true', 'yes'}
+
+
 def aggregate_indicator_scores(
     scores: dict[str, float],
     *,
-    expert_keys: Iterable[str],
+    expert_keys: Iterable[str] = (),
+    expert_guard: bool | None = None,
     score_min: float = 1,
-    score_max: float = 5,
+    score_max: float = 10,
     decimals: int = 2,
 ) -> IndicatorAggregate:
-    """v11 4개 지표 집계: 비전문가 최고·최저 1개씩 절사, 전문가 점수는 항상 유지.
+    """4개 지표 집계 — 06 D1·D27(이성환 구현 `src/ai_eval/score_aggregate.py`와 같은 규칙).
 
-    `aggregate_item_scores`와 같은 규칙(동점은 judge 키 사전순으로 재현 가능하게 제외,
-    비전문가가 2명 미만이면 절사하지 않음)을 따르되, 심사위원 호출 일부가 실패해도
-    남은 점수로 계산할 수 있게 인원 수를 고정하지 않는다. 평균은 내부 소수 2자리.
+    1. 응답 위원 3명 미만이면 `InsufficientJudges`.
+    2. 3~4명이면 단순 평균(제외 없음).
+    3. 5명 이상이면 (점수, 위원 키) 오름차순의 맨 앞·맨 뒤를 1개씩만 제외(동점이어도 1개씩).
+    4. `expert_guard`(None이면 `PTSSAM_SCORE_EXPERT_GUARD`, 기본 off)가 켜졌을 때만 `expert_keys` 위원을
+       제외 후보에서 뺀다. 남은 후보가 2명 미만이면 아무도 빼지 않는다. 꺼져 있으면 expert_keys는 무시한다.
+    평균은 내부 소수 `decimals`자리, 화면 표시는 `round_half_up_int`.
     """
-    if not scores:
-        raise ValueError("at least one judge score is required")
     for judge, value in scores.items():
         if not judge or not isfinite(value) or not score_min <= value <= score_max:
             raise ValueError(f"score for {judge!r} is outside configured range")
-    experts = set(expert_keys)
-    protected = tuple(sorted(judge for judge in scores if judge in experts))
-    non_experts = sorted(((value, judge) for judge, value in scores.items() if judge not in experts))
+    if len(scores) < 3:
+        raise InsufficientJudges(f"at least three judge scores are required, got {len(scores)}")
+    guard = expert_guard_enabled() if expert_guard is None else expert_guard
+    protected = tuple(sorted(set(expert_keys) & set(scores))) if guard else ()
     excluded: list[str] = []
-    if len(non_experts) >= 2:
-        excluded = [non_experts[0][1], non_experts[-1][1]]
+    if len(scores) >= 5:
+        candidates = sorted((value, judge) for judge, value in scores.items() if judge not in protected)
+        if len(candidates) >= 2:
+            excluded = [candidates[0][1], candidates[-1][1]]
     kept = [Decimal(str(value)) for judge, value in scores.items() if judge not in excluded]
     quantum = Decimal(1).scaleb(-decimals)
     avg = (sum(kept) / Decimal(len(kept))).quantize(quantum, rounding=ROUND_HALF_UP)
     return IndicatorAggregate(float(avg), tuple(sorted(excluded)), protected, len(kept))
 
+
+
+def plain_indicator_mean(scores: dict[str, float], *, decimals: int = 2) -> IndicatorAggregate:
+    """제외 없는 단순 평균. 응답 위원이 3명 미만이라 D1 집계를 적용할 수 없을 때 보고서가 쓴다."""
+    if not scores:
+        raise ValueError("at least one judge score is required")
+    quantum = Decimal(1).scaleb(-decimals)
+    avg = (sum(Decimal(str(v)) for v in scores.values()) / Decimal(len(scores))).quantize(quantum, rounding=ROUND_HALF_UP)
+    return IndicatorAggregate(float(avg), (), (), len(scores))
 
 def round_half_up(value: float, decimals: int = 2) -> float:
     return float(Decimal(str(value)).quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP))
