@@ -46,7 +46,20 @@ jobs:
           echo "::error::배포는 main push 에서만 실행합니다"; exit 1
 
       - name: 이 job 전용 kubeconfig 경로 지정 (러너 PC 사용자의 ~/.kube/config 를 건드리지 않음)
-        run: echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+        run: |
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          # Docker 로그인 정보는 이 job 전용 폴더에만 저장한다 (맥 키체인을 쓰지 않음, job 이 끝나면 사라짐)
+          # 러너 서비스는 화면과 다른 보안 세션이라 키체인이 잠겨 있다 → credsStore 를 쓰면 -25308 로 실패
+          # buildx 플러그인·데몬 접속 정보(context)는 원래 ~/.docker 것을 그대로 쓴다
+          src="$HOME/.docker"; dst="$RUNNER_TEMP/docker"; mkdir -p "$dst"
+          for d in cli-plugins contexts buildx; do
+            if [ -e "$src/$d" ]; then ln -sfn "$src/$d" "$dst/$d"; fi
+          done
+          printf '{"currentContext":"%s"}\n' "$(docker context show)" > "$dst/config.json"
+          echo "DOCKER_CONFIG=$dst" >> "$GITHUB_ENV"
+
+      - name: Docker 실행 확인
+        run: docker info > /dev/null || { echo "::error::러너 PC 에서 Docker Desktop 이 꺼져 있습니다"; exit 1; }
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
