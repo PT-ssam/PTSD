@@ -23,26 +23,38 @@
       </div>
     </div>
 
+    <!-- 현장데이터 공통 연결: 회사 전체 AI 심사위원의 질문 방식에 모두 반영 (목업). 위원별 연결은 각 줄 오른쪽 -->
+    <div v-if="!LIVE" class="js-data">
+      <span class="js-dl"><Icon n="db" :s="14" />공통 현장데이터</span>
+      <div class="js-dc">
+        <span v-for="d in commonItems" :key="d.id" class="js-chip">{{ d.name }}<button type="button" :aria-label="`${d.name} 연결 빼기`" @click="common = common.filter((x) => x !== d.id)"><Icon n="x" :s="12" /></button></span>
+        <span v-if="!commonItems.length" class="js-dn">연결한 데이터가 없습니다. 모든 위원이 RFP · 제안서로만 질문합니다.</span>
+      </div>
+      <button ref="commonBtn" type="button" class="btn sm" :class="{ on: dataPick === 'common' }" @click.stop="openData('common', $event)"><Icon n="link" :s="13" />연결</button>
+    </div>
     <p v-if="failed" role="status">심사위원 선택지를 불러오지 못했습니다. <button type="button" @click="reload">다시 시도</button></p>
-    <div v-if="panel.length" class="js-line js-headl"><div class="js-head"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span></div><span /></div>
+    <div v-if="panel.length" class="js-line js-headl"><div class="js-head" :class="{ dat: !LIVE }"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span><span v-if="!LIVE" class="c">현장데이터</span></div><span /></div>
     <div class="js-list">
       <template v-for="(group, gi) in groups" :key="gi">
         <div v-if="gi === 1 && group.length" class="js-div"><span>추가한 심사위원 {{ group.length }}명</span></div>
         <div v-for="j in group" :key="j.id" class="js-line" :class="{ pick: facePick === j.id }">
-          <div class="js-row" :class="{ dup: dupIds.has(j.id) }">
+          <div class="js-row" :class="{ dup: dupIds.has(j.id), dat: !LIVE }">
             <div class="js-fw">
-              <button class="js-face" :class="{ on: facePick === j.id, empty: !j.avatarId && !j.face, miss: miss(j) && !j.avatarId && !j.face }" aria-label="심사위원 프로필 고르기" @click.stop="togglePick(j, $event)"><span v-if="j.avatarId || j.face" v-html="faceSvg(j)" /><template v-else><svg class="js-ring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="21" pathLength="112" /></svg><Icon n="user" :s="20" /></template></button>
+              <button class="js-face" :class="{ on: facePick === j.id, empty: !j.avatarId && !j.face, miss: miss(j) && !j.avatarId && !j.face }" aria-label="심사위원 프로필 고르기" @click.stop="togglePick(j, $event)"><span v-if="j.avatarId || j.face" v-html="faceSvg(j)" /><template v-else><svg class="js-ring" viewBox="0 0 44 44" aria-hidden="true"><rect x="1" y="1" width="42" height="42" rx="11" /></svg><Icon n="user" :s="20" /></template></button>
               <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
               <AvatarPicker v-if="facePick === j.id" :up="pickUp" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
             </div>
             <SelectBox v-model="j.key" :options="fieldOpts" :invalid="miss(j) && !j.key" @change="j.sub = ''" />
             <!-- 세부 분야는 고르지 않아도 됨: 고른 항목을 다시 누르면 해제. 분야를 고르기 전엔 세부 분야 목록 없음 (직책은 서버가 필수) -->
-            <SelectBox v-model="j.sub" :options="subs(j.key)" clearable />
-            <!-- 직책: 로컬(목업)은 다시 누르면 해제 · 비워도 됨. 백엔드 연결은 서버가 필수라 그대로 -->
-            <SelectBox v-model="j.rank" :options="ranks" :clearable="!LIVE" :invalid="LIVE && miss(j) && !j.rank" />
+            <!-- 세부 분야를 비우면 '전체' (아래 바 왼쪽에 몇 초 동안 안내) -->
+            <SelectBox v-model="j.sub" :options="subs(j.key)" clearable :placeholder="j.key ? '전체' : '선택'" />
+            <!-- 직책: 비워 두면 확인할 때 분야에 맞는 직책으로 자동으로 채움 (따로 알리지 않음) -->
+            <SelectBox v-model="j.rank" :options="ranks" clearable placeholder="자동" />
             <div class="js-st" :class="{ miss: miss(j) && !affinityCodeOf(j) }" role="radiogroup" aria-label="우호도">
               <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
             </div>
+            <!-- 이 위원에게만 쓸 현장데이터 (공통 데이터와 함께 씀) -->
+            <button v-if="!LIVE" type="button" class="js-db" :class="{ on: j.data?.length, open: dataPick === j.id }" :aria-label="`현장데이터 연결 (${j.data?.length || 0}개)`" :title="dataTitle(j)" @click.stop="openData(j.id, $event)"><Icon n="db" :s="15" /><em v-if="j.data?.length">{{ j.data.length }}</em></button>
             <p v-if="dupIds.has(j.id)" class="js-dupm"><Icon n="alert" :s="13" />같은 심사위원이 이미 있습니다.</p>
           </div>
           <button class="js-x" aria-label="이 위원 빼기" @click="removeSeat(j)"><Icon n="x" :s="16" /></button>
@@ -58,16 +70,18 @@
 
     <template #foot>
       <p v-if="warn" class="js-req" role="alert"><Icon n="alert" :s="13" />{{ warn }}</p>
+      <Transition name="js-nt"><p v-if="!warn && subNote" class="js-note" role="status"><Icon n="info" :s="13" />{{ subNote }}</p></Transition>
       <button class="btn" style="margin-left:auto" @click="emit('back')">이전</button>
       <button class="btn pri" :class="{ off: blocked }" :disabled="!!blocked" @click="ok">확인</button>
     </template>
   </Modal>
   <!-- 불러오기 창은 설정 창을 숨긴 채 위에 띄움 (설정 창을 지웠다 다시 그리지 않아 버벅임 · 깜빡임이 없음) -->
+ <DataPicker v-if="dataPick" :key="dataPick" :anchor="dataAnchor" :model-value="dataPick === 'common' ? common : (panel.find((j) => j.id === dataPick)?.data || [])" @update:model-value="setData" @close="dataPick = null" @manage="manage" />
   <PanelLibrary v-if="hist" :p="p" @close="hist = false" @close-all="hist = false; emit('close')" @load="load" />
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { prepare, toast, MAX_JUDGES, saveToLibrary, libraryFor } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
@@ -80,6 +94,10 @@ import { loadSpecialties, liveSubs, saveLivePanel } from '../lib/livePanel'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelLibrary from './PanelLibrary.vue'
+import DataPicker from './DataPicker.vue'
+import { useRouter } from 'vue-router'
+import { store } from '../lib/store'
+import { RANK_OF } from '../lib/panel'
 import Icon from './Icon.vue'
 
 const props = defineProps({ p: Object })
@@ -90,6 +108,26 @@ const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name
 const hist = ref(false)
 const facePick = ref(null)
 const closePick = () => { facePick.value = null; saveOpen.value = false }
+// ───── 현장데이터 연결 (목업): 공통(store.dataCommon)은 확인할 때 저장, 위원별은 위원 정보(j.data)에 붙어 구성과 함께 저장
+const router = useRouter()
+const common = ref([...(store.dataCommon || [])].filter((id) => (store.fieldData || []).some((d) => d.id === id)))
+const commonItems = computed(() => common.value.map((id) => (store.fieldData || []).find((d) => d.id === id)).filter(Boolean))
+const dataPick = ref(null) // 'common' 또는 위원 id
+const dataAnchor = ref(null)
+function openData(id, e) {
+  const was = dataPick.value === id
+  document.dispatchEvent(new Event('click'))
+  dataPick.value = was ? null : id
+  dataAnchor.value = e.currentTarget
+}
+function setData(v) {
+  if (dataPick.value === 'common') common.value = v
+  else { const j = panel.find((x) => x.id === dataPick.value); if (j) j.data = v }
+}
+const dataTitle = (j) => j.data?.length ? (store.fieldData || []).filter((d) => j.data.includes(d.id)).map((d) => d.name).join(', ') : '이 위원에게 현장데이터 연결'
+function manage() { dataPick.value = null; emit('close'); router.push('/data') }
+// 직책을 비워 두면 분야에 맞는 직책으로 (서버 직책 목록에 없으면 첫 번째)
+const autoRank = (j) => { if (!j.rank) j.rank = ranks.value.includes(RANK_OF[j.key]) ? RANK_OF[j.key] : ranks.value[0] || '' }
 // 프로필 고르기: 열려 있는 다른 목록(분야 · 세부 분야 …)을 먼저 닫고 엶 (한 번에 하나만)
 const pickUp = ref(false) // 목록 아래쪽 줄이면 프로필 창을 위로 (목록 상자에 잘리지 않게)
 function togglePick(j, e) {
@@ -153,19 +191,30 @@ const copyPanel = (list) => {
 // 처음 여는 구성(= 기본 구성): 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
 const start = props.p.prep?.panel
 const panel = reactive(start ? copyPanel(start) : defaultPanel(tpl).map((j) => ({ ...j, added: false })))
+// 세부 분야를 비우면 아래 바 왼쪽에 5초 동안 안내 (계속 떠 있지 않게)
+const subNote = ref('')
+let subT = 0
+watch(() => panel.filter((j) => j.key && !j.sub).map((j) => j.id), (now, before) => {
+  const fresh = panel.find((j) => now.includes(j.id) && !before.includes(j.id))
+  if (!fresh) return
+  subNote.value = '세부 분야를 비운 위원은 그 분야 전체에서 질문합니다.'
+  clearTimeout(subT)
+  subT = setTimeout(() => (subNote.value = ''), 5000)
+})
+onBeforeUnmount(() => clearTimeout(subT))
 const origin = clone(panel) // 처음 기본 구성 (지운 기본 위원과 똑같이 다시 넣으면 그 위원의 서버 정보를 이어 붙일 때 씀)
 // 화면: [기본 구성] 구분선 [추가한 위원]
 const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) => j.added)])
 
 // 완전히 같은 위원이 앞에 이미 있으면 뒤의 것을 표시
 // 다 고른 위원끼리만 비교 (아직 비어 있는 새 위원은 겹침으로 보지 않음)
-// 꼭 골라야 하는 것: 분야 · 직책 · 우호도 · 프로필 (세부 분야는 비워도 됨)
-const complete = (j) => !!(j.key && (j.rank || !LIVE) && affinityCodeOf(j) && (j.avatarId || j.face)) // face: 예전 기록의 얼굴 이름
+// 꼭 골라야 하는 것: 분야 · 우호도 · 프로필 (세부 분야는 비워도 됨, 직책은 비우면 확인할 때 자동)
+const complete = (j) => !!(j.key && affinityCodeOf(j) && (j.avatarId || j.face)) // 직책은 비워도 됨 (확인할 때 자동) // face: 예전 기록의 얼굴 이름
 // '확인'을 눌렀을 때 비어 있던 위원만 표시 (그 뒤에 새로 추가한 위원은 빨갛게 시작하지 않음) + 목록 아래 안내 문구
 const marked = ref(new Set())
 const miss = (j) => marked.value.has(j.id)
 // 안내: 표시된 위원들에게서 아직 빈 항목만, 화면 왼쪽 칸 순서대로 ('프로필 · 우호도를 선택해야 진행할 수 있습니다.')
-const NEED = [['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['직책', (j) => j.rank || !LIVE], ['우호도', (j) => affinityCodeOf(j)]]
+const NEED = [['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['우호도', (j) => affinityCodeOf(j)]]
 const warn = computed(() => {
   const left = panel.filter((j) => miss(j) && !complete(j))
   const names = NEED.filter(([, ok]) => left.some((j) => !ok(j))).map(([n]) => n)
@@ -187,7 +236,7 @@ function removeSeat(j) {
 }
 function add() {
   if (panel.length >= MAX_JUDGES) return
-  panel.push({ ...addPanelSeat(), added: true }) // 빈 자리로 추가 (분야 · 직책 · 우호도 · 프로필은 직접 고름)
+  panel.push({ ...addPanelSeat(), added: true }) // 빈 자리로 추가 (분야 · 우호도 · 프로필은 직접 고름, 직책은 비워 두면 자동)
   nextTick(() => document.querySelector('.js-list .js-line:last-child')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) // 새 줄이 보이게
 }
 // 기본값 = 자료 분석 때 자동으로 만든 구성
@@ -202,7 +251,12 @@ async function ok() {
   if (saving.value || blocked.value) return
   const empty = panel.filter((j) => !complete(j))
   if (empty.length) { marked.value = new Set(empty.map((j) => j.id)); return }
+  panel.forEach(autoRank)
   if (LIVE) return okLive()
+  // 현장데이터 연결이 바뀌면 질문을 다시 만듦
+  const sig = (xs) => JSON.stringify([...(xs || [])].sort())
+  const dataSame = sig(common.value) === sig(store.dataCommon) && (!start || (start.length === panel.length && panel.every((j, i) => sig(j.data) === sig(start[i].data))))
+  store.dataCommon = [...common.value]
   // 추가한 위원이 지운 기본 위원과 완전히 같으면 그 위원의 서버 정보를 이어 붙임 (서버가 그 위원 몫 질문을 다시 쓸 수 있게)
   const gone = origin.filter((o) => !panel.some((j) => j.id === o.id))
   const out = panel.map(({ added, ...j }) => {
@@ -210,7 +264,7 @@ async function ok() {
     if (o) gone.splice(gone.indexOf(o), 1)
     return o ? { ...j, personaId: o.personaId } : j
   })
-  if (start && sameQuestionPanel(start, out)) {
+  if (start && dataSame && sameQuestionPanel(start, out)) {
     saving.value = true
     try {
       await savePanelAvatars(props.p, out, LIVE)
@@ -250,7 +304,22 @@ async function okLive() {
 
 /* 한 줄: [얼굴 | 분야 | 세부 분야 | 직책 | 우호도] 상자 + 상자 밖 빼기 버튼 */
 .js-line { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; gap: 8px }
-.js-head, .js-row { display: grid; grid-template-columns: 44px repeat(4, minmax(0, 1fr)); align-items: center; gap: 10px }
+.js-head, .js-row { display: grid; grid-template-columns: 44px repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr); align-items: center; gap: 10px }
+.js-head.dat, .js-row.dat { grid-template-columns: 44px repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr) 40px } /* 우호도는 넓게, 현장데이터는 버튼 하나 폭만 */
+
+.js-head > span.c { padding-left: 0; justify-self: center; white-space: nowrap } /* 칸(40px)보다 글자가 길어 가운데 기준으로 양옆에 걸침 */
+/* 현장데이터: 공통 줄 + 위원별 버튼 */
+.js-data { display: flex; align-items: center; gap: 12px; margin: -4px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--chip) 45%, var(--card)) }
+.js-dl { flex: none; display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--chipT) }
+.js-dc { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px }
+.js-chip { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 4px 0 10px; border-radius: 13px; background: var(--card); border: 1px solid var(--line2); font-size: 12.5px; font-weight: 600; color: var(--ink) }
+.js-chip button { width: 20px; height: 20px; border: 0; border-radius: 50%; background: none; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center }
+.js-chip button:hover { background: var(--seg); color: var(--ink) }
+.js-dn { font-size: 12.5px; color: var(--ink3) }
+.js-db { justify-self: center; position: relative; width: 34px; height: 34px; border: 1px dashed var(--line2); border-radius: 50%; background: none; color: var(--ink4); cursor: pointer; display: flex; align-items: center; justify-content: center }
+.js-db:hover, .js-db.open { border-color: var(--pri); color: var(--pri) }
+.js-db.on { border-style: solid; border-color: color-mix(in srgb, var(--pri) 50%, var(--line)); background: var(--chip); color: var(--chipT) }
+.js-db em { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--pri); color: #fff; font: 800 10.5px/17px Pretendard, sans-serif; font-style: normal; text-align: center }
 .js-head { padding: 0 13px 6px; font-size: 12px; font-weight: 700; color: var(--ink3) }
 /* 머리글 글자를 아래 고르기 칸 안 글자와 같은 위치에 (칸 테두리 1 + 안쪽 여백 11) */
 .js-head > span:not(:first-child) { padding-left: 12px }
@@ -260,13 +329,13 @@ async function okLive() {
 .js-row { padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card) }
 .js-row:hover { border-color: var(--line2) }
 .js-fw { position: relative }
-.js-face { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 50%; overflow: hidden; background: var(--seg); cursor: pointer; display: block }
+.js-face { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 12px; overflow: hidden; background: var(--seg); cursor: pointer; display: block }
 .js-face:hover, .js-face.on { border-color: var(--pri) }
 .js-face.empty { position: relative; display: flex; align-items: center; justify-content: center; border: 0; background: var(--soft); color: var(--ink4); --ring: var(--line2) } /* 아직 프로필을 안 고른 빈 얼굴: 촘촘한 점선 원 */
 .js-face.empty:hover, .js-face.empty.on { --ring: var(--pri); color: var(--pri) }
 .js-face.empty.miss { --ring: color-mix(in srgb, var(--bad) 55%, transparent) }
 .js-ring { position: absolute; inset: 0; width: 100%; height: 100% }
-.js-ring circle { fill: none; stroke: var(--ring); stroke-width: 1.8; stroke-dasharray: 2 2 }
+.js-ring rect { fill: none; stroke: var(--ring); stroke-width: 1.8; stroke-dasharray: 2 2 }
 .js-st.miss, .js-face.miss { border-color: color-mix(in srgb, var(--bad) 55%, transparent) } .js-st.miss { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 45%, transparent) } /* 확인을 눌렀는데 비어 있는 칸 */
 .js-line.pick { position: relative; z-index: 20 } /* 프로필 고르기 창이 아래 줄에 가리지 않게 */
 /* 얼굴을 바꿀 수 있다는 표시: 오른쪽 아래 연필 */
@@ -287,6 +356,8 @@ async function okLive() {
 .js-x { width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center }
 .js-x:hover:not(:disabled) { background: var(--badBg); color: var(--bad) }
 .js-x:disabled { opacity: .3; cursor: default }
+.js-note { margin: 0; display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--chipT) }
+.js-nt-enter-active, .js-nt-leave-active { transition: opacity .3s } .js-nt-enter-from, .js-nt-leave-to { opacity: 0 }
 .js-req { margin: 0; display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: color-mix(in srgb, var(--bad) 80%, var(--ink)) }
 .js-add { flex: none; margin-top: 10px; width: 100%; height: 40px; border: 1.5px dashed var(--line2); border-radius: 10px; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px }
 .js-add:hover:not(:disabled) { border-color: var(--pri); color: var(--pri) }
@@ -312,3 +383,4 @@ async function okLive() {
 .js-dupl { margin: -6px 0 0; font-size: 12px; font-weight: 600; color: var(--bad) }
 .js-sb { display: flex; justify-content: flex-end; gap: 6px }
 </style>
+
