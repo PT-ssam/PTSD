@@ -150,31 +150,77 @@ def _log_embedding(model_id: str, texts: Sequence[str], started: float, error: s
         pass
 
 
-def remote_embedding_endpoint() -> tuple[str, str] | None:
+def embedding_base_url(url: str) -> str:
+    """원격 BGE-M3 서비스 주소에서 끝의 '/' 와 '/v1/embed' 를 뗀다(클라이언트가 /v1/embed 를 붙인다).
+
+    11/30 dev: FILE_EMBEDDING_URL 에 '/v1/embed' 까지 넣어 요청이 '/v1/embed/v1/embed' → 404 가 됐다."""
+    url = url.strip().rstrip("/")
+    return url[: -len("/v1/embed")].rstrip("/") if url.endswith("/v1/embed") else url
+
+
+def remote_embedding_endpoint(*, include_file_worker: bool = True) -> tuple[str, str] | None:
     """(url, token) of the remote BGE-M3 service, or None for the in-process model.
 
-    PTSSAM_EMBED_URL sends only embeddings away (LLM calls stay local);
-    PTSSAM_INFERENCE_URL sends both LLM and embeddings to the inference service.
+    순서:
+      PTSSAM_EMBED_URL        임베딩만 원격으로(LLM 호출은 그대로)
+      PTSSAM_INFERENCE_URL    LLM·임베딩 모두 추론 서비스로
+      FILE_EMBEDDING_URL      파일 워커와 같은 원격 BGE-M3 (FILE_EMBEDDING_PROVIDER=remote 일 때, 토큰 FILE_EMBEDDING_TOKEN)
     """
     url = os.environ.get("PTSSAM_EMBED_URL", "").strip()
     if url:
-        return url, os.environ.get("PTSSAM_EMBED_TOKEN", "").strip() or os.environ.get("PTSSAM_INFERENCE_TOKEN", "")
+        token = os.environ.get("PTSSAM_EMBED_TOKEN", "").strip() or os.environ.get("PTSSAM_INFERENCE_TOKEN", "")
+        return embedding_base_url(url), token
     url = os.environ.get("PTSSAM_INFERENCE_URL", "").strip()
-    return (url, os.environ.get("PTSSAM_INFERENCE_TOKEN", "")) if url else None
+    if url:
+        return embedding_base_url(url), os.environ.get("PTSSAM_INFERENCE_TOKEN", "")
+    if include_file_worker and os.environ.get("FILE_EMBEDDING_PROVIDER", "").strip().lower() == "remote":
+        url = os.environ.get("FILE_EMBEDDING_URL", "").strip()
+        if url:
+            return embedding_base_url(url), os.environ.get("FILE_EMBEDDING_TOKEN", "").strip()
+    return None
 
 
-def query_embedding_provider() -> BGEM3Provider:
-    """BE 청크 검색 질의 전용 BGE-M3. 파드에 준비한 모델만 읽는다."""
+def local_embedding_allowed() -> bool:
+    """PTSSAM_LOCAL_EMBEDDING=off 이면 파드 안에서 BGE-M3(약 2~3GiB)를 올리지 않는다.
+
+    메모리 한도가 작은 ai-server 에서 원격 설정이 빠졌을 때 OOMKilled 대신 원인을 말하는 오류로 멈춘다."""
+    return os.environ.get("PTSSAM_LOCAL_EMBEDDING", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _local_provider(**kwargs) -> BGEM3Provider:
+    if not local_embedding_allowed():
+        raise EmbeddingConfigurationError(
+            "로컬 BGE-M3 로드가 꺼져 있습니다(PTSSAM_LOCAL_EMBEDDING=off). 원격 임베딩 주소 "
+            "PTSSAM_EMBED_URL(+PTSSAM_EMBED_TOKEN) 또는 FILE_EMBEDDING_PROVIDER=remote + FILE_EMBEDDING_URL 을 설정하세요.")
+    return BGEM3Provider(**kwargs)
+
+
+def _remote(endpoint: tuple[str, str]):
+    from .inference_client import InferenceClient
+    return InferenceClient(base_url=endpoint[0], token=endpoint[1])
+
+
+def query_embedding_provider():
+    """BE 청크 검색 질의 전용 임베딩.
+
+    기본은 파드에 준비한 로컬 모델(PTSSAM_QUERY_BGE_MODEL_PATH)이다(검색용 임베딩을 파일 워커와 분리, 11/25).
+    PTSSAM_EMBED_URL 을 명시하면 원격을 쓴다. 로컬 로드가 꺼져 있으면(PTSSAM_LOCAL_EMBEDDING=off) 설정된 원격을 쓴다."""
+    explicit = os.environ.get("PTSSAM_EMBED_URL", "").strip()
+    if explicit:
+        return _remote(remote_embedding_endpoint())
     path = os.environ.get("PTSSAM_QUERY_BGE_MODEL_PATH", SELECTED_EMBEDDING_MODEL)
     if not path.strip():
         raise EmbeddingConfigurationError("PTSSAM_QUERY_BGE_MODEL_PATH must not be empty")
-    return BGEM3Provider(model_path=path, local_files_only=True)
+    if not local_embedding_allowed():
+        endpoint = remote_embedding_endpoint()
+        if endpoint:
+            return _remote(endpoint)
+    return _local_provider(model_path=path, local_files_only=True)
 
 
 def configured_embedding_provider():
-    """Use the remote inference service when its URL is configured, else load BGE-M3 in-process."""
+    """Use the remote BGE-M3 service when one is configured (see remote_embedding_endpoint), else load BGE-M3 in-process."""
     endpoint = remote_embedding_endpoint()
     if endpoint:
-        from .inference_client import InferenceClient
-        return InferenceClient(base_url=endpoint[0], token=endpoint[1])
-    return BGEM3Provider()
+        return _remote(endpoint)
+    return _local_provider()
