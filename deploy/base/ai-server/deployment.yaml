@@ -51,7 +51,7 @@ spec:
             httpGet: { path: /health, port: http }
             periodSeconds: 20
             failureThreshold: 3
-          resources: # overlays/dev/patches/resources.yaml 에서 환경별로 조정
+          resources: # overlays/dev/ai-server/resources.yaml 에서 환경별로 조정
             requests: { cpu: 100m, memory: 512Mi }
             limits: { cpu: 400m, memory: 1536Mi }
           securityContext:

@@ -28,6 +28,41 @@ JUDGE_KEYS = ('J1', 'J2', 'J3', 'J4', 'J5')
 BASE_ROLES = ('BIZ', 'TEC', 'OPS', 'QSS', 'PRF')
 ATTITUDES = ('FRIENDLY', 'NEUTRAL', 'CHALLENGING')
 
+
+# 사업을 이루는 12개 요소: 질문의 '큰 확인 사유'를 정하는 공통 점검 틀(공식 분류·배점표가 아니라 논의 중인 설계안).
+# 연결 순서: 사업 요소 12개 → 대표 담당 5개 분야 → 세부 확인 대상·관점 → 필요한 전문지식 → 문서 근거에 맞는 질문.
+BUSINESS_ELEMENTS = (
+    ('E01', '목적·필요성', '왜 하는가? 어떤 문제를 해결하려는가?'),
+    ('E02', '대상·이해관계자', '누가 요구하고, 사용하고, 영향을 받는가?'),
+    ('E03', '목표·성과', '무엇이 얼마나 달라져야 성공인가?'),
+    ('E04', '범위·결과물', '무엇을 제공하며, 어디까지 책임지는가?'),
+    ('E05', '해결 방법', '어떤 기획·기술·설계·방법으로 구현하는가?'),
+    ('E06', '수행 주체·자원', '누가 하며, 어떤 인력·장비·협력사가 필요한가?'),
+    ('E07', '일정·수행 절차', '어떤 순서와 기간으로 진행하는가?'),
+    ('E08', '비용·경제성', '얼마가 들고, 비용 대비 어떤 가치가 있는가?'),
+    ('E09', '품질·검증', '결과가 요구 수준을 충족하는지 어떻게 확인하는가?'),
+    ('E10', '위험·제약 조건', '무엇이 실패할 수 있으며, 법규·안전·보안·환경 등의 조건은 무엇인가?'),
+    ('E11', '관리·책임 체계', '누가 결정·승인·보고하고, 변경과 문제를 어떻게 처리하는가?'),
+    ('E12', '인계·활용·사후관리', '완료 후 누가 사용하고, 유지·지원하며, 성과를 이어가는가?'),
+)
+ELEMENT_CODES = tuple(code for code, _, _ in BUSINESS_ELEMENTS)
+ELEMENT_NAMES = {code: name for code, name, _ in BUSINESS_ELEMENTS}
+# 대표 담당(설계안): 위원이 먼저 살펴볼 요소. 다른 요소도 근거가 있으면 물을 수 있다.
+ROLE_ELEMENTS = {'BIZ': ('E01', 'E02', 'E03', 'E08'), 'TEC': ('E04', 'E05'), 'OPS': ('E07', 'E11', 'E12'),
+                 'QSS': ('E09', 'E10'), 'PRF': ('E06',)}
+
+_ELEMENTS_TEXT = '\n'.join(f'  {code} {name}: {question}' for code, name, question in BUSINESS_ELEMENTS)
+_ROLE_ELEMENTS_TEXT = ' · '.join(f"{role} → {', '.join(f'{c} {ELEMENT_NAMES[c]}' for c in codes)}"
+                                 for role, codes in ROLE_ELEMENTS.items())
+_ELEMENTS_RULES = f"""\
+사업 요소 12개(질문의 큰 확인 사유를 정하는 공통 점검 틀):
+{_ELEMENTS_TEXT}
+대표 담당 분야: {_ROLE_ELEMENTS_TEXT}
+연결 순서: 사업 요소 → 담당 분야 → 세부 확인 대상·관점 → 필요한 전문지식 → 문서 근거에 맞는 질문.
+요소 이름만으로는 질문이 되지 않습니다. 그 요소에서 무엇이 불명확하거나 입증이 필요한지 구체화해야 합니다.
+이 사업에 적용되지 않는 요소는 빼고, 12개마다 질문을 억지로 만들지 않습니다.
+"""
+
 _STR = {'type': 'string'}
 _STR_LIST = {'type': 'array', 'items': _STR}
 
@@ -119,9 +154,10 @@ PANEL_FINAL_PROMPT = """\
 2. 기본 페르소나의 성격·말투·공통 규칙(shared_rules)은 그대로 두고, 이 사업에 맞는 부분만 덧붙입니다: name(예: "재무·사업성 위원"), focus(이 사업에서 중점 검증할 것 1~2줄), specialty(세부 분야), persona_prompt(기본 persona_prompt + "이번 사업에서는 …" 맞춤 문단, 1,500자 이내).
 3. item_keys: evaluation_items의 key를 위원에게 배정합니다. 모든 평가 항목은 정확히 한 위원에게 갑니다. 평가 항목이 없으면 빈 배열입니다.
 4. crosswalk_ids: 조견표 행 중 이 위원이 질문으로 파고들 행의 id(R1…). 특히 status가 CONTRADICTED·MISSING·PARTIAL인 행은 반드시 한 위원 이상에게 배정합니다.
-5. focus_topics: 이 위원이 질문을 만들 때 꼭 다룰 주제 3~6개(조견표·요약·조사 결과에 근거).
+5. focus_topics: 이 위원이 질문을 만들 때 꼭 다룰 주제 3~6개(조견표·요약·조사 결과에 근거). 아래 사업 요소 중 이 위원의 대표 담당 요소에서 출발해, 이 사업에서 실제로 확인할 대상으로 구체화합니다(예: "E07 일정" → "8개월 안에 시범 운영까지 끝내는 단계별 일정"). 이 사업에 해당하지 않는 요소는 다루지 않습니다.
 6. 근거 없는 사실을 지어내지 않습니다. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
-"""
+
+""" + _ELEMENTS_RULES
 
 PANEL_SCHEMA = _obj({
     'judges': {'type': 'array', 'minItems': 5, 'maxItems': 5, 'items': _obj({
@@ -138,7 +174,7 @@ PANEL_SCHEMA = _obj({
 JUDGE_AGENT_PROMPT = """\
 당신은 제안 발표 모의 심사의 심사위원 에이전트입니다. judge(당신의 페르소나·담당 평가 항목·조견표 행·중점 주제)를 보고, 질문 세트를 만들기 전에 RFP·제안서 원문에서 근거를 찾습니다(RAG).
 
-목표: 담당 주제마다 '발표자가 답해야 할 핵심 쟁점'을 뒷받침할 원문 발췌를 모읍니다. 수치·일정·인력·성능·보안 요구처럼 RFP와 제안서를 대조할 수 있는 부분을 우선합니다.
+목표: 담당 주제마다 '발표자가 답해야 할 핵심 쟁점'을 뒷받침할 원문 발췌를 모읍니다. 수치·일정·인력·성능·보안 요구처럼 RFP와 제안서를 대조할 수 있는 부분을 우선합니다. judge.business_elements(당신의 대표 담당 사업 요소)부터 살펴, 각 요소에서 불명확하거나 입증이 필요한 부분을 찾습니다.
 
 도구:
 - search_documents: args.query = 검색 문장(주제 + 핵심 용어), args.source_type = RFP | PROPOSAL | 빈 문자열(전체). 발췌 번호(n)와 원문을 돌려줍니다. 찾은 발췌는 질문의 근거 후보가 됩니다.
@@ -166,20 +202,23 @@ JUDGE_QUESTION_SET_PROMPT = """\
      · FEASIBILITY: 제안서에 계획이 없거나 매우 약해서 실현 방법 자체를 물을 때만. 계획이 이미 있으면 EVIDENCE_REQUEST입니다.
      · RISK: 일정·공급·인터페이스 같은 위험과 대응(완충·대체·만회)을 물을 때.
      · DIFFERENTIATION: 차별성·효과를 물을 때.
-   - criterion_key: '상위 평가기준/세부 확인항목' 형식(예: "기술 구현/장애 복구 목표"). 질문마다 다르게 씁니다.
+   - business_element: 이 질문의 큰 확인 사유인 사업 요소 코드(E01~E12) 하나. 질문이 실제로 확인하는 것을 기준으로 고릅니다.
+   - criterion_key: '사업 요소 이름/세부 확인항목' 형식(예: "해결 방법/장애 복구 목표", "일정·수행 절차/시범 운영 시점"). 앞부분은 business_element의 이름을 그대로 씁니다. 질문마다 다르게 씁니다.
    - item_key: 관련 평가 항목 key(judge.item_keys 중) 또는 빈 문자열. crosswalk_id: 관련 조견표 행 id 또는 빈 문자열.
    - importance: 1(가장 중요)~5. 배점이 크거나 RFP 필수 요구이거나 불일치가 있으면 1~2.
    - attitude: FRIENDLY · NEUTRAL · CHALLENGING 중 judge의 성향에 맞게.
 4. 제안서가 이미 구체적으로 답한 내용(PROPOSAL 근거에 계획·수치·절차가 그대로 있음)은 묻지 않습니다. 그 경우 아직 빠진 조건·범위·책임·수치만 좁혀서 묻습니다. 넓은 질문 하나가 좁은 질문을 포함하면 둘 중 하나만 만듭니다(한 질문에 한 쟁점).
-5. 이미 다른 위원이 물을 법한 일반 질문보다 당신 분야의 전문 질문을 우선합니다. presenter_expected_qa(발표자가 준비한 예상 질문)와 같은 질문은 피하되, 그 답변의 빈틈을 찌르는 질문은 좋습니다.
+5. judge.business_elements(대표 담당 요소)를 먼저 다루되, 근거가 있으면 다른 요소도 물을 수 있습니다. 질문들이 한 요소에만 몰리지 않게 합니다. 이미 다른 위원이 물을 법한 일반 질문보다 당신 분야의 전문 질문을 우선합니다. presenter_expected_qa(발표자가 준비한 예상 질문)와 같은 질문은 피하되, 그 답변의 빈틈을 찌르는 질문은 좋습니다.
 6. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
-"""
+
+""" + _ELEMENTS_RULES
 
 JUDGE_QUESTION_SET_SCHEMA = _obj({
     'questions': {'type': 'array', 'minItems': 1, 'items': _obj({
         'question_text': _STR, 'model_answer': _STR, 'rationale': _STR,
         'answer_basis': {'type': 'string', 'enum': ['SUPPORTED', 'UNCONFIRMED']},
         'question_type': {'type': 'string', 'enum': list(QUESTION_TYPES)},
+        'business_element': {'type': 'string', 'enum': list(ELEMENT_CODES)},
         'criterion_key': _STR, 'item_key': _STR, 'crosswalk_id': _STR,
         'importance': {'type': 'integer', 'minimum': 1, 'maximum': 5},
         'attitude': {'type': 'string', 'enum': list(ATTITUDES)},
@@ -194,7 +233,7 @@ PRIORITIZE_PROMPT = """\
 
 규칙:
 1. priorities: 모든 question_id에 priority 1(가장 먼저 물을 질문)~5를 매깁니다. 기준: RFP 평가 배점이 큰 항목, RFP 필수 요구, 조견표 불일치(CONTRADICTED·MISSING·PARTIAL), 사업 전체를 좌우하는 큰 범주의 질문이 높습니다. 지엽적이거나 다른 질문과 겹치면 낮춥니다. 위원별 importance는 참고만 합니다. reason은 짧게.
-2. expected_qa: 실제 심사에서 나올 가능성이 높고 범주가 큰 질문을 expected_qa_target개 이상 고릅니다. 위원(분류)마다 최소 2개씩 포함해 부문이 고르게 하고, 서로 겹치지 않게 합니다. reason은 짧게.
+2. expected_qa: 실제 심사에서 나올 가능성이 높고 범주가 큰 질문을 expected_qa_target개 이상 고릅니다. 위원(분류)마다 최소 2개씩 포함해 부문이 고르게 하고, 사업 요소(questions[].element)도 한두 개에 몰리지 않게 하며, 서로 겹치지 않게 합니다. reason은 짧게.
 3. covered: 다른 질문에 내용이 포함되는 질문(같은 쟁점을 더 넓게 또는 똑같이 묻는 질문이 따로 있음)을 question_id와 그것을 포함하는 covered_by(question_id)로 적습니다. 더 구체적이고 근거가 분명한 쪽을 남기고, 남길 질문은 covered에 넣지 않습니다. 없으면 빈 배열.
 4. 입력에 없는 question_id를 만들지 않습니다. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
 """
