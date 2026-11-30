@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import agent_loop as A
-from .agent_prompts import (BASE_ROLES, DOC_SUMMARY_PROMPT, DOC_SUMMARY_SCHEMA, IMAGE_SUMMARY_PROMPT,
+from .agent_prompts import (ANSWERED_CHECK_PROMPT, ANSWERED_CHECK_SCHEMA, BASE_ROLES, DOC_SUMMARY_PROMPT, DOC_SUMMARY_SCHEMA, IMAGE_SUMMARY_PROMPT,
                             IMAGE_SUMMARY_SCHEMA, JUDGE_AGENT_PROMPT, JUDGE_KEYS, JUDGE_QUESTION_SET_PROMPT,
                             JUDGE_QUESTION_SET_SCHEMA, PANEL_AGENT_PROMPT, PANEL_FINAL_PROMPT, PANEL_SCHEMA,
                             PRIORITIZE_PROMPT, PRIORITIZE_SCHEMA, QUESTION_UPDATE_AGENT_PROMPT, QUESTION_UPDATE_PROMPT,
@@ -330,6 +330,18 @@ def _seed_pool(judge: dict, items: list[dict], crosswalk: list[dict], search: Se
     return pool
 
 
+# 검수(11/24, 61문항): 모범답안 52개가 "제안서 발췌에는 명시되지 않았습니다"였고 그중 41개가 오답이었다.
+# 검색 조각은 제안서 전체가 아니므로 '조각에 없음'을 '제안서에 없음'으로 말하는 문장을 지운다.
+_EXCERPT_CLAIM = re.compile(r'[^.!?。\n]*(?:발췌|축약본|주어진\s*자료|제시된\s*(?:자료|내용|근거)|제공된\s*(?:자료|문서|근거))'
+                            r'[^.!?。\n]*(?:명시|기재|언급|확인|나와|포함)[^.!?。\n]*(?:않|없)[^.!?。\n]*[.!?。]?\s*')
+
+
+def clean_model_answer(text: str) -> tuple[str, bool]:
+    """(answer without excerpt-absence sentences, whether something was removed)."""
+    cleaned = re.sub(r'[ \t]{2,}', ' ', _EXCERPT_CLAIM.sub(' ', text or '')).strip()
+    return cleaned, cleaned != (text or '').strip()
+
+
 def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswalk: list[dict],
                           items: list[dict]) -> list[dict]:
     rows = {row['id']: row for row in crosswalk}
@@ -349,8 +361,10 @@ def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswal
         row = rows.get(str(raw.get('crosswalk_id') or '').strip())
         item_key = str(raw.get('item_key') or '').strip()
         item_key = item_key if item_key in item_keys else (row.get('item_key') if row else None)
+        answer, stripped = clean_model_answer(str(raw.get('model_answer') or ''))
+        basis = 'UNCONFIRMED' if stripped or not answer else (raw.get('answer_basis') or 'SUPPORTED')
         question = {
-            'id': str(uuid.uuid4()), 'question_text': text, 'model_answer': str(raw.get('model_answer') or '').strip(),
+            'id': str(uuid.uuid4()), 'question_text': text, 'model_answer': answer, 'answer_basis': basis,
             'rationale': str(raw.get('rationale') or '').strip(), 'purpose': str(raw.get('rationale') or '').strip()[:200],
             'question_type': raw.get('question_type'), 'criterion_key': criterion, 'item_key': item_key or None,
             'crosswalk_id': row['id'] if row else None, 'importance': int(raw.get('importance') or 3),
@@ -410,10 +424,87 @@ def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[
         return final([])
 
     if not agents_enabled('PTSSAM_AGENT_JUDGES'):
-        return fallback(), {'mode': 'no_tools'}
-    return A.run_with_fallback(flow=flow, step=f'judge_agent:{judge["key"]}', purpose=f'judge_agent:{judge["key"]}',
-                               agent=agent, fallback=fallback, trace_input={'judge': judge['key']},
-                               limits=A.Limits.for_agent('JUDGE', max_tool_calls=5, timeout_sec=150))
+        questions, summary = fallback(), {'mode': 'no_tools'}
+    else:
+        questions, summary = A.run_with_fallback(
+            flow=flow, step=f'judge_agent:{judge["key"]}', purpose=f'judge_agent:{judge["key"]}',
+            agent=agent, fallback=fallback, trace_input={'judge': judge['key']},
+            limits=A.Limits.for_agent('JUDGE', max_tool_calls=5, timeout_sec=150))
+    questions, check = check_answered(gateway, questions, search, judge_key=judge['key'])
+    return questions, {**summary, 'answered_check': check}
+
+
+# ---------------------------------------------------------------- 답변 여부 검사 (질문 생성 직후, 위원별 1회 호출)
+
+def answered_check_enabled() -> bool:
+    """PTSSAM_ANSWERED_CHECK (default on): 제안서 전체를 다시 검색해 이미 답이 있는 질문을 거른다."""
+    return A.flag_on('PTSSAM_ANSWERED_CHECK', default=True)
+
+
+def check_answered(gateway, questions: list[dict], search: Search, *, judge_key: str = '',
+                   hits_per_question: int = 4, min_keep: int = 3) -> tuple[list[dict], dict]:
+    """질문마다 제안서 전체 검색(PROPOSAL, top-k) → 한 번의 구조화 호출로 ANSWERED / PARTIAL / OPEN 판정.
+
+    ANSWERED 이거나 질문의 사실 전제가 확인되지 않은 질문(premise_ok=false)은 뺀다(최소 min_keep개는 남김).
+    ANSWERED·PARTIAL 은 새 조각으로 모범답안과 근거를 다시 쓴다. 실패하면 질문을 그대로 둔다(fail-soft)."""
+    if not questions or not answered_check_enabled():
+        return questions, {'mode': 'off'}
+    pool = EvidencePool(cap=10 * hits_per_question + 10)
+    items = []
+    for q in questions:
+        ids = []
+        try:
+            for meta in search(q['question_text'], 'PROPOSAL', hits_per_question):
+                n = pool.add(meta)
+                if n and n not in ids:
+                    ids.append(n)
+        except Exception:
+            logger.warning('answered-check search failed for %s', judge_key, exc_info=True)
+        items.append({'question_id': q['id'], 'question': q['question_text'], 'question_type': q.get('question_type'),
+                      'model_answer': q.get('model_answer', '')[:600],
+                      'rfp_evidence': [ref['quote'][:300] for ref in q.get('evidence_refs', [])
+                                       if ref.get('source_type') == 'RFP'][:2],
+                      'proposal_hits': [pool.brief(n, 500) for n in ids]})
+    if not pool.items:
+        return questions, {'mode': 'skipped', 'reason': 'no proposal hits'}
+    try:
+        set_log_fields(purpose=f'answered_check:{judge_key}')
+        result = gateway.generate_json(task='initial_questions', schema_name='ptssam_answered_check',
+                                       schema=ANSWERED_CHECK_SCHEMA, system_prompt=ANSWERED_CHECK_PROMPT,
+                                       payload={'questions': items})
+    except Exception as exc:
+        logger.warning('answered check failed for %s (%s); keeping questions', judge_key, exc)
+        return questions, {'mode': 'fallback', 'error': f'{type(exc).__name__}: {exc}'}
+    by_id = {row['question_id']: row for row in result.data.get('results') or []}
+    counts = {'ANSWERED': 0, 'PARTIAL': 0, 'OPEN': 0, 'premise_failed': 0}
+    drop: list[str] = []
+    for q in questions:
+        row = by_id.get(q['id'])
+        if not row:
+            continue
+        verdict = row['verdict']
+        counts[verdict] += 1
+        q['answer_check'] = {'verdict': verdict, 'premise_ok': bool(row.get('premise_ok', True)),
+                             'reason': str(row.get('reason') or '')[:300]}
+        if not row.get('premise_ok', True):
+            counts['premise_failed'] += 1
+        if verdict in ('ANSWERED', 'PARTIAL'):
+            answer, _ = clean_model_answer(str(row.get('model_answer') or ''))
+            refs = [ref for ref in (pool.ref(n) for n in row.get('hit_ids') or []) if ref]
+            if answer and refs:
+                q['model_answer'], q['answer_basis'] = answer, 'SUPPORTED'
+                known = {tuple(r[k] for k in EVIDENCE_KEYS) for r in q['evidence_refs']}
+                for ref in refs:
+                    if tuple(ref[k] for k in EVIDENCE_KEYS) not in known and len(q['evidence_refs']) < 4:
+                        q['evidence_refs'].append({k: ref[k] for k in EVIDENCE_KEYS})
+                        q.setdefault('evidence_sections', []).append(ref.get('section') or '')
+        if verdict == 'ANSWERED' or not row.get('premise_ok', True):
+            drop.append(q['id'])
+    ranked = sorted(drop, key=lambda qid: by_id[qid]['verdict'] != 'ANSWERED')   # premise-only drops go last
+    keep_back = max(0, min_keep - (len(questions) - len(drop)))
+    dropped = set(ranked[:len(ranked) - keep_back] if keep_back else ranked)
+    kept = [q for q in questions if q['id'] not in dropped]
+    return kept, {'mode': 'llm', **counts, 'dropped': len(dropped)}
 
 
 # ---------------------------------------------------------------- 심사위원 구성 에이전트: priority + expected Q&A
@@ -467,11 +558,15 @@ def prioritize(gateway, *, questions: list[dict], judges: list[dict], crosswalk:
         fallback_p, fallback_e = _fallback_priorities(questions, target)
         for qid in ids - set(priorities):
             priorities[qid] = fallback_p[qid]
+        covered = [{'question_id': row['question_id'], 'covered_by': row['covered_by']}
+                   for row in result.data.get('covered') or []
+                   if row['question_id'] in ids and row.get('covered_by') in ids
+                   and row['covered_by'] != row['question_id']]
         expected = [row['question_id'] for row in result.data['expected_qa'] if row['question_id'] in ids]
         expected = list(dict.fromkeys(expected))
         if len(expected) < min(target, len(ids)):
             expected += [qid for qid in fallback_e if qid not in expected][:min(target, len(ids)) - len(expected)]
-        return priorities, expected, {'mode': 'llm'}
+        return priorities, expected, {'mode': 'llm', 'covered': covered}
     except Exception as exc:
         logger.warning('question prioritisation failed (%s); using importance', exc)
         priorities, expected = _fallback_priorities(questions, target)
