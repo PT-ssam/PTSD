@@ -374,35 +374,49 @@ class TurnLogic:
                 await self.transport.send_event('judgment.update', data)
             for qid, data in followups:
                 self._emitted_followups.add(qid)
-                await asyncio.to_thread(self._persist_followup, data)
                 await self.transport.send_event('followup.added', data)
 
-    def _persist_followup(self, data: dict) -> None:
-        """동적 꼬리질문을 BE questions 테이블(priority=0)에 멱등 저장한다. 실패해도 회차 진행은 유지한다."""
+    def _persist_dynamic_questions(self, state: dict) -> None:
+        """세션 종료 확정 시 실제 답변된 동적 질문(FOLLOWUP·INTERRUPTION)만 BE questions(priority=0)에 멱등 저장한다."""
         if not self.ctx:
             return
-        pid = data.get('personaId')
-        text = str(data.get('text') or '').strip()
-        if pid is None or not str(pid).isdigit() or not text:
-            return
         from . import be_jobs
-        payload = {
-            'personaId': int(str(pid)),
-            'text': text,
-            'priority': 0,
-            'metadata': {
-                'questionRef': data.get('questionRef'),
-                'parentQuestionRef': data.get('parentQuestionRef'),
-                'kind': 'FOLLOWUP',
-                'purposeType': data.get('purposeType'),
-                'purpose': data.get('purpose'),
-                'sessionId': str(self.ctx.session_id),
-            },
+        answered_qids = {
+            turn.get('question_id'): turn
+            for turn in (state.get('turns') or [])
+            if turn.get('answer') and turn.get('question_id')
         }
-        try:
-            be_jobs.post_to_be(f'/internal/sessions/{self.ctx.session_id}/questions', payload)
-        except Exception:
-            logger.warning('could not persist followup question to BE for session %s', self.ctx.session_id, exc_info=True)
+        by_id = {q['id']: q for q in (state.get('questions') or []) if isinstance(q, dict) and q.get('id')}
+        for q in (state.get('questions') or []):
+            if not isinstance(q, dict) or q.get('origin') != 'DYNAMIC':
+                continue
+            turn = answered_qids.get(q.get('id'))
+            if not turn:
+                continue
+            pid = self.persona_by_judge.get(turn.get('judge_key') or q.get('asker'))
+            text = str(turn.get('spoken_text') or turn.get('text') or q.get('question_text') or '').strip()
+            if pid is None or not str(pid).isdigit() or not text:
+                continue
+            parent = by_id.get(q.get('parent_question_id')) if q.get('parent_question_id') else None
+            kind = 'INTERRUPTION' if turn.get('kind') == 'INTERRUPTION' else 'FOLLOWUP'
+            payload = {
+                'personaId': int(str(pid)),
+                'text': text,
+                'priority': 0,
+                'metadata': {
+                    'questionRef': be_contract.question_ref(q),
+                    'parentQuestionId': parent.get('be_question_id') if parent else None,
+                    'parentQuestionRef': be_contract.question_ref(parent) if parent else None,
+                    'kind': kind,
+                    'purposeType': q.get('purpose_type'),
+                    'purpose': q.get('purpose'),
+                    'sessionId': str(self.ctx.session_id),
+                },
+            }
+            try:
+                be_jobs.post_to_be(f'/internal/sessions/{self.ctx.session_id}/questions', payload)
+            except Exception:
+                logger.warning('could not persist dynamic question to BE for session %s', self.ctx.session_id, exc_info=True)
 
     async def _bridge(self, question: OutgoingQuestion) -> OutgoingQuestion:
         """PTSSAM_TURN_BRIDGE: wait ≤ PTSSAM_TURN_BRIDGE_WAIT_SEC for the judgment; a follow-up queued meanwhile is
@@ -434,6 +448,7 @@ class TurnLogic:
         state = (await asyncio.to_thread(rounds.get_round, self.round_id, self.owner))['state']
         completed = rounds.answered_count(state)
         if completed:
+            await asyncio.to_thread(self._persist_dynamic_questions, state)
             try:
                 await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=None,
                                         reason=END_REASON.get(reason, 'user'))

@@ -223,8 +223,8 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
                 base['asker'] = jkey
                 if jkey not in (base.get('expert_roles') or []):
                     base['expert_roles'] = [jkey, *(base.get('expert_roles') or [])]
-            if not base.get('evidence'):
-                base['evidence'] = [{'source': 'be_questions', 'quote': text[:120]}]
+            if not evidence4(base.get('evidence_refs')):
+                base['evidence_refs'] = [{'source': 'be_questions', 'quote': text[:120]}]
             merged.append(base)
         raw_questions = merged
     if analysis.get('pipeline') == 'agents' and project_id:
