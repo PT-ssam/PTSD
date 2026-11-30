@@ -953,6 +953,6 @@ export function openProposal(router, p) {
   const g = generating(p)
   if (g) return router.push(`/proposals/${p.id}/report`)
   if (p.run) return (ui.resume = p.id) // 이어서 하기 확인 창을 지금 화면 위에
-  if (p.sessions.length) return router.push(`/proposals/${p.id}/dashboard`)
+  if (p.sessions.length || (p.live && p.server === 'READY')) return router.push(`/proposals/${p.id}/dashboard`)
   return openStart(p)
 }

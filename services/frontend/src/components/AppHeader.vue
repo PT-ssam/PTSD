@@ -56,11 +56,12 @@ const close = () => { menu.value = false }
 onMounted(() => document.addEventListener('click', close))
 onBeforeUnmount(() => document.removeEventListener('click', close))
 
-// 대시보드: 보고 있는 제안, 없으면 최근 연습한 제안
+// 대시보드: 보고 있는 제안, 없으면 최근 연습한 제안 (LIVE 모드는 READY 프로젝트 포함)
+const hasDash = (p) => p.sessions.length || (p.live && p.server === 'READY')
 const dashTarget = computed(() => {
-  const cur = store.proposals.find((p) => p.id === route.params.id && p.sessions.length)
+  const cur = store.proposals.find((p) => p.id === route.params.id && hasDash(p))
   if (cur) return cur.id
-  const withS = store.proposals.filter((p) => p.sessions.length).sort((a, b) => lastAt(b) - lastAt(a))
+  const withS = store.proposals.filter(hasDash).sort((a, b) => lastAt(b) - lastAt(a))
   return withS[0]?.id
 })
 function goDash() { if (dashTarget.value) router.push(`/proposals/${dashTarget.value}/dashboard`) }
