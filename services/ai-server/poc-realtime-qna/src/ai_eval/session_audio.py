@@ -30,6 +30,8 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
   PTSSAM_MAX_ANSWER_SEC      답변 최대 길이(기본 120)
   PTSSAM_NO_SPEECH_SEC       무응답 제한 덮어쓰기(초, 기본은 session.start limits.noSpeechTimeoutSec)
   PTSSAM_SMART_TURN_THRESHOLD  Smart Turn p(complete) 기준(기본 0.5)
+  PTSSAM_SESSION_STT         deepgram(DEEPGRAM_API_KEY 가 있으면 기본) | sensevoice. deepgram 은 턴마다 스트리밍 전사하고,
+                               실패하면 턴 전체를 REST → SenseVoice 순으로 다시 전사한다(설정은 deepgram_stt.py)
   PTSSAM_TTS                 off면 TTS 없이 글자만(audio=null)
   PTSSAM_TTS_MODEL / PTSSAM_TTS_VOICE   OpenAI TTS 모델·기본 목소리(기본 gpt-4o-mini-tts / marin)
   PTSSAM_VOICE_MODELS_DIR    음성 모델 폴더(기본 poc-realtime-qna/models/voice, 클러스터는 EFS voice-models)
@@ -102,6 +104,9 @@ class AudioEngines:
     transcribe: Callable[[bytes], str]                        # 16 kHz PCM s16le → 글자
     turn_probability: Callable[[bytes], float]                # 16 kHz PCM s16le → p(말이 끝남)
     synthesize: Callable[[str, str | None], bytes | None] | None = None   # (글자, 목소리) → 24 kHz PCM s16le
+    # 턴마다 여는 스트리밍 전사(on_partial) → send(pcm) · await finish() → 최종 글자 · await aclose().
+    # 있으면 턴 종료 때 finish() 결과를 쓰고, 실패하면 transcribe(턴 전체 PCM)로 다시 전사한다.
+    stream_factory: Callable[[Callable[[str], Awaitable[None]] | None], Any] | None = None
     # (글자, 목소리, 연출) → 24 kHz PCM. 있으면 먼저 쓰고, 실패하면 synthesize로 대체한다(PTSSAM_TTS_PROVIDER=elevenlabs)
     synthesize_directed: Callable[[str, str | None, dict | None], bytes | None] | None = None
 
@@ -191,6 +196,28 @@ def openai_tts(text: str, voice: str | None) -> bytes | None:
     return response.read()
 
 
+def session_stt() -> str:
+    """PTSSAM_SESSION_STT: deepgram(DEEPGRAM_API_KEY 가 있으면 기본) | sensevoice."""
+    from . import deepgram_stt
+    raw = os.environ.get('PTSSAM_SESSION_STT', '').strip().lower()
+    if raw in ('sensevoice', 'deepgram'):
+        if raw == 'deepgram' and not deepgram_stt.configured():
+            logger.warning('PTSSAM_SESSION_STT=deepgram but DEEPGRAM_API_KEY is empty; using SenseVoice')
+            return 'sensevoice'
+        return raw
+    return 'deepgram' if deepgram_stt.configured() else 'sensevoice'
+
+
+def deepgram_transcribe(pcm: bytes) -> str:
+    """턴 전체 REST 전사(스트림 실패 · 스트리밍 꺼짐). 그것도 실패하면 SenseVoice."""
+    from . import deepgram_stt
+    try:
+        return deepgram_stt.transcribe_pcm(pcm)
+    except Exception as exc:
+        logger.warning('deepgram REST failed (%s); falling back to SenseVoice', type(exc).__name__)
+        return sensevoice_transcribe(pcm)
+
+
 def elevenlabs_tts(text: str, voice: str | None, delivery: dict | None) -> bytes | None:
     """ElevenLabs 한국어 목소리 + 마스터 오케스트레이터 연출(감정 태그 · 속도 · 안정도) → 24 kHz PCM s16le.
 
@@ -209,15 +236,20 @@ def elevenlabs_tts(text: str, voice: str | None, delivery: dict | None) -> bytes
 
 def default_engines() -> AudioEngines:
     tts_on = os.environ.get('PTSSAM_TTS', 'on').strip().lower() not in {'off', '0', 'false'}
+    transcribe, stream_factory = sensevoice_transcribe, None
+    if session_stt() == 'deepgram':
+        from . import deepgram_stt
+        transcribe = deepgram_transcribe
+        stream_factory = deepgram_stt.open_stream if deepgram_stt.streaming_enabled() else None
     directed = None
     if tts_on and os.environ.get('PTSSAM_TTS_PROVIDER', 'openai').strip().lower() == 'elevenlabs':
         from .. import elevenlabs_tts as el
         directed = elevenlabs_tts if el.configured() else None
         if directed is None:
             logger.warning('PTSSAM_TTS_PROVIDER=elevenlabs but no ElevenLabs key; using OpenAI TTS')
-    return AudioEngines(vad_factory=silero_vad_factory(), transcribe=sensevoice_transcribe,
+    return AudioEngines(vad_factory=silero_vad_factory(), transcribe=transcribe,
                         turn_probability=smart_turn_probability, synthesize=openai_tts if tts_on else None,
-                        synthesize_directed=directed)
+                        synthesize_directed=directed, stream_factory=stream_factory)
 
 
 # ---------------------------------------------------------------- 턴 수집기 (동기 · 프레임 단위)
@@ -330,6 +362,9 @@ class AudioSession:
         self._metrics: dict[str, dict] = {}
         self._tasks: set[asyncio.Task] = set()
         self._watchdog: asyncio.Task | None = None
+        self._stream: Any = None                   # 지금 턴의 스트리밍 전사(engines.stream_factory)
+        self._stream_turn: str | None = None
+        self.partial_text = ''                     # 지금 턴의 중간 전사(화면에 보내지 않는다. 끼어들기 판단 등 내부용)
 
     # ------------------------------------------------------------ 보내기
 
@@ -451,6 +486,7 @@ class AudioSession:
             await self.send_error('INVALID_EVENT', 'session.start 전에는 다른 메시지를 받을 수 없습니다.', fatal=False)
         elif type_ == 'session.end':
             self._listening = None
+            self._drop_stream()
             await self._call_session_end('USER')
         elif type_ == 'answer.finish':
             turn_id = str(data.get('turnId') or self._listening or '')
@@ -475,6 +511,8 @@ class AudioSession:
         turn_id = self._listening
         if turn_id is None or self._vad is None:
             return
+        if self._stream is not None and self._stream_turn == turn_id:
+            self._stream.send(frame)
         event = self._collector.feed(frame, bool(self._vad(frame)))
         if event == 'MAX_ANSWER':
             self._end_turn(turn_id, 'MAX_ANSWER')
@@ -486,6 +524,7 @@ class AudioSession:
         if self._watchdog:
             self._watchdog.cancel()
         self._listening = None
+        self._drop_stream()
         if self.started and not self.ended:
             await self._call_session_end('USER')
         self.closed = True
@@ -544,6 +583,7 @@ class AudioSession:
             await self.send_error('INVALID_EVENT', '현재 답변 중인 질문이 아닙니다.', fatal=False, turn_id=turn_id)
             return
         self._listening = None
+        self._drop_stream()
         reason = str(data.get('reason') or 'MANUAL')
         self._spawn(self._finish_turn(turn_id, reason, b'', data.get('speechEndMs'),
                                       transcript=str(data.get('transcript') or '')))
@@ -554,6 +594,32 @@ class AudioSession:
         self._collector.start(turn_id)
         self._listen_since = time.monotonic()
         self._listening = turn_id
+        self._open_stream(turn_id)
+
+    def _open_stream(self, turn_id: str) -> None:
+        self._drop_stream()
+        self.partial_text = ''
+        if self.engines.stream_factory is None:
+            return
+        try:
+            self._stream = self.engines.stream_factory(self._on_partial)
+            self._stream_turn = turn_id
+        except Exception:
+            logger.warning('streaming STT unavailable for turn %s; using whole-answer STT', turn_id, exc_info=True)
+
+    async def _on_partial(self, text: str) -> None:
+        self.partial_text = text
+
+    def _take_stream(self, turn_id: str):
+        stream, self._stream = (self._stream, None) if self._stream_turn == turn_id else (None, self._stream)
+        if stream is not None:
+            self._stream_turn = None
+        return stream
+
+    def _drop_stream(self) -> None:
+        stream, self._stream, self._stream_turn = self._stream, None, None
+        if stream is not None:
+            self._spawn(stream.aclose())
 
     def _no_speech_sec(self) -> float:
         if self.settings.no_speech_sec is not None:
@@ -589,13 +655,29 @@ class AudioSession:
         if audio is None:
             audio = bytes(self._collector.audio) if self._collector.speech_started else b''
         speech_end = self._collector.speech_end_ms if reason != 'NO_SPEECH' else None
-        self._spawn(self._finish_turn(turn_id, reason, audio, speech_end))
+        stream = self._take_stream(turn_id)
+        if stream is not None and (reason == 'NO_SPEECH' or not audio):
+            self._spawn(stream.aclose())
+            stream = None
+        self._spawn(self._finish_turn(turn_id, reason, audio, speech_end, stream=stream))
 
     async def _finish_turn(self, turn_id: str, reason: str, audio: bytes, speech_end_ms: int | None,
-                           transcript: str | None = None) -> None:
+                           transcript: str | None = None, stream: Any = None) -> None:
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': reason, 'speechEndMs': speech_end_ms})
         metrics = self._metrics.setdefault(turn_id, {})
         metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms())
+        if transcript is None and stream is not None:
+            started = time.perf_counter()
+            try:
+                transcript = await stream.finish()
+                metrics['stt'] = 'stream'
+            except Exception as exc:
+                logger.warning('streaming STT failed for turn %s (%s); re-transcribing the whole answer',
+                               turn_id, type(exc).__name__)
+                transcript = None
+            finally:
+                await stream.aclose()
+            metrics['stt_ms'] = round((time.perf_counter() - started) * 1000)
         if transcript is None:
             transcript = ''
             if audio and reason != 'NO_SPEECH':
