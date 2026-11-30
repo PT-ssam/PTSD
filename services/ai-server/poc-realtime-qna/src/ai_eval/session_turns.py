@@ -30,6 +30,8 @@ from . import be_contract, be_registry, rounds
 from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
 
 logger = logging.getLogger('ptssam.session_turns')
+# BE 페르소나 작업의 affinity 코드 → 회차 설정(modes) attitude 값
+ATTITUDE_FROM_BE = {'FRIENDLY': 'friendly', 'NEUTRAL': 'neutral', 'CHALLENGING': 'hostile'}
 
 AUDIO_IN = {'encoding': 'pcm_s16le', 'sampleRateHz': 16000, 'channels': 1, 'frameBytes': 640}
 AUDIO_OUT = {'encoding': 'pcm_s16le', 'sampleRateHz': 24000, 'channels': 1}
@@ -182,6 +184,10 @@ class TurnLogic:
         options: dict = {'mode': 'practice' if ctx.mode == 'PRACTICE' else 'real'}
         if seated:
             options['judge_keys'] = seated
+        attitudes = self._attitudes(seated)
+        if attitudes:
+            # 심사위원 설정의 우호도 → 질문 말머리 · 꼬리질문 수(modes)
+            options['personas'] = attitudes
         try:
             started = rounds.start_round(project_id, self.owner, options)
         except rounds.RoundConflict as exc:
@@ -193,6 +199,18 @@ class TurnLogic:
         sat = [j for j in judges if not seated or j['key'] in seated]
         total = sum(1 for q in state['questions'] if q.get('origin') != 'DYNAMIC')
         return started, sat, total
+
+    def _attitudes(self, seated: list[str]) -> dict[str, dict[str, str]]:
+        """회차 위원 키 → {'attitude': friendly|neutral|hostile}. BE 우호도 코드를 회차 설정 값으로 바꾼다."""
+        from . import be_jobs
+        keys = {key: self.persona_by_judge.get(key) for key in seated if self.persona_by_judge.get(key) is not None}
+        try:
+            codes = be_jobs.persona_affinities(keys.values())
+        except Exception:
+            logger.warning('persona affinities unavailable; round uses default attitudes', exc_info=True)
+            return {}
+        mapped = {key: ATTITUDE_FROM_BE.get(codes.get(str(pid), '')) for key, pid in keys.items()}
+        return {key: {'attitude': attitude} for key, attitude in mapped.items() if attitude}
 
     def _turn_question(self, turn_id: str) -> OutgoingQuestion:
         state = rounds.get_round(self.round_id, self.owner)['state']

@@ -310,6 +310,33 @@ def recover_persona_jobs() -> None:
         _submit(run_persona_job, job['job_id'], job['attempt_no'])
 
 
+def persona_affinities(persona_ids) -> dict[str, str]:
+    """BE personaId → 우호도 코드(FRIENDLY · NEUTRAL · CHALLENGING).
+
+    BE 는 질문을 새로 만들 위원(최초 5명, 설정에서 바꾼 위원)마다 페르소나 작업 본문에 affinity 코드를 넣어 보낸다
+    (PersonaDispatchRepository). 회차를 시작할 때 그 값을 모아 회차 설정(personas.attitude)에 넣는다.
+    같은 위원이 여러 작업에 있으면 가장 최근 작업의 값을 쓴다."""
+    wanted = {str(pid) for pid in persona_ids or []}
+    found: dict[str, str] = {}
+    if not wanted:
+        return found
+    with _db() as db:
+        rows = db.execute('SELECT body_json FROM ai_be_persona_jobs ORDER BY created_at DESC').fetchall()
+    for row in rows:
+        try:
+            personas = json.loads(row['body_json']).get('personas') or []
+        except (TypeError, ValueError, AttributeError):
+            continue
+        for persona in personas:
+            pid = str(persona.get('personaId'))
+            if pid in wanted and pid not in found and persona.get('affinity') in ATTITUDES:
+                found[pid] = persona['affinity']
+        if len(found) == len(wanted):
+            break
+    return found
+
+
+
 def run_persona_job(job_id: str, attempt_no: int) -> dict:
     """Runner: build → validate → store → (unless superseded) callback. Returns the stored result body."""
     # 재기동으로 큐에 다시 넣은 작업도 한 번만 실행한다.
