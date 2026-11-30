@@ -13,4 +13,9 @@ final class FileArtifactPaths {
         return "COALESCE(" + versionedDirectory(storageKey) + ", 'projects/' || "
                 + projectId + " || '/files/' || " + fileId + ")";
     }
+
+    static String documentKey(String retryKey, String storageKey) {
+        return "COALESCE(" + retryKey + ", "
+                + versionedDirectory(storageKey) + " || '/file-jobs/v1/parsed/doc.json')";
+    }
 }

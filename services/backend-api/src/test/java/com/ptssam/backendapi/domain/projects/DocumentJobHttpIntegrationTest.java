@@ -4,12 +4,15 @@ import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
+import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
+import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -52,6 +55,8 @@ class DocumentJobHttpIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
     @Autowired FileParsingJobRepository fileJobs;
+    @Autowired DocumentJobService documentJobs;
+    @Autowired ProjectService projects;
     @Autowired DatabaseClient database;
     @Autowired JwtService jwt;
     @Autowired ReactiveTransactionManager transactions;
@@ -83,6 +88,180 @@ class DocumentJobHttpIntegrationTest {
                     .jsonPath("$.data.jobStatus").isEqualTo(null)
                     .jsonPath("$.data.errorCode").isEqualTo(null);
             detail(project, createUser()).expectStatus().isNotFound();
+        }
+    }
+
+    @Nested
+    @DisplayName("제출 파일의 최종 처리 실패")
+    @TestPropertySource(properties = {
+            "app.file-embedding.index.enabled=false", "app.document-jobs.dispatch.enabled=false"
+    })
+    class SubmittedFileFailure {
+        private static final String PARSE_RESULT = "/api/internal/file-parsing-jobs/{jobId}/result";
+        private static final String EMBED_RESULT = "/api/internal/file-embedding-jobs/{jobId}/result";
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "제출 전 파싱 실패, true, false",
+                "제출 후 파싱 실패, false, false",
+                "제출 전 임베딩 실패, true, true",
+                "제출 후 임베딩 실패, false, true"
+        })
+        @DisplayName("제출과 실패 통지 순서에 관계없이 프로젝트 목록과 상세에 최종 실패가 표시된다")
+        void reflectsFinalFailure(String description, boolean failureBeforeSubmission, boolean embeddingFailure) {
+            long project = createProject("UPLOADING");
+            completeEmbedding(createParsingJob(project, "RFP", "rfp.pdf"));
+            UUID proposalParse = createParsingJob(project, "PROPOSAL", "proposal.pdf");
+
+            UUID failedJob = proposalParse;
+            if (embeddingFailure) {
+                postResult(PARSE_RESULT, proposalParse, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+                failedJob = acceptEmbedding(proposalParse);
+            }
+            if (!failureBeforeSubmission) {
+                projects.completeUploads(owner, project).block(TIMEOUT);
+                assertThat(scanDraftsFor(project)).isEmpty();
+                detail(project, owner).expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.status").isEqualTo("PROCESSING");
+            }
+
+            postResult(embeddingFailure ? EMBED_RESULT : PARSE_RESULT, failedJob, WORKER_TOKEN,
+                    embeddingFailure ? Map.of("status", "FAILED", "errorCode", "EMBEDDING_FAILED") : FAILURE)
+                    .expectStatus().isNoContent();
+            if (failureBeforeSubmission) {
+                assertThat(scanDraftsFor(project)).isEmpty();
+                detail(project, owner).expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.status").isEqualTo("UPLOADING");
+                projects.completeUploads(owner, project).block(TIMEOUT);
+            }
+
+            assertThat(scanDraftsFor(project)).isEmpty();
+            assertThat(draftState(project)).containsEntry("dispatch_attempts", 0);
+            detail(project, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.status").isEqualTo("FAILED")
+                    .jsonPath("$.data.jobStatus").isEqualTo("FAILED")
+                    .jsonPath("$.data.errorCode").isEqualTo(
+                            embeddingFailure ? "DOCUMENT_EMBEDDING_FAILED" : "DOCUMENT_PARSE_FAILED");
+            client.get().uri("/api/projects")
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].status").isEqualTo("FAILED")
+                    .jsonPath("$.data[0].uploadedFileCount").isEqualTo(2)
+                    .jsonPath("$.data[0].parsedFileCount").isEqualTo(embeddingFailure ? 2 : 1)
+                    .jsonPath("$.data[0].embeddedFileCount").isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("적재 기능이 꺼져 있으면 이전 적재 실패가 있어도 초안을 선점한다")
+        void ignoresOldIndexFailureWhenIndexingIsDisabled() {
+            long project = createProject("UPLOADING");
+            completeEmbedding(createParsingJob(project, "RFP", "rfp.pdf"));
+            var proposal = completeEmbedding(createParsingJob(project, "PROPOSAL", "proposal.pdf"));
+            var updated = database.sql("""
+                    UPDATE project_file_embedding_jobs SET index_status = 'FAILED',
+                        artifact_key = 'previous/embedding.json', index_attempts = 1,
+                        index_error_code = 'INVALID_EMBEDDING_ARTIFACT', next_index_at = NULL
+                    WHERE job_id = :job
+                    """).bind("job", proposal).fetch().rowsUpdated().block(TIMEOUT);
+            assertThat(updated).isEqualTo(1L);
+            projects.completeUploads(owner, project).block(TIMEOUT);
+
+            try {
+                UUID draftId = (UUID) draftState(project).get("job_id");
+                assertThat(scanDraftsFor(project)).containsExactly(draftId);
+                assertThat(draftState(project)).containsEntry("status", "PENDING")
+                        .containsEntry("error_code", null).containsEntry("dispatch_attempts", 1);
+                detail(project, owner).expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.status").isEqualTo("PROCESSING");
+            } finally {
+                database.sql("DELETE FROM project_document_jobs WHERE project_id = :id")
+                        .bind("id", project).then().block(TIMEOUT);
+            }
+        }
+
+        @Test
+        @DisplayName("잠긴 실패 프로젝트를 건너뛰고 다른 프로젝트를 처리한 뒤 다음 검사에서 반영한다")
+        void skipsLockedProjectUntilTheNextScan() {
+            long lockedProject = submitWithParsingFailure();
+            long otherProject = submitWithParsingFailure();
+            var locked = Sinks.<Long>one();
+            var release = Sinks.<Void>one();
+            var hold = TransactionalOperator.create(transactions).transactional(database.sql("""
+                            SELECT id FROM projects WHERE id = :id FOR NO KEY UPDATE
+                            """).bind("id", lockedProject).mapValue(Long.class).one()
+                    .doOnNext(locked::tryEmitValue).then(release.asMono())).toFuture();
+
+            try {
+                assertThat(locked.asMono().block(TIMEOUT)).isEqualTo(lockedProject);
+                assertThat(scanDraftsFor(lockedProject, otherProject)).isEmpty();
+                assertThat(draftState(lockedProject)).containsEntry("status", "PENDING")
+                        .containsEntry("dispatch_attempts", 0);
+                detail(lockedProject, owner).expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.status").isEqualTo("PROCESSING");
+                assertFailedDraft(otherProject);
+            } finally {
+                release.tryEmitEmpty();
+                hold.orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS).join();
+            }
+
+            assertThat(scanDraftsFor(lockedProject, otherProject)).isEmpty();
+            assertFailedDraft(lockedProject);
+            assertFailedDraft(otherProject);
+        }
+
+        private long submitWithParsingFailure() {
+            long project = createProject("UPLOADING");
+            ProjectFileFixtures.insertPdf(database, project, "RFP", "rfp.pdf", "UPLOADED");
+            UUID proposal = createParsingJob(project, "PROPOSAL", "proposal.pdf");
+            projects.completeUploads(owner, project).block(TIMEOUT);
+            postResult(PARSE_RESULT, proposal, WORKER_TOKEN, FAILURE).expectStatus().isNoContent();
+            return project;
+        }
+
+        private void assertFailedDraft(long project) {
+            assertThat(draftState(project)).containsEntry("status", "FAILED")
+                    .containsEntry("error_code", "DOCUMENT_PARSE_FAILED").containsEntry("dispatch_attempts", 0);
+            detail(project, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.status").isEqualTo("FAILED");
+        }
+
+        private List<UUID> scanDraftsFor(Long... projectIds) {
+            var selectedJobs = database.sql("SELECT job_id FROM project_document_jobs WHERE project_id IN (:projects)")
+                    .bind("projects", List.of(projectIds)).mapValue(UUID.class).all().collectList().block(TIMEOUT);
+            return documentJobs.claimInitialDrafts(10, 4, TIMEOUT, TIMEOUT)
+                    .flatMapIterable(drafts -> drafts)
+                    .map(draft -> draft.claim().jobId())
+                    .filter(selectedJobs::contains)
+                    .collectList().block(TIMEOUT);
+        }
+
+        private Map<String, Object> draftState(long project) {
+            return database.sql("SELECT job_id, status, error_code, dispatch_attempts FROM project_document_jobs WHERE project_id = :id")
+                    .bind("id", project).fetch().one().block(TIMEOUT);
+        }
+
+        private UUID completeEmbedding(UUID parsingJob) {
+            postResult(PARSE_RESULT, parsingJob, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+            UUID embeddingJob = acceptEmbedding(parsingJob);
+            postResult(EMBED_RESULT, embeddingJob, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
+            return embeddingJob;
+        }
+
+        private UUID createParsingJob(long project, String fileType, String name) {
+            String key = ProjectFileFixtures.insertPdf(database, project, fileType, name, "UPLOADED");
+            return database.sql("""
+                    INSERT INTO project_file_parsing_jobs(file_id, status, dispatch_attempts)
+                    SELECT id, 'PROCESSING', 1 FROM project_files WHERE storage_key = :key
+                    RETURNING job_id
+                    """).bind("key", key).mapValue(UUID.class).one().block(TIMEOUT);
+        }
+
+        private UUID acceptEmbedding(UUID parseJob) {
+            return database.sql("""
+                    UPDATE project_file_embedding_jobs e SET status = 'PROCESSING', dispatch_attempts = 1
+                    FROM project_file_parsing_jobs p WHERE p.job_id = :job AND e.file_id = p.file_id
+                    RETURNING e.job_id
+                    """).bind("job", parseJob).mapValue(UUID.class).one().block(TIMEOUT);
         }
     }
 

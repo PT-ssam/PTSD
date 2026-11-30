@@ -4,14 +4,17 @@ package com.ptssam.backendapi.domain.projects.controller;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.CreateProjectRequest;
+import com.ptssam.backendapi.domain.projects.dto.ProjectAnalysisResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.RetryProjectRequest;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.projects.service.ProjectAnalysisRetryService;
 import com.ptssam.backendapi.domain.projects.service.ProjectService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import jakarta.validation.Valid;
@@ -29,6 +32,7 @@ import java.util.List;
 public class ProjectController {
 
     private final ProjectService projectService;
+    private final ProjectAnalysisRetryService analysisRetry;
 
     // 제목과 발표일로 프로젝트를 만들고, 파일 업로드에 사용할 프로젝트 ID를 반환한다.
     @PostMapping("/project")
@@ -79,6 +83,18 @@ public class ProjectController {
                         HttpStatus.OK,
                         "프로젝트 업로드를 완료했습니다.",
                         new ProjectResponse(Long.toString(projectId), status)));
+    }
+
+    // 실패한 분석 회차를 다시 시작한다. 같은 요청을 받으면 현재 회차의 상태를 반환한다.
+    @PostMapping("/project/{projectId}/retry")
+    public Mono<ResponseEntity<ApiResponse<ProjectAnalysisResponse>>> retryAnalysis(
+            @AuthenticationPrincipal Long userId,
+            @PathVariable("projectId") long projectId,
+            @Valid @RequestBody RetryProjectRequest request) {
+        return analysisRetry.retry(userId, projectId, request.analysisAttempt())
+                .map(result -> ApiResponse.respond(
+                        result.status() == ProjectStatus.PROCESSING ? HttpStatus.ACCEPTED : HttpStatus.OK,
+                        "프로젝트 분석 상태를 확인했습니다.", result));
     }
 
     // 로그인한 사용자의 프로젝트 목록을 최신 생성 순으로 반환한다.

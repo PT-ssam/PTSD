@@ -77,8 +77,12 @@ def project_for(be_project_id: str) -> tuple[str, dict[str, str]] | None:
 def link_persona(be_persona_id, project_id: str, judge_key: str, field_code: str | None = None,
                  voice: str | None = None) -> None:
     with _db() as db:
-        db.execute('INSERT OR REPLACE INTO ai_be_personas VALUES (?,?,?,?,?,?)',
-                   (str(be_persona_id), project_id, judge_key, field_code, voice, _now()))
+        _link_personas(db, project_id, [(be_persona_id, judge_key, field_code, voice)])
+
+
+def _link_personas(db, project_id, rows):
+    db.executemany('INSERT OR REPLACE INTO ai_be_personas VALUES (?,?,?,?,?,?)',
+                   [(str(pid), project_id, key, field, voice, _now()) for pid, key, field, voice in rows])
 
 
 def personas_for(project_id: str) -> dict[str, dict]:
@@ -113,36 +117,59 @@ def link_questions(project_id: str, rows: list[tuple[str, str, str | None]]) -> 
     이미 다른 위원에게 발급된 참조는 덮어쓰지 않는다(PR #66 재현: 커스텀 위원 999 생성 때 위원 311 참조가 999로 바뀜).
     같은 위원·같은 질문의 재등록(재전송)은 그대로 둔다."""
     with _db() as db:
-        db.executemany(
-            'INSERT INTO ai_be_questions VALUES (?,?,?,?) ON CONFLICT(question_ref) DO UPDATE SET '
-            'project_id=excluded.project_id, question_id=excluded.question_id, be_persona_id=excluded.be_persona_id '
-            'WHERE ai_be_questions.be_persona_id IS NULL OR ai_be_questions.be_persona_id = excluded.be_persona_id',
-            [(ref, project_id, qid, str(pid) if pid is not None else None) for ref, qid, pid in rows])
+        _link_questions(db, project_id, rows)
 
 
-def save_persona_questions(project_id: str, be_persona_id, job_id: str, questions: list[dict]) -> None:
+def _link_questions(db, project_id, rows):
+    db.executemany(
+        'INSERT INTO ai_be_questions VALUES (?,?,?,?) ON CONFLICT(question_ref) DO UPDATE SET '
+        'project_id=excluded.project_id, question_id=excluded.question_id, be_persona_id=excluded.be_persona_id '
+        'WHERE ai_be_questions.be_persona_id IS NULL OR ai_be_questions.be_persona_id = excluded.be_persona_id',
+        [(ref, project_id, qid, str(pid) if pid is not None else None) for ref, qid, pid in rows])
+
+
+def link_persona_result(job_id, attempt_no, project_id, persona_links, question_links) -> bool:
+    # 새 시도 접수와 같은 DB의 쓰기 잠금을 사용한다. 순서 확인과 매핑 갱신을 함께 커밋한다.
+    with _db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        newer = db.execute('SELECT 1 FROM ai_be_persona_jobs WHERE job_id=? AND attempt_no>? LIMIT 1',
+                           (job_id, attempt_no)).fetchone()
+        if newer:
+            return False
+        _link_personas(db, project_id, persona_links)
+        _link_questions(db, project_id, question_links)
+        return True
+
+
+def _decode_persona_question(value: str) -> dict:
+    question = json.loads(value)
+    question.pop('_be_attempt_no', None)
+    return question
+
+
+def save_persona_questions(project_id: str, be_persona_id, job_id: str, attempt_no: int, questions: list[dict]) -> None:
     """위원 설정을 반영해 새로 만든 질문(PoC 질문 형식). questionRef → question_id 로 다시 찾을 수 있게 보관한다."""
-    import json
+    # 기존 DB 행은 첫 시도로 본다. 후속 시도만 내부 캐시 메타데이터를 기록한다.
+    cached = questions if attempt_no == 1 else [{**q, '_be_attempt_no': attempt_no} for q in questions]
     with _db() as db:
         db.executemany('INSERT OR IGNORE INTO ai_be_persona_questions VALUES (?,?,?,?,?,?)',
                        [(q['id'], project_id, str(be_persona_id), str(job_id), json.dumps(q, ensure_ascii=False), _now())
-                        for q in questions])
+                        for q in cached])
 
 
-def persona_questions(job_id: str, be_persona_id) -> list[dict]:
+def persona_questions(job_id: str, be_persona_id, attempt_no: int = 1) -> list[dict]:
     """같은 작업으로 이미 만든 위원 질문(재실행 때 다시 만들지 않는다)."""
-    import json
     with _db() as db:
         rows = db.execute('SELECT question_json FROM ai_be_persona_questions WHERE job_id=? AND be_persona_id=? '
-                          'ORDER BY rowid', (str(job_id), str(be_persona_id))).fetchall()
-    return [json.loads(row['question_json']) for row in rows]
+                          "AND COALESCE(json_extract(question_json, '$._be_attempt_no'), 1)=? ORDER BY rowid",
+                          (str(job_id), str(be_persona_id), attempt_no)).fetchall()
+    return [_decode_persona_question(row['question_json']) for row in rows]
 
 
 def persona_question(question_id: str) -> dict | None:
-    import json
     with _db() as db:
         row = db.execute('SELECT question_json FROM ai_be_persona_questions WHERE question_id=?', (question_id,)).fetchone()
-    return json.loads(row['question_json']) if row else None
+    return _decode_persona_question(row['question_json']) if row else None
 
 
 def question_for(question_ref: str) -> dict | None:

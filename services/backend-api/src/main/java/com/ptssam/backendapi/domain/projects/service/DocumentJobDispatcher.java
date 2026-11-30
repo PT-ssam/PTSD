@@ -148,7 +148,19 @@ public class DocumentJobDispatcher {
     private Mono<Void> lookupDraft(InitialDraftLookup lookup) {
         return ai.get().uri(INITIAL_DRAFT_JOBS + "/{jobId}", lookup.jobId())
                 .accept(MediaType.APPLICATION_JSON)
-                .retrieve().bodyToMono(InitialDraftResult.class)
+                .exchangeToMono(response -> {
+                    if (response.statusCode().value() == 200) {
+                        return response.bodyToMono(InitialDraftResult.class);
+                    }
+                    if (response.statusCode().value() == 404) {
+                        // 접수됐거나 전송 한도를 소진한 작업은 AI가 미존재를 확인한 경우에만 실패로 끝낸다.
+                        return response.bodyToMono(JsonNode.class)
+                                .filter(body -> "JOB_NOT_FOUND".equals(body.path("error").path("code").asString()))
+                                .map(body -> new InitialDraftResult(lookup.jobId(), Long.toString(lookup.projectId()),
+                                        "FAILED", "AI_JOB_LOST", null));
+                    }
+                    return response.createException().flatMap(Mono::error);
+                })
                 .timeout(REQUEST_TIMEOUT)
                 .flatMap(result -> jobs.applyDraftLookup(lookup, result))
                 .onErrorResume(error -> logFailure(lookup.jobId(), error));

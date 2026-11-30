@@ -94,6 +94,7 @@ BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 표 기준 limi
 
 - **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push · 배포 브랜치(`ci/deploy-<서비스>`, `newTag` 한 줄 변경) push → **사람이 그 브랜치로 `master` PR 생성**(리뷰어는 review-assign.yml 이 지정) → 병합
 - **롤백**: 배포 PR 의 병합 커밋을 revert 하는 PR 을 병합
+  - PTSD-70 수동 재시도를 활성화한 환경에서는 [수동 재시도 롤백 점검](../services/backend-api/readme.md#수동-재시도-배포-롤백)이 통과한 뒤 진행한다.
 
 ## 처음 켤 때 (backend-api)
 

@@ -1,0 +1,103 @@
+# PM이 후보를 확인한 뒤 수동 실행한다. 제품 코드 PR과 독립적인 목록 갱신 PR을 만든다.
+name: Register reviewed requirements
+
+on:
+  workflow_dispatch:
+    inputs:
+      decisions_json:
+        description: '검토한 add/update/retire/dismiss 결정 JSON 배열'
+        required: true
+        type: string
+      expected_sha:
+        description: '검토 보고서 target의 전체 커밋 SHA (현재 develop과 일치해야 함)'
+        required: true
+        type: string
+      checkpoint:
+        description: '보고서 전체 변경을 검토했으면 기준 커밋 전진'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 같은 번호를 동시에 발급하지 않도록 모든 수동 발급 작업을 하나의 그룹에서 직렬화한다.
+# 미병합 발급 브랜치도 아래에서 검사하므로, 동시에 열린 PR에 같은 번호가 예약되지 않는다.
+concurrency:
+  group: feature-registry-publish
+  cancel-in-progress: false
+
+jobs:
+  register:
+    # 임의 기능 브랜치의 스크립트에 쓰기 권한을 주지 않고, 검토된 develop에서만 실행한다.
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: develop
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check review target and outstanding registration
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -eu
+          # 검토한 코드와 현재 코드가 다르면 오래된 판단으로 번호를 확정하지 않는다.
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA" || { echo 'develop이 변경되었습니다. 새 보고서를 확인하세요.'; exit 1; }
+          git fetch origin '+refs/heads/*:refs/remotes/origin/*'
+          if git show-ref --verify --quiet refs/remotes/origin/automation/feature-registry; then
+            if git merge-base --is-ancestor origin/automation/feature-registry HEAD; then
+              # 이미 병합된 자동화 브랜치만 정리한다. 미병합 브랜치는 덮어쓰거나 강제 push하지 않는다.
+              git push origin --delete automation/feature-registry
+            else
+              echo '미반영 번호 발급 브랜치가 있습니다. 기존 변경을 병합하거나 폐기한 뒤 다시 실행하세요.'
+              exit 1
+            fi
+          fi
+      - name: Apply reviewed decisions
+        env:
+          # 입력 JSON은 env→JSON 파서로 전달한다. 사용자 문자열을 run 셸 코드에 삽입하지 않는다.
+          DECISIONS_JSON: ${{ inputs.decisions_json }}
+          CHECKPOINT: ${{ inputs.checkpoint }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess
+          decisions = json.loads(os.environ['DECISIONS_JSON'])
+          path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'feature-decisions.json'
+          path.write_text(json.dumps(decisions, ensure_ascii=False), encoding='utf-8')
+          command = ['python', 'tools/feature_registry/manage.py', 'apply', '--decisions', str(path)]
+          if os.environ['CHECKPOINT'] == 'true':
+              # 전체 범위 검토 완료를 명시했을 때만 다음 비교 시작점을 전진시킨다.
+              command.append('--checkpoint')
+          subprocess.run(command, check=True)
+          PY
+          python tools/feature_registry/manage.py export
+          python -m unittest discover -s tests/feature_registry -v
+      - name: Publish registration branch and review link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git fetch origin develop
+          # 검증 실행 중 다른 코드가 병합된 경우에도 최신 상태를 다시 검토하게 한다.
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/develop)" || { echo '검토 중 develop이 바뀌었습니다. 최신 보고서로 다시 실행하세요.'; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c automation/feature-registry
+          # 기준 목록과 생성 문서만 커밋한다. 제품 코드/워크플로는 이 작업에서 변경하지 않는다.
+          git add requirements/registry.json requirements/generated
+          git diff --cached --quiet && { echo '변경 없음'; exit 0; }
+          git commit -m 'docs: update reviewed feature registry'
+          git push origin HEAD:refs/heads/automation/feature-registry
+          if ! gh pr create --base develop --head automation/feature-registry --title 'docs: 검토한 기능 원장 갱신' --body '검토자가 입력한 결정을 반영했습니다. 기존 ID는 유지하며 신규 항목에만 다음 번호를 부여했습니다. 병합 전에 번호와 기능명을 확인하세요.'; then
+            # 조직 설정에서 봇의 PR 생성을 금지해도 생성 브랜치와 비교 링크는 남긴다.
+            echo 'PR 자동 생성이 허용되지 않았습니다. 아래 브랜치 비교 링크에서 PR을 생성하세요.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/develop...automation/feature-registry" >> "$GITHUB_STEP_SUMMARY"

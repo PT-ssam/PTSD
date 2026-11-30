@@ -3,6 +3,7 @@ package com.ptssam.backendapi.domain.projects.service;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.FileParsingDispatch;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -59,7 +60,7 @@ public class FileParsingDispatcher {
     private Mono<Void> dispatch(FileParsingDispatch file, boolean confirmedMissing) {
         var claim = file.claim();
         var request = new Request(claim.jobId(), Long.toString(file.projectId()), Long.toString(file.fileId()),
-                file.fileType(), file.storageKey());
+                file.fileType(), file.storageKey(), file.docJsonKey());
         return ai.post().uri("/internal/file-parsing-jobs").bodyValue(request)
                 .exchangeToMono(response -> Mono.just(response.statusCode().value()))
                 .timeout(Duration.ofSeconds(3))
@@ -84,5 +85,6 @@ public class FileParsingDispatcher {
         return jobs.scheduleRetry(claim, RETRY_DELAYS.get(claim.attempt() - 1));
     }
 
-    private record Request(UUID jobId, String projectId, String fileId, String fileType, String storageKey) {}
+    private record Request(UUID jobId, String projectId, String fileId, String fileType, String storageKey,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String docJsonKey) {}
 }

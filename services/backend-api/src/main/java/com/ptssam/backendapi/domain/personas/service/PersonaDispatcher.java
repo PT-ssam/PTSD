@@ -18,6 +18,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -71,11 +72,11 @@ public class PersonaDispatcher {
                 .flatMapMany(Flux::fromIterable).flatMap(this::finishRejection, BATCH_SIZE).then());
     }
 
-    private Mono<Void> finishRejection(UUID jobId) {
-        return results.applyDispatchRejection(jobId).onErrorResume(error -> {
-            log.warn("페르소나 접수 거절 반영 실패 jobId={}", jobId, error);
-            return jobs.retryRejectionAfter(jobId, REJECTION_RETRY).onErrorResume(retryError -> {
-                log.warn("페르소나 접수 거절 재시도 예약 실패 jobId={}", jobId, retryError);
+    private Mono<Void> finishRejection(Lookup lookup) {
+        return results.applyDispatchRejection(lookup.jobId(), lookup.attemptNo()).onErrorResume(error -> {
+            log.warn("페르소나 접수 거절 반영 실패 jobId={}", lookup.jobId(), error);
+            return jobs.retryRejectionAfter(lookup, REJECTION_RETRY).onErrorResume(retryError -> {
+                log.warn("페르소나 접수 거절 재시도 예약 실패 jobId={}", lookup.jobId(), retryError);
                 return Mono.empty();
             });
         });
@@ -103,7 +104,7 @@ public class PersonaDispatcher {
                     // 재전송의 거절은 앞선 요청의 접수 여부를 확정하지 못한다.
                     if (claim.dispatchNo() == 1 && status >= 400 && status < 500 && status != 408 && status != 429) {
                         return jobs.recordRejection(claim).filter(Boolean.TRUE::equals)
-                                .flatMap(recorded -> finishRejection(claim.jobId()));
+                                .flatMap(recorded -> finishRejection(new Lookup(claim.jobId(), claim.attemptNo())));
                     }
                     if (claim.dispatchNo() > DELAYS.size()) return Mono.empty();
                     return jobs.retryAfter(claim, DELAYS.get(claim.dispatchNo() - 1));
@@ -130,6 +131,13 @@ public class PersonaDispatcher {
                             log.warn("페르소나 상태 조회 응답 본문 없음 jobId={} attemptNo={}", lookup.jobId(), lookup.attemptNo());
                             return Mono.empty();
                         }));
+                    }
+                    if (response.statusCode().value() == 404) {
+                        // AI가 현재 시도의 미존재를 확인했다. 성공 콜백과 동일한 작업 잠금으로 반영한다.
+                        return response.bodyToMono(JsonNode.class)
+                                .filter(body -> "JOB_NOT_FOUND".equals(body.path("error").path("code").asString()))
+                                .map(body -> new AiStatus(lookup.jobId(), lookup.attemptNo(), "FAILED",
+                                        null, null, "AI_JOB_LOST"));
                     }
                     log.warn("페르소나 결과 조회 미확인 jobId={} httpStatus={}", lookup.jobId(), response.statusCode().value());
                     return Mono.empty();

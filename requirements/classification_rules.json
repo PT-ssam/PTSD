@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "fr_groups": {
+    "01": "계정·인증",
+    "02": "제안 관리",
+    "03": "제안 자료 관리·분석",
+    "04": "심사위원 관리",
+    "05": "질의응답 연습",
+    "06": "연습 결과·피드백",
+    "07": "현장 심사 경험 관리·활용"
+  },
+  "nfr_groups": {
+    "01": "성능",
+    "02": "보안·개인정보",
+    "03": "신뢰성·복구",
+    "04": "사용성·접근성",
+    "05": "운영·유지보수",
+    "06": "호환성·환경"
+  },
+  "rules": [
+    {
+      "path_regex": "/global/(security|config/.*Security)",
+      "kind": "NFR",
+      "group": "02"
+    },
+    {
+      "path_regex": "/ai_eval/(lab_admin|tracing|ai_log|flow_trace)\\.py$",
+      "kind": null,
+      "group": null,
+      "reason": "운영 도구. 제품 기능과 구분하여 검토"
+    },
+    {
+      "symbol_regex": "field.feedback|field_feedback|record_field",
+      "kind": "FR",
+      "group": "07"
+    },
+    {
+      "symbol_regex": "question.feedback|question_feedback|dashboard|/report",
+      "kind": "FR",
+      "group": "06"
+    },
+    {
+      "symbol_regex": "/terms|/documents|/evidence|/files|/complete|reanalyze|chunks/search",
+      "kind": "FR",
+      "group": "03"
+    },
+    {
+      "path_regex": "/domain/user/|/(Account|Login|Signup|AdminUsers)View\\.vue$|/ai_eval/(lab_auth|account)\\.py$",
+      "kind": "FR",
+      "group": "01"
+    },
+    {
+      "path_regex": "/domain/personas/|/ai_eval/judge_panels\\.py$|/(JudgeSetupModal|PanelLibrary|AvatarPicker)\\.vue$|/lib/livePanel\\.js$",
+      "kind": "FR",
+      "group": "04"
+    },
+    {
+      "path_regex": "/domain/projects/.*(File|Document|Chunk)|/file_jobs/|/ptssam_parser/|/ai_eval/(documents|term_dictionary)\\.py$",
+      "kind": "FR",
+      "group": "03"
+    },
+    {
+      "path_regex": "/domain/projects/|/ai_eval/schedules\\.py$|/(Calendar|Home)View\\.vue$",
+      "kind": "FR",
+      "group": "02"
+    },
+    {
+      "path_regex": "/ai_eval/(round_reports|reporting|evaluation_jobs|question_feedback|lab_reports)\\.py$|/(Result|SessionReport|CumulativeReport|ServerReport|Dashboard|ReportGen)View\\.vue$",
+      "kind": "FR",
+      "group": "06"
+    },
+    {
+      "path_regex": "/domain/sessions/|/ai_eval/(rounds|session_audio|session_turns|session_policy|be_jobs)\\.py$|/(SimView|StartModal|MicCheckModal)\\.vue$",
+      "kind": "FR",
+      "group": "05"
+    },
+    {
+      "path_regex": "/ai_eval/proposals\\.py$|/lib/store\\.js$",
+      "kind": null,
+      "group": null,
+      "reason": "여러 업무가 섞인 파일. API·심벌별 판단 필요"
+    }
+  ],
+  "ignore_prefixes": [
+    ".git/",
+    "requirements/",
+    "tools/feature_registry/",
+    "tests/feature_registry/"
+  ],
+  "ignore_path_regex": [
+    "/tests/",
+    "/src/test/",
+    "\\.test\\.[jt]s$",
+    "/test_[^/]+\\.py$"
+  ]
+}

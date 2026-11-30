@@ -48,37 +48,46 @@ public class DocumentJobRepository {
                 """.formatted(indexCondition));
     }
 
-    // 최초 전송 전에 적재가 최종 실패하면 프로젝트도 실패로 표시한다. 프로젝트 행부터 잠근다.
-    public Mono<Void> failPendingDraftsWithFailedIndex(int limit) {
+    // 제출 파일이 최종 실패하면 최초 초안 작업과 프로젝트를 함께 실패로 표시한다.
+    // 제출 전에 끝난 파일 작업도 검사하며, 프로젝트 행부터 잠근다.
+    public Mono<Void> failPendingDraftsWithFailedFiles(int limit, boolean requireIndex) {
         return database.sql("""
                 WITH blocked AS (
-                    SELECT j.job_id FROM project_document_jobs j
+                    SELECT j.job_id, failure.error_code FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.status = 'PROCESSING' AND p.deleted_at IS NULL
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                    CROSS JOIN LATERAL (
+                        SELECT CASE
+                            WHEN parsing.status = 'FAILED' THEN 'DOCUMENT_PARSE_FAILED'
+                            WHEN embedding.status = 'FAILED' THEN 'DOCUMENT_EMBEDDING_FAILED'
+                            ELSE 'DOCUMENT_INDEX_FAILED'
+                        END AS error_code
+                        FROM jsonb_array_elements(j.files) WITH ORDINALITY AS submitted(file, ordinal)
+                        LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = (file->>'fileId')::bigint
+                        LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = parsing.file_id
+                        WHERE parsing.status = 'FAILED' OR embedding.status = 'FAILED'
+                           OR (:requireIndex AND embedding.index_status = 'FAILED')
+                        ORDER BY submitted.ordinal LIMIT 1
+                    ) failure
                     WHERE j.status = 'PENDING' AND j.initial_draft_request IS NULL
                       AND j.files->0->>'fileId' IS NOT NULL
-                      AND EXISTS (
-                          SELECT 1 FROM jsonb_array_elements(j.files) submitted
-                          JOIN project_file_embedding_jobs e ON e.file_id = (submitted->>'fileId')::bigint
-                          WHERE e.index_status = 'FAILED'
-                      )
                     ORDER BY j.job_id LIMIT :limit FOR NO KEY UPDATE OF p SKIP LOCKED
                 ), failed AS (
-                    UPDATE project_document_jobs j SET status = 'FAILED', error_code = 'DOCUMENT_INDEX_FAILED'
+                    UPDATE project_document_jobs j SET status = 'FAILED', error_code = blocked.error_code
                     FROM blocked
                     WHERE j.job_id = blocked.job_id AND j.status = 'PENDING' AND j.initial_draft_request IS NULL
                     RETURNING j.project_id
                 )
                 UPDATE projects p SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
                 FROM failed WHERE p.id = failed.project_id AND p.status = 'PROCESSING'
-                """).bind("limit", limit).fetch().rowsUpdated().then();
+                """).bind("limit", limit).bind("requireIndex", requireIndex).fetch().rowsUpdated().then();
     }
 
     private Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease,
                                                        Duration grace, String eligibility) {
         return database.sql("""
                 WITH due AS (
-                    SELECT j.job_id
+                    SELECT j.job_id, p.analysis_attempt
                     FROM project_document_jobs j
                     JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL AND p.status = 'PROCESSING'
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
@@ -95,13 +104,13 @@ public class DocumentJobRepository {
                 FROM due
                 WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.project_id, j.dispatch_attempts, j.next_dispatch_at,
-                          j.files::text AS files_json, j.created_at
+                          j.files::text AS files_json, j.created_at, due.analysis_attempt
                 """.formatted(eligibility))
                 .bind("limit", limit).bind("maxAttempts", maxAttempts)
                 .bind("leaseMs", lease.toMillis()).bind("graceMs", grace.toMillis())
                 .map((row, metadata) -> new DocumentJobDispatch(
                         mapClaim(row), row.get("project_id", Long.class), row.get("files_json", String.class),
-                        row.get("created_at", OffsetDateTime.class)))
+                        row.get("created_at", OffsetDateTime.class), row.get("analysis_attempt", Long.class)))
                 .all();
     }
 
@@ -116,12 +125,13 @@ public class DocumentJobRepository {
     public Flux<InitialDraftFile> findDraftFiles(UUID jobId) {
         return database.sql("""
                 SELECT f->>'fileId' AS file_id, f->>'fileType' AS file_type, e.job_id,
-                       %s || '/file-jobs/v1/parsed/doc.json' AS doc_json_key
+                       %s AS doc_json_key
                 FROM project_document_jobs j
                 CROSS JOIN LATERAL jsonb_array_elements(j.files) WITH ORDINALITY submitted(f, ord)
                 JOIN project_file_embedding_jobs e ON e.file_id = (f->>'fileId')::bigint
+                JOIN project_file_parsing_jobs parsing ON parsing.file_id = e.file_id
                 WHERE j.job_id = :job ORDER BY ord
-                """.formatted(FileArtifactPaths.versionedDirectory("f->>'storageKey'"))).bind("job", jobId)
+                """.formatted(FileArtifactPaths.documentKey("parsing.doc_json_key", "f->>'storageKey'"))).bind("job", jobId)
                 .map((row, metadata) -> new InitialDraftFile(row.get("file_id", String.class),
                         row.get("file_type", String.class), row.get("job_id", UUID.class),
                         row.get("doc_json_key", String.class))).all();
@@ -197,13 +207,17 @@ public class DocumentJobRepository {
         return database.sql("""
                 WITH due AS (
                     SELECT j.job_id FROM project_document_jobs j
-                    JOIN projects p ON p.id=j.project_id AND p.status='PROCESSING' AND p.deleted_at IS NULL
+                    JOIN projects p ON p.id=j.project_id AND p.deleted_at IS NULL
                     JOIN users u ON u.id=p.user_id AND u.deleted_at IS NULL
                     WHERE j.initial_draft_request IS NOT NULL AND (
-                        (j.status='DISPATCHED' AND COALESCE(j.next_reconcile_at, now()) <= now())
-                        OR (j.status='PENDING' AND j.dispatch_attempts >= :attempts AND j.next_dispatch_at <= now())
+                        (p.status='PROCESSING' AND (
+                            (j.status='DISPATCHED' AND COALESCE(j.next_reconcile_at, now()) <= now())
+                            OR (j.status='PENDING' AND j.dispatch_attempts >= :attempts AND j.next_dispatch_at <= now())
+                        )) OR (p.status='FAILED' AND j.status='FAILED' AND j.error_code='AI_JOB_LOST'
+                               AND j.next_reconcile_at <= now())
                     )
-                    ORDER BY CASE WHEN j.status='PENDING' THEN j.next_dispatch_at ELSE j.next_reconcile_at END NULLS FIRST,
+                    ORDER BY (j.status='FAILED'),
+                             CASE WHEN j.status='PENDING' THEN j.next_dispatch_at ELSE j.next_reconcile_at END NULLS FIRST,
                              j.job_id LIMIT :limit FOR UPDATE OF j SKIP LOCKED
                 )
                 UPDATE project_document_jobs j SET next_reconcile_at = now() + :ms * interval '1 millisecond',
@@ -319,13 +333,35 @@ public class DocumentJobRepository {
                 .one();
     }
 
-    public Mono<Boolean> finishProject(long projectId, ProjectStatus status) {
+    // 호출자가 프로젝트를 먼저 잠근다. true는 조회상 미접수였던 작업에 실제 결과를 반영했음을 뜻한다.
+    public Mono<Boolean> finishDraftJob(UUID jobId, DocumentJobResult result) {
+        var update = database.sql("""
+                WITH current_job AS (
+                    SELECT job_id, status='FAILED' AS recovered FROM project_document_jobs
+                    WHERE job_id=:job AND (
+                        status='DISPATCHED' OR (status='PENDING' AND dispatch_attempts > 0)
+                        OR (status='FAILED' AND error_code='AI_JOB_LOST' AND NOT :missing)
+                    )
+                    FOR UPDATE
+                )
+                UPDATE project_document_jobs j
+                SET status=:status, error_code=:error,
+                    next_reconcile_at=CASE WHEN :missing THEN j.next_reconcile_at END
+                FROM current_job c WHERE j.job_id=c.job_id
+                RETURNING c.recovered
+                """).bind("job", jobId).bind("status", result.status().name())
+                .bind("missing", "AI_JOB_LOST".equals(result.errorCode()));
+        update = result.errorCode() == null ? update.bindNull("error", String.class) : update.bind("error", result.errorCode());
+        return update.mapValue(Boolean.class).one();
+    }
+
+    public Mono<Boolean> changeProjectStatus(long projectId, ProjectStatus from, ProjectStatus to) {
         return database.sql("""
                 UPDATE projects SET status = CAST(:status AS project_status), updated_at = CURRENT_TIMESTAMP
-                WHERE id = :projectId AND status = 'PROCESSING'
+                WHERE id = :projectId AND status = CAST(:from AS project_status)
                 """)
                 .bind("projectId", projectId)
-                .bind("status", status.name())
+                .bind("from", from.name()).bind("status", to.name())
                 .fetch().rowsUpdated().map(count -> count == 1);
     }
 
