@@ -1,6 +1,7 @@
 """P-06 WS 턴 로직 — session_turns.TurnLogic over the rounds engine with a fake SessionTransport (fakes only)."""
 from __future__ import annotations
 
+import asyncio
 import unittest
 from unittest.mock import patch
 
@@ -142,6 +143,50 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state['persona_settings']['J1'], {'attitude': 'friendly'})
         self.assertEqual(state['persona_settings']['J3'], {'attitude': 'neutral'})
         self.assertNotIn('J4', state['persona_settings'])
+
+    async def test_interruption_gate_lead_in_and_move_on_to_next_main(self):
+        """마스터 오케스트레이터 조건이 맞을 때만 LLM 끼어들기 판단 → INTERRUPTION 질문(첫마디 포함)
+        → 끼어든 질문에 답하면 원 질문은 거기까지 판정하고 다음 본 질문으로 간다."""
+        from types import SimpleNamespace
+
+        calls = []
+
+        def fake_call(question_text, asker, asker_judge, candidates, items, partial, elapsed_sec, evidence):
+            calls.append(partial)
+            return SimpleNamespace(data={'interrupt': True, 'judge_key': candidates[0]['key'],
+                                         'question_text': '그 수치의 근거 문서가 어디에 있습니까?', 'reason': '근거 확인'})
+
+        await self.logic.on_session_start(self.ctx)
+        first = self.transport.questions()[0]
+        with patch.object(rounds, '_interruption_call', fake_call), \
+                patch.object(rounds, 'retrieve_evidence', lambda *a, **k: []):
+            # 조건 미달(답변 3초): LLM을 부르지 않는다
+            self.assertIsNone(await self.logic.maybe_interrupt(first['turnId'], '가' * 60, 3.0))
+            self.assertEqual(calls, [])
+            cut = await self.logic.maybe_interrupt(first['turnId'], '저희는 온프레미스 GPU 서버로 ' * 3, 12.0)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(cut)
+        self.assertEqual(cut.kind, 'INTERRUPTION')
+        self.assertTrue(cut.text.startswith('잠깐만요, '), cut.text)          # 중립 위원 첫마디
+        self.assertEqual(cut.delivery['event'], 'INTERRUPTION')
+        await self.logic.send_interruption(cut)
+        self.assertEqual(self.transport.questions()[-1]['turnId'], cut.turn_id)
+        await self.logic.on_turn_end(cut.turn_id, '근거 문서는 부록 3에 있습니다.', 'VAD', 500)
+        nxt = self.transport.questions()[-1]
+        self.assertEqual(nxt['kind'], 'MAIN')
+        self.assertNotIn(nxt['turnId'], (first['turnId'], cut.turn_id))
+        await self.logic.drain()
+        self.assert_valid()
+
+    async def test_interruption_checks_stop_after_limit_and_switch_off(self):
+        await self.logic.on_session_start(self.ctx)
+        first = self.transport.questions()[0]
+        with patch.object(self.logic, 'check_interruption', side_effect=lambda *a: asyncio.sleep(0)) as check:
+            for _ in range(5):
+                await self.logic.maybe_interrupt(first['turnId'], '가' * 60, 30.0)
+            self.assertEqual(check.call_count, 3)                              # PTSSAM_INTERRUPT_MAX_CHECKS 기본 3
+            with patch.dict('os.environ', {'PTSSAM_INTERRUPTIONS': 'off'}):
+                self.assertIsNone(await self.logic.maybe_interrupt('other', '가' * 60, 30.0))
 
     async def test_no_speech_is_red_without_llm(self):
         await self.logic.on_session_start(self.ctx)

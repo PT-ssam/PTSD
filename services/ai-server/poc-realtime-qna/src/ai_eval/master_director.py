@@ -1,7 +1,8 @@
 """마스터 오케스트레이터 — 회차 진행 중 연출(질문 음성 감정 · 속도 · 끼어들기 이벤트).
 
 master_panel.py 가 분석 단계에서 위원을 편성하고 질문 세트를 정한다면, 이 모듈은 같은 마스터가 회차 중에
-"누가 · 어떤 감정으로 · 얼마나 빠르게" 말하는지를 규칙으로 정한다(지연 0).
+"누가 · 어떤 감정으로 · 얼마나 빠르게 · 언제 끼어드는지"를 정한다. 판단은 규칙으로(지연 0), 끼어들기 내용만
+기존 LLM 판단(rounds.interrupt_check)을 쓴다.
 
 입력
   - 위원 우호도: 회차 설정 persona_settings[위원].attitude (friendly · neutral · hostile, 심사위원 설정에서 옴)
@@ -16,6 +17,7 @@ master_panel.py 가 분석 단계에서 위원을 편성하고 질문 세트를 
 """
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass
 
 ATTITUDES = ('friendly', 'neutral', 'hostile')
@@ -92,3 +94,22 @@ def direct(state: dict | None, *, judge_key: str | None, event: str) -> Delivery
 def direct_turn(state: dict | None, turn: dict) -> Delivery:
     event = _TURN_EVENT.get(turn.get('kind') or '', 'QUESTION')
     return direct(state, judge_key=turn.get('judge_key'), event=event)
+
+
+# ---------------------------------------------------------------- 끼어들기 이벤트 판단 시점
+
+def _env(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def interruption_ready(state: dict | None, *, elapsed_sec: float, partial_chars: int, checks_done: int) -> bool:
+    """LLM 끼어들기 판단을 지금 불러도 되는가(비용·지연 제어). 공격형 위원이 앉아 있으면 더 일찍 본다."""
+    if os.environ.get('PTSSAM_INTERRUPTIONS', 'on').strip().lower() in ('off', '0', 'false'):
+        return False
+    hostile = any((p or {}).get('attitude') == 'hostile' for p in ((state or {}).get('persona_settings') or {}).values())
+    min_elapsed = _env('PTSSAM_INTERRUPT_MIN_SEC_HOSTILE', 6) if hostile else _env('PTSSAM_INTERRUPT_MIN_SEC', 9)
+    max_checks = int(_env('PTSSAM_INTERRUPT_MAX_CHECKS', 3))
+    return elapsed_sec >= min_elapsed and partial_chars >= 40 and checks_done < max_checks

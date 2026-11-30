@@ -32,6 +32,7 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
   PTSSAM_SMART_TURN_THRESHOLD  Smart Turn p(complete) 기준(기본 0.5)
   PTSSAM_SESSION_STT         deepgram(DEEPGRAM_API_KEY 가 있으면 기본) | sensevoice. deepgram 은 턴마다 스트리밍 전사하고,
                                실패하면 턴 전체를 REST → SenseVoice 순으로 다시 전사한다(설정은 deepgram_stt.py)
+  PTSSAM_INTERRUPTIONS       on(기본)|off. 답변 중 다른 위원 끼어들기(PTSSAM_INTERRUPT_CHECK_SEC마다 턴 로직에 묻는다)
   PTSSAM_TTS                 off면 TTS 없이 글자만(audio=null)
   PTSSAM_TTS_MODEL / PTSSAM_TTS_VOICE   OpenAI TTS 모델·기본 목소리(기본 gpt-4o-mini-tts / marin)
   PTSSAM_VOICE_MODELS_DIR    음성 모델 폴더(기본 poc-realtime-qna/models/voice, 클러스터는 EFS voice-models)
@@ -194,6 +195,11 @@ def openai_tts(text: str, voice: str | None) -> bytes | None:
         model=os.environ.get('PTSSAM_TTS_MODEL', 'gpt-4o-mini-tts'),
         voice=voice or os.environ.get('PTSSAM_TTS_VOICE', 'marin'), input=text, response_format='pcm')
     return response.read()
+
+
+def interruptions_enabled() -> bool:
+    """PTSSAM_INTERRUPTIONS: on(기본) | off. 켜져 있어도 판단 조건은 턴 로직이 정한다."""
+    return os.environ.get('PTSSAM_INTERRUPTIONS', 'on').strip().lower() not in ('off', '0', 'false')
 
 
 def session_stt() -> str:
@@ -595,6 +601,8 @@ class AudioSession:
         self._listen_since = time.monotonic()
         self._listening = turn_id
         self._open_stream(turn_id)
+        if hasattr(self.handler, 'maybe_interrupt') and interruptions_enabled():
+            self._spawn(self._interruption_watch(turn_id))
 
     def _open_stream(self, turn_id: str) -> None:
         self._drop_stream()
@@ -609,6 +617,40 @@ class AudioSession:
 
     async def _on_partial(self, text: str) -> None:
         self.partial_text = text
+
+    async def _interruption_watch(self, turn_id: str) -> None:
+        """답변을 듣는 동안 PTSSAM_INTERRUPT_CHECK_SEC(기본 4초)마다 턴 로직에 끼어들기를 묻는다.
+        판단 조건(시간 · 중간 전사 길이 · 횟수)은 턴 로직(마스터 오케스트레이터)이 정한다."""
+        interval = float(os.environ.get('PTSSAM_INTERRUPT_CHECK_SEC', '4') or 4)
+        speech_since = None
+        while True:
+            await asyncio.sleep(interval)
+            if self._listening != turn_id or self.ended or self.closed:
+                return
+            if not self._collector.speech_started:
+                continue
+            speech_since = speech_since or time.monotonic() - interval
+            partial = self.partial_text.strip()
+            try:
+                question = await self.handler.maybe_interrupt(turn_id, partial, time.monotonic() - speech_since)
+            except Exception:
+                logger.warning('interruption check failed for turn %s', turn_id, exc_info=True)
+                continue
+            if question is not None:
+                await self._interrupt(turn_id, question)
+                return
+
+    async def _interrupt(self, turn_id: str, question: OutgoingQuestion) -> None:
+        """다른 위원이 끼어든다: 이 턴을 INTERRUPTED로 끝내고(전사는 하지 않는다) 끼어든 질문을 보낸다."""
+        if self._listening != turn_id:
+            return
+        self._listening = None
+        self._drop_stream()
+        await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
+        try:
+            await self.handler.send_interruption(question)
+        except Exception:
+            logger.exception('could not send the interruption question for turn %s', turn_id)
 
     def _take_stream(self, turn_id: str):
         stream, self._stream = (self._stream, None) if self._stream_turn == turn_id else (None, self._stream)

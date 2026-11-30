@@ -58,10 +58,27 @@ class FakeTurns:
     async def on_answer_finish(self, turn_id):
         return None
 
+
     async def on_session_end(self, reason='USER'):
         self.ended_with = reason
         await self.transport.send_event('session.ended', {'reason': reason, 'completedTurns': len(self.turns),
                                                           'mainAsked': len(self.turns) + 1, 'followupsAsked': 0})
+
+class InterruptingTurns(FakeTurns):
+    """답변 도중 두 번째 확인에서 끼어든다(조건 판단은 턴 로직 몫이라 여기서는 횟수만 센다)."""
+
+    def __init__(self, transport, **kwargs):
+        super().__init__(transport, **kwargs)
+        self.checks, self.interrupted = [], []
+
+    async def maybe_interrupt(self, turn_id, partial, elapsed_sec):
+        self.checks.append((turn_id, elapsed_sec))
+        return question(9, kind='INTERRUPTION') if len(self.checks) == 2 else None
+
+    async def send_interruption(self, q):
+        self.interrupted.append(q.turn_id)
+        await self.transport.send_question(q, None)
+
 
 
 class Engines:
@@ -364,6 +381,27 @@ class SessionAudioTest(unittest.TestCase):
                 [stream] = engines.streams
                 self.assertGreater(stream.frames, 0)
                 self.assertTrue(stream.finished and stream.closed)
+
+    def test_interruption_ends_turn_as_interrupted_and_sends_question(self):
+        os.environ['PTSSAM_INTERRUPT_CHECK_SEC'] = '0.1'
+        self.addCleanup(os.environ.pop, 'PTSSAM_INTERRUPT_CHECK_SEC', None)
+        app = FastAPI()
+        engines = Engines()
+        app.include_router(SA.create_router(handler_factory=lambda t: InterruptingTurns(t, n=2),
+                                            engines_factory=engines.build))
+        with TestClient(app) as client, self.connect(client) as ws:
+            self.start(ws)
+            for _ in range(20):                       # 말하는 중(무음 없음) → 끼어들기 확인이 돈다
+                ws.send_bytes(SPEECH)
+                time.sleep(0.02)
+            end = self.recv_turn_end(ws)
+            self.assertEqual((end['turnId'], end['reason'], end['speechEndMs']), ('t1', 'INTERRUPTED', None))
+            ask, _ = self.recv_question(ws)
+            self.assertEqual((ask['data']['turnId'], ask['data']['kind']), ('t9', 'INTERRUPTION'))
+        turns = FakeTurns.instances[-1]
+        self.assertEqual(turns.interrupted, ['t9'])
+        self.assertEqual(turns.turns, [])             # 끼어든 턴은 전사·on_turn_end 없이 끝난다
+        self.assertEqual(engines.stt_inputs, [])
 
     def test_text_only_when_tts_fails(self):
         with self.client(Engines(tts_fail=True), n=1) as client, self.connect(client) as ws:
