@@ -404,5 +404,48 @@ class SqliteToPgMigrationTest(unittest.TestCase):
             self.assertEqual(conn.execute(f'SELECT session_id FROM "{self.SCHEMA}".question_vectors').fetchone()[0], 's1')
 
 
+
+class PrepareOnStartTest(unittest.TestCase):
+    """서버 시작 때 스키마 준비(PTSSAM_PG_PREPARE_ON_START). 백엔드가 sqlite여도 돌고, 실패해도 예외를 올리지 않는다."""
+
+    def setUp(self):
+        self._saved = dict(dbconn._overrides)
+        dbconn._overrides.clear()
+
+    def tearDown(self):
+        dbconn._overrides.clear()
+        dbconn._overrides.update(self._saved)
+
+    def test_off_by_default(self):
+        with patch.dict(os.environ, {'PTSSAM_PG_PREPARE_ON_START': ''}):
+            self.assertIsNone(dbconn.prepare_schema_on_start())
+
+    def test_failure_does_not_raise(self):
+        env = {'PTSSAM_PG_PREPARE_ON_START': '1', 'PTSSAM_DB_BACKEND': 'sqlite', 'PTSSAM_PG_DSN': ''}
+        with patch.dict(os.environ, env):
+            message = dbconn.prepare_schema_on_start()
+        self.assertTrue(message.startswith('PostgreSQL schema prepare skipped: DbConfigurationError'), message)
+
+    @needs_pg
+    def test_creates_schema_while_backend_is_sqlite(self):
+        import psycopg
+        schema = 'ptssam_test_prepare'
+        with psycopg.connect(PG_DSN, autocommit=True) as conn:
+            conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+        env = {'PTSSAM_PG_PREPARE_ON_START': '1', 'PTSSAM_DB_BACKEND': 'sqlite',
+               'PTSSAM_PG_DSN': PG_DSN, 'PTSSAM_PG_SCHEMA': schema, 'PTSSAM_PG_ENSURE_SCHEMA': '1'}
+        try:
+            with patch.dict(os.environ, env):
+                self.assertFalse(dbconn.is_postgres())
+                first = dbconn.prepare_schema_on_start()
+                second = dbconn.prepare_schema_on_start()
+            self.assertRegex(first, rf"schema '{schema}' ready: [1-9][0-9]* tables")
+            self.assertEqual(first, second)
+        finally:
+            dbconn.forget_schema(schema)
+            with psycopg.connect(PG_DSN, autocommit=True) as conn:
+                conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
 if __name__ == '__main__':
     unittest.main()

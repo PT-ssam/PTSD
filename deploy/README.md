@@ -99,7 +99,8 @@ BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 limits 는 CPU 
 AI 작업 상태(BE↔AI ID 연결, 분석 원본, 작업 기록, 회차 상태, 질문 벡터)를 PVC 의 SQLite 에서 BE 와 같은 RDS 의 `ai` 스키마로 옮긴다. BE 담당 승인 완료. BE 테이블(`public`)은 건드리지 않는다.
 
 - 접속: `rds-credentials` 의 `PGHOST`·`PGDATABASE`·`PGUSER`·`PGPASSWORD` 를 환경 변수로 받고, `PTSSAM_PG_DSN=sslmode=require` 만 ConfigMap 에 둔다. 새 Secret 은 만들지 않는다.
-- 스키마: AI 가 처음 연결할 때 `migrations/postgres/037_ai_schema.sql` 을 멱등 적용한다(`CREATE SCHEMA IF NOT EXISTS ai` 포함). Flyway 밖에서 관리한다.
+- 스키마: `PTSSAM_PG_PREPARE_ON_START=1` 이라 **배포 때 서버가 시작하면서** `migrations/postgres/037_ai_schema.sql` 을 멱등 적용한다(`CREATE SCHEMA IF NOT EXISTS ai` 포함). 백엔드가 아직 sqlite여도 돈다. Flyway 밖에서 관리한다.
+  - 확인: 파드 로그 첫 줄 `PostgreSQL schema 'ai' ready: N tables`. 실패하면 `PostgreSQL schema prepare skipped: …` 경고만 남기고 서버는 SQLite 로 정상 기동한다.
 - 켜는 순서 (SQLite 데이터를 잃지 않게):
   1. 이 설정이 들어간 이미지가 main 으로 배포된 상태에서(아직 `PTSSAM_DB_BACKEND=sqlite`) 옮길 내용을 확인한다(dry-run, 쓰지 않음)
      `kubectl -n u1-6 exec deploy/ai-server -- .venv/bin/python tools/migrate_sqlite_to_pg.py`

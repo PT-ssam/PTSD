@@ -14,6 +14,8 @@ PostgreSQL 환경 변수
                            migrations/postgres/037_ai_schema.sql 을 적용한다(멱등). 0이면 아무 DDL도 미리 돌리지 않는다
                            (모듈이 쓰는 CREATE TABLE IF NOT EXISTS 는 그대로 돈다).
   PTSSAM_PG_LOCK_TIMEOUT_MS  잠금 대기 상한(기본 15000). SQLite busy timeout(10초)과 같은 역할.
+  PTSSAM_PG_PREPARE_ON_START  1이면 서버 시작 때(백엔드가 아직 sqlite여도) PostgreSQL에 접속해 스키마를 만든다.
+                           SQLite → PostgreSQL 전환 전에 스키마를 미리 준비하는 용도. 실패해도 서버는 뜬다(경고만).
 
 SQLite 경로(path)는 PostgreSQL에서는 무시한다. 모든 저장소가 한 스키마를 같이 쓴다(테이블 이름은 저장소끼리 겹치지 않는다).
 테스트만 ``configure(schema_per_path=True)`` 로 SQLite 파일 경로마다 별도 스키마를 써서 테스트끼리 섞이지 않게 한다.
@@ -179,6 +181,32 @@ def _prepare_schema(conn, dsn: str, schema: str) -> None:
             elif not exists:
                 raise DbConfigurationError(f'PostgreSQL 스키마 {schema!r} 가 없습니다. 037_ai_schema.sql 을 먼저 적용하세요.')
         _schema_ready.add(key)
+
+
+def _truthy(name: str, default: str = '0') -> bool:
+    return os.environ.get(name, default).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def prepare_schema_on_start() -> str | None:
+    """``PTSSAM_PG_PREPARE_ON_START=1`` 이면 PostgreSQL에 접속해 스키마(037)를 멱등 적용한다.
+
+    백엔드가 sqlite여도 돈다(전환 전에 스키마만 준비). 결과 한 줄을 돌려주고, 꺼져 있으면 None.
+    접속·권한 실패는 예외를 올리지 않는다 — 스키마 준비 때문에 지금 쓰는 SQLite 서비스가 못 뜨면 안 된다.
+    """
+    if not _truthy('PTSSAM_PG_PREPARE_ON_START'):
+        return None
+    try:
+        dsn, schema = pg_dsn(), base_schema()
+        conn = _raw_connect(dsn, schema)
+        try:
+            cur = conn.execute(
+                "SELECT count(*) FROM information_schema.tables WHERE table_schema=%s", (schema,))
+            tables = cur.fetchone()[0]
+        finally:
+            conn.close()
+        return f'PostgreSQL schema {schema!r} ready: {tables} tables'
+    except Exception as exc:  # noqa: BLE001 — 시작을 막지 않는다
+        return f'PostgreSQL schema prepare skipped: {type(exc).__name__}: {str(exc).splitlines()[0][:200]}'
 
 
 def migration_sql(schema: str = 'ai') -> str:
