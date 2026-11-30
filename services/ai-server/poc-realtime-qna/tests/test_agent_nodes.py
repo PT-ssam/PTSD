@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 
 from src import ab_agents
 from src.ai_eval import agent_loop as A, agent_nodes as N, round_reports as RR, rounds
+from src.ai_eval import dbconn
 from src.ai_eval.bedrock_gateway import StructuredOutputError
 from src.ai_eval.contracts import named_contract
 from tests import test_rounds as T
@@ -258,7 +259,7 @@ class RoundIntegrationTest(T.RoundApiTest):
         return started['round_id'], [q for q in state['questions'] if q.get('origin') == 'DYNAMIC']
 
     def flow_steps(self, rid):
-        with sqlite3.connect(os.environ['PTSSAM_LAB_DB_PATH']) as db:
+        with dbconn.connect(os.environ['PTSSAM_LAB_DB_PATH']) as db:
             return db.execute("SELECT step, status, output_json FROM lab_flow_steps WHERE round_id=? AND step LIKE '%:agent'",
                               (rid,)).fetchall()
 

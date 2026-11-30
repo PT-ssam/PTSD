@@ -61,7 +61,8 @@ def link_project_for_draft(be_project_id: str, job_id: str, project_id: str, fil
             'INSERT OR REPLACE INTO ai_be_projects '
             'SELECT project_id, ?, ?, ? FROM ai_be_draft_jobs WHERE job_id=? AND rowid=('
             'SELECT rowid FROM ai_be_draft_jobs WHERE project_id=? '
-            "ORDER BY json_extract(body_json, '$.submittedAt') DESC, rowid DESC LIMIT 1) AND project_id=?",
+            # submittedAt 이 없는 옛 요청은 가장 오래된 것으로 본다(SQLite·PostgreSQL 모두 NULLS LAST)
+            "ORDER BY json_extract(body_json, '$.submittedAt') DESC NULLS LAST, rowid DESC LIMIT 1) AND project_id=?",
             (project_id, json.dumps(file_map), _now(), job_id, be_project_id, be_project_id),
         )
         return result.rowcount == 1
@@ -161,7 +162,7 @@ def persona_questions(job_id: str, be_persona_id, attempt_no: int = 1) -> list[d
     """같은 작업으로 이미 만든 위원 질문(재실행 때 다시 만들지 않는다)."""
     with _db() as db:
         rows = db.execute('SELECT question_json FROM ai_be_persona_questions WHERE job_id=? AND be_persona_id=? '
-                          "AND COALESCE(json_extract(question_json, '$._be_attempt_no'), 1)=? ORDER BY rowid",
+                          "AND COALESCE(CAST(json_extract(question_json, '$._be_attempt_no') AS INTEGER), 1)=? ORDER BY rowid",
                           (str(job_id), str(be_persona_id), attempt_no)).fetchall()
     return [_decode_persona_question(row['question_json']) for row in rows]
 

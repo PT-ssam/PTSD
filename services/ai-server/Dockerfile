@@ -28,6 +28,7 @@ RUN uv venv .venv --python 3.12 \
 
 COPY poc-realtime-qna/src ./src
 COPY poc-realtime-qna/contracts ./contracts
+COPY poc-realtime-qna/migrations ./migrations
 COPY docs/ai-contracts-v1.json docs/judge-personas-v1.json /app/docs/
 
 ENV PYTHONUNBUFFERED=1 \

@@ -9,6 +9,7 @@ import os
 import hashlib
 import json
 import sqlite3
+from . import dbconn
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ class LocalEvaluationStore:
             return connection.execute("SELECT 1").fetchone()[0] == 1
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=10)
+        connection = dbconn.connect(self.path, timeout=10)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
