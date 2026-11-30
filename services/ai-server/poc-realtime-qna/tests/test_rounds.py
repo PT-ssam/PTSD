@@ -357,11 +357,8 @@ class RoundApiTest(unittest.TestCase):
 
     def make_project(self, analysis, status='READY'):
         project_id = str(uuid.uuid4())
-        with rounds._db() as db:
-            db.execute('INSERT INTO lab_projects(id,title,owner_id,status,analysis_json) VALUES(?,?,?,?,?)',
-                       (project_id, '테스트 제안', self.owner, status, json.dumps(analysis, ensure_ascii=False)))
-            db.execute('INSERT OR IGNORE INTO lab_project_files(id,project_id,kind,filename,size,stored_path) VALUES(?,?,?,?,?,?)',
-                       ('file-rfp', project_id, 'RFP', 'RFP_원문.pdf', 10, '/dev/null'))
+        lab_store.seed_project(project_id, title='테스트 제안', owner_id=self.owner, status=status, analysis=analysis)
+        lab_store.seed_file(project_id, 'file-rfp', 'RFP', 'RFP_원문.pdf', 10, '/dev/null')
         return project_id
 
     def start(self):

@@ -10,6 +10,7 @@ web_demo.py(PoC 화면 · 회원가입 · 로그인 · 관리자 · 일정 · /a
 """
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -21,6 +22,8 @@ from .ai_eval import document_jobs
 from .ai_eval.object_storage import configured_bucket
 from .service_profile import profile
 
+logger = logging.getLogger('ptssam.service_app')
+
 legacy = profile() == 'legacy'
 if legacy:
     runner = document_jobs.runner
@@ -30,13 +33,36 @@ else:
     router = api.router
 
 
+def _recover_jobs_with_retry(attempts: int = 12) -> bool:
+    """미완료 초안·위원 작업 복구. 작업 기록이 BE(PTSSAM_STATE_BACKEND=be)에 있으면 BE 가 아직 안 떴을 수 있으니
+    서버 시작을 막지 않고 뒤에서 다시 시도한다(5초부터 두 배씩, 최대 60초 간격)."""
+    import time
+    delay = 5.0
+    for attempt in range(1, attempts + 1):
+        try:
+            recover_draft_jobs()
+            recover_persona_jobs()
+            return True
+        except Exception as exc:  # noqa: BLE001 - 저장소에 닿지 못함 등
+            logger.warning('job recovery attempt %d/%d failed: %s: %s', attempt, attempts, type(exc).__name__, exc)
+            if attempt < attempts:
+                time.sleep(delay)
+                delay = min(60.0, delay * 2)
+    logger.error('job recovery gave up after %d attempts', attempts)
+    return False
+
+
+def _start_job_recovery() -> None:
+    import threading
+    threading.Thread(target=_recover_jobs_with_retry, name='job-recovery', daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if not legacy:
         validate_file_config()
-    if ai_jobs_enabled:
-        recover_draft_jobs()
-        recover_persona_jobs()
+    if ai_jobs_enabled and not _recover_jobs_with_retry(attempts=1):   # 바로 한 번, 안 되면 뒤에서 다시 시도
+        _start_job_recovery()
 
     # 기존 문서 분석 작업의 미전송 콜백과 큐를 복구한다.
     if legacy:

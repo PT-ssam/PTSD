@@ -74,24 +74,6 @@ class RoundConflict(RuntimeError):
 
 # ---------------------------------------------------------------- persistence helpers
 
-_PROJECT_COLUMNS = {'analysis_json': 'TEXT', 'status': "TEXT NOT NULL DEFAULT 'READY'"}
-
-
-def _db() -> sqlite3.Connection:
-    db = lab_store._connect()
-    # The proposal columns are owned by the proposals module; make sure the two this module reads
-    # exist so rounds work regardless of start-up order (idempotent, same definitions as the spec).
-    columns = {row['name'] for row in db.execute('PRAGMA table_info(lab_projects)')}
-    for name, ddl in _PROJECT_COLUMNS.items():
-        if name not in columns:
-            try:
-                db.execute(f'ALTER TABLE lab_projects ADD COLUMN {name} {ddl}')
-            except sqlite3.OperationalError as exc:
-                if 'duplicate column' not in str(exc).lower():
-                    raise
-    return db
-
-
 def _owner() -> str | None:
     return current_user.get()
 
@@ -101,10 +83,7 @@ def _now() -> str:
 
 
 def get_project(project_id: str, owner: str | None) -> dict | None:
-    with _db() as db:
-        row = db.execute('SELECT * FROM lab_projects WHERE id=? AND deleted_at IS NULL AND (? IS NULL OR owner_id=?)',
-                         (project_id, owner, owner)).fetchone()
-    return dict(row) if row else None
+    return lab_store.get_proposal(project_id, owner)
 
 
 def project_analysis(project: dict) -> dict:
@@ -114,69 +93,59 @@ def project_analysis(project: dict) -> dict:
         return {}
 
 
-def get_round(round_id: str, owner: str | None) -> dict | None:
-    with _db() as db:
-        row = db.execute('''SELECT s.id, s.project_id, s.owner_id, s.state_json FROM lab_sessions s
-                            JOIN lab_projects p ON p.id = s.project_id
-                            WHERE s.id=? AND p.deleted_at IS NULL AND (? IS NULL OR s.owner_id=?)''',
-                         (round_id, owner, owner)).fetchone()
-    if row is None:
+# 회차 = lab_sessions 문서(ai_records, PTSD-254) 중 state.kind == "round" 인 것. 제안이 삭제되면 보이지 않는다.
+
+def _round_doc(row: dict | None, owner: str | None) -> dict | None:
+    if row is None or (owner is not None and row.get('owner_id') != owner):
         return None
-    state = json.loads(row['state_json'])
+    project = lab_store.PROJECTS.get(lab_store.key(row['project_id'])) if row.get('project_id') else None
+    if project is None or project.get('deleted_at') is not None:
+        return None
+    state = row.get('state') or {}
     if state.get('kind') != 'round':
         return None
-    return {'id': row['id'], 'project_id': row['project_id'], 'owner_id': row['owner_id'], 'state': state}
+    return {'id': row['id'], 'project_id': row['project_id'], 'owner_id': row.get('owner_id'), 'state': state}
+
+
+def get_round(round_id: str, owner: str | None) -> dict | None:
+    return _round_doc(lab_store.SESSIONS.get(lab_store.key(round_id)), owner)
 
 
 def list_rounds(project_id: str, owner: str | None) -> list[dict]:
     """Rounds of one proposal, oldest first (by round_no)."""
-    with _db() as db:
-        rows = db.execute('''SELECT s.id, s.project_id, s.owner_id, s.state_json FROM lab_sessions s
-                             JOIN lab_projects p ON p.id = s.project_id
-                             WHERE s.project_id=? AND p.deleted_at IS NULL AND (? IS NULL OR s.owner_id=?)''',
-                          (project_id, owner, owner)).fetchall()
-    result = []
-    for row in rows:
-        state = json.loads(row['state_json'])
-        if state.get('kind') == 'round':
-            result.append({'id': row['id'], 'project_id': row['project_id'], 'owner_id': row['owner_id'], 'state': state})
+    result = [doc for doc in (_round_doc(row, owner) for row in lab_store._sessions(project_id)) if doc]
     return sorted(result, key=lambda item: (item['state'].get('round_no') or 0, item['id']))
 
 
 def _insert_round(round_id: str, project_id: str, owner: str | None, state: dict) -> None:
-    with _db() as db:
-        db.execute('INSERT INTO lab_sessions(id,project_id,state_json,owner_id) VALUES(?,?,?,?)',
-                   (round_id, project_id, json.dumps(state, ensure_ascii=False, allow_nan=False), owner))
+    now = lab_store._ts()
+    json.dumps(state, ensure_ascii=False, allow_nan=False)        # 예전과 같이 NaN 같은 값은 거부
+    if not lab_store.SESSIONS.insert(lab_store.key(round_id), {
+            'id': round_id, 'project_id': project_id, 'owner_id': owner, 'state': state, 'created_at': now,
+            'updated_at': now, 'seq': lab_store.now_seq()}):
+        raise sqlite3.IntegrityError(f'round already exists: {round_id}')
 
 
 def _write_state(round_id: str, owner: str | None, state: dict) -> bool:
-    with _db() as db:
-        cursor = db.execute('UPDATE lab_sessions SET state_json=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id IS ?',
-                            (json.dumps(state, ensure_ascii=False, allow_nan=False), round_id, owner))
-    return cursor.rowcount > 0
+    json.dumps(state, ensure_ascii=False, allow_nan=False)
+    return lab_store.SESSIONS.set(lab_store.key(round_id), when=lambda row: row.get('owner_id') == owner,
+                                  state=state, updated_at=lab_store._ts())
 
 
 def get_report(round_id: str) -> dict | None:
-    with _db() as db:
-        row = db.execute('SELECT report_json FROM lab_reports WHERE session_id=?', (round_id,)).fetchone()
-    return json.loads(row['report_json']) if row else None
+    row = lab_store.REPORTS.get(lab_store.key(round_id))
+    return row['report'] if row else None
 
 
 def save_report(round_id: str, report: dict) -> None:
-    with _db() as db:
-        db.execute('''INSERT INTO lab_reports(session_id, report_json) VALUES(?,?) ON CONFLICT(session_id)
-                      DO UPDATE SET report_json=excluded.report_json, updated_at=CURRENT_TIMESTAMP''',
-                   (round_id, json.dumps(report, ensure_ascii=False, allow_nan=False)))
+    json.dumps(report, ensure_ascii=False, allow_nan=False)
+    lab_store.REPORTS.put(lab_store.key(round_id), {'session_id': round_id, 'report': report,
+                                                    'updated_at': lab_store._ts()})
 
 
 def file_names(project_id: str) -> dict[str, str]:
-    """`lab_project_files.id -> filename`; the table may not exist yet (proposals module creates it)."""
-    try:
-        with _db() as db:
-            rows = db.execute('SELECT id, filename FROM lab_project_files WHERE project_id=?', (project_id,)).fetchall()
-    except sqlite3.OperationalError:
-        return {}
-    return {row['id']: row['filename'] for row in rows}
+    """`lab_project_files.id -> filename`."""
+    return {row['id']: row['filename'] for row in lab_store.list_project_files(project_id)}
 
 
 _locks: dict[str, threading.Lock] = {}
@@ -1253,17 +1222,13 @@ def recover_interrupted_rounds() -> dict[str, int]:
     Each round is handled on its own; a failure is logged and the scan continues."""
     summary = {'judgments': 0, 'reports': 0, 'failed': 0}
     try:
-        with _db() as db:
-            rows = db.execute('SELECT s.id, s.owner_id, s.state_json FROM lab_sessions s '
-                              'JOIN lab_projects p ON p.id = s.project_id WHERE p.deleted_at IS NULL').fetchall()
+        rows = [doc for doc in (_round_doc(row, None) for row in lab_store._sessions()) if doc]
     except Exception:   # never block server start-up
         logger.exception('round recovery scan failed')
         return {**summary, 'failed': 1}
     for row in rows:
         try:
-            state = json.loads(row['state_json'])
-            if state.get('kind') != 'round':
-                continue
+            state = row['state']
             round_id, owner = row['id'], row['owner_id']
             pending = any(turn.get('judgment_status') == 'pending' for turn in state.get('turns', []))
             stuck_report = state.get('status') == 'REPORTING'
@@ -1652,8 +1617,7 @@ def round_snapshot(round_id: str, owner: str | None) -> dict:
 
 def purge_project_question_sets(project_id: str) -> None:
     """Drop the live question sets of every round of a proposal (call before/after proposal deletion)."""
-    with _db() as db:
-        ids = [row['id'] for row in db.execute('SELECT id FROM lab_sessions WHERE project_id=?', (project_id,))]
+    ids = [row['id'] for row in lab_store._sessions(project_id)]
     store = _store()
     for round_id in ids:
         try:
@@ -1666,9 +1630,8 @@ def delete_round(round_id: str, owner: str | None) -> None:
     with round_lock(round_id):
         if get_round(round_id, owner) is None:
             raise KeyError(NOT_FOUND)
-        with _db() as db:
-            db.execute('DELETE FROM lab_reports WHERE session_id=?', (round_id,))
-            db.execute('DELETE FROM lab_sessions WHERE id=? AND owner_id IS ?', (round_id, owner))
+        lab_store.REPORTS.delete(lab_store.key(round_id))
+        lab_store.SESSIONS.delete(lab_store.key(round_id))
     try:
         _store().delete(round_id)
     except QuestionStoreUnavailable:
