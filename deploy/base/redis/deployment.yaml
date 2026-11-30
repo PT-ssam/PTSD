@@ -1,4 +1,4 @@
-# backend-api 의 리프레시 토큰 저장소.
+# backend-api 의 리프레시 토큰 저장소(DB 0) · ai-server 파일 작업 큐(DB 1).
 # 데이터는 메모리에만 둔다(디스크 저장 끔). 매일 밤 클러스터가 꺼지면 비워지며, 사용자는 다시 로그인한다.
 apiVersion: apps/v1
 kind: Deployment

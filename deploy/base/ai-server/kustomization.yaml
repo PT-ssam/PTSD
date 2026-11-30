@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+# PVC(ai-server-data)는 CI 권한 밖이라 deploy/manual/ai-server-pvc.yaml 에 있다
 resources:
-  - pvc.yaml
   - deployment.yaml
   - service.yaml
   - file-worker.yaml # 파일 파싱·임베딩 worker (같은 이미지, 명령만 다름)

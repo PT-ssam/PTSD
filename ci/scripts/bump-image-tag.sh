@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kustomization.yaml 의 images 에서 해당 서비스의 newTag 만 바꾼다. (주석·형식 유지)
 # 사용: ci/scripts/bump-image-tag.sh <overlay 폴더> <서비스> <태그>
-# 예:   ci/scripts/bump-image-tag.sh deploy/overlays/dev backend-api 0.1.0-a1b2c3d
+# 예:   ci/scripts/bump-image-tag.sh deploy/overlays/dev/backend-api backend-api backend-api-a1b2c3d
 set -euo pipefail
 
 overlay="${1:?overlay 폴더}"; svc="${2:?서비스 이름}"; tag="${3:?태그}"

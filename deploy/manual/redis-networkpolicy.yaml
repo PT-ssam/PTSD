@@ -1,0 +1,25 @@
+# Redis 는 비밀번호가 없으므로 backend-api · ai-server · ai-file-worker(파일 작업 큐) 파드만 접근하도록 제한한다.
+# CI 배포 역할은 NetworkPolicy 권한이 없어 CI 가 적용하지 않는다. 허용 대상을 바꿀 때 team-kubectl 로 적용한다:
+#   kubectl -n u1-6 diff -f deploy/manual/redis-networkpolicy.yaml   # 바뀌는 내용 확인
+#   kubectl apply -f deploy/manual/redis-networkpolicy.yaml
+# Redis 에 접근하는 새 서비스를 추가하면 여기에 라벨을 넣지 않는 한 연결이 타임아웃된다
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-allow-backend-api
+  namespace: u1-6
+  labels: { app.kubernetes.io/part-of: ptsd }
+spec:
+  podSelector:
+    matchLabels: { app: redis }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: backend-api }
+        - podSelector:
+            matchLabels: { app: ai-server }
+        - podSelector:
+            matchLabels: { app: ai-file-worker }
+      ports:
+        - { protocol: TCP, port: 6379 }
