@@ -1,0 +1,50 @@
+# 프론트엔드 정적 파일(nginx). 상태가 없어 교체 중 잠깐 2개가 떠도 자원이 작다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels: { app: frontend }
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels: { app: frontend }
+  template:
+    metadata:
+      labels: { app: frontend }
+    spec:
+      automountServiceAccountToken: false # 쿠버네티스 API 를 쓰지 않는다
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101 # nginx-unprivileged 이미지의 nginx 사용자
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: frontend
+          image: frontend # 실제 경로·태그는 배포 workflow 가 ECR 이미지로 지정
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources: # overlays/dev/frontend/resources.yaml 에서 환경별로 조정
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp } # nginx pid · 임시 파일 (이 이미지는 /tmp 에 쓴다)
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }

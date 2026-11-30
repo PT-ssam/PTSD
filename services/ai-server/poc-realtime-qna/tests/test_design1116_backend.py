@@ -51,9 +51,8 @@ class _Base(unittest.TestCase):
 
     def proposal(self, owner, title='제안 A', date=None, analysis=None):
         project_id = str(uuid.uuid4())
-        with lab_store._connect() as db:
-            db.execute('INSERT INTO lab_projects(id,title,owner_id,status,presentation_date,analysis_json) VALUES(?,?,?,?,?,?)',
-                       (project_id, title, owner, 'READY', date, json.dumps(analysis or make_analysis(), ensure_ascii=False)))
+        lab_store.seed_project(project_id, title=title, owner_id=owner, presentation_date=date,
+                               analysis=analysis or make_analysis())
         return project_id
 
 

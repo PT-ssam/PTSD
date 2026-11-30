@@ -194,7 +194,7 @@ async function go() {
 .sm-js b i.friendly { background: var(--okBg); color: var(--ok) }
 .sm-js b i.hostile { background: var(--badBg); color: var(--bad) }
 .sm-js small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.4; color: var(--ink2); word-break: keep-all }
-.sm-f { width: 36px; height: 36px; border-radius: 50%; overflow: hidden; flex: none; background: var(--seg) }
+.sm-f { width: 36px; height: 36px; border-radius: 9px; overflow: hidden; flex: none; background: var(--seg) }
 .sm-f :deep(svg) { width: 100%; height: 100% }
 .sm-sum { margin-top: 18px; border-top: 1px solid var(--line) }
 .sm-sum > div { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px }

@@ -66,8 +66,8 @@ class ClaimAndGapReportTest(T.RoundApiTest):
     def setUp(self):
         super().setUp()
         self.project_id = self.make_project(gap_analysis())
-        with RR.R._db() as db:   # the fixture file row belongs to the first project; move it to this one
-            db.execute('UPDATE lab_project_files SET project_id=? WHERE id=?', (self.project_id, 'file-rfp'))
+        from src.ai_eval import lab_store   # the fixture file row belongs to the first project; move it to this one
+        lab_store.FILES.set(lab_store.key('file-rfp'), project_id=self.project_id)
         store = LocalVectorStore(os.environ['PTSSAM_VECTOR_DB_PATH'], namespace='doc:claims', model_id='fake-embed', dimensions=64)
         store.upsert_many([('p', T.FakeProvider().embed([PROPOSAL['quote']])[0].vector, PROPOSAL),
                            ('r', T.FakeProvider().embed([RFP['quote']])[0].vector, RFP)])

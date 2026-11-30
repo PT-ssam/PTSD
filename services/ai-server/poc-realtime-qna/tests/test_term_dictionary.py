@@ -250,11 +250,8 @@ class TermApiTest(unittest.TestCase):
         self.pid = str(uuid.uuid4())
         doc = Path(self.tmp.name) / 'rfp.md'
         doc.write_text(DOC, encoding='utf-8')
-        with lab_store._connect() as db:
-            db.execute('INSERT INTO lab_projects(id,title,owner_id,status,analysis_json) VALUES(?,?,?,?,?)',
-                       (self.pid, '제안', self.owner, 'READY', '{}'))
-            db.execute('INSERT INTO lab_project_files(id,project_id,kind,filename,size,stored_path) VALUES(?,?,?,?,?,?)',
-                       ('f1', self.pid, 'RFP', 'rfp.md', doc.stat().st_size, str(doc)))
+        lab_store.seed_project(self.pid, title='제안', owner_id=self.owner, analysis={})
+        lab_store.seed_file(self.pid, 'f1', 'RFP', 'rfp.md', doc.stat().st_size, str(doc))
 
     def tearDown(self):
         self.a.close()

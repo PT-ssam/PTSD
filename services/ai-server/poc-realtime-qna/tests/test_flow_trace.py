@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from src.ai_eval import ai_log, flow_trace, lab_admin, lab_auth, question_store, tracing
+from src.ai_eval import ai_log, flow_trace, lab_admin, lab_auth, lab_store, question_store, tracing
 
 PASSWORD = 'correct horse battery staple'
 
@@ -252,12 +252,17 @@ class AdminFlowApiTest(FlowBase):
         self.user.post('/api/auth/register', json={'email': 'user@example.com', 'password': PASSWORD})
         with closing(ai_log.connect()) as db, db:
             self.owner = db.execute("SELECT id FROM lab_users WHERE email='user@example.com'").fetchone()[0]
-            db.execute("INSERT INTO lab_projects(id,title,owner_id,status,progress,analysis_json,analysis_started_at) VALUES "
-                       "('p1','MBTA',?, 'READY',100,'{}','2026-11-10T01:00:00.000Z')", (self.owner,))
-            state = {'kind': 'round', 'round_no': 2, 'status': 'REPORTED', 'started_at': '2026-11-10T02:00:00+00:00',
-                     'ended_at': '2026-11-10T02:10:00+00:00'}
-            db.execute("INSERT INTO lab_sessions(id,project_id,owner_id,state_json) VALUES ('r1','p1',?,?)",
-                       (self.owner, json.dumps(state)))
+        lab_store.seed_project('p1', title='MBTA', owner_id=self.owner, analysis={})
+        lab_store.PROJECTS.set(lab_store.key('p1'), analysis_started_at='2026-11-10T01:00:00.000Z')
+        state = {'kind': 'round', 'round_no': 2, 'status': 'REPORTED', 'started_at': '2026-11-10T02:00:00+00:00',
+                 'ended_at': '2026-11-10T02:10:00+00:00'}
+        self.put_session('r1', state)
+
+    def put_session(self, session_id, state, updated_at=None):
+        now = lab_store._ts()
+        lab_store.SESSIONS.put(lab_store.key(session_id), {'id': session_id, 'project_id': 'p1', 'owner_id': self.owner,
+                                                          'state': state, 'created_at': now, 'updated_at': updated_at or now,
+                                                          'seq': lab_store.now_seq()})
 
     def seed_round(self):
         flow_trace.record_step(flow='round', kind='http', step='답변 제출 (다음 질문 즉시 반환)', latency_ms=12,
@@ -362,10 +367,8 @@ class AdminFlowApiTest(FlowBase):
                 parsed = flow_trace._parse_ts('2026-11-10 04:52:19')
                 self.assertEqual(parsed.isoformat(), '2026-11-10T04:52:19+00:00')
                 self.assertEqual(flow_trace._parse_ts('2026-11-10T04:52:19.123Z').isoformat(), '2026-11-10T04:52:19.123000+00:00')
-                with closing(ai_log.connect()) as db, db:
-                    state = {'kind': 'round', 'round_no': 3, 'status': 'REPORTED', 'started_at': '2026-11-10T04:51:32+00:00'}
-                    db.execute("INSERT INTO lab_sessions(id,project_id,owner_id,state_json,updated_at) VALUES ('rz','p1',?,?,'2026-11-10 04:52:19')",
-                               (self.owner, json.dumps(state)))
+                state = {'kind': 'round', 'round_no': 3, 'status': 'REPORTED', 'started_at': '2026-11-10T04:51:32+00:00'}
+                self.put_session('rz', state, updated_at='2026-11-10 04:52:19')
                 run = next(r for r in self.admin.get('/api/admin/flows?kind=report').json()['runs'] if r['run_id'] == 'rz')
                 self.assertEqual(run['duration_ms'], 47_000)
             finally:

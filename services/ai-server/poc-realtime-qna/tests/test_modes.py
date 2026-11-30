@@ -11,7 +11,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import modes, question_store, round_reports, rounds
+from src.ai_eval import lab_store, modes, question_store, round_reports, rounds
 from src.ai_eval.lab_auth import auth_middleware, router as auth_router
 from tests.test_rounds import FakeGateway, FakeProvider, make_analysis
 
@@ -226,9 +226,7 @@ class ModeRoundApiTest(unittest.TestCase):
         self.assertEqual(self.client.post('/api/auth/register', json={'email': 'm@example.com', 'password': 'correct horse battery staple'}).status_code, 200)
         self.owner = self.client.get('/api/auth/me').json()['user']['id']
         self.project_id = str(uuid.uuid4())
-        with rounds._db() as db:
-            db.execute('INSERT INTO lab_projects(id,title,owner_id,status,analysis_json) VALUES(?,?,?,?,?)',
-                       (self.project_id, '모드 테스트', self.owner, 'READY', json.dumps(make_analysis(), ensure_ascii=False)))
+        lab_store.seed_project(self.project_id, title='모드 테스트', owner_id=self.owner, analysis=make_analysis())
 
     def fake_tts(self, text, judge_key, tts=None):
         self.tts_calls.append((text, judge_key, tts, threading.current_thread().name))

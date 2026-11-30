@@ -5,12 +5,14 @@ from unittest.mock import patch
 import httpx
 
 from src.ai_eval import inference_client
+from src.ai_eval import embeddings
 from src.ai_eval.embeddings import BGEM3Provider, configured_embedding_provider, remote_embedding_endpoint
 from src.ai_eval.inference_client import InferenceClient
 
 TOKEN = 'b' * 40
 URL = 'https://embed.example.ts.net'
-CLEAR = {'PTSSAM_EMBED_URL': '', 'PTSSAM_EMBED_TOKEN': '', 'PTSSAM_INFERENCE_URL': '', 'PTSSAM_INFERENCE_TOKEN': ''}
+CLEAR = {'PTSSAM_EMBED_URL': '', 'PTSSAM_EMBED_TOKEN': '', 'PTSSAM_INFERENCE_URL': '', 'PTSSAM_INFERENCE_TOKEN': '',
+         'FILE_EMBEDDING_PROVIDER': '', 'FILE_EMBEDDING_URL': '', 'FILE_EMBEDDING_TOKEN': '', 'PTSSAM_LOCAL_EMBEDDING': ''}
 
 
 def _vector_body(request):
@@ -37,6 +39,52 @@ class RemoteEmbeddingRoutingTests(unittest.TestCase):
     def test_embed_token_falls_back_to_inference_token(self):
         with patch.dict(os.environ, {**CLEAR, 'PTSSAM_EMBED_URL': URL, 'PTSSAM_INFERENCE_TOKEN': TOKEN}):
             self.assertEqual(remote_embedding_endpoint(), (URL, TOKEN))
+
+
+class FileWorkerFallbackAndLocalGuardTests(unittest.TestCase):
+    """11/30 dev: ai-server 분석이 원격 설정이 없어 BGE-M3 를 파드 안에 올리다 OOMKilled 됐다."""
+
+    FILE = {'FILE_EMBEDDING_PROVIDER': 'remote', 'FILE_EMBEDDING_URL': URL, 'FILE_EMBEDDING_TOKEN': TOKEN}
+
+    def test_analysis_reuses_the_file_worker_remote(self):
+        with patch.dict(os.environ, {**CLEAR, **self.FILE}):
+            self.assertEqual(remote_embedding_endpoint(), (URL, TOKEN))
+            provider = configured_embedding_provider()
+            self.assertIsInstance(provider, InferenceClient)
+            self.assertEqual(provider._base_url, URL)
+
+    def test_file_worker_url_is_used_only_in_remote_mode(self):
+        with patch.dict(os.environ, {**CLEAR, **self.FILE, 'FILE_EMBEDDING_PROVIDER': 'local'}):
+            self.assertIsNone(remote_embedding_endpoint())
+
+    def test_explicit_embed_url_wins_over_the_file_worker(self):
+        other = 'https://other.example.ts.net'
+        with patch.dict(os.environ, {**CLEAR, **self.FILE, 'PTSSAM_EMBED_URL': other, 'PTSSAM_EMBED_TOKEN': TOKEN}):
+            self.assertEqual(remote_embedding_endpoint()[0], other)
+
+    def test_trailing_v1_embed_is_stripped(self):
+        for url in (URL + '/v1/embed', URL + '/v1/embed/', URL + '/'):
+            with self.subTest(url=url), patch.dict(os.environ, {**CLEAR, **self.FILE, 'FILE_EMBEDDING_URL': url}):
+                self.assertEqual(remote_embedding_endpoint()[0], URL)
+            self.assertEqual(InferenceClient(base_url=url, token=TOKEN)._base_url, URL)
+
+    def test_local_guard_raises_instead_of_loading_the_model(self):
+        with patch.dict(os.environ, {**CLEAR, 'PTSSAM_LOCAL_EMBEDDING': 'off'}), \
+                patch.object(embeddings, 'BGEM3Provider') as local:
+            with self.assertRaisesRegex(embeddings.EmbeddingConfigurationError, 'PTSSAM_LOCAL_EMBEDDING=off'):
+                configured_embedding_provider()
+            with self.assertRaisesRegex(embeddings.EmbeddingConfigurationError, 'PTSSAM_EMBED_URL'):
+                embeddings.query_embedding_provider()
+        local.assert_not_called()
+
+    def test_query_embedding_stays_local_by_default_but_uses_remote_when_told(self):
+        with patch.dict(os.environ, {**CLEAR, **self.FILE}), patch.object(embeddings, 'BGEM3Provider') as local:
+            embeddings.query_embedding_provider()                     # 기본: 로컬(검색용 모델 분리 유지)
+            local.assert_called_once()
+        with patch.dict(os.environ, {**CLEAR, **self.FILE, 'PTSSAM_LOCAL_EMBEDDING': 'off'}):
+            self.assertIsInstance(embeddings.query_embedding_provider(), InferenceClient)   # 로컬 금지 → 원격
+        with patch.dict(os.environ, {**CLEAR, 'PTSSAM_EMBED_URL': URL, 'PTSSAM_EMBED_TOKEN': TOKEN}):
+            self.assertIsInstance(embeddings.query_embedding_provider(), InferenceClient)   # 명시 → 원격
 
 
 class EmbedRetryTests(unittest.TestCase):

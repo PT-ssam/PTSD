@@ -27,7 +27,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
-from . import ai_log
+from . import ai_log, lab_store
 
 logger = logging.getLogger('ptssam.flow_trace')
 
@@ -565,6 +565,7 @@ def list_runs(kind: str, limit: int = 30, before: str | None = None) -> dict:
         raise ValueError('kind must be analysis, round or report')
     limit = max(1, min(int(limit), 100))
     with closing(ai_log.connect()) as db:
+        lab_store.attach_core_snapshot(db)   # 제안·회차는 ai_records 에 있다(PTSD-254)
         if kind == 'analysis':
             sql = ('SELECT p.id, p.title, p.status, p.error, p.created_at, p.analysis_started_at, p.updated_at, u.email '
                    'FROM lab_projects p LEFT JOIN lab_users u ON u.id=p.owner_id '
@@ -612,6 +613,7 @@ def run_timeline(kind: str, run_id: str) -> dict | None:
         raise ValueError('kind must be analysis, round or report')
     import sqlite3
     with closing(ai_log.connect()) as db:
+        lab_store.attach_core_snapshot(db)   # 제안·회차는 ai_records 에 있다(PTSD-254)
         db.row_factory = sqlite3.Row
         if kind == 'analysis':
             row = db.execute('SELECT p.id, p.title, p.status, p.error, p.created_at, p.analysis_started_at, p.updated_at, u.email '
