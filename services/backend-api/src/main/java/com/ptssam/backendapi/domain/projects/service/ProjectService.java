@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSessionScore;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
@@ -142,6 +143,13 @@ public class ProjectService {
     // 내 프로젝트에 완료된 회차가 없으면 빈 목록, 프로젝트에 접근할 수 없으면 404를 반환한다.
     public Mono<List<ProjectSessionSummary>> listSessions(long userId, long projectId, SessionMode mode) {
         return projectRepository.findSessionHistory(projectId, userId, mode)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
+    }
+
+    // 평가 완료 회차의 요약 점수 목록. 회차가 없으면 빈 목록, 프로젝트에 접근할 수 없으면 404를 반환한다.
+    public Mono<List<ProjectSessionScore>> listSessionScores(long userId, long projectId, SessionMode mode) {
+        return projectRepository.findSessionScores(projectId, userId, mode)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
     }

@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSessionScore;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
@@ -75,6 +76,70 @@ public class ProjectRepository {
                     return Optional.of(new ProjectSessionSummary(id.toString(),
                             SessionMode.valueOf(row.get("mode", String.class)), row.get("round_number", Long.class),
                             SessionStatus.valueOf(row.get("status", String.class)), utc(row, "started_at"), utc(row, "ended_at")));
+                })
+                .all().collectList()
+                .filter(rows -> !rows.isEmpty())
+                .map(rows -> rows.stream().flatMap(Optional::stream).toList());
+    }
+
+    public Mono<List<ProjectSessionScore>> findSessionScores(long projectId, long userId, SessionMode mode) {
+        // 회차 번호는 이력 조회와 같게 모드별 시작 순서로 매기고, 보고서가 저장된 평가 완료 회차만 점수와 함께 반환한다.
+        var query = databaseClient.sql("""
+                SELECT h.id, h.mode::text AS mode, h.round_number, h.started_at, h.ended_at, h.completed_at,
+                       metrics.accuracy, metrics.logic, metrics.persuasion, metrics.attitude, metrics.average,
+                       CASE WHEN jsonb_typeof(h.report -> 'durationMs') = 'number'
+                            THEN round((h.report ->> 'durationMs')::numeric)::bigint END AS duration_ms,
+                       CASE WHEN jsonb_typeof(h.report -> 'counts' -> 'questions') = 'number'
+                            THEN round((h.report -> 'counts' ->> 'questions')::numeric)::int END AS question_count,
+                       CASE WHEN jsonb_typeof(h.report -> 'counts' -> 'followups') = 'number'
+                            THEN round((h.report -> 'counts' ->> 'followups')::numeric)::int END AS followup_count,
+                       CASE WHEN jsonb_typeof(h.report -> 'rfpConvertedScore' -> 'total') = 'number'
+                            THEN (h.report -> 'rfpConvertedScore' ->> 'total')::numeric END AS rfp_score
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN LATERAL (
+                    SELECT n.id, n.mode, n.started_at, n.ended_at, n.round_number, job.completed_at, report.report
+                    FROM (
+                        SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
+                               ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
+                        FROM sessions s
+                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                    ) n
+                    JOIN evaluation_jobs job ON job.session_id = n.id AND job.status = 'SUCCEEDED'
+                    JOIN session_reports report ON report.session_id = n.id
+                    WHERE n.status = 'EVALUATED'
+                      AND (CAST(:mode AS session_mode) IS NULL OR n.mode = CAST(:mode AS session_mode))
+                ) h ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT MAX(value) FILTER (WHERE code = 'ACCURACY') AS accuracy,
+                           MAX(value) FILTER (WHERE code = 'LOGIC') AS logic,
+                           MAX(value) FILTER (WHERE code = 'PERSUASIVENESS') AS persuasion,
+                           MAX(value) FILTER (WHERE code = 'ATTITUDE') AS attitude,
+                           ROUND(AVG(value), 1) AS average
+                    FROM (VALUES ('ACCURACY'), ('LOGIC'), ('PERSUASIVENESS'), ('ATTITUDE')) c(code)
+                    CROSS JOIN LATERAL (
+                        SELECT (h.report -> 'summary' ->> c.code)::numeric AS value
+                        WHERE jsonb_typeof(h.report -> 'summary' -> c.code) = 'number'
+                    ) metric
+                ) metrics ON TRUE
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                ORDER BY h.started_at DESC, h.id DESC
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId);
+        query = mode == null ? query.bindNull("mode", String.class) : query.bind("mode", mode.name());
+        return query.<Optional<ProjectSessionScore>>map((row, metadata) -> {
+                    Long id = row.get("id", Long.class);
+                    if (id == null) return Optional.empty();
+                    return Optional.of(new ProjectSessionScore(id.toString(),
+                            SessionMode.valueOf(row.get("mode", String.class)), row.get("round_number", Long.class),
+                            utc(row, "started_at"), utc(row, "ended_at"), utc(row, "completed_at"),
+                            new ProjectSearchResponse.Metrics(row.get("accuracy", BigDecimal.class),
+                                    row.get("logic", BigDecimal.class), row.get("persuasion", BigDecimal.class),
+                                    row.get("attitude", BigDecimal.class)),
+                            row.get("average", BigDecimal.class), row.get("duration_ms", Long.class),
+                            row.get("question_count", Integer.class), row.get("followup_count", Integer.class),
+                            row.get("rfp_score", BigDecimal.class)));
                 })
                 .all().collectList()
                 .filter(rows -> !rows.isEmpty())

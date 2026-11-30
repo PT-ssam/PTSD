@@ -690,6 +690,97 @@ class ProjectHttpIntegrationTest {
     }
 
     @Nested
+    @DisplayName("GET /api/project/{projectId}/session-scores · 평가 완료 회차 점수")
+    class SessionScores {
+
+        @Test
+        @DisplayName("보고서가 저장된 평가 완료 회차만 모드별 회차 번호와 요약 점수를 최신순으로 반환한다")
+        void returnsEvaluatedSessionsWithReportSummary() {
+            String project = create(Map.of("title", "회차 점수"));
+            insertSession(project, "PRACTICE", "ENDED", "2026-10-01T00:00:00Z");
+            String practice = insertScored(project, "PRACTICE", "2026-10-02T00:00:00Z", """
+                    {"summary":{"ACCURACY":5,"LOGIC":3,"PERSUASIVENESS":2,"ATTITUDE":6},"durationMs":94300,
+                     "counts":{"questions":3,"followups":1},"rfpConvertedScore":{"total":42.5,"max":100}}
+                    """);
+            // 정확성이 해당 없음(null)이면 지표는 null, 평균은 나머지 지표로 낸다.
+            String real = insertScored(project, "REAL", "2026-10-03T00:00:00Z", """
+                    {"summary":{"ACCURACY":null,"LOGIC":8,"PERSUASIVENESS":9,"ATTITUDE":9}}
+                    """);
+            insertSession(project, "REAL", "EVALUATING", "2026-10-04T00:00:00Z");
+
+            scores(project, "").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(2)
+                    .jsonPath("$.data[0].sessionId").isEqualTo(real)
+                    .jsonPath("$.data[0].mode").isEqualTo("REAL")
+                    .jsonPath("$.data[0].roundNumber").isEqualTo(1)
+                    .jsonPath("$.data[0].metrics.accuracy").isEqualTo(null)
+                    .jsonPath("$.data[0].metrics.logic").isEqualTo(8)
+                    .jsonPath("$.data[0].average").isEqualTo(8.7)
+                    .jsonPath("$.data[0].durationMs").isEqualTo(null)
+                    .jsonPath("$.data[0].questionCount").isEqualTo(null)
+                    .jsonPath("$.data[1].sessionId").isEqualTo(practice)
+                    .jsonPath("$.data[1].roundNumber").isEqualTo(2)
+                    .jsonPath("$.data[1].startedAt").isEqualTo("2026-10-02T00:00:00Z")
+                    .jsonPath("$.data[1].completedAt").isEqualTo("2026-10-02T00:05:00Z")
+                    .jsonPath("$.data[1].metrics.accuracy").isEqualTo(5)
+                    .jsonPath("$.data[1].metrics.logic").isEqualTo(3)
+                    .jsonPath("$.data[1].metrics.persuasion").isEqualTo(2)
+                    .jsonPath("$.data[1].metrics.attitude").isEqualTo(6)
+                    .jsonPath("$.data[1].average").isEqualTo(4.0)
+                    .jsonPath("$.data[1].durationMs").isEqualTo(94300)
+                    .jsonPath("$.data[1].questionCount").isEqualTo(3)
+                    .jsonPath("$.data[1].followupCount").isEqualTo(1)
+                    .jsonPath("$.data[1].rfpScore").isEqualTo(42.5);
+            scores(project, "?mode=PRACTICE").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].sessionId").isEqualTo(practice);
+        }
+
+        @Test
+        @DisplayName("회차가 없으면 빈 배열, 알 수 없는 모드는 400, 미인증 401, 타인·삭제 프로젝트는 404를 반환한다")
+        void emptyInvalidAndAccessRules() {
+            String project = create(Map.of("title", "점수 접근"));
+            scores(project, "").expectStatus().isOk().expectBody().jsonPath("$.data").isEqualTo(java.util.List.of());
+            scores(project, "?mode=UNKNOWN").expectStatus().isBadRequest();
+            String path = PROJECT + "/" + project + "/session-scores";
+            client.get().uri(path).exchange().expectStatus().isUnauthorized();
+            long other = createUser();
+            client.get().uri(path).headers(h -> h.setBearerAuth(jwt.createAccessToken(other, 0)))
+                    .exchange().expectStatus().isNotFound();
+            database.sql("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id")
+                    .bind("id", Long.parseLong(project)).then().block(TIMEOUT);
+            scores(project, "").expectStatus().isNotFound();
+        }
+
+        private WebTestClient.ResponseSpec scores(String project, String query) {
+            return client.get().uri(PROJECT + "/" + project + "/session-scores" + query)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0))).exchange();
+        }
+
+        // 평가 완료 회차 + 성공한 평가 작업(시작 5분 뒤 완료) + 보고서
+        private String insertScored(String project, String mode, String startedAt, String report) {
+            return database.sql("""
+                    WITH session_row AS (
+                        INSERT INTO sessions (project_id, user_id, mode, status, started_at, ended_at)
+                        VALUES (:project, :owner, CAST(:mode AS session_mode), 'EVALUATED',
+                                CAST(:startedAt AS timestamptz), CAST(:startedAt AS timestamptz) + INTERVAL '2 minutes')
+                        RETURNING id, started_at
+                    ), job_row AS (
+                        INSERT INTO evaluation_jobs (session_id, status, created_at, completed_at)
+                        SELECT id, 'SUCCEEDED', started_at + INTERVAL '2 minutes', started_at + INTERVAL '5 minutes'
+                        FROM session_row
+                        RETURNING session_id
+                    )
+                    INSERT INTO session_reports (session_id, report_version, report)
+                    SELECT session_id, 'ptssam.report/v1', CAST(:report AS jsonb) FROM job_row
+                    RETURNING session_id
+                    """).bind("project", Long.parseLong(project)).bind("owner", owner).bind("mode", mode)
+                    .bind("startedAt", OffsetDateTime.parse(startedAt)).bind("report", report)
+                    .mapValue(Long.class).one().block(TIMEOUT).toString();
+        }
+    }
+
+    @Nested
     @DisplayName("PATCH /api/project/{projectId} · 제목·발표일 수정")
     class ProjectUpdate {
 
