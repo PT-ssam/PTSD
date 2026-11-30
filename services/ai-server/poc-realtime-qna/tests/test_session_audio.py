@@ -65,10 +65,11 @@ class FakeTurns:
 
 
 class Engines:
-    def __init__(self, probabilities=None, tts=True, tts_fail=False):
+    def __init__(self, probabilities=None, tts=True, tts_fail=False, stream=None):
         self.probabilities = list(probabilities or [])
-        self.voices, self.stt_inputs = [], []
+        self.voices, self.stt_inputs, self.streams = [], [], []
         self.tts, self.tts_fail = tts, tts_fail
+        self.stream = stream                    # None | 'ok' | 'fail': 가짜 스트리밍 전사
 
     def build(self):
         def synthesize(text, voice):
@@ -85,8 +86,35 @@ class Engines:
             time.sleep(0.05)                    # 판단 중에도 프레임이 계속 들어오는 상황을 일부러 만든다
             return self.probabilities.pop(0) if self.probabilities else 0.9
 
+        def stream_factory(on_partial):
+            fake = FakeStream(on_partial, fail=self.stream == 'fail')
+            self.streams.append(fake)
+            return fake
+
         return SA.AudioEngines(vad_factory=lambda: (lambda frame: any(frame)), transcribe=transcribe,
-                               turn_probability=probability, synthesize=synthesize if self.tts else None)
+                               turn_probability=probability, synthesize=synthesize if self.tts else None,
+                               stream_factory=stream_factory if self.stream else None)
+
+
+class FakeStream:
+    """engines.stream_factory 가짜: 받은 프레임 수를 세고, finish()에서 최종 글자를 돌려준다(또는 실패)."""
+
+    def __init__(self, on_partial, fail=False):
+        self.on_partial, self.fail = on_partial, fail
+        self.frames, self.finished, self.closed = 0, False, False
+
+    def send(self, pcm):
+        self.frames += 1
+
+    async def finish(self):
+        self.finished = True
+        if self.fail:
+            raise RuntimeError('stream down')
+        await self.on_partial('스트림 중간')
+        return '스트림 전사'
+
+    async def aclose(self):
+        self.closed = True
 
 
 def start_message(**data):
@@ -311,6 +339,24 @@ class SessionAudioTest(unittest.TestCase):
             self.answer(ws)
             self.assertEqual(self.recv_turn_end(ws)['reason'], 'VAD')
             ws.receive_json()
+
+    def test_streaming_stt_gives_final_transcript_and_failure_retranscribes(self):
+        """턴마다 스트림을 열어 프레임을 보내고 최종 글자를 쓴다. 스트림이 실패하면 턴 전체를 transcribe로 다시 전사한다."""
+        for mode, expected, whole_stt in (('ok', '스트림 전사', 0), ('fail', '답변 1', 1)):
+            with self.subTest(stream=mode):
+                engines = Engines(stream=mode)
+                with self.client(engines, n=1) as client, self.connect(client) as ws:
+                    self.start(ws)
+                    self.answer(ws)
+                    self.assertEqual(self.recv_turn_end(ws)['reason'], 'VAD')
+                    ws.receive_json()                   # session.ended
+                time.sleep(0.1)
+                turn = FakeTurns.instances[-1].turns[0]
+                self.assertEqual(turn[1], expected)
+                self.assertEqual(len(engines.stt_inputs), whole_stt)
+                [stream] = engines.streams
+                self.assertGreater(stream.frames, 0)
+                self.assertTrue(stream.finished and stream.closed)
 
     def test_text_only_when_tts_fails(self):
         with self.client(Engines(tts_fail=True), n=1) as client, self.connect(client) as ws:
