@@ -190,6 +190,13 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(hashed, ai_state.safe_key('q', '질문 1'))
         self.assertTrue(ai_state.KEY_RE.fullmatch(ai_state.safe_key('x' * 300)))
 
+    def test_local_path_follows_lab_db(self):
+        with patch.dict(os.environ, {'PTSSAM_STATE_DB_PATH': '', 'PTSSAM_LAB_DB_PATH': '/data/ai-lab.sqlite3'}):
+            self.assertEqual(str(ai_state.local_path()), '/data/ai-state.sqlite3')
+        with patch.dict(os.environ, {'PTSSAM_STATE_DB_PATH': '/tmp/x/state.sqlite3'}):
+            self.assertEqual(str(ai_state.local_path()), '/tmp/x/state.sqlite3')
+
+    @unittest.skipIf(os.environ.get('PTSSAM_TEST_STATE_BACKEND') == 'fake-be', 'conftest 가 configured_store 를 바꿈')
     def test_configured_backend(self):
         with tempfile.TemporaryDirectory() as tmp:
             try:
