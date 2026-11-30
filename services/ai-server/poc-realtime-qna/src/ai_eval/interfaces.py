@@ -111,6 +111,7 @@ class OutgoingQuestion:
     purpose_type: str | None = None
     purpose: str | None = None
     question_id: Any = None
+    delivery: dict | None = None               # 질문 음성 연출(master_director). 계약 필드가 아니라 data()에 넣지 않는다
 
     def data(self, audio: dict | None) -> dict:
         return {'turnId': self.turn_id, 'questionRef': self.question_ref, 'questionId': self.question_id,
