@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.controller;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectSessionScore;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.CreateProjectRequest;
@@ -123,6 +124,15 @@ public class ProjectController {
             @RequestParam(name = "mode", required = false) SessionMode mode) {
         return projectService.listSessions(userId, projectId, mode)
                 .map(rows -> ApiResponse.respond(HttpStatus.OK, "프로젝트 세션 이력을 조회했습니다.", rows));
+    }
+
+    // 대시보드·누적 보고서에 쓸 평가 완료 회차와 보고서 요약 점수를 최신순으로 반환한다.
+    @GetMapping("/project/{projectId}/session-scores")
+    public Mono<ResponseEntity<ApiResponse<List<ProjectSessionScore>>>> listSessionScores(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @RequestParam(name = "mode", required = false) SessionMode mode) {
+        return projectService.listSessionScores(userId, projectId, mode)
+                .map(rows -> ApiResponse.respond(HttpStatus.OK, "프로젝트 회차 점수를 조회했습니다.", rows));
     }
 
     // 내 프로젝트에 등록된 파일의 업로드 상태와 파일별 파싱 결과를 반환한다.
