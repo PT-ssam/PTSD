@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.service;
 
+import com.ptssam.backendapi.domain.notifications.NotificationService;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
@@ -22,6 +23,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
@@ -46,6 +48,7 @@ public class DocumentJobService {
     private final FileEmbeddingJobRepository embeddingJobs;
     private final FileEmbeddingCompletionHook embeddingCompletion;
 
+    private final NotificationService notifications;
     private final PersonaService personas;
     private final DocumentJobRepository repository;
     private final JobLockTimeout lockTimeout;
@@ -67,6 +70,8 @@ public class DocumentJobService {
         boolean requireEmbeddingIndex = embeddingIndex.enabled();
         // 초안을 선점하기 전에 제출 파일의 최종 실패를 프로젝트에 반영한다.
         return withLockTimeout(repository.failPendingDraftsWithFailedFiles(limit, requireEmbeddingIndex)
+                .collectList().flatMapMany(Flux::fromIterable)
+                .concatMap(project -> project.record(notifications, ProjectStatus.FAILED))
                 .thenMany(repository.claimInitialDrafts(limit, maxAttempts, lease, grace, requireEmbeddingIndex))
                 .concatMap(job -> draftRequestBody(job)
                         .map(body -> new InitialDraftDispatch(job.claim(), body)))
@@ -281,9 +286,8 @@ public class DocumentJobService {
 
     private Mono<Void> transitionProject(long projectId, ProjectStatus from, ProjectStatus to) {
         return repository.changeProjectStatus(projectId, from, to)
-                .filter(Boolean.TRUE::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, "문서 처리 중인 프로젝트가 아닙니다.")))
-                .then();
+                .flatMap(project -> to == ProjectStatus.PROCESSING ? Mono.empty() : project.record(notifications, to));
     }
 }

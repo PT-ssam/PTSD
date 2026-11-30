@@ -90,7 +90,8 @@ public class EvaluationJobResultService {
         Mono<Void> save = result.succeeded() ? jobs.saveReport(job.sessionId(), result) : Mono.empty();
         return save.then(jobs.finish(jobId, result)).filter(updated -> updated == 1)
                 .switchIfEmpty(Mono.error(conflict()))
-                .then(result.succeeded() ? jobs.deleteCheckpoint(job.sessionId()) : Mono.empty());
+                .then(result.succeeded() ? jobs.deleteCheckpoint(job.sessionId()) : Mono.empty())
+                .then(jobs.recordResult(job.userId(), job.projectId(), job.sessionId(), jobId, job.attemptNo(), result.succeeded()));
     }
 
     private static EvaluationJobResult parse(JsonNode body) {

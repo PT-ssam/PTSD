@@ -14,7 +14,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class PersonaResultRepository {
     private static final String ACTIVE_JOB = """
-            SELECT j.persona_generation_job_id, s.persona_set_id, s.project_id, p.initial_persona_set_id,
+            SELECT j.persona_generation_job_id, s.persona_set_id, s.project_id, p.user_id, p.analysis_attempt, p.status::text AS project_status, p.initial_persona_set_id,
                    s.revision_key IS NULL AS initial, j.attempt_no, j.dispatch_attempts, j.status::text, j.error_code
             FROM persona_generation_jobs j
             JOIN persona_sets s USING (persona_set_id)
@@ -23,7 +23,7 @@ public class PersonaResultRepository {
             """;
     private final DatabaseClient db;
 
-    public record Job(UUID id, long setId, long projectId, Long initialSetId, boolean initial, int attemptNo,
+    public record Job(UUID id, long setId, long projectId, long userId, long analysisAttempt, String projectStatus, Long initialSetId, boolean initial, int attemptNo,
                       int dispatchAttempts, String status, String errorCode) {}
 
     // 같은 프로젝트 등록·삭제와 같은 행에서 직렬화하고 콜백 처리 동안 현재 시도를 고정한다.
@@ -45,7 +45,8 @@ public class PersonaResultRepository {
 
     private static Job mapJob(Row row) {
         return new Job(row.get("persona_generation_job_id", UUID.class), row.get("persona_set_id", Long.class),
-                row.get("project_id", Long.class), row.get("initial_persona_set_id", Long.class),
+                row.get("project_id", Long.class), row.get("user_id", Long.class), row.get("analysis_attempt", Long.class),
+                row.get("project_status", String.class), row.get("initial_persona_set_id", Long.class),
                 row.get("initial", Boolean.class), row.get("attempt_no", Integer.class),
                 row.get("dispatch_attempts", Integer.class), row.get("status", String.class), row.get("error_code", String.class));
     }

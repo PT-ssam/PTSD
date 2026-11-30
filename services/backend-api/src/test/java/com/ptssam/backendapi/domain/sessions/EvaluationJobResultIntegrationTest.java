@@ -63,6 +63,11 @@ class EvaluationJobResultIntegrationTest {
     @LocalServerPort int port;
     private DisposableServer lookupAi;
 
+    private List<String> notificationTypes(long sessionId) {
+        return database.sql("SELECT type FROM user_notifications WHERE payload->>'sessionId'=CAST(:id AS text)")
+                .bind("id", sessionId).mapValue(String.class).all().collectList().block(TIMEOUT);
+    }
+
     @AfterEach
     void closeLookupAi() {
         if (lookupAi != null) {
@@ -120,7 +125,25 @@ class EvaluationJobResultIntegrationTest {
         assertThat(responses).isNotNull();
         assertThat(List.of(responses.getT1(), responses.getT2())).containsExactly(204, 204);
         assertThat(post(job.id(), success(1, job.sessionId(), "다른 내용"), TOKEN).block(TIMEOUT)).isEqualTo(409);
+        assertThat(notificationTypes(job.sessionId())).containsExactly("SESSION_REPORT_READY");
         assertThat(reportCount(job.sessionId())).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("호출 트랜잭션이 롤백되면 보고서·작업 결과·알림을 함께 되돌린다")
+    void rollsBackNotificationWithTerminalResult() {
+        var job = createJob(1, 1);
+        byte[] body = mapper.writeValueAsBytes(success(1, job.sessionId(), "보고서"));
+        var visibleBeforeRollback = TransactionalOperator.create(transactionManager).execute(tx ->
+                results.apply(job.id(), body)
+                        .then(database.sql("SELECT type FROM user_notifications WHERE payload->>'sessionId'=CAST(:id AS text)")
+                                .bind("id", job.sessionId()).mapValue(String.class).one())
+                        .doOnNext(type -> tx.setRollbackOnly())).single().block(TIMEOUT);
+
+        assertThat(visibleBeforeRollback).isEqualTo("SESSION_REPORT_READY");
+        assertThat(notificationTypes(job.sessionId())).isEmpty();
+        assertThat(reportCount(job.sessionId())).isZero();
+        assertThat(state(job.id())).containsEntry("job_status", "PENDING").containsEntry("session_status", "EVALUATING");
     }
 
     @Test
@@ -135,6 +158,7 @@ class EvaluationJobResultIntegrationTest {
         assertThat(responses).isNotNull();
         assertThat(List.of(responses.getT1(), responses.getT2())).containsExactlyInAnyOrder(204, 409);
         boolean successWon = responses.getT1() == 204;
+        assertThat(notificationTypes(job.sessionId())).containsExactly(successWon ? "SESSION_REPORT_READY" : "SESSION_REPORT_FAILED");
         assertThat(state(job.id())).containsEntry("job_status", successWon ? "SUCCEEDED" : "FAILED")
                 .containsEntry("session_status", successWon ? "EVALUATED" : "EVALUATION_FAILED")
                 .containsEntry("completed", true);
@@ -285,6 +309,7 @@ class EvaluationJobResultIntegrationTest {
         assertThat(auth.get()).isEqualTo("Bearer " + TOKEN);
         assertThat(state(job.id())).containsEntry("job_status", "SUCCEEDED").containsEntry("session_status", "EVALUATED");
         assertThat(reportDetail(job.sessionId())).isEqualTo(detail);
+        assertThat(notificationTypes(job.sessionId())).containsExactly("SESSION_REPORT_READY");
         assertThat(reportCount(job.sessionId())).isEqualTo(1);
     }
 

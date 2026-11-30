@@ -109,7 +109,7 @@ public class JwtService {
                 throw new BadCredentialsException("유효하지 않은 액세스 토큰입니다.");
             }
 
-            return new AccessClaims(userId, readAuthVersion(claims));
+            return new AccessClaims(userId, readAuthVersion(claims), claims.getExpiration().toInstant());
         } catch (JwtException | IllegalArgumentException exception) {
             throw new BadCredentialsException(
                     "유효하지 않거나 만료된 액세스 토큰입니다.",
@@ -168,7 +168,7 @@ public class JwtService {
     public record RefreshToken(String tokenId, String token, OffsetDateTime expiresAt) {
     }
 
-    public record AccessClaims(long userId, int authVersion) {
+    public record AccessClaims(long userId, int authVersion, java.time.Instant expiresAt) {
     }
 
     public record RefreshClaims(long userId, String tokenId, int authVersion) {

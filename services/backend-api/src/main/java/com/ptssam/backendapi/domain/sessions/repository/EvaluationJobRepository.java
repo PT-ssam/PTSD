@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
+import com.ptssam.backendapi.domain.notifications.NotificationService;
+import org.springframework.transaction.annotation.Transactional;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobClaim;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobResult;
 import com.ptssam.backendapi.domain.sessions.dto.EvaluationJobState;
@@ -19,6 +21,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class EvaluationJobRepository {
     private final DatabaseClient database;
+    private final NotificationService notifications;
 
     // 먼저 선점하고 DB 잠금을 해제한 뒤 AI에 HTTP 요청을 보낸다.
     public Flux<EvaluationJobClaim> claimDue(int limit, int maxDispatchAttempts, Duration lease) {
@@ -112,6 +115,7 @@ public class EvaluationJobRepository {
     }
 
     // 현재 선점에서 확인한 전송 거절 또는 시도 충돌을 작업과 회차에 함께 남긴다.
+    @Transactional
     public Mono<Long> reject(EvaluationJobClaim claim, String errorCode) {
         return bindClaim(database.sql("""
                 WITH failed AS (
@@ -122,20 +126,34 @@ public class EvaluationJobRepository {
                     RETURNING session_id
                 )
                 UPDATE sessions s SET status = 'EVALUATION_FAILED'
-                FROM failed WHERE s.id = failed.session_id AND s.status = 'EVALUATING'
-                """), claim).bind("errorCode", errorCode).fetch().rowsUpdated();
+                FROM failed, projects p WHERE s.id = failed.session_id AND s.status = 'EVALUATING' AND p.id = s.project_id
+                RETURNING p.user_id, p.id AS project_id, s.id AS session_id
+                """), claim).bind("errorCode", errorCode)
+                .map((row, metadata) -> new EvaluationRecipient(row.get("user_id", Long.class),
+                        row.get("project_id", Long.class), row.get("session_id", Long.class))).one()
+                .flatMap(recipient -> recordResult(recipient.userId(), recipient.projectId(), recipient.sessionId(),
+                        claim.jobId(), claim.attemptNo(), false).thenReturn(1L)).defaultIfEmpty(0L);
+    }
+
+    private record EvaluationRecipient(long userId, long projectId, long sessionId) {}
+
+    public Mono<Void> recordResult(long userId, long projectId, long sessionId, UUID jobId, int attempt, boolean succeeded) {
+        String type = succeeded ? "SESSION_REPORT_READY" : "SESSION_REPORT_FAILED";
+        return notifications.record(userId, type, projectId, sessionId, null,
+                "evaluation:" + jobId + ":" + attempt + ":" + type);
     }
 
     // 같은 작업의 콜백과 결과 복구는 작업 행을 먼저 잠가 순서대로 반영한다.
     public Mono<EvaluationJobState> lockResult(UUID jobId) {
         return database.sql("""
-                SELECT j.session_id, j.attempt_no, j.dispatch_attempts, j.status::text AS job_status,
+                SELECT j.session_id, s.project_id, p.user_id, j.attempt_no, j.dispatch_attempts, j.status::text AS job_status,
                        s.status::text AS session_status, j.error_code, j.next_dispatch_at
                 FROM evaluation_jobs j JOIN sessions s ON s.id = j.session_id
+                JOIN projects p ON p.id = s.project_id
                 WHERE j.job_id = :jobId FOR UPDATE OF j
                 """).bind("jobId", jobId).map((row, metadata) -> new EvaluationJobState(
-                        row.get("session_id", Long.class), row.get("attempt_no", Integer.class),
-                        row.get("dispatch_attempts", Integer.class), row.get("job_status", String.class),
+                        row.get("session_id", Long.class), row.get("project_id", Long.class), row.get("user_id", Long.class),
+                        row.get("attempt_no", Integer.class), row.get("dispatch_attempts", Integer.class), row.get("job_status", String.class),
                         row.get("session_status", String.class), row.get("error_code", String.class),
                         row.get("next_dispatch_at", OffsetDateTime.class))).one();
     }

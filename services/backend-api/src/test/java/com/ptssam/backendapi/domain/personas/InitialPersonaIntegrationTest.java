@@ -449,6 +449,10 @@ class InitialPersonaIntegrationTest {
                     assertGeneration(set, "SUCCEEDED", null);
                     callback(job, success, "test-persona-worker").expectStatus().isNoContent();
                     assertThat(db.sql("""
+                            SELECT type FROM user_notifications WHERE user_id=:u AND project_id=:p ORDER BY notification_id
+                            """).bind("u", owner).bind("p", project).mapValue(String.class).all().collectList().block(TIMEOUT))
+                            .containsExactly("PROJECT_ANALYSIS_FAILED", "PROJECT_ANALYSIS_DONE");
+                    assertThat(db.sql("""
                             SELECT attempt_no, dispatch_attempts FROM persona_generation_jobs WHERE persona_set_id=:set
                             """).bind("set", set).fetch().one().block(TIMEOUT))
                             .containsEntry("attempt_no", 2).containsEntry("dispatch_attempts", 4);
@@ -1331,6 +1335,9 @@ class InitialPersonaIntegrationTest {
 
             assertThat(gets).containsExactly(lookup);
             assertThat(jobStatus(customSet)).isEqualTo("SUCCEEDED");
+            assertThat(db.sql("SELECT type FROM user_notifications WHERE user_id=:u AND project_id=:p AND payload->>'personaSetId'=CAST(:s AS text)")
+                    .bind("u", owner).bind("p", project).bind("s", customSet)
+                    .mapValue(String.class).all().collectList().block(TIMEOUT)).containsExactly("QUESTIONS_READY");
             assertThat(db.sql("SELECT question_text FROM questions WHERE persona_id=:p").bind("p", persona)
                     .mapValue(String.class).all().collectList().block(TIMEOUT)).containsExactly("신규 질문");
             assertThat(db.sql("""
@@ -1708,6 +1715,9 @@ class InitialPersonaIntegrationTest {
             assertThat(jobStatus(custom)).isEqualTo("SUCCEEDED");
         } else {
             failure(job, 1, "MODEL_ERROR").expectStatus().isNoContent();
+            assertThat(db.sql("SELECT type FROM user_notifications WHERE project_id=:p AND payload->>'personaSetId'=CAST(:s AS text)")
+                    .bind("p", project).bind("s", custom).mapValue(String.class).all().collectList().block(TIMEOUT))
+                    .isEmpty();
             assertThat(jobStatus(custom)).isEqualTo("FAILED");
         }
         assertProjectStatus("READY");

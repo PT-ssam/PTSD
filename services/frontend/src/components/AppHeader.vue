@@ -13,6 +13,7 @@
       <span :class="{ on: nav === '일정' }" @click="router.push('/calendar')"><Icon n="cal" :s="15" />일정</span>
     </nav>
     <div class="hr">
+      <NotificationBell v-if="LIVE && store.user" />
       <!-- 테마 전환: 다크일 때 해(라이트로), 라이트일 때 달(다크로) -->
       <button class="thm" :aria-label="store.theme === 'dark' ? '라이트 모드로' : '다크 모드로'" @click="toggleTheme()">
         <Icon :n="store.theme === 'dark' ? 'sun' : 'moon'" :s="13" />
@@ -38,6 +39,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, logout, toggleTheme, lastAt } from '../lib/store'
 import { LIVE } from '../lib/mode'
+import NotificationBell from './NotificationBell.vue'
 import Icon from './Icon.vue'
 import MascotMark from './MascotMark.vue'
 

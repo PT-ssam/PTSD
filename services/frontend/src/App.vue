@@ -13,5 +13,11 @@ import ResumeConfirm from './components/ResumeConfirm.vue'
 import AddProposalModal from './components/AddProposalModal.vue'
 import StartFlow from './components/StartFlow.vue'
 import WelcomeOverlay from './components/WelcomeOverlay.vue'
-import { store, ui } from './lib/store'
+import { watch } from 'vue'
+import { LIVE } from './lib/mode'
+import { startInbox } from './lib/notifications'
+import { store, ui, toast, loadProjects } from './lib/store'
+watch(() => store.user?.id, (id, _, cleanup) => {
+  if (LIVE && id != null) cleanup(startInbox(id, toast, loadProjects))
+}, { immediate: true, flush: 'sync' })
 </script>

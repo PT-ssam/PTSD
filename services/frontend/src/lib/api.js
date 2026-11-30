@@ -146,3 +146,27 @@ export const projects = {
 export const sessions = {
   report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
 }
+
+// A stream keeps its response body open, so it cannot use the JSON request helper.
+export async function notificationStream(signal) {
+  const connect = () => fetch(BASE + '/notifications/stream', {
+    signal, credentials: 'include',
+    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + accessToken },
+  })
+  const token = accessToken
+  let response = await connect()
+  if (response.status === 401 && token && !signal.aborted) {
+    await response.body?.cancel()
+    if (token === accessToken && !(await refreshOnce())) {
+      if (!signal.aborted) expire()
+      throw new ApiError(401, '로그인이 만료됐습니다.', null)
+    }
+    signal.throwIfAborted()
+    response = await connect()
+  }
+  if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    await response.body?.cancel()
+    throw new Error('알림 연결을 다시 시도합니다.')
+  }
+  return response
+}

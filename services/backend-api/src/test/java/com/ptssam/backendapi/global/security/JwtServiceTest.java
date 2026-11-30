@@ -46,7 +46,10 @@ class JwtServiceTest {
 
         @Test @DisplayName("액세스 토큰에서 사용자 ID와 인증 버전을 검증한다")
         void accessRoundTrip() {
-            assertEquals(new JwtService.AccessClaims(7L, 3), jwt.validateAccessToken(jwt.createAccessToken(7L, 3)));
+            var claims = jwt.validateAccessToken(jwt.createAccessToken(7L, 3));
+            assertEquals(7L, claims.userId());
+            assertEquals(3, claims.authVersion());
+            assertTrue(claims.expiresAt().isAfter(Instant.now()));
         }
 
         @Test @DisplayName("리프레시 토큰은 7일 만료와 고유 ID를 갖는다")

@@ -113,6 +113,11 @@ class EvaluationJobDispatchIntegrationTest {
 
         dispatcher.runDueJobs().block(TIMEOUT);
 
+        assertThat(database.sql("""
+                SELECT n.type FROM user_notifications n JOIN evaluation_jobs j ON n.payload->>'sessionId'=j.session_id::text
+                WHERE j.job_id=:job
+                """).bind("job", jobId).mapValue(String.class).all().collectList().block(TIMEOUT))
+                .containsExactly("SESSION_REPORT_FAILED");
         assertThat(state(jobId)).containsEntry("job_status", "FAILED")
                 .containsEntry("session_status", "EVALUATION_FAILED")
                 .containsEntry("error_code", "AI_DISPATCH_REJECTED").containsEntry("completed", true);

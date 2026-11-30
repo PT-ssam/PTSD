@@ -29,7 +29,7 @@
       <table class="hm-t">
         <colgroup><col /><col class="c-d" /><col class="c-r" /><col class="c-s" /><col class="c-a" /><col class="c-o" /></colgroup>
         <tbody>
-          <tr v-for="r in rows" :key="r.p.id"  @click="openProposal(router, r.p)">
+          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: $route.query.project === r.p.id }"  @click="openProposal(router, r.p)">
             <td>
               <div class="hm-name">
                 <span class="hm-ic" :class="r.kind"><Icon :n="r.icon" :s="16" /></span>
@@ -122,6 +122,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, genLabel, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
+import { inbox } from '../lib/notifications'
 import { LIVE } from '../lib/mode'
 import { documentProgress, fileStageLabel } from '../lib/projectProgress'
 import { analysisLabel, loadProjects } from '../lib/store'
@@ -144,7 +145,7 @@ async function pollProjects() {
   if (store.proposals.some((p) => p.status === 'analyzing' || p.personaQuestionsGenerating || p.scoringSession)) {
     await loadProjects()
   }
-  if (mounted) poll = setTimeout(pollProjects, 5000)
+  if (mounted) poll = setTimeout(pollProjects, inbox.connected ? 30000 : 5000)
 }
 onMounted(async () => {
   if (!LIVE) return
@@ -152,7 +153,7 @@ onMounted(async () => {
   const err = await loadProjects()
   if (!mounted) return
   if (err) toast(err)
-  poll = setTimeout(pollProjects, 5000)
+  poll = setTimeout(pollProjects, inbox.connected ? 30000 : 5000)
 })
 onBeforeUnmount(() => {
   mounted = false
@@ -227,6 +228,7 @@ async function doRemove() {
 </script>
 
 <style scoped>
+.hm-t tr.highlighted { outline: 2px solid var(--pri, #6264cf); outline-offset: -2px }
 /* 왼쪽 표 + 오른쪽 두 칸. 제안이 많아지면 페이지가 아래로 길어집니다. */
 /* 화면 높이(헤더 64 + 위아래 여백 48 제외)를 꽉 채움. 오른쪽 두 칸은 같은 크기, 칸 안 5줄도 같은 높이 */
 .hm-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }

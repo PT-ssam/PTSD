@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.projects.repository;
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectAnalysisNotification;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobClaim;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobDispatch;
 import com.ptssam.backendapi.domain.projects.dto.DocumentJobResult;
@@ -50,7 +51,7 @@ public class DocumentJobRepository {
 
     // 제출 파일이 최종 실패하면 최초 초안 작업과 프로젝트를 함께 실패로 표시한다.
     // 제출 전에 끝난 파일 작업도 검사하며, 프로젝트 행부터 잠근다.
-    public Mono<Void> failPendingDraftsWithFailedFiles(int limit, boolean requireIndex) {
+    public Flux<ProjectAnalysisNotification> failPendingDraftsWithFailedFiles(int limit, boolean requireIndex) {
         return database.sql("""
                 WITH blocked AS (
                     SELECT j.job_id, failure.error_code FROM project_document_jobs j
@@ -80,7 +81,9 @@ public class DocumentJobRepository {
                 )
                 UPDATE projects p SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
                 FROM failed WHERE p.id = failed.project_id AND p.status = 'PROCESSING'
-                """).bind("limit", limit).bind("requireIndex", requireIndex).fetch().rowsUpdated().then();
+                RETURNING p.user_id, p.id, p.analysis_attempt
+                """).bind("limit", limit).bind("requireIndex", requireIndex)
+                .map((row, metadata) -> ProjectAnalysisNotification.from(row)).all();
     }
 
     private Flux<DocumentJobDispatch> claimDispatches(int limit, int maxAttempts, Duration lease,
@@ -355,14 +358,15 @@ public class DocumentJobRepository {
         return update.mapValue(Boolean.class).one();
     }
 
-    public Mono<Boolean> changeProjectStatus(long projectId, ProjectStatus from, ProjectStatus to) {
+    public Mono<ProjectAnalysisNotification> changeProjectStatus(long projectId, ProjectStatus from, ProjectStatus to) {
         return database.sql("""
                 UPDATE projects SET status = CAST(:status AS project_status), updated_at = CURRENT_TIMESTAMP
                 WHERE id = :projectId AND status = CAST(:from AS project_status)
+                RETURNING user_id, id, analysis_attempt
                 """)
                 .bind("projectId", projectId)
                 .bind("from", from.name()).bind("status", to.name())
-                .fetch().rowsUpdated().map(count -> count == 1);
+                .map((row, metadata) -> ProjectAnalysisNotification.from(row)).one();
     }
 
     private static DocumentJobClaim mapClaim(io.r2dbc.spi.Row row) {
