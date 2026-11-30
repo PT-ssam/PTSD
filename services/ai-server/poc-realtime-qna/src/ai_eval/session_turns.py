@@ -214,15 +214,20 @@ class TurnLogic:
 
     def _start(self, ctx: SessionContext):
         resolved = be_registry.project_for(ctx.project_id) if ctx.project_id else None
+        be_rows: list[dict] = []
         if resolved:
             project_id = resolved[0]
+            try:
+                _, _, be_rows = be_session_questions(ctx.session_id)
+            except SessionError:
+                be_rows = []
         elif ctx.project_id and rounds.get_project(ctx.project_id, self.owner) is not None:
             project_id = ctx.project_id                      # PoC 화면/테스트: PoC 프로젝트 id를 그대로 받은 경우
         else:
             # develop 7668b74: session.start에 BE projectId·참여 위원이 오지만 매핑이 없을 수 있다(파드 재시작 등).
             # 44bcbb9: {sessionId}만. 두 경우 모두 BE 세션 질문 API의 metadata.questionRef로 프로젝트를 찾는다.
             # 조직 BE(develop 44bcbb9): session.start = {sessionId}만. 질문 목록은 BE 내부 API에서 가져온다.
-            project_id, persona_ids = be_session_context(ctx.session_id)
+            project_id, persona_ids, be_rows = be_session_questions(ctx.session_id)
             if not ctx.participant_persona_ids:
                 ctx.participant_persona_ids = persona_ids
         project = rounds.get_project(project_id, self.owner) if project_id else None
@@ -243,6 +248,12 @@ class TurnLogic:
         options: dict = {'mode': 'practice' if ctx.mode == 'PRACTICE' else 'real'}
         if seated:
             options['judge_keys'] = seated
+        if be_rows:
+            enriched = []
+            for row in be_rows:
+                info = mapped.get(str(row.get('personaId'))) or {}
+                enriched.append({**row, 'judge_key': info.get('judge_key')})
+            options['be_questions'] = enriched
         attitudes = self._attitudes(seated)
         if attitudes:
             # 심사위원 설정의 우호도 → 질문 말머리 · 꼬리질문 수(modes)
@@ -363,7 +374,35 @@ class TurnLogic:
                 await self.transport.send_event('judgment.update', data)
             for qid, data in followups:
                 self._emitted_followups.add(qid)
+                await asyncio.to_thread(self._persist_followup, data)
                 await self.transport.send_event('followup.added', data)
+
+    def _persist_followup(self, data: dict) -> None:
+        """동적 꼬리질문을 BE questions 테이블(priority=0)에 멱등 저장한다. 실패해도 회차 진행은 유지한다."""
+        if not self.ctx:
+            return
+        pid = data.get('personaId')
+        text = str(data.get('text') or '').strip()
+        if pid is None or not str(pid).isdigit() or not text:
+            return
+        from . import be_jobs
+        payload = {
+            'personaId': int(str(pid)),
+            'text': text,
+            'priority': 0,
+            'metadata': {
+                'questionRef': data.get('questionRef'),
+                'parentQuestionRef': data.get('parentQuestionRef'),
+                'kind': 'FOLLOWUP',
+                'purposeType': data.get('purposeType'),
+                'purpose': data.get('purpose'),
+                'sessionId': str(self.ctx.session_id),
+            },
+        }
+        try:
+            be_jobs.post_to_be(f'/internal/sessions/{self.ctx.session_id}/questions', payload)
+        except Exception:
+            logger.warning('could not persist followup question to BE for session %s', self.ctx.session_id, exc_info=True)
 
     async def _bridge(self, question: OutgoingQuestion) -> OutgoingQuestion:
         """PTSSAM_TURN_BRIDGE: wait ≤ PTSSAM_TURN_BRIDGE_WAIT_SEC for the judgment; a follow-up queued meanwhile is
@@ -408,8 +447,8 @@ class TurnLogic:
                                                           'followupsAsked': self._followups_asked})
 
 
-def be_session_context(session_id: str) -> tuple[str, list[str]]:
-    """GET /api/internal/sessions/{sessionId}/questions (BE PR #42) → (PoC project id, BE persona ids in the session).
+def be_session_questions(session_id: str) -> tuple[str, list[str], list[dict]]:
+    """GET /api/internal/sessions/{sessionId}/questions (BE PR #42) → (PoC project id, BE persona ids, BE question rows).
     BE 응답 data[] = {questionId, personaId, text, priority, metadata}. metadata.questionRef(AI가 페르소나 콜백 때 보낸
     값)로 be_registry에서 PoC 프로젝트를 찾는다. 404 = 진행 중 세션 없음, 빈 배열 = 출제 후보 없음."""
     from . import be_jobs
@@ -433,7 +472,12 @@ def be_session_context(session_id: str) -> tuple[str, list[str]]:
             projects.append(linked['project_id'])
     if not projects:
         raise SessionError('CONTEXT_LOAD_FAILED', 'no BE question maps to an AI project (metadata.questionRef unknown)')
-    return max(set(projects), key=projects.count), persona_ids
+    return max(set(projects), key=projects.count), persona_ids, rows
+
+
+def be_session_context(session_id: str) -> tuple[str, list[str]]:
+    project_id, persona_ids, _ = be_session_questions(session_id)
+    return project_id, persona_ids
 
 
 def _persona_id(value) -> Any:

@@ -222,8 +222,42 @@ def public_judges(judges: list[dict]) -> list[dict]:
     return [{key: judge.get(key) for key in ('key', 'name', 'focus', 'base_role', 'item_keys', 'points')} for judge in judges]
 
 
-def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None) -> list[dict]:
+def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None,
+                    be_questions: list[dict] | None = None) -> list[dict]:
     raw_questions = analysis.get('questions') or []
+    if be_questions:
+        from . import be_contract
+        by_ref = {
+            be_contract.question_ref(q): q
+            for q in raw_questions if isinstance(q, dict) and q.get('id')
+        }
+        merged = []
+        for idx, row in enumerate(be_questions):
+            if not isinstance(row, dict):
+                continue
+            text = str(row.get('text') or '').strip()
+            if not text:
+                continue
+            meta = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+            ref = str(meta.get('questionRef') or '').strip()
+            base = copy.deepcopy(by_ref[ref]) if ref and ref in by_ref else {}
+            be_qid = str(row.get('questionId')) if row.get('questionId') is not None else None
+            base['id'] = base.get('id') or ref or f'be-q-{be_qid or idx}'
+            base['question_text'] = text
+            base['be_question_id'] = be_qid
+            if ref:
+                base['question_ref'] = ref
+            if row.get('priority') is not None:
+                base['priority'] = row['priority']
+            jkey = row.get('judge_key') or meta.get('judgeKey')
+            if jkey and jkey in judge_keys:
+                base['asker'] = jkey
+                if jkey not in (base.get('expert_roles') or []):
+                    base['expert_roles'] = [jkey, *(base.get('expert_roles') or [])]
+            if not base.get('evidence'):
+                base['evidence'] = [{'source': 'be_questions', 'quote': text[:120]}]
+            merged.append(base)
+        raw_questions = merged
     if analysis.get('pipeline') == 'agents' and project_id:
         # 질문 세트 학습 신호: 신뢰도(현장 피드백) + 사용자 지수(이전 회차 미완료·보류) → 우선순위 재조정
         from . import question_set
@@ -1326,7 +1360,7 @@ def start_round(project_id: str, owner: str | None, options: dict | None = None)
              'time_limit_sec': TIME_LIMIT_SEC, 'end_reason': None,
              'judges': copy.deepcopy(judges), 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
              'doc_namespace': analysis.get('doc_namespace'),
-             'questions': _pool_questions(analysis, judge_keys, project_id), 'question_status': {}, 'propagations': [],
+             'questions': _pool_questions(analysis, judge_keys, project_id, (options or {}).get('be_questions')), 'question_status': {}, 'propagations': [],
              'pipeline': analysis.get('pipeline', 'legacy'), 'agent_followups': {},
              'failure_counts': {}, 'turns': [], 'current_turn_id': None, 'pending_return': None,
              'counts': {'questions': 0, 'followups': 0, 'interruptions': 0},

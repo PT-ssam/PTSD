@@ -55,6 +55,19 @@ public class InternalController {
                         .body(ApiResponse.of(HttpStatus.OK, "세션 질문을 조회했습니다.", questions)));
     }
 
+    // 회차 중 AI가 생성한 동적 꼬리질문·끼어들기 질문을 questions 테이블에 저장한다.
+    @PostMapping("/sessions/{sessionId}/questions")
+    public Mono<ResponseEntity<ApiResponse<SessionQuestionIdResponse>>> addSessionQuestion(
+            @PathVariable("sessionId") long sessionId, @RequestBody AddSessionQuestionRequest request) {
+        return sessionService.addSessionQuestion(
+                        sessionId, request.personaId(), request.text(), request.priority(), request.metadata())
+                .map(id -> ApiResponse.respond(HttpStatus.OK, "세션 질문을 저장했습니다.",
+                        new SessionQuestionIdResponse(Long.toString(id))));
+    }
+
+    public record AddSessionQuestionRequest(long personaId, String text, Integer priority, JsonNode metadata) {}
+    public record SessionQuestionIdResponse(String questionId) {}
+
     // AI가 정한 최초 5명을 등록한다. 같은 초안을 다시 보내면 기존 구성 ID를 반환한다.
     @PostMapping("/project/{projectId}/personas/initial")
     public Mono<ResponseEntity<ApiResponse<PersonaSetIdResponse>>> registerInitial(

@@ -26,6 +26,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.annotation.CurrentSecurityContext;
 import org.springframework.security.web.server.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -47,19 +48,22 @@ public class UserController {
     private final PasswordChangeService passwordChangeService;
     private final TokenService tokenService;
     private final boolean secureCookie;
+    private final boolean signupEnabled;
 
     public UserController(
             UserService userService,
             AccountWithdrawalService accountWithdrawalService,
             PasswordChangeService passwordChangeService,
             TokenService tokenService,
-            @Value("${app.cookie.secure}") boolean secureCookie
+            @Value("${app.cookie.secure}") boolean secureCookie,
+            @Value("${app.auth.signup-enabled:false}") boolean signupEnabled
     ) {
         this.userService = userService;
         this.accountWithdrawalService = accountWithdrawalService;
         this.passwordChangeService = passwordChangeService;
         this.tokenService = tokenService;
         this.secureCookie = secureCookie;
+        this.signupEnabled = signupEnabled;
     }
 
 
@@ -68,6 +72,9 @@ public class UserController {
     public Mono<ResponseEntity<ApiResponse<SignUpResponse>>> signUp(
             @Valid @RequestBody SignUpRequest request
             ){
+        if (!signupEnabled) {
+            return Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN, "현재 회원가입이 일시 중단되었습니다."));
+        }
         return userService.signUp(request)
                 .map(response -> ApiResponse.respond(HttpStatus.CREATED, "회원가입이 완료됐습니다.", response));
     }
