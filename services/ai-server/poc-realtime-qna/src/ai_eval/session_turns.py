@@ -32,6 +32,13 @@ from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
 logger = logging.getLogger('ptssam.session_turns')
 
 
+def _with_lead_in(turn: dict, delivery: dict | None) -> str:
+    """끼어들기 질문은 위원 우호도에 맞는 첫마디("잠깐만요, " …)를 붙여 말한다."""
+    text = turn.get('spoken_text') or turn['text']
+    lead = (delivery or {}).get('lead_in') or ''
+    return lead + text if turn.get('kind') == 'INTERRUPTION' and lead and not text.startswith(lead.strip()) else text
+
+
 def _delivery(state: dict, turn: dict) -> dict | None:
     """우호도 × 이벤트 × 압박 단계 → 질문 음성 연출(감정 · 속도 · 안정도). 실패해도 질문은 그대로 보낸다."""
     try:
@@ -81,6 +88,7 @@ class TurnLogic:
         self.round_id: str | None = None
         self.project_id: str | None = None
         self.persona_by_judge: dict[str, Any] = {}
+        self._interrupt_checks: dict[str, int] = {}
         self.current_turn_id: str | None = None
         self.asked_at: float | None = None
         self.ended = False
@@ -142,6 +150,47 @@ class TurnLogic:
             return
         self.current_turn_id = None
         await self._finish('QUESTIONS_EXHAUSTED')
+
+    async def maybe_interrupt(self, turn_id: str, partial: str, elapsed_sec: float) -> OutgoingQuestion | None:
+        """오디오 계층이 답변을 듣는 동안 주기적으로 부른다. 마스터 오케스트레이터 조건(답변 시간 · 중간 전사 길이 ·
+        판단 횟수, 공격형 위원이면 더 일찍)이 맞을 때만 LLM 끼어들기 판단(check_interruption)을 한다."""
+        from . import master_director
+        if self.round_id is None or self.ended or turn_id != self.current_turn_id:
+            return None
+        try:
+            row = await asyncio.to_thread(rounds.get_round, self.round_id, self.owner)
+            state = (row or {}).get('state') or {}
+        except Exception:
+            return None
+        checks = self._interrupt_checks.get(turn_id, 0)
+        if not master_director.interruption_ready(state, elapsed_sec=elapsed_sec, partial_chars=len(partial.strip()),
+                                                  checks_done=checks):
+            return None
+        self._interrupt_checks[turn_id] = checks + 1
+        return await self.check_interruption(turn_id, partial, elapsed_sec)
+
+    async def check_interruption(self, turn_id: str, partial: str, elapsed_sec: float) -> OutgoingQuestion | None:
+        """마스터 오케스트레이터의 끼어들기: 답변 도중 다른 위원이 끼어들지(LLM 판단).
+        끼어들면 회차에 INTERRUPTION 턴을 남기고 그 질문을 돌려준다(보내기는 오디오 계층이 turn.end 뒤에)."""
+        if self.round_id is None or self.ended or turn_id != self.current_turn_id:
+            return None
+
+        def run():
+            return rounds.interrupt_check(self.round_id, self.owner, turn_id=turn_id,
+                                          partial_transcript=partial, elapsed_sec=elapsed_sec)
+        try:
+            result = await asyncio.to_thread(run)
+        except rounds.RoundConflict:
+            return None
+        except Exception:
+            logger.warning('interruption check failed for turn %s', turn_id, exc_info=True)
+            return None
+        if not result.get('interrupt') or turn_id != self.current_turn_id:
+            return None
+        return await asyncio.to_thread(self._turn_question, result['turn']['turn_id'])
+
+    async def send_interruption(self, question: OutgoingQuestion) -> None:
+        await self._send(question, count=False)
 
     async def on_answer_finish(self, turn_id: str) -> None:
         """No-op: the audio layer emits turn.end reason=MANUAL and then calls on_turn_end."""
@@ -233,18 +282,22 @@ class TurnLogic:
         if followup and question.get('parent_question_id'):
             parent = be_contract.question_ref(rounds._question(state, question['parent_question_id']))
         purpose_type = question.get('purpose_type') if question.get('purpose_type') in be_contract.PURPOSE_TYPES else None
+        delivery = _delivery(state, turn)
         return OutgoingQuestion(
             turn_id=turn['id'], question_ref=be_contract.question_ref(question),
             persona_id=self.persona_by_judge.get(turn['judge_key'], turn['judge_key']),
             kind={'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}.get(turn['kind'], 'MAIN'),
-            question_no=int(turn.get('question_no') or 1), text=(turn.get('spoken_text') or turn['text'])[:300],
+            question_no=int(turn.get('question_no') or 1), text=_with_lead_in(turn, delivery)[:300],
             parent_question_ref=parent, purpose_type=purpose_type if followup else None,
             purpose=(question.get('purpose') or None) if followup else None,
-            delivery=_delivery(state, turn))
+            delivery=delivery)
 
     def _answer(self, turn_id: str, text: str, duration: float):
         result = rounds.answer_turn(self.round_id, self.owner, turn_id=turn_id, transcript=text,
                                     duration_sec=round(duration, 1))
+        if result.get('pending_return'):
+            # 음성 회차: 끼어든 질문에 답하면 원래 질문은 끼어들기 전까지의 답으로 판정하고 다음 질문으로 넘어간다
+            result = rounds.return_after_interruption(self.round_id, self.owner, 'next')
         nxt = result.get('turn')
         if result.get('ended') or nxt is None:
             return result, None
@@ -281,12 +334,12 @@ class TurnLogic:
 
     # ------------------------------------------------------------ async helpers
 
-    async def _send(self, question: OutgoingQuestion) -> None:
+    async def _send(self, question: OutgoingQuestion, *, count: bool = True) -> None:
         self.current_turn_id = question.turn_id
         self.asked_at = time.monotonic()
-        if question.kind == 'MAIN':
+        if count and question.kind == 'MAIN':
             self._main_asked += 1
-        elif question.kind == 'FOLLOWUP':
+        elif count and question.kind == 'FOLLOWUP':
             self._followups_asked += 1
         await self.transport.send_question(question, None)   # audio_ref: the audio layer synthesises / fetches TTS
 
