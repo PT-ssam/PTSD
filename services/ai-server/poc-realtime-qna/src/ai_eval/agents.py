@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import agent_loop as A
-from .agent_prompts import (ANSWERED_CHECK_PROMPT, ANSWERED_CHECK_SCHEMA, BASE_ROLES, DOC_SUMMARY_PROMPT, DOC_SUMMARY_SCHEMA, IMAGE_SUMMARY_PROMPT,
+from .agent_prompts import (ANSWERED_CHECK_PROMPT, ANSWERED_CHECK_SCHEMA, BASE_ROLES, BUSINESS_ELEMENTS, ELEMENT_NAMES, ROLE_ELEMENTS, DOC_SUMMARY_PROMPT, DOC_SUMMARY_SCHEMA, IMAGE_SUMMARY_PROMPT,
                             IMAGE_SUMMARY_SCHEMA, JUDGE_AGENT_PROMPT, JUDGE_KEYS, JUDGE_QUESTION_SET_PROMPT,
                             JUDGE_QUESTION_SET_SCHEMA, PANEL_AGENT_PROMPT, PANEL_FINAL_PROMPT, PANEL_SCHEMA,
                             PRIORITIZE_PROMPT, PRIORITIZE_SCHEMA, QUESTION_UPDATE_AGENT_PROMPT, QUESTION_UPDATE_PROMPT,
@@ -355,9 +355,10 @@ def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswal
         if not text or not refs or key in seen:
             continue
         seen.add(key)
+        element = raw.get('business_element') if raw.get('business_element') in ELEMENT_NAMES else None
         criterion = str(raw.get('criterion_key') or '').strip()
         if '/' not in criterion or not criterion.split('/', 1)[1].strip():
-            criterion = f"{judge.get('name') or judge['key']}/{text[:24]}"
+            criterion = f"{ELEMENT_NAMES.get(element) or judge.get('name') or judge['key']}/{text[:24]}"
         row = rows.get(str(raw.get('crosswalk_id') or '').strip())
         item_key = str(raw.get('item_key') or '').strip()
         item_key = item_key if item_key in item_keys else (row.get('item_key') if row else None)
@@ -367,7 +368,7 @@ def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswal
             'id': str(uuid.uuid4()), 'question_text': text, 'model_answer': answer, 'answer_basis': basis,
             'rationale': str(raw.get('rationale') or '').strip(), 'purpose': str(raw.get('rationale') or '').strip()[:200],
             'question_type': raw.get('question_type'), 'criterion_key': criterion, 'item_key': item_key or None,
-            'crosswalk_id': row['id'] if row else None, 'importance': int(raw.get('importance') or 3),
+            'crosswalk_id': row['id'] if row else None, 'business_element': element, 'importance': int(raw.get('importance') or 3),
             'priority': int(raw.get('importance') or 3), 'base_priority': int(raw.get('importance') or 3),
             'attitude': raw.get('attitude') or 'NEUTRAL', 'asker': judge['key'], 'expert_roles': [judge['key']],
             'category': {'key': judge['key'], 'name': judge.get('name') or ''},
@@ -382,6 +383,13 @@ def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswal
     return questions
 
 
+def judge_elements(judge: dict) -> list[dict]:
+    """위원의 대표 담당 사업 요소(agent_prompts.ROLE_ELEMENTS). 기본 역할을 모르면 빈 목록."""
+    codes = ROLE_ELEMENTS.get(str(judge.get('base_role') or ''), ())
+    return [{'code': code, 'name': name, 'question': question}
+            for code, name, question in BUSINESS_ELEMENTS if code in codes]
+
+
 def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[dict], summaries: dict,
                     search: Search, presenter_qas: list[dict] | None = None, target_count: int | None = None,
                     flow: str = 'analysis') -> tuple[list[dict], dict]:
@@ -391,7 +399,8 @@ def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[
     pool = _seed_pool(judge, items, crosswalk, search)
     mine = [row for row in crosswalk if row['id'] in set(judge.get('crosswalk_ids') or [])]
     payload = {'judge': {key: judge.get(key) for key in ('key', 'name', 'focus', 'specialty', 'persona_prompt',
-                                                          'item_keys', 'crosswalk_ids', 'focus_topics')},
+                                                          'item_keys', 'crosswalk_ids', 'focus_topics')}
+               | {'business_elements': judge_elements(judge)},
                'evaluation_items': [{'key': item['key'], 'name': item['name'], 'points': item.get('points')}
                                     for item in items if item['key'] in (judge.get('item_keys') or [])],
                'crosswalk': [_crosswalk_brief(row, None) for row in mine[:12]],
@@ -542,7 +551,8 @@ def prioritize(gateway, *, questions: list[dict], judges: list[dict], crosswalk:
                target: int) -> tuple[dict[str, int], list[str], dict]:
     """(priority by question id, expected-Q&A question ids, summary). LLM ranking with a deterministic fallback."""
     compact = [{'question_id': q['id'], 'judge': q['asker'], 'question': q['question_text'][:200],
-                'type': q.get('question_type'), 'item_key': q.get('item_key'), 'importance': q.get('importance'),
+                'type': q.get('question_type'), 'element': q.get('business_element'), 'item_key': q.get('item_key'),
+                'importance': q.get('importance'),
                 'crosswalk_status': (q.get('gap') or {}).get('status')} for q in questions]
     payload = {'questions': compact, 'expected_qa_target': target,
                'judges': [{'key': j['key'], 'name': j.get('name'), 'focus': j.get('focus')} for j in judges],
