@@ -1,0 +1,172 @@
+# PR 테스트: develop 으로 가는 PR 마다 바뀐 서비스의 테스트를 캠퍼스 러너에서 돌린다.
+#   AI  : ECR 의 최신 ai-server 이미지(운영 의존성 포함)를 받아 PR 코드를 올려 pytest
+#         - PR 이 의존성(uv.lock · pyproject · Dockerfile)을 바꿨거나 ECR 을 못 쓰면 러너에서 이미지를 빌드해 쓴다
+#   BE  : JDK 21 컨테이너 + 임시 pgvector · Redis 컨테이너로 ./gradlew test
+#   FE  : Node 22 컨테이너로 node --test
+# 같은 저장소 브랜치에서 온 PR 만 돈다(포크 PR 코드는 캠퍼스 러너에서 실행하지 않음).
+name: CI (PR 테스트)
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "services/**"
+      - ".github/ci/**"
+      - ".github/workflows/ci.yaml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true # 같은 PR 에 새 커밋이 오면 이전 실행은 멈춘다
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ap-northeast-2
+  ECR_REPO: teams/u1-6/app
+
+jobs:
+  changes:
+    name: 바뀐 서비스 찾기
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, u1-6-deploy]
+    timeout-minutes: 5
+    outputs:
+      ai: ${{ steps.diff.outputs.ai }}
+      be: ${{ steps.diff.outputs.be }}
+      fe: ${{ steps.diff.outputs.fe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE:-}" ]; then   # 수동 실행: 전부
+            echo "ai=true" >> "$GITHUB_OUTPUT"; echo "be=true" >> "$GITHUB_OUTPUT"; echo "fe=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files=$(git diff --name-only "$BASE"...HEAD)
+          echo "$files"
+          ci=$(echo "$files" | grep -qE '^\.github/(ci/|workflows/ci\.yaml)' && echo true || echo false)
+          for pair in ai:services/ai-server/ be:services/backend-api/ fe:services/frontend/; do
+            key=${pair%%:*}; dir=${pair#*:}
+            hit=$(echo "$files" | grep -q "^$dir" && echo true || echo false)
+            [ "$ci" = true ] && hit=true
+            echo "$key=$hit" >> "$GITHUB_OUTPUT"
+          done
+
+  ai:
+    name: AI 테스트
+    needs: changes
+    if: needs.changes.outputs.ai == 'true'
+    runs-on: [self-hosted, u1-6-deploy]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # ECR 에서 이미지를 받으려고 AWS Role 을 OIDC 로 받는다
+    steps:
+      - name: Docker 실행 확인
+        run: docker info > /dev/null || { echo "::error::러너 PC 에서 Docker Desktop 이 꺼져 있습니다"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # 이미지가 만들어진 커밋과 의존성 파일을 비교한다
+
+      - name: 이 job 전용 Docker 설정 (러너 PC 의 로그인 정보를 쓰지 않음)
+        run: |
+          src="$HOME/.docker"; dst="$RUNNER_TEMP/docker"; mkdir -p "$dst"
+          for d in cli-plugins contexts buildx; do
+            if [ -e "$src/$d" ]; then ln -sfn "$src/$d" "$dst/$d"; fi
+          done
+          printf '{"currentContext":"%s"}\n' "$(docker context show)" > "$dst/config.json"
+          echo "DOCKER_CONFIG=$dst" >> "$GITHUB_ENV"
+
+      - name: AWS Role (OIDC)
+        id: aws
+        continue-on-error: true # PR 에서 Role 을 못 받으면 러너에서 빌드한 이미지로 테스트한다
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-ci-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: ECR 로그인
+        id: ecr
+        if: steps.aws.outcome == 'success'
+        continue-on-error: true
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: 테스트 이미지 정하기 (ECR 최신 ai-server, 안 되면 러너에서 빌드)
+        id: img
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          ECR_OK: ${{ steps.ecr.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          deps=(services/ai-server/Dockerfile services/ai-server/poc-realtime-qna/pyproject.toml services/ai-server/poc-realtime-qna/uv.lock)
+          image=""; platform=""
+          if [ "$ECR_OK" = true ]; then
+            tag=$(aws ecr describe-images --repository-name "$ECR_REPO" --region "$AWS_REGION" \
+                    --query "sort_by(imageDetails[?imageTags!=null] | [?starts_with(imageTags[0], 'ai-server-')], &imagePushedAt)[-1].imageTags[0]" \
+                    --output text 2>/dev/null || true)
+            if [ -n "$tag" ] && [ "$tag" != "None" ]; then
+              candidate="$REGISTRY/$ECR_REPO:$tag"
+              docker pull -q --platform linux/amd64 "$candidate"
+              rev=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$candidate")
+              if git cat-file -e "$rev^{commit}" 2>/dev/null && git diff --quiet "$rev" HEAD -- "${deps[@]}"; then
+                image="$candidate"; platform="linux/amd64"
+                echo "ECR 이미지 사용: $tag (커밋 ${rev::7})"
+              else
+                echo "::notice::PR 이 의존성을 바꿨거나 이미지 커밋을 찾을 수 없어 러너에서 빌드합니다 (ECR $tag)"
+              fi
+            else
+              echo "::notice::ECR 에 ai-server 이미지가 없어 러너에서 빌드합니다"
+            fi
+          else
+            echo "::notice::ECR 을 쓸 수 없어(AWS Role 미허용 등) 러너에서 이미지를 빌드합니다"
+          fi
+          if [ -z "$image" ]; then
+            image="ptsd-ci/ai-server:pr-${{ github.event.pull_request.number || 'manual' }}"
+            docker build -q -t "$image" services/ai-server   # 러너 아키텍처 그대로, 레이어 캐시 재사용
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "platform=$platform" >> "$GITHUB_OUTPUT"
+
+      - name: pytest
+        run: .github/ci/ai-tests.sh "${{ steps.img.outputs.image }}" "${{ steps.img.outputs.platform }}"
+
+  be:
+    name: BE 테스트
+    needs: changes
+    if: needs.changes.outputs.be == 'true'
+    runs-on: [self-hosted, u1-6-deploy]
+    timeout-minutes: 40
+    steps:
+      - name: Docker 실행 확인
+        run: docker info > /dev/null || { echo "::error::러너 PC 에서 Docker Desktop 이 꺼져 있습니다"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: gradle test (pgvector · Redis 임시 컨테이너)
+        run: .github/ci/be-tests.sh
+
+  fe:
+    name: FE 테스트
+    needs: changes
+    if: needs.changes.outputs.fe == 'true'
+    runs-on: [self-hosted, u1-6-deploy]
+    timeout-minutes: 15
+    steps:
+      - name: Docker 실행 확인
+        run: docker info > /dev/null || { echo "::error::러너 PC 에서 Docker Desktop 이 꺼져 있습니다"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: node --test
+        run: .github/ci/fe-tests.sh
