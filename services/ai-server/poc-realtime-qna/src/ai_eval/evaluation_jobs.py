@@ -211,11 +211,8 @@ def _scores(question: dict, judge_persona: dict[str, Any]) -> dict:
 
 
 def _file_kinds(project_id: str) -> dict[str, str]:
-    from . import rounds as R
     try:
-        with R._db() as db:
-            return {str(row['id']): row['kind'] for row in db.execute(
-                'SELECT id, kind FROM lab_project_files WHERE project_id=?', (project_id,))}
+        return {str(row['id']): row['kind'] for row in lab_store.list_project_files(project_id)}
     except Exception:
         return {}
 

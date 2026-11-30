@@ -1,74 +1,57 @@
-"""SQLite persistence for the single-user local AI lab, not a product auth store."""
+"""AI lab 저장소. 제안(프로젝트)·분석 원본·회차·보고서·파일 행은 ai_records(ai_state 문서)에 둔다 — PTSD-254.
+
+  lab_projects       제안(프로젝트) 메타데이터 · 분석 상태                          tag = status
+  lab_analysis       분석 원본(analysis JSON). 진행률을 자주 쓰는 메타데이터와 문서를 나눈다
+  lab_sessions       회차·연습 세션 상태(state)                                     tag = project_id
+  lab_reports        회차 보고서
+  lab_project_files  업로드 파일 행(파일 본문은 data_root 아래)                      tag = project_id
+
+PTSSAM_STATE_BACKEND=be 이면 BE 내부 API(→ RDS), 기본은 ai-state.sqlite3.
+사용자·로그·용어 사전·일정 같은 PoC 화면용 테이블은 그대로 lab SQLite(_connect)에 있다.
+관리자·흐름 추적 화면의 SQL JOIN 은 attach_core_snapshot(db) 이 같은 모양의 임시 테이블을 만들어 준다.
+"""
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
-from . import dbconn
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+
+from . import dbconn
+from .ai_records import Table, key, now_seq
+
+PROJECTS = Table('lab_projects')
+ANALYSIS = Table('lab_analysis', tag_of=lambda row: None)
+SESSIONS = Table('lab_sessions', tag_of=lambda row: row.get('project_id'))
+REPORTS = Table('lab_reports', tag_of=lambda row: None)
+FILES = Table('lab_project_files', tag_of=lambda row: row.get('project_id'))
+
+PROPOSAL_FILE_KINDS = ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'PRESENTATION')
 
 
 def _connect():
+    """lab SQLite(PoC 화면용 테이블: 사용자·로그·일정·용어 사전 …)."""
     path = Path(os.environ.get('PTSSAM_LAB_DB_PATH', '~/.local/share/ptssam/ai-lab.sqlite3')).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     db = dbconn.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
-    db.executescript('''
-        CREATE TABLE IF NOT EXISTS lab_projects (
-            id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, deleted_at TEXT
-        );
-        CREATE TABLE IF NOT EXISTS lab_sessions (
-            id TEXT PRIMARY KEY, project_id TEXT REFERENCES lab_projects(id), state_json TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS lab_sessions_project ON lab_sessions(project_id, created_at);
-        CREATE TABLE IF NOT EXISTS lab_reports (
-            session_id TEXT PRIMARY KEY REFERENCES lab_sessions(id), report_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-    ''')
-    for table in ('lab_projects', 'lab_sessions'):
-        columns = {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}
-        if 'owner_id' not in columns:
-            try:
-                db.execute(f'ALTER TABLE {table} ADD COLUMN owner_id TEXT')
-            except sqlite3.OperationalError as exc:
-                if 'duplicate column' not in str(exc).lower(): raise
-    _migrate_proposals(db)
     return db
 
 
-# v11 제안서(= lab_projects) 분석 상태 컬럼. 기존 행은 기본값 READY 로 남는다.
-_PROPOSAL_COLUMNS = {
-    'presentation_date': 'TEXT NULL',
-    'status': "TEXT NOT NULL DEFAULT 'READY'",
-    'progress': 'INTEGER DEFAULT 0',
-    'stage': 'TEXT',
-    'error': 'TEXT',
-    'analysis_json': 'TEXT',
-    'analysis_started_at': 'TEXT',
-}
-PROPOSAL_FILE_KINDS = ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'PRESENTATION')
+def _ts() -> str:
+    """SQLite CURRENT_TIMESTAMP 와 같은 모양(UTC 'YYYY-MM-DD HH:MM:SS')."""
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
 
 
-def _migrate_proposals(db) -> None:
-    columns = {row['name'] for row in db.execute('PRAGMA table_info(lab_projects)')}
-    for name, ddl in _PROPOSAL_COLUMNS.items():
-        if name in columns:
-            continue
-        try:
-            db.execute(f'ALTER TABLE lab_projects ADD COLUMN {name} {ddl}')
-        except sqlite3.OperationalError as exc:  # another connection added it first
-            if 'duplicate column' not in str(exc).lower(): raise
-    db.execute('''CREATE TABLE IF NOT EXISTS lab_project_files (
-        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES lab_projects(id),
-        kind TEXT NOT NULL CHECK (kind IN ('RFP','PROPOSAL','EXPECTED_QA','PRESENTATION')),
-        filename TEXT NOT NULL, size INTEGER NOT NULL, pages INTEGER NULL, stored_path TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
-    db.execute('CREATE INDEX IF NOT EXISTS lab_project_files_project ON lab_project_files(project_id, kind)')
+def _visible(row: dict | None, owner) -> bool:
+    return bool(row) and row.get('deleted_at') is None and (owner is None or row.get('owner_id') == owner)
+
+
+def _project_row(project_id: str) -> dict | None:
+    return PROJECTS.get(key(project_id)) if project_id else None
 
 
 def _owner():
@@ -81,64 +64,84 @@ def create_project(title: str) -> dict:
     if not title or len(title) > 255:
         raise ValueError('프로젝트 이름은 1~255자여야 합니다.')
     project_id = str(uuid.uuid4())
-    with _connect() as db:
-        db.execute('INSERT INTO lab_projects(id,title,owner_id) VALUES (?,?,?)', (project_id, title, _owner()))
+    now = _ts()
+    PROJECTS.put(key(project_id), {'id': project_id, 'title': title, 'owner_id': _owner(), 'created_at': now,
+                                   'updated_at': now, 'deleted_at': None, 'presentation_date': None, 'status': 'READY',
+                                   'progress': 0, 'stage': None, 'error': None, 'analysis_started_at': None,
+                                   'seq': now_seq()})
     return get_project(project_id)
 
 
 def get_project(project_id: str) -> dict | None:
-    with _connect() as db:
-        row = db.execute('SELECT id,title,created_at,updated_at FROM lab_projects WHERE id=? AND deleted_at IS NULL AND (? IS NULL OR owner_id=?)', (project_id, _owner(), _owner())).fetchone()
-    return dict(row) if row else None
+    row = _project_row(project_id)
+    if not _visible(row, _owner()):
+        return None
+    return {k: row[k] for k in ('id', 'title', 'created_at', 'updated_at')}
 
 
 def list_projects() -> list[dict]:
-    with _connect() as db:
-        rows = db.execute('SELECT id,title,created_at,updated_at FROM lab_projects WHERE deleted_at IS NULL AND (? IS NULL OR owner_id=?) ORDER BY updated_at DESC,id', (_owner(), _owner())).fetchall()
-    return [dict(row) for row in rows]
+    owner = _owner()
+    rows = [row for row in PROJECTS.list() if _visible(row, owner)]
+    rows.sort(key=lambda row: row['id'])
+    rows.sort(key=lambda row: (row['updated_at'], row.get('seq') or 0), reverse=True)
+    return [{k: row[k] for k in ('id', 'title', 'created_at', 'updated_at')} for row in rows]
 
 
 def update_project(project_id: str, title: str) -> dict:
     title = title.strip()
     if not title or len(title) > 255:
         raise ValueError('프로젝트 이름은 1~255자여야 합니다.')
-    with _connect() as db:
-        result = db.execute('UPDATE lab_projects SET title=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND (? IS NULL OR owner_id=?)', (title, project_id, _owner(), _owner()))
-        if not result.rowcount:
-            raise KeyError(project_id)
+    owner = _owner()
+    if not PROJECTS.set(key(project_id), when=lambda row: _visible(row, owner), title=title, updated_at=_ts()):
+        raise KeyError(project_id)
     return get_project(project_id)
 
 
 def delete_project(project_id: str) -> None:
-    with _connect() as db:
-        result = db.execute('UPDATE lab_projects SET deleted_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND (? IS NULL OR owner_id=?)', (project_id, _owner(), _owner()))
-        if not result.rowcount:
-            raise KeyError(project_id)
+    owner = _owner()
+    if not PROJECTS.set(key(project_id), when=lambda row: _visible(row, owner), deleted_at=_ts()):
+        raise KeyError(project_id)
+
+
+def _session_visible(row: dict | None, owner) -> bool:
+    if not row or (owner is not None and row.get('owner_id') != owner):
+        return False
+    project_id = row.get('project_id')
+    return not project_id or (_project_row(project_id) or {}).get('deleted_at') is None
 
 
 def save_session(session_id: str, session: dict) -> None:
     project_id = session.get('project_id')
     if project_id and get_project(project_id) is None:
         raise ValueError('프로젝트를 찾을 수 없습니다.')
-    encoded = json.dumps(session, ensure_ascii=False, allow_nan=False)
-    with _connect() as db:
-        db.execute('''INSERT INTO lab_sessions(id,project_id,state_json,owner_id) VALUES(?,?,?,?)
-          ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=CURRENT_TIMESTAMP WHERE lab_sessions.owner_id IS excluded.owner_id''',
-          (session_id, project_id, encoded, _owner()))
+    owner, now = _owner(), _ts()
+
+    def change(row):
+        if row is not None and row.get('owner_id') != owner:
+            return None                                   # 다른 사용자의 세션은 덮지 않는다
+        base = row or {'id': session_id, 'project_id': project_id, 'owner_id': owner, 'created_at': now, 'seq': now_seq()}
+        return {**base, 'state': session, 'updated_at': now}
+    SESSIONS.update(key(session_id), change)
 
 
 def get_session(session_id: str) -> dict | None:
-    with _connect() as db:
-        row = db.execute('SELECT s.state_json FROM lab_sessions s LEFT JOIN lab_projects p ON p.id=s.project_id WHERE s.id=? AND (? IS NULL OR s.owner_id=?) AND (s.project_id IS NULL OR p.deleted_at IS NULL)', (session_id, _owner(), _owner())).fetchone()
-    return json.loads(row['state_json']) if row else None
+    row = SESSIONS.get(key(session_id))
+    return row['state'] if _session_visible(row, _owner()) else None
+
+
+def _sessions(project_id: str | None = None) -> list[dict]:
+    rows = SESSIONS.list(tag=project_id) if project_id else SESSIONS.list()
+    return [row for row in rows if project_id is None or row.get('project_id') == project_id]
 
 
 def list_sessions(project_id: str | None = None) -> list[dict]:
-    with _connect() as db:
-        rows = db.execute('SELECT id,project_id,state_json,created_at,updated_at FROM lab_sessions WHERE (? IS NULL OR project_id=?) AND (? IS NULL OR owner_id=?) AND (project_id IS NULL OR project_id IN (SELECT id FROM lab_projects WHERE deleted_at IS NULL)) ORDER BY created_at DESC,id', (project_id,project_id,_owner(),_owner())).fetchall()
+    owner = _owner()
+    rows = [row for row in _sessions(project_id) if _session_visible(row, owner)]
+    rows.sort(key=lambda row: row['id'])
+    rows.sort(key=lambda row: (row['created_at'], row.get('seq') or 0), reverse=True)
     result = []
     for row in rows:
-        state = json.loads(row['state_json'])
+        state = row['state'] or {}
         result.append({'session_id': row['id'], 'project_id': row['project_id'], 'created_at': row['created_at'],
                        'updated_at': row['updated_at'], 'answered_count': len(state.get('history', [])),
                        'ended': bool(state.get('ended')), 'question_count': len(state.get('questions', []))})
@@ -147,25 +150,28 @@ def list_sessions(project_id: str | None = None) -> list[dict]:
 
 def set_report(session_id: str, report: dict) -> None:
     if get_session(session_id) is None: raise KeyError(session_id)
-    with _connect() as db:
-        db.execute('''INSERT INTO lab_reports(session_id,report_json) VALUES(?,?) ON CONFLICT(session_id)
-                      DO UPDATE SET report_json=excluded.report_json,updated_at=CURRENT_TIMESTAMP''',
-                   (session_id, json.dumps(report, ensure_ascii=False, allow_nan=False)))
+    REPORTS.put(key(session_id), {'session_id': session_id, 'report': report, 'updated_at': _ts()})
 
 
 def get_report(session_id: str) -> dict | None:
     if get_session(session_id) is None: return None
-    with _connect() as db:
-        row = db.execute('SELECT report_json FROM lab_reports WHERE session_id=?', (session_id,)).fetchone()
-    return json.loads(row['report_json']) if row else None
+    row = REPORTS.get(key(session_id))
+    return row['report'] if row else None
 
 
 # ---------------------------------------------------------------------------
 # v11 제안서 helpers. 분석 작업(백그라운드 스레드)에는 current_user 가 없으므로
 # 소유자 검사가 필요한 함수는 owner_id 를 명시적으로 받는다.
 
-_PROPOSAL_SELECT = ('SELECT id,title,owner_id,created_at,updated_at,presentation_date,status,progress,stage,error,'
-                    'analysis_json,analysis_started_at FROM lab_projects')
+_PROPOSAL_FIELDS = ('id', 'title', 'owner_id', 'created_at', 'updated_at', 'presentation_date', 'status', 'progress',
+                   'stage', 'error', 'analysis_started_at')
+
+
+def _proposal(row: dict, with_analysis: bool = True) -> dict:
+    out = {k: row.get(k) for k in _PROPOSAL_FIELDS}
+    analysis = (ANALYSIS.get(key(row['id'])) or {}).get('analysis') if with_analysis else None
+    out['analysis_json'] = json.dumps(analysis, ensure_ascii=False) if analysis is not None else None
+    return out
 
 
 def data_root() -> Path:
@@ -180,26 +186,25 @@ def create_proposal(title: str, presentation_date: str | None, owner_id: str | N
     title = title.strip()
     if not title or len(title) > 255:
         raise ValueError('제안서 이름은 1~255자여야 합니다.')
-    project_id = str(uuid.uuid4())
-    with _connect() as db:
-        db.execute('''INSERT INTO lab_projects(id,title,owner_id,presentation_date,status,progress,stage,analysis_started_at)
-                      VALUES (?,?,?,?,'ANALYZING',0,'문서 읽기',?)''', (project_id, title, owner_id, presentation_date, started_at))
+    project_id, now = str(uuid.uuid4()), _ts()
+    PROJECTS.put(key(project_id), {'id': project_id, 'title': title, 'owner_id': owner_id, 'created_at': now,
+                                   'updated_at': now, 'deleted_at': None, 'presentation_date': presentation_date,
+                                   'status': 'ANALYZING', 'progress': 0, 'stage': '문서 읽기', 'error': None,
+                                   'analysis_started_at': started_at, 'seq': now_seq()})
     return project_id
 
 
 def get_proposal(project_id: str, owner_id: str | None) -> dict | None:
     """Owner-scoped (owner_id=None only for trusted background code) row incl. analysis fields."""
-    with _connect() as db:
-        row = db.execute(_PROPOSAL_SELECT + ' WHERE id=? AND deleted_at IS NULL AND (? IS NULL OR owner_id=?)',
-                         (project_id, owner_id, owner_id)).fetchone()
-    return dict(row) if row else None
+    row = _project_row(project_id)
+    return _proposal(row) if _visible(row, owner_id) else None
 
 
 def list_proposals(owner_id: str | None) -> list[dict]:
-    with _connect() as db:
-        rows = db.execute(_PROPOSAL_SELECT + ' WHERE deleted_at IS NULL AND (? IS NULL OR owner_id=?) '
-                          'ORDER BY created_at DESC,id', (owner_id, owner_id)).fetchall()
-    return [dict(row) for row in rows]
+    rows = [row for row in PROJECTS.list() if _visible(row, owner_id)]
+    rows.sort(key=lambda row: row['id'])
+    rows.sort(key=lambda row: (row['created_at'], row.get('seq') or 0), reverse=True)
+    return [_proposal(row) for row in rows]
 
 
 _UPDATABLE = frozenset({'title', 'presentation_date', 'status', 'progress', 'stage', 'error', 'analysis_json',
@@ -207,68 +212,67 @@ _UPDATABLE = frozenset({'title', 'presentation_date', 'status', 'progress', 'sta
 
 
 def update_proposal(project_id: str, *, expect_started_at: str | None = None, **fields) -> bool:
-    """Update analysis fields. With expect_started_at, only if that analysis run is still current."""
+    """Update analysis fields. With expect_started_at, only if that analysis run is still current.
+    analysis_json 은 분석 원본 문서(lab_analysis)에, 나머지는 제안 문서에 쓴다(제안 조건이 맞을 때만)."""
     unknown = set(fields) - _UPDATABLE
     if unknown or not fields:
         raise ValueError(f'invalid proposal fields: {sorted(unknown)}')
-    assignments = ','.join(f'{name}=?' for name in fields)
-    sql = f'UPDATE lab_projects SET {assignments},updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL'
-    params = [*fields.values(), project_id]
-    if expect_started_at is not None:
-        sql += ' AND analysis_started_at=?'
-        params.append(expect_started_at)
-    with _connect() as db:
-        return db.execute(sql, params).rowcount > 0
+    analysis_json = fields.pop('analysis_json', None) if 'analysis_json' in fields else ...
+
+    def when(row):
+        return row.get('deleted_at') is None and (expect_started_at is None
+                                                  or row.get('analysis_started_at') == expect_started_at)
+    if not PROJECTS.set(key(project_id), when=when, updated_at=_ts(), **fields):
+        return False
+    if analysis_json is not ...:
+        if analysis_json is None:
+            ANALYSIS.delete(key(project_id))
+        else:
+            ANALYSIS.put(key(project_id), {'project_id': project_id, 'analysis': json.loads(analysis_json),
+                                           'updated_at': _ts()})
+    return True
 
 
 def soft_delete_proposal(project_id: str, owner_id: str | None) -> bool:
-    with _connect() as db:
-        return db.execute('UPDATE lab_projects SET deleted_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP '
-                          'WHERE id=? AND deleted_at IS NULL AND (? IS NULL OR owner_id=?)',
-                          (project_id, owner_id, owner_id)).rowcount > 0
+    now = _ts()
+    return PROJECTS.set(key(project_id), when=lambda row: _visible(row, owner_id), deleted_at=now, updated_at=now)
 
 
 # ── 삭제된 제안(11.18 시안: 사용자 삭제는 soft delete, 관리자가 '삭제된 제안'에서 되돌리기 · 완전 삭제) ──
 
+_DELETED_FIELDS = ('id', 'title', 'presentation_date', 'status', 'owner_id', 'deleted_at')
+
+
 def list_deleted_proposals() -> list[dict]:
     """모든 사용자의 삭제된 제안(관리자 전용 화면). 최근에 삭제한 것부터."""
-    with _connect() as db:
-        rows = db.execute('SELECT id,title,presentation_date,status,owner_id,deleted_at FROM lab_projects '
-                          'WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,id').fetchall()
-    return [dict(row) for row in rows]
+    rows = [row for row in PROJECTS.list() if row.get('deleted_at') is not None]
+    rows.sort(key=lambda row: row['id'])
+    rows.sort(key=lambda row: row['deleted_at'], reverse=True)
+    return [{k: row.get(k) for k in _DELETED_FIELDS} for row in rows]
 
 
 def get_deleted_proposal(project_id: str) -> dict | None:
-    with _connect() as db:
-        row = db.execute('SELECT id,title,presentation_date,status,owner_id,deleted_at FROM lab_projects '
-                         'WHERE id=? AND deleted_at IS NOT NULL', (project_id,)).fetchone()
-    return dict(row) if row else None
+    row = _project_row(project_id)
+    return {k: row.get(k) for k in _DELETED_FIELDS} if row and row.get('deleted_at') is not None else None
 
 
 def count_project_rounds(project_id: str) -> int:
-    with _connect() as db:
-        rows = db.execute('SELECT state_json FROM lab_sessions WHERE project_id=?', (project_id,)).fetchall()
-    count = 0
-    for row in rows:
-        try:
-            count += json.loads(row['state_json']).get('kind') == 'round'
-        except (TypeError, ValueError, AttributeError):
-            continue
-    return count
+    return sum(1 for row in _sessions(project_id) if (row.get('state') or {}).get('kind') == 'round')
 
 
 def restore_proposal(project_id: str, interrupted_message: str) -> bool:
     """삭제 표시를 지운다. 삭제로 멈춘 분석(ANALYZING)은 다시 분석할 수 있게 FAILED로 바꾼다."""
-    with _connect() as db:
-        changed = db.execute('UPDATE lab_projects SET deleted_at=NULL,updated_at=CURRENT_TIMESTAMP '
-                             'WHERE id=? AND deleted_at IS NOT NULL', (project_id,)).rowcount > 0
-        if changed:
-            db.execute("UPDATE lab_projects SET status='FAILED',error=? WHERE id=? AND status='ANALYZING'",
-                       (interrupted_message, project_id))
-    return changed
+    def change(row):
+        if row is None or row.get('deleted_at') is None:
+            return None
+        row = {**row, 'deleted_at': None, 'updated_at': _ts()}
+        if row.get('status') == 'ANALYZING':
+            row.update(status='FAILED', error=interrupted_message)
+        return row
+    return PROJECTS.update(key(project_id), change) is not None
 
 
-# 제안에 딸린 행(테이블이 아직 없을 수 있음: 해당 기능을 한 번도 안 쓴 DB)
+# 제안에 딸린 lab SQLite 행(테이블이 아직 없을 수 있음: 해당 기능을 한 번도 안 쓴 DB)
 _PROJECT_CHILD_DELETES = (
     'DELETE FROM lab_judge_panels WHERE project_id=?',
     'DELETE FROM lab_practice_quiz WHERE project_id=?',
@@ -280,77 +284,128 @@ _PROJECT_CHILD_DELETES = (
 
 
 def purge_proposal_rows(project_id: str) -> bool:
-    """삭제된 제안의 DB 행을 모두 지운다(되돌릴 수 없음). 파일 · 녹음 · 벡터는 호출한 쪽이 지운다."""
+    """삭제된 제안의 행을 모두 지운다(되돌릴 수 없음). 파일 · 녹음 · 벡터는 호출한 쪽이 지운다."""
+    row = _project_row(project_id)
+    if row is None or row.get('deleted_at') is None:
+        return False
+    for session in _sessions(project_id):
+        REPORTS.delete(key(session['id']))
+        SESSIONS.delete(key(session['id']))
+    for item in FILES.list(tag=project_id):
+        if item.get('project_id') == project_id:
+            FILES.delete(key(item['id']))
     with _connect() as db:
-        if db.execute('SELECT 1 FROM lab_projects WHERE id=? AND deleted_at IS NOT NULL', (project_id,)).fetchone() is None:
-            return False
-        db.execute('DELETE FROM lab_reports WHERE session_id IN (SELECT id FROM lab_sessions WHERE project_id=?)',
-                   (project_id,))
-        db.execute('DELETE FROM lab_sessions WHERE project_id=?', (project_id,))
-        db.execute('DELETE FROM lab_project_files WHERE project_id=?', (project_id,))
         for sql in _PROJECT_CHILD_DELETES:
             try:
                 db.execute(sql, (project_id,))
             except sqlite3.OperationalError as exc:
                 if 'no such table' not in str(exc).lower():
                     raise
-        db.execute('DELETE FROM lab_projects WHERE id=?', (project_id,))
+    ANALYSIS.delete(key(project_id))
+    PROJECTS.delete(key(project_id))
     return True
 
 
 def mark_interrupted_analyses(message: str) -> int:
     """Called once per process: an ANALYZING row cannot have a live job after a restart."""
-    with _connect() as db:
-        return db.execute("UPDATE lab_projects SET status='FAILED',error=?,updated_at=CURRENT_TIMESTAMP "
-                          "WHERE status='ANALYZING' AND deleted_at IS NULL", (message,)).rowcount
+    changed = 0
+    for row in PROJECTS.list(tag='ANALYZING'):
+        changed += PROJECTS.set(key(row['id']), when=lambda r: r.get('status') == 'ANALYZING' and r.get('deleted_at') is None,
+                                status='FAILED', error=message, updated_at=_ts())
+    return changed
 
 
 def add_project_file(project_id: str, *, file_id: str, kind: str, filename: str, size: int, stored_path: str,
                      pages: int | None = None) -> None:
     if kind not in PROPOSAL_FILE_KINDS:
         raise ValueError(f'invalid file kind: {kind}')
-    with _connect() as db:
-        db.execute('INSERT INTO lab_project_files(id,project_id,kind,filename,size,pages,stored_path) VALUES (?,?,?,?,?,?,?)',
-                   (file_id, project_id, kind, filename, size, pages, stored_path))
+    if not FILES.insert(key(file_id), {'id': file_id, 'project_id': project_id, 'kind': kind, 'filename': filename,
+                                       'size': size, 'pages': pages, 'stored_path': stored_path, 'created_at': _ts(),
+                                       'seq': now_seq()}):
+        raise sqlite3.IntegrityError(f'file id already exists: {file_id}')
+
+
+_FILE_FIELDS = ('id', 'project_id', 'kind', 'filename', 'size', 'pages', 'stored_path', 'created_at')
 
 
 def list_project_files(project_id: str) -> list[dict]:
-    with _connect() as db:
-        rows = db.execute('SELECT id,project_id,kind,filename,size,pages,stored_path,created_at FROM lab_project_files '
-                          'WHERE project_id=? ORDER BY created_at,rowid', (project_id,)).fetchall()
-    return [dict(row) for row in rows]
+    rows = [row for row in FILES.list(tag=project_id) if row.get('project_id') == project_id]
+    rows.sort(key=lambda row: (row['created_at'], row.get('seq') or 0))
+    return [{k: row.get(k) for k in _FILE_FIELDS} for row in rows]
 
 
 def set_project_file_pages(file_id: str, pages: int | None) -> None:
-    with _connect() as db:
-        db.execute('UPDATE lab_project_files SET pages=? WHERE id=?', (pages, file_id))
+    FILES.set(key(file_id), pages=pages)
 
 
 def delete_project_files(project_id: str, file_ids: list[str] | None = None) -> list[dict]:
     """Delete file rows (all, or the given ids) and return them so the caller can remove the blobs."""
     rows = [row for row in list_project_files(project_id) if file_ids is None or row['id'] in file_ids]
-    with _connect() as db:
-        db.executemany('DELETE FROM lab_project_files WHERE id=?', [(row['id'],) for row in rows])
+    for row in rows:
+        FILES.delete(key(row['id']))
     return rows
 
 
 def list_project_session_states(project_id: str) -> list[dict]:
     """All sessions of a project (legacy and v11 rounds) with parsed state and report, oldest first."""
-    with _connect() as db:
-        rows = db.execute('SELECT s.id,s.state_json,s.created_at,r.report_json FROM lab_sessions s '
-                          'LEFT JOIN lab_reports r ON r.session_id=s.id WHERE s.project_id=? '
-                          'ORDER BY s.created_at,s.id', (project_id,)).fetchall()
+    rows = _sessions(project_id)
+    rows.sort(key=lambda row: row['id'])
+    rows.sort(key=lambda row: (row['created_at'], row.get('seq') or 0))
     result = []
     for row in rows:
-        try:
-            state = json.loads(row['state_json'])
-        except (TypeError, ValueError):
-            state = {}
-        report = None
-        if row['report_json']:
-            try:
-                report = json.loads(row['report_json'])
-            except ValueError:
-                report = None
-        result.append({'id': row['id'], 'created_at': row['created_at'], 'state': state, 'report': report})
+        report = REPORTS.get(key(row['id']))
+        result.append({'id': row['id'], 'created_at': row['created_at'], 'state': row.get('state') or {},
+                       'report': report['report'] if report else None})
     return result
+
+
+# ---------------------------------------------------------------- 호환: 관리자 · 흐름 추적 화면의 SQL JOIN
+
+def attach_core_snapshot(db) -> None:
+    """이 SQLite 연결에 lab_projects · lab_sessions · lab_reports 임시 테이블(TEMP)을 만든다(읽기 전용 화면용).
+
+    TEMP 테이블은 같은 이름의 본 테이블보다 먼저 찾아지므로 예전 JOIN SQL 을 그대로 쓸 수 있다.
+    analysis_json 은 분석 원본이 있으면 '1'(존재 여부만), report_json 은 '{}' 로 둔다."""
+    if not isinstance(db, sqlite3.Connection):
+        return
+    db.executescript('''
+        DROP TABLE IF EXISTS temp.lab_projects; DROP TABLE IF EXISTS temp.lab_sessions; DROP TABLE IF EXISTS temp.lab_reports;
+        CREATE TEMP TABLE lab_projects (id TEXT PRIMARY KEY, title TEXT, owner_id TEXT, created_at TEXT, updated_at TEXT,
+            deleted_at TEXT, presentation_date TEXT, status TEXT, progress INTEGER, stage TEXT, error TEXT,
+            analysis_json TEXT, analysis_started_at TEXT);
+        CREATE TEMP TABLE lab_sessions (id TEXT PRIMARY KEY, project_id TEXT, owner_id TEXT, state_json TEXT,
+            created_at TEXT, updated_at TEXT);
+        CREATE TEMP TABLE lab_reports (session_id TEXT PRIMARY KEY, report_json TEXT, updated_at TEXT);
+    ''')
+    analysed = {row['project_id'] for row in ANALYSIS.list()}
+    db.executemany('INSERT INTO temp.lab_projects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                   [(r['id'], r.get('title'), r.get('owner_id'), r.get('created_at'), r.get('updated_at'),
+                     r.get('deleted_at'), r.get('presentation_date'), r.get('status'), r.get('progress'), r.get('stage'),
+                     r.get('error'), '1' if r['id'] in analysed else None, r.get('analysis_started_at'))
+                    for r in PROJECTS.list()])
+    db.executemany('INSERT INTO temp.lab_sessions VALUES (?,?,?,?,?,?)',
+                   [(r['id'], r.get('project_id'), r.get('owner_id'), json.dumps(r.get('state') or {}, ensure_ascii=False),
+                     r.get('created_at'), r.get('updated_at')) for r in SESSIONS.list()])
+    db.executemany('INSERT INTO temp.lab_reports VALUES (?,?,?)',
+                   [(r['session_id'], '{}', r.get('updated_at')) for r in REPORTS.list()])
+
+
+# ---------------------------------------------------------------- 테스트·도구용: 분석이 끝난 제안을 바로 만든다
+
+def seed_project(project_id: str, *, title: str, owner_id: str | None, status: str = 'READY',
+                 analysis: dict | None = None, presentation_date: str | None = None) -> str:
+    now = _ts()
+    PROJECTS.put(key(project_id), {'id': project_id, 'title': title, 'owner_id': owner_id, 'created_at': now,
+                                   'updated_at': now, 'deleted_at': None, 'presentation_date': presentation_date,
+                                   'status': status, 'progress': 100 if status == 'READY' else 0, 'stage': None,
+                                   'error': None, 'analysis_started_at': None, 'seq': now_seq()})
+    if analysis is not None:
+        ANALYSIS.put(key(project_id), {'project_id': project_id, 'analysis': analysis, 'updated_at': now})
+    return project_id
+
+
+def seed_file(project_id: str, file_id: str, kind: str, filename: str, size: int, stored_path: str) -> bool:
+    """INSERT OR IGNORE 와 같다(같은 id 가 있으면 그대로 둔다)."""
+    return FILES.insert(key(file_id), {'id': file_id, 'project_id': project_id, 'kind': kind, 'filename': filename,
+                                       'size': size, 'pages': None, 'stored_path': stored_path, 'created_at': _ts(),
+                                       'seq': now_seq()})

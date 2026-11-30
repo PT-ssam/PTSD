@@ -18,6 +18,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import lab_store
 from .lab_auth import ROLES, _db, _password, current_user
 
 router = APIRouter(prefix='/api/admin')
@@ -81,6 +82,7 @@ def _session_counts(state_json: str) -> dict:
 @router.get('/overview')
 def overview():
     with _db() as db:
+        lab_store.attach_core_snapshot(db)   # 제안·회차·보고서는 ai_records 에 있다(PTSD-254)
         roles = {row['role']: row['n'] for row in db.execute(
             'SELECT role, COUNT(*) n FROM lab_users WHERE is_active=1 GROUP BY role')}
         inactive = db.execute('SELECT COUNT(*) FROM lab_users WHERE is_active=0').fetchone()[0]
@@ -135,6 +137,7 @@ def _system_status() -> dict:
 @router.get('/users')
 def list_users():
     with _db() as db:
+        lab_store.attach_core_snapshot(db)   # 제안·회차·보고서는 ai_records 에 있다(PTSD-254)
         rows = db.execute('''SELECT u.id, u.email, u.role, u.is_active, u.created_at, u.last_login_at,
                 (SELECT COUNT(*) FROM lab_projects p WHERE p.owner_id=u.id AND p.deleted_at IS NULL) project_count,
                 (SELECT COUNT(*) FROM lab_sessions s WHERE s.owner_id=u.id) session_count
@@ -189,6 +192,7 @@ def reset_password(user_id: str):
 @router.get('/projects')
 def list_projects():
     with _db() as db:
+        lab_store.attach_core_snapshot(db)   # 제안·회차·보고서는 ai_records 에 있다(PTSD-254)
         rows = db.execute('''SELECT p.id, p.title, p.created_at, p.updated_at, u.email owner_email,
                 COUNT(s.id) session_count, MAX(s.updated_at) last_activity,
                 SUM(CASE WHEN r.session_id IS NOT NULL THEN 1 ELSE 0 END) report_count
@@ -215,7 +219,9 @@ _LEVELS = {'DEBUG': 10, 'INFO': 20, 'WARNING': 30, 'ERROR': 40, 'CRITICAL': 50}
 
 def _log_db():
     from .ai_log import connect
-    return connect()
+    db = connect()
+    lab_store.attach_core_snapshot(db)   # 로그 화면의 제안·회차 제목 JOIN 용
+    return db
 
 
 def _since_default(hours: int = 24) -> str:
