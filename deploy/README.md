@@ -71,18 +71,22 @@ unset OPENAI_API_KEY FILE_EMBEDDING_TOKEN
 kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 보인다
 ```
 
-## 자원 배분 (팀 쿼터 CPU 2 · 메모리 4Gi)
+## 자원 배분 (팀 쿼터 CPU 4 · 메모리 16Gi)
+
+쿼터는 `kubectl -n u1-6 describe resourcequota team-quota` 로 확인한다 (requests·limits 각각 CPU 4 · 메모리 16Gi, PVC 6개, EBS 20Gi).
 
 | 서비스                               | requests CPU / 메모리 | limits CPU / 메모리  |
 | ------------------------------------ | --------------------- | -------------------- |
 | backend-api                          | 200m / 512Mi          | 650m / 1Gi           |
 | redis                                | 50m / 64Mi            | 200m / 128Mi         |
 | web                                  | 50m / 32Mi            | 100m / 64Mi          |
-| **합계**                             | 300m / 608Mi          | **950m / 약 1.2Gi** |
+| ai-server (Service `ai-api:5001`)    | 200m / 768Mi          | 600m / 1536Mi        |
+| ai-file-worker                       | 100m / 512Mi          | 700m / 2Gi           |
+| **합계**                             | 600m / 1888Mi         | **2250m / 4800Mi**   |
 
-ai-server(Service 이름 `ai-api:5001`)는 남은 limits 에 맞춰 **400m / 1536Mi**(requests 100m / 512Mi)로 둔다. `Recreate` 전략이라 교체 중 추가 자원이 없다.
-BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 표 기준 limits는 CPU 2000m, 메모리 3776Mi다.
-로컬 BGE-M3(약 3.2Gi)는 쿼터에 들어가지 않으므로 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다.
+ai-server · ai-file-worker · redis 는 `Recreate` 전략이라 교체 중 추가 자원이 없다.
+BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 limits 는 CPU 2900m, 메모리 5824Mi 다.
+임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다 (로컬 BGE-M3 약 3.2Gi 는 ai-server 에 넣지 않는다).
 외부 터널(Tailscale·cloudflared·ngrok) 파드는 새로 만들 수 없으니, 원격 임베딩은 파드가 밖으로 호출하는 HTTPS 주소여야 한다.
 
 ### ai-server 처음 켤 때
