@@ -143,7 +143,16 @@ export const projects = {
   complete: (id) => request('POST', `/project/${id}/complete`),
 }
 
+export function sessionSocketUrl(sessionId, ticket) {
+  const url = new URL(BASE + '/ws/sessions/' + encodeURIComponent(sessionId), window.location.origin)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.searchParams.set('ticket', ticket)
+  return url.toString()
+}
+
 export const sessions = {
+  create: (body) => request('POST', '/sessions', { body }),
+  ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
   report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
 }
 
