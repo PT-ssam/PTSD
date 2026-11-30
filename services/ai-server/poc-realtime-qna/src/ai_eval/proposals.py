@@ -1663,6 +1663,24 @@ def _node_judge_agent(state: AnalysisState) -> dict:
     return {'judge_questions': [outcome]}
 
 
+def drop_covered(questions: list[dict], covered: list[dict]) -> set[str]:
+    """구성 에이전트가 '다른 질문에 포함된다'고 표시한 질문 id. 서로 포함(순환)이면 하나만 빼고, 위원별로 1개는 남긴다."""
+    asker = {q['id']: q['asker'] for q in questions}
+    per_judge: dict[str, int] = {}
+    for q in questions:
+        per_judge[q['asker']] = per_judge.get(q['asker'], 0) + 1
+    removed: set[str] = set()
+    for row in covered:
+        qid, by = row['question_id'], row['covered_by']
+        if qid in removed or by in removed or qid not in asker or by not in asker:
+            continue
+        if per_judge[asker[qid]] <= 1:
+            continue
+        removed.add(qid)
+        per_judge[asker[qid]] -= 1
+    return removed
+
+
 def _node_composer_prioritize(state: AnalysisState) -> dict:
     """심사위원 구성 에이전트 ②: 중복 제거 → 우선순위(1–5) → 예상 Q&A 선정 (10~15개 이상)."""
     from . import agents
@@ -1685,6 +1703,12 @@ def _node_composer_prioritize(state: AnalysisState) -> dict:
     priorities, expected, summary = agents.prioritize(configured_gateway(), questions=questions, judges=run.judges,
                                                       crosswalk=run.crosswalk, items=run.items, target=target)
     run.agent_runs['composer_prioritize'] = summary
+    covered = drop_covered(questions, summary.get('covered') or [])
+    if covered:
+        questions = [q for q in questions if q['id'] not in covered]
+        expected = [qid for qid in expected if qid not in covered]
+        run.dedupe_stats['covered'] = len(covered)
+        run.dedupe_stats['after'] = len(questions)
     expected_set = set(expected)
     for question in questions:
         question['priority'] = question['base_priority'] = priorities.get(question['id'], question['importance'])

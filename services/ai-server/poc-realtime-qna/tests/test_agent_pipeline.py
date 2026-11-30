@@ -201,16 +201,16 @@ def panel_answer(item_keys=None):
 def question_set_answer(payload):
     n = len(payload['source_evidence'])
     return {'questions': [
-        {'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '이중화로 보장합니다.', 'rationale': 'RFP 필수',
+        {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '이중화로 보장합니다.', 'rationale': 'RFP 필수',
          'question_type': 'REQUIREMENT_CHECK', 'criterion_key': '기술/가용률', 'item_key': 'I1', 'crosswalk_id': 'R1',
          'importance': 1, 'attitude': 'CHALLENGING', 'evidence_ids': [1, 2]},
-        {'question_text': '근거 없는 질문?', 'model_answer': '', 'rationale': '', 'question_type': 'RISK',
+        {'answer_basis': 'SUPPORTED', 'question_text': '근거 없는 질문?', 'model_answer': '', 'rationale': '', 'question_type': 'RISK',
          'criterion_key': '기술/없음', 'item_key': '', 'crosswalk_id': '', 'importance': 3, 'attitude': 'NEUTRAL',
          'evidence_ids': [n + 5]},
-        {'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '중복', 'rationale': '',
+        {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '중복', 'rationale': '',
          'question_type': 'RISK', 'criterion_key': '기술/중복', 'item_key': 'I9', 'crosswalk_id': 'R9', 'importance': 2,
          'attitude': 'NEUTRAL', 'evidence_ids': [1]},
-        {'question_text': '품질 감사 주기는?', 'model_answer': '분기별', 'rationale': '품질', 'question_type': 'FACT_CHECK',
+        {'answer_basis': 'SUPPORTED', 'question_text': '품질 감사 주기는?', 'model_answer': '분기별', 'rationale': '품질', 'question_type': 'FACT_CHECK',
          'criterion_key': '평문', 'item_key': 'I9', 'crosswalk_id': '', 'importance': 2, 'attitude': 'FRIENDLY',
          'evidence_ids': [1]}]}
 
@@ -260,7 +260,7 @@ class AgentUnitTest(unittest.TestCase):
         with patch.dict(os.environ, {'PTSSAM_AGENT_JUDGES': '0'}):
             questions, summary = agents.run_judge_agent(gateway, judge=judge, items=ITEMS, crosswalk=CROSSWALK,
                                                         summaries={}, search=fake_search)
-        self.assertEqual(summary, {'mode': 'no_tools'})
+        self.assertEqual(summary['mode'], 'no_tools')
         self.assertNotIn('ptssam_judge_action', gateway.calls)
         self.assertTrue(questions)
 
@@ -269,10 +269,12 @@ class AgentUnitTest(unittest.TestCase):
                       'expected_qa_index': 1 + i % 5} for i in range(12)]
         answer = {'priorities': [{'question_id': 'q0', 'priority': 5, 'reason': ''},
                                  {'question_id': 'zzz', 'priority': 1, 'reason': ''}],
-                  'expected_qa': [{'question_id': 'q3', 'reason': ''}, {'question_id': 'q3', 'reason': ''}]}
+                  'expected_qa': [{'question_id': 'q3', 'reason': ''}, {'question_id': 'q3', 'reason': ''}],
+                  'covered': [{'question_id': 'q4', 'covered_by': 'q9'}, {'question_id': 'q5', 'covered_by': 'zzz'}]}
         priorities, expected, summary = agents.prioritize(ScriptedGateway({'ptssam_question_priorities': answer}),
                                                           questions=questions, judges=[], crosswalk=[], items=[], target=10)
         self.assertEqual(summary['mode'], 'llm')
+        self.assertEqual(summary['covered'], [{'question_id': 'q4', 'covered_by': 'q9'}])
         self.assertEqual(priorities['q0'], 5)
         self.assertEqual(set(priorities), {q['id'] for q in questions})
         self.assertEqual(expected[0], 'q3')
@@ -387,7 +389,7 @@ class AgentFakeGateway(P.FakeGateway):
     def _judge_question_set(self, payload):
         key = payload['judge']['key']
         return {'questions': [
-            {'question_text': f'{key} 위원 질문 {n}: 조립 계획의 근거는 무엇입니까?', 'model_answer': '창원과 스프링필드에서 조립합니다.',
+            {'answer_basis': 'SUPPORTED', 'question_text': f'{key} 위원 질문 {n}: 조립 계획의 근거는 무엇입니까?', 'model_answer': '창원과 스프링필드에서 조립합니다.',
              'rationale': '수행 계획 검증', 'question_type': 'EVIDENCE_REQUEST', 'criterion_key': f'{key} 관점/세부 {n}',
              'item_key': 'I1', 'crosswalk_id': 'R1' if n == 1 else '', 'importance': n, 'attitude': 'NEUTRAL',
              'evidence_ids': [1]} for n in (1, 2, 3)]}

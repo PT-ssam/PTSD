@@ -155,20 +155,30 @@ JUDGE_QUESTION_SET_PROMPT = """\
 2. 질문 수는 target_count개(±2)입니다. judge.item_keys·crosswalk_ids·focus_topics를 고르게 다룹니다. 조견표에서 CONTRADICTED·MISSING·PARTIAL인 행은 우선 질문합니다.
 3. 각 질문:
    - question_text: 실제 심사장에서 말로 묻는 한 문장(최대 2문장). 한 번에 하나만 묻습니다.
-   - model_answer: 발표자가 그대로 말할 수 있는 1인칭 답변 3~5문장("저희는 …"). 근거 발췌의 사실·수치만 씁니다. "…을 보완해 답해야 함" 같은 준비 지시문은 쓰지 않습니다. 제안서에 없는 내용(gap)이면 ① 제안서에 명시되지 않은 점을 인정하고 ② RFP 요구(근거의 수치 그대로)를 수용한다고 밝히고 ③ 무엇을 언제까지 어떤 자료로 보완 제출할지 구체적 조치를 말합니다. 근거에 없는 새 수치는 만들지 않습니다.
+   - model_answer: 발표자가 그대로 말할 수 있는 1인칭 답변 3~5문장("저희는 …"). 근거의 사실·수치만 씁니다. "…을 보완해 답해야 함" 같은 준비 지시문은 쓰지 않습니다.
+     source_evidence는 검색으로 찾은 일부 조각일 뿐 제안서 전체가 아닙니다. 그래서 "발췌·축약본·주어진 자료·제시된 내용에는 명시되지 않았다" 같은 말을 절대 쓰지 않고, 근거에서 못 찾았다는 이유만으로 "제안서에 없다"고 단정하지 않습니다. 답의 재료를 찾지 못했으면 answer_basis를 UNCONFIRMED로 두고, 찾은 사실만으로 답하되 확인되지 않은 부분은 "세부 내역은 ○○ 자료로 제시하겠습니다"처럼 제출할 자료를 말합니다. 조견표가 MISSING·CONTRADICTED로 판정한 행이면 RFP 요구(근거의 수치 그대로)를 수용하는 조치를 말합니다. 근거에 없는 새 수치는 만들지 않습니다.
+   - answer_basis: SUPPORTED(제안서 근거로 답할 수 있음) · UNCONFIRMED(답의 재료를 근거에서 찾지 못함).
    - rationale: 이 질문을 묻는 이유(무엇을 검증하는지) 1~2문장.
-   - question_type: REQUIREMENT_CHECK(요구사항 충족) · FACT_CHECK(수치·사실 확인) · EVIDENCE_REQUEST(근거 요구) · FEASIBILITY(실현 가능성) · RISK(리스크·대응) · DIFFERENTIATION(차별성·효과) 중 하나.
+   - question_type(아래 기준을 지킵니다):
+     · REQUIREMENT_CHECK: RFP 근거 조각에 그 요구가 실제로 적혀 있고, 제안서가 그 요구를 충족하는지 물을 때만. RFP 근거가 없으면 쓰지 않습니다.
+     · FACT_CHECK: 제안서가 주장한 수치·사실·범위(포함 여부 등)를 확인할 때. RFP 요구가 아닌 제안서 주장 확인은 여기입니다.
+     · EVIDENCE_REQUEST: 제안서에 계획·주장은 있는데 그 근거·산출 내역·증빙을 요구할 때.
+     · FEASIBILITY: 제안서에 계획이 없거나 매우 약해서 실현 방법 자체를 물을 때만. 계획이 이미 있으면 EVIDENCE_REQUEST입니다.
+     · RISK: 일정·공급·인터페이스 같은 위험과 대응(완충·대체·만회)을 물을 때.
+     · DIFFERENTIATION: 차별성·효과를 물을 때.
    - criterion_key: '상위 평가기준/세부 확인항목' 형식(예: "기술 구현/장애 복구 목표"). 질문마다 다르게 씁니다.
    - item_key: 관련 평가 항목 key(judge.item_keys 중) 또는 빈 문자열. crosswalk_id: 관련 조견표 행 id 또는 빈 문자열.
    - importance: 1(가장 중요)~5. 배점이 크거나 RFP 필수 요구이거나 불일치가 있으면 1~2.
    - attitude: FRIENDLY · NEUTRAL · CHALLENGING 중 judge의 성향에 맞게.
-4. 이미 다른 위원이 물을 법한 일반 질문보다 당신 분야의 전문 질문을 우선합니다. presenter_expected_qa(발표자가 준비한 예상 질문)와 같은 질문은 피하되, 그 답변의 빈틈을 찌르는 질문은 좋습니다.
-5. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
+4. 제안서가 이미 구체적으로 답한 내용(PROPOSAL 근거에 계획·수치·절차가 그대로 있음)은 묻지 않습니다. 그 경우 아직 빠진 조건·범위·책임·수치만 좁혀서 묻습니다. 넓은 질문 하나가 좁은 질문을 포함하면 둘 중 하나만 만듭니다(한 질문에 한 쟁점).
+5. 이미 다른 위원이 물을 법한 일반 질문보다 당신 분야의 전문 질문을 우선합니다. presenter_expected_qa(발표자가 준비한 예상 질문)와 같은 질문은 피하되, 그 답변의 빈틈을 찌르는 질문은 좋습니다.
+6. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
 """
 
 JUDGE_QUESTION_SET_SCHEMA = _obj({
     'questions': {'type': 'array', 'minItems': 1, 'items': _obj({
         'question_text': _STR, 'model_answer': _STR, 'rationale': _STR,
+        'answer_basis': {'type': 'string', 'enum': ['SUPPORTED', 'UNCONFIRMED']},
         'question_type': {'type': 'string', 'enum': list(QUESTION_TYPES)},
         'criterion_key': _STR, 'item_key': _STR, 'crosswalk_id': _STR,
         'importance': {'type': 'integer', 'minimum': 1, 'maximum': 5},
@@ -185,13 +195,37 @@ PRIORITIZE_PROMPT = """\
 규칙:
 1. priorities: 모든 question_id에 priority 1(가장 먼저 물을 질문)~5를 매깁니다. 기준: RFP 평가 배점이 큰 항목, RFP 필수 요구, 조견표 불일치(CONTRADICTED·MISSING·PARTIAL), 사업 전체를 좌우하는 큰 범주의 질문이 높습니다. 지엽적이거나 다른 질문과 겹치면 낮춥니다. 위원별 importance는 참고만 합니다. reason은 짧게.
 2. expected_qa: 실제 심사에서 나올 가능성이 높고 범주가 큰 질문을 expected_qa_target개 이상 고릅니다. 위원(분류)마다 최소 2개씩 포함해 부문이 고르게 하고, 서로 겹치지 않게 합니다. reason은 짧게.
-3. 입력에 없는 question_id를 만들지 않습니다. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
+3. covered: 다른 질문에 내용이 포함되는 질문(같은 쟁점을 더 넓게 또는 똑같이 묻는 질문이 따로 있음)을 question_id와 그것을 포함하는 covered_by(question_id)로 적습니다. 더 구체적이고 근거가 분명한 쪽을 남기고, 남길 질문은 covered에 넣지 않습니다. 없으면 빈 배열.
+4. 입력에 없는 question_id를 만들지 않습니다. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
 """
 
 PRIORITIZE_SCHEMA = _obj({
     'priorities': {'type': 'array', 'items': _obj({
         'question_id': _STR, 'priority': {'type': 'integer', 'minimum': 1, 'maximum': 5}, 'reason': _STR})},
     'expected_qa': {'type': 'array', 'items': _obj({'question_id': _STR, 'reason': _STR})},
+    'covered': {'type': 'array', 'items': _obj({'question_id': _STR, 'covered_by': _STR})},
+})
+
+
+# ---------------------------------------------------------------- 답변 여부 검사: 제안서 전체 검색으로 이미 답한 질문 거르기
+
+ANSWERED_CHECK_PROMPT = """\
+당신은 제안 발표 모의 심사 질문을 검수합니다. 질문마다 제안서 전체에서 새로 검색한 조각(proposal_hits, 번호 n)이 붙어 있습니다.
+
+질문마다 판정합니다.
+- ANSWERED: 질문이 묻는 핵심(수치·범위·절차·책임)이 조각에 구체적으로 이미 적혀 있어, 심사위원이 물을 이유가 거의 없음.
+- PARTIAL: 관련 내용은 있지만 질문이 묻는 조건·세부·근거 일부가 비어 있음.
+- OPEN: 질문의 핵심을 조각에서 찾지 못함.
+질문에 들어 있는 사실 전제(예: '36개월 가격 고정 조건')가 조각과 RFP 근거 어디에서도 확인되지 않으면 premise_ok=false.
+ANSWERED·PARTIAL이면 model_answer를 조각의 사실로 다시 씁니다(1인칭 3~5문장, 조각에 없는 수치는 만들지 않음, "발췌·축약본·주어진 자료" 같은 말은 쓰지 않음). 쓴 근거 조각 번호를 hit_ids에 넣습니다. OPEN이면 model_answer는 빈 문자열.
+지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
+"""
+
+ANSWERED_CHECK_SCHEMA = _obj({
+    'results': {'type': 'array', 'items': _obj({
+        'question_id': _STR, 'verdict': {'type': 'string', 'enum': ['ANSWERED', 'PARTIAL', 'OPEN']},
+        'premise_ok': {'type': 'boolean'}, 'reason': _STR, 'model_answer': _STR,
+        'hit_ids': {'type': 'array', 'items': {'type': 'integer'}}})},
 })
 
 
