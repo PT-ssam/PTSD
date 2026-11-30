@@ -40,9 +40,9 @@
       <button class="btn pri" :class="{ off: !canStart }" :style="fixedReal ? 'margin-left: auto' : null" :disabled="!canStart" @click="check = true">장치 점검 후 시작<Icon n="right" :s="15" /></button>
     </template>
   </Modal>
-  <MicCheckModal v-if="check" @close="check = false" @done="check = false; confirm = true" />
-  <Confirm v-if="confirm" :title="`${MODES[mode].long}로 시작할까요?`" icon="mic" ok="시작" cancel="취소" @ok="go" @cancel="confirm = false">
-    <p>시작하면 녹음이 켜집니다.</p>
+  <MicCheckModal v-if="check" @close="check = false" :keep-input="p.live" @done="checked" />
+  <Confirm v-if="confirm" :title="`${MODES[mode].long}로 시작할까요?`" icon="mic" :ok="starting ? undefined : '시작'" :cancel="starting ? undefined : '취소'" :dismissable="!starting" @ok="go" @cancel="cancelConfirmation">
+    <p>{{ starting ? '회차를 열고 있습니다.' : '시작하면 녹음이 켜집니다.' }}</p>
   </Confirm>
 </template>
 
@@ -53,6 +53,8 @@ import { useRouter } from 'vue-router'
 import { nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
 import { MODES, affinityOf, faceSvg, seatName, panelText, defaultPanel } from '../lib/panel'
 import { TEMPLATES } from '../lib/templates'
+import { handOffInput, takeInput } from '../lib/audio'
+import { sessions } from '../lib/api'
 import { LIVE } from '../lib/mode'
 import Modal from './Modal.vue'
 import MicCheckModal from './MicCheckModal.vue'
@@ -98,15 +100,58 @@ const { isPanelValid, loading, failed, reload } = usePersonaOptions()
 const canStart = computed(() => isPanelValid(panel.value) && shown.value.length > 0 && !realShort.value && (mode.value !== 'practice' || picked.value.length > 0))
 const rs = computed(() => rateSummary(props.p))
 
-function go() {
+let input = null
+function checked(value) {
+  input = value
+  check.value = false
+  confirm.value = true
+}
+function cancelConfirmation() {
+  input?.close()
+  input = null
+  confirm.value = false
+}
+onBeforeUnmount(cancelConfirmation)
+
+const starting = ref(false)
+async function go() {
+  if (starting.value) return
   if (!canStart.value) {
-    confirm.value = false
+    cancelConfirmation()
     return
   }
-  // 백엔드 연결 모드: 회차 만들기 · 음성 질의응답(웹소켓)은 다음 작업(PTSD-220). 빈 회차가 쌓이지 않게 여기서 멈춤
   if (props.p.live) {
-    confirm.value = false
-    return toast('음성 질의응답 연결은 준비 중입니다.')
+    if (!input) {
+      confirm.value = false
+      check.value = true
+      return
+    }
+    starting.value = true
+    try {
+      const prep = props.p.prep
+      const body = { projectId: String(props.p.id), personaSetId: prep.personaSetId, mode: mode.value.toUpperCase() }
+      if (shown.value.length < panel.value.length) {
+        if (shown.value.some(seat => !seat.personaId)) throw new Error('심사위원 구성을 다시 불러와 주세요.')
+        body.participantPersonaIds = shown.value.map(seat => String(seat.personaId))
+      }
+      const { sessionId } = await sessions.create(body)
+      if (!input) return // 요청 도중 시작 화면 자체를 벗어난 경우
+      handOffInput(sessionId, input)
+      input = null
+      props.p.pending = { sessionId: String(sessionId), mode: mode.value, panel: [...shown.value] }
+      emit('started')
+      try {
+        await router.push({ name: 'live-sim', params: { id: props.p.id, sessionId } })
+      } finally {
+        takeInput(sessionId)?.close()
+      }
+    } catch (error) {
+      toast(error.message || '회차를 시작하지 못했습니다.')
+    } finally {
+      starting.value = false
+      cancelConfirmation()
+    }
+    return
   }
   setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel.value, skip: skipTitles(props.p) })
   emit('started')
