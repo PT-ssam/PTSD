@@ -43,6 +43,7 @@ public class DocumentJobSecurityConfig {
         var resultMatcher = ServerWebExchangeMatchers.pathMatchers(HttpMethod.POST,
                 "/internal/project/{projectId}/personas/initial",
                 "/internal/project/{projectId}/chunks/search",
+                "/internal/sessions/{sessionId}/questions",
                 "/internal/document-jobs/{jobId}/result",
                 "/internal/file-parsing-jobs/{jobId}/result",
                 "/internal/file-embedding-jobs/{jobId}/result",

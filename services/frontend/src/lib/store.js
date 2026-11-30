@@ -505,6 +505,7 @@ function fromServer(sp) {
   const counts = sp.fileCounts || {}
   return {
     id: sp.projectId, name: sp.title, date: fromServerDate(sp.presentationAt), server: sp.status,
+    analysisAttempt: sp.analysisAttempt ?? 1,
     status: STATUS[sp.status] || 'nofiles',
     uploadedFileCount: sp.uploadedFileCount ?? 0,
     parsedFileCount: sp.parsedFileCount ?? 0,
@@ -925,6 +926,26 @@ export function statusLine(p) {
 }
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
+export async function retryProposalAnalysis(p) {
+  if (!p?.live) return false
+  try {
+    const res = await projectApi.retry(p.id, p.analysisAttempt || 1)
+    if (res?.analysisAttempt != null) p.analysisAttempt = res.analysisAttempt
+    if (res?.status) {
+      p.server = res.status
+      p.status = STATUS[res.status] || p.status
+    } else {
+      p.server = 'PROCESSING'
+      p.status = 'analyzing'
+    }
+    toast('자료 분석을 다시 시작했습니다.')
+    loadProjects().catch(() => {})
+    return true
+  } catch (e) {
+    toast(e?.message || '분석 재시도에 실패했습니다.')
+    return false
+  }
+}
 export function openProposal(router, p) {
   if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.')
   if (p.status === 'analyzing') return toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')

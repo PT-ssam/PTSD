@@ -1,5 +1,5 @@
 <template>
-  <RouterView />
+  <RouterView :key="['sim', 'live-sim'].includes($route.name) ? $route.path : undefined" />
   <AddProposalModal v-if="ui.add && store.user" />
   <StartFlow v-if="ui.start && store.user" />
   <ResumeConfirm v-if="ui.resume && store.user" />

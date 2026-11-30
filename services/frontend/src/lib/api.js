@@ -141,9 +141,19 @@ export const projects = {
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
   complete: (id) => request('POST', `/project/${id}/complete`),
+  retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
+}
+
+export function sessionSocketUrl(sessionId, ticket) {
+  const url = new URL(BASE + '/ws/sessions/' + encodeURIComponent(sessionId), window.location.origin)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.searchParams.set('ticket', ticket)
+  return url.toString()
 }
 
 export const sessions = {
+  create: (body) => request('POST', '/sessions', { body }),
+  ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
   report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
 }
 

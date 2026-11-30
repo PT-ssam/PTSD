@@ -19,6 +19,7 @@ const routes = [
   { path: '/account', name: 'account', meta: { t: '내 정보' }, component: () => import('./views/AccountView.vue') },
   // 시작 준비는 메인 화면의 모달(심사위원 설정 → 질문 생성 → 시작)로 옮겼습니다. (ReadyView.vue 는 남겨 둠)
   { path: '/proposals/:id/ready', redirect: '/' },
+  { path: '/proposals/:id/live/:sessionId', name: 'live-sim', meta: { t: '질의응답' }, component: () => import('./views/SimView.vue') },
   { path: '/proposals/:id/sim', name: 'sim', meta: { t: '질의응답' }, component: () => import('./views/SimView.vue') },
   { path: '/proposals/:id/report', name: 'report', meta: { t: '결과 분석 중' }, component: () => import('./views/ReportGenView.vue') },
   { path: '/sessions/:sessionId/report', name: 'server-report', meta: { t: '회차 보고서' }, component: () => import('./views/ServerReportView.vue') },
