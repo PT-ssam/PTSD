@@ -1,0 +1,15 @@
+# ai-server 작업 데이터(SQLite, /data). CI 배포 역할은 PVC 조회·생성 권한이 없어 CI 가 적용하지 않는다.
+# 한 번 만들면 파드 교체·재시작·배포와 상관없이 남는다. PVC 가 없어졌을 때만 team-kubectl 로 적용한다:
+#   kubectl apply -f deploy/manual/ai-server-pvc.yaml
+# ⚠️ 삭제하면 AI 작업 상태가 모두 사라진다
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-server-data
+  namespace: u1-6
+  labels: { app.kubernetes.io/part-of: ptsd }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ebs-sc
+  resources:
+    requests: { storage: 5Gi }

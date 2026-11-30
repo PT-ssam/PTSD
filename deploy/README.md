@@ -4,25 +4,49 @@
 
 ```text
 deploy/
-├── base/                    # 서비스별 공통 정의 (무엇을 띄우는지)
-│   ├── backend-api/         #   Deployment · Service
-│   ├── redis/               #   Deployment · Service · NetworkPolicy (backend-api 만 접근)
-│   └── smoke/               #   임시 확인용 페이지 → web 배포 후 삭제
-└── overlays/dev/            # EKS u1-6 설정 (어떻게 띄우는지)
-    ├── kustomization.yaml   #   포함할 서비스 · 이미지 태그(CI 전용) · ConfigMap 생성
-    ├── backend-api.env      #   backend-api 설정값 (비밀 아님)
-    ├── ingress.yaml         #   / → smoke(→ web), /api → backend-api
-    └── patches/resources.yaml  # CPU · 메모리 배분
+├── base/                         # 서비스별 정의 (무엇을 띄우는지) — CI 가 적용
+│   ├── backend-api/              #   Deployment · Service
+│   ├── ai-server/                #   Deployment(ai-server · ai-file-worker) · Service(ai-api)
+│   └── redis/                    #   Deployment · Service
+├── overlays/dev/                 # EKS u1-6 설정 (어떻게 띄우는지) — CI 가 적용
+│   ├── common/                   #   Ingress · Redis (모든 배포에서 먼저 적용)
+│   ├── backend-api/              #   이미지 태그(CI 전용) · ConfigMap(backend-api.env) · 자원(resources.yaml)
+│   └── ai-server/                #   이미지 태그(CI 전용) · ConfigMap(ai-server.env) · 자원(resources*.yaml)
+└── manual/                       # CI 배포 역할 권한 밖 → 사람이 team-kubectl 로 적용
+    ├── ai-server-pvc.yaml        #   PVC ai-server-data (이미 있음. 없어졌을 때만 적용)
+    └── redis-networkpolicy.yaml  #   Redis 접근 허용 대상 (바꿀 때만 적용)
 ```
+
+## 배포 흐름
+
+1. `develop` → `main` PR 병합
+2. `.github/workflows/deploy-<서비스>.yaml` 이 바뀐 경로를 보고 실행 → `_deploy.yaml` (캠퍼스 self-hosted runner `u1-6-deploy`)
+3. GitHub OIDC 로 AWS 역할(Secret `AWS_ROLE_ARN`)을 빌림 — 저장된 AWS 키 없음, `main` push 에서만 허용
+4. `services/<서비스>` 를 `linux/amd64` 로 빌드 → ECR `teams/u1-6/app:<서비스>-<커밋 7자리>` push (태그 덮어쓰기 불가, 같은 태그가 있으면 빌드 생략)
+5. `kubectl apply -k overlays/dev/common` → `kubectl apply -k overlays/dev/<서비스>` → `rollout status` → (backend-api) 접속 확인
+
+- 서비스별 overlay 만 적용하므로 다른 서비스의 이미지를 덮지 않는다. 모든 배포는 `concurrency: deploy-u1-6` 로 한 줄로 실행된다.
+- `deploy/manual/` 과 문서만 바꾸면 배포가 실행되지 않는다 (workflow 감시 경로 밖).
 
 ## 수정 규칙
 
-- `overlays/dev/kustomization.yaml` 의 **`images:` 태그는 CI 가 만든 배포 브랜치(`ci/deploy-<서비스>`)의 PR 로만 바꾼다.** 손으로 고치면 충돌한다.
+- overlay `kustomization.yaml` 의 **`images:` (ECR_REGISTRY · `*-set-by-ci`) 는 손으로 고치지 않는다.** CI 가 러너 작업 폴더에서만 실제 주소·태그로 바꿔 적용한다 (저장소에 커밋하지 않음).
+- **CI 배포 역할은 ConfigMap · Service · Deployment · Ingress 만 다룰 수 있다.** PVC · NetworkPolicy 는 조회도 안 되므로 `base/`·`overlays/` 에 넣지 말고 `manual/` 에 둔다. 삭제 권한도 없으므로 ConfigMap 은 해시 접미사를 끈다(`disableNameSuffixHash`).
 - **Secret 은 이 폴더에 넣지 않는다.** 아래 명령으로 직접 만든다. (YAML 의 base64 는 암호화가 아니다)
-- Namespace · ResourceQuota · Role · RoleBinding 은 넣지 않는다. 강사 관리 항목이라 Argo CD 동기화가 거부된다.
-- backend-api 는 S3 를 쓰므로 ServiceAccount `s3-access` 로 실행한다. 이 SA 에는 `harbor-cred` 가 없어 `imagePullSecrets` 를 직접 넣었다.
-- 배포 과정에서 ConfigMap을 갱신한다. 컨테이너 환경변수 변경은 파드 재시작 시 적용된다.
-- push 전에 BE 배포 결과는 `kubectl kustomize deploy/overlays/dev/backend-api`로 확인한다.
+- Namespace · ResourceQuota · Role · RoleBinding 은 넣지 않는다. 강사 관리 항목이다.
+- backend-api · ai-server · ai-file-worker 는 S3 를 쓰므로 ServiceAccount `s3-access` 로 실행한다. 이미지는 ECR 에서 노드 권한으로 받으므로 `imagePullSecrets` 가 필요 없다.
+- `.env` 를 바꿔 `main` 에 병합하면 ConfigMap 이 갱신되고, 이미지가 그대로여도 배포 workflow 가 파드를 재시작한다.
+- 병합 전 렌더링 결과는 `kubectl kustomize deploy/overlays/dev/<서비스>` 로 확인한다.
+
+## 사람이 적용하는 리소스 (`deploy/manual/`)
+
+| 파일 | 언제 | 명령 (`KUBECONFIG=~/.kube/u1-6.yaml`) |
+| --- | --- | --- |
+| `ai-server-pvc.yaml` | PVC 가 없어졌거나 새 환경을 처음 만들 때 | `kubectl apply -f deploy/manual/ai-server-pvc.yaml` |
+| `redis-networkpolicy.yaml` | Redis 에 접근하는 서비스(라벨 `app`)를 추가·제거할 때 | `kubectl -n u1-6 diff -f …` 로 확인 후 `kubectl apply -f deploy/manual/redis-networkpolicy.yaml` |
+
+- PVC 는 파드 교체·재시작·배포와 무관하게 남는다. 평소 배포 때 적용할 필요가 없다. **삭제하면 AI 작업 데이터(SQLite)가 사라진다.**
+- NetworkPolicy 에 없는 파드가 Redis 에 연결하면 거부가 아니라 **타임아웃**이 난다.
 
 ### dev DB 마이그레이션
 
@@ -44,11 +68,10 @@ deploy/
 | ----------------------- | ------------------------------------------------------------ | ---------------------------------------------------------- | ----------------------- |
 | `rds-credentials`       | `PGUSER`, `PGPASSWORD` 등                                    | backend-api DB 접속                                        | 강사 제공 (만들지 않음) |
 | `team-tls`              | 인증서                                                       | Ingress HTTPS                                              | 강사 제공 (만들지 않음) |
-| `harbor-cred`           | 레지스트리 인증                                              | 이미지 pull (default ServiceAccount 에 연결됨)             | 강사 제공 (만들지 않음) |
 | `backend-api-secrets`   | `JWT_SECRET`, `JWT_REFRESH_SECRET`                           | backend-api 토큰 서명                                      | 인프라 담당             |
 | `document-job-tokens`   | `DOCUMENT_JOB_CALLBACK_TOKEN`, `DOCUMENT_JOB_DISPATCH_TOKEN` | backend-api ↔ AI 문서 처리 요청 인증 (양쪽이 같은 값 사용) | 인프라 담당             |
 | `ai-api-secrets`        | `OPENAI_API_KEY`, `FILE_EMBEDDING_URL`, `FILE_EMBEDDING_TOKEN` (+선택 `PTSSAM_INFERENCE_URL`, `PTSSAM_INFERENCE_TOKEN`) | ai-server: 분석·질문 생성(OpenAI), 원격 BGE-M3 임베딩 | AI 담당 |
-| `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION`                                    | backend-api S3 업로드                                      | 강사 제공 (만들지 않음) |
+| `s3-config` (ConfigMap) | `S3_BUCKET`, `AWS_REGION`                                    | backend-api · ai-server S3 접근                            | 강사 제공 (만들지 않음) |
 
 ```bash
 # backend-api-secrets — 값을 그 자리에서 만들어 넣으므로 셸 기록에 값이 남지 않는다
@@ -86,13 +109,15 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 
 ai-server · ai-file-worker · redis 는 `Recreate` 전략이라 교체 중 추가 자원이 없다.
 BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 limits 는 CPU 2900m, 메모리 5824Mi 다.
+⚠️ 같은 네임스페이스에 다른 테스트 파드(ptssam-* 등)를 함께 띄우면 쿼터가 차서 BE 교체용 파드를 만들지 못하고 배포가 멈춘다. 그때는 테스트 파드를 내리거나, `base/backend-api/deployment.yaml` 을 `maxSurge: 0` · `maxUnavailable: 1` 로 바꾼다(배포 중 BE 1~3분 끊김).
 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다 (로컬 BGE-M3 약 3.2Gi 는 ai-server 에 넣지 않는다).
 외부 터널(Tailscale·cloudflared·ngrok) 파드는 새로 만들 수 없으니, 원격 임베딩은 파드가 밖으로 호출하는 HTTPS 주소여야 한다.
 
 ### ai-server 처음 켤 때
 1. `ai-api-secrets` 생성(위 명령). `document-job-tokens` 는 backend-api 와 같은 것을 쓴다
-2. develop → main 병합 시 `Deploy ai-server` workflow 가 빌드·배포 (`services/ai-server/VERSION`)
-3. 확인: `kubectl -n u1-6 get pod -l app=ai-server`, `kubectl -n u1-6 exec deploy/ai-server -- curl -s localhost:8000/health/ready`
+2. PVC · NetworkPolicy 적용: `kubectl apply -f deploy/manual/` (이미 있으면 건너뜀)
+3. develop → main 병합 시 `Deploy ai-server` workflow 가 빌드·배포 (`services/ai-server/VERSION`)
+4. 확인: `kubectl -n u1-6 get pod -l app=ai-server`, `kubectl -n u1-6 exec deploy/ai-server -- curl -s localhost:8000/health/ready`
 
 ### AI 작업 상태 저장 (PTSD-254)
 
@@ -100,16 +125,17 @@ AI 서버는 DB 에 직접 접근하지 않는다. 작업 상태(BE↔AI ID 연�
 
 ## 배포 · 롤백
 
-- **배포**: `master` 병합 → CI 가 이미지 빌드 · Harbor push · 배포 브랜치(`ci/deploy-<서비스>`, `newTag` 한 줄 변경) push → **사람이 그 브랜치로 `master` PR 생성**(리뷰어는 review-assign.yml 이 지정) → 병합
-- **롤백**: 배포 PR 의 병합 커밋을 revert 하는 PR 을 병합
+- **배포**: `develop` → `main` 병합 (위 "배포 흐름"). 결과는 Actions 실행 요약에 이미지·버전·커밋이 남는다.
+- **롤백 (기본)**: 문제 된 병합 커밋을 revert 하는 PR 을 `main` 에 병합한다. 새 커밋으로 다시 빌드·배포된다.
+- **롤백 (긴급)**: `kubectl -n u1-6 rollout undo deployment/<서비스>` 로 직전 이미지로 즉시 되돌린 뒤 revert PR 을 올린다. 다음 `main` 배포가 덮어쓰므로 revert 없이 끝내지 않는다.
   - PTSD-70 수동 재시도를 활성화한 환경에서는 [수동 재시도 롤백 점검](../services/backend-api/readme.md#수동-재시도-배포-롤백)이 통과한 뒤 진행한다.
 
-## 처음 켤 때 (backend-api)
+## 배포 러너 (캠퍼스 PC)
 
-1. Harbor 에 `backend-api` 이미지가 있는지 확인 (CI 첫 빌드)
-2. `backend-api-secrets` 생성 (위 명령)
-3. RDS 에 스키마 적용 — 백엔드 담당과 1회만 수동 적용 (`schema.sql` 은 DROP 후 생성이라 자동 실행 금지)
-4. `overlays/dev/kustomization.yaml` 의 `# - ../../base/backend-api` 주석 해제 → PR → `master`
+- 러너는 macOS 서비스(`svc.sh`)로 실행되며, **Docker Desktop 이 켜져 있고 PC 가 로그인·깨어 있는 상태**여야 한다. 꺼져 있으면 job 이 `Waiting for a runner` 로 대기하거나 "Docker 실행 확인" 단계에서 멈춘다.
+- 러너 서비스에서는 맥 키체인을 쓸 수 없어서, workflow 가 job 전용 `DOCKER_CONFIG`(`$RUNNER_TEMP/docker`)에 ECR 로그인 정보를 저장한다. job 이 끝나면 로그아웃·삭제된다.
+- Apple Silicon 에서 `linux/amd64` 로 빌드하므로 에뮬레이션으로 느리다. Docker Desktop 의 "Use Rosetta for x86_64/amd64 emulation" 을 켜 둔다.
+- 실패한 실행을 **Re-run 하면 그 커밋의 workflow 로 다시 돈다.** workflow 를 고친 뒤에는 새 병합으로 실행한다.
 
 ## 확인 필요
 
