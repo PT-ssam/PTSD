@@ -719,12 +719,40 @@ def merge(vpages, assets: AssetStore):
 
 
 # ================================================================ 진입점
+def available_cpus() -> float:
+    """컨테이너가 실제로 쓸 수 있는 CPU 수. os.cpu_count()는 노드 코어 수(예: 4)를 돌려주므로
+    쿠버네티스 CPU limit(예: 500m)이 걸린 파드에서는 cgroup 할당량을 먼저 본다."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]   # cgroup v2: "50000 100000"
+        if quota != "max":
+            return int(quota) / int(period)
+    except (OSError, ValueError):
+        pass
+    try:
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())     # cgroup v1
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if quota > 0:
+            return quota / period
+    except (OSError, ValueError):
+        pass
+    return float(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2))
+
+
+def default_workers() -> int:
+    # 할당량 1.5코어 미만이면 한 프로세스로 처리한다. 0.5코어 파드에서 워커 3개를 띄우면
+    # 프로세스마다 PyMuPDF·문서를 다시 열고 CPU를 나눠 써서 CPU 시간이 약 2배, 메모리가 1.2GB까지 늘었다(11/27).
+    env = os.environ.get("PTSSAM_PDF_WORKERS", "").strip()
+    if env:
+        return max(1, int(env))
+    return max(1, min(4, int(available_cpus() - 0.5)))
+
+
 def parse_pdf(path: Path, out_dir: Path, opts):
     total = Meter(sample_children=True).start()
     with Meter() as m_pre:
         pre = prepass(path)
     n = pre["page_count"]
-    workers = opts.get("workers") or max(1, min(4, (os.cpu_count() or 2) - 1))
+    workers = opts.get("workers") or default_workers()
     table_pages = sum(1 for pg in pre["pages"] if pg["table_cand"])
     # 큰 문서이거나, 표 후보 쪽이 많아(표 인식이 쪽당 약 0.4초) 한 프로세스로는 오래 걸릴 문서는 병렬 처리
     large = n > opts["small_pages"] or table_pages >= opts.get("table_pages_parallel", 30)
