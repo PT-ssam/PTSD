@@ -202,17 +202,52 @@ def question_set_answer(payload):
     n = len(payload['source_evidence'])
     return {'questions': [
         {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '이중화로 보장합니다.', 'rationale': 'RFP 필수',
-         'question_type': 'REQUIREMENT_CHECK', 'criterion_key': '기술/가용률', 'item_key': 'I1', 'crosswalk_id': 'R1',
+         'question_type': 'REQUIREMENT_CHECK', 'business_element': 'E05', 'criterion_key': '기술/가용률', 'item_key': 'I1', 'crosswalk_id': 'R1',
          'importance': 1, 'attitude': 'CHALLENGING', 'evidence_ids': [1, 2]},
-        {'answer_basis': 'SUPPORTED', 'question_text': '근거 없는 질문?', 'model_answer': '', 'rationale': '', 'question_type': 'RISK',
+        {'answer_basis': 'SUPPORTED', 'question_text': '근거 없는 질문?', 'model_answer': '', 'rationale': '', 'question_type': 'RISK', 'business_element': 'E10',
          'criterion_key': '기술/없음', 'item_key': '', 'crosswalk_id': '', 'importance': 3, 'attitude': 'NEUTRAL',
          'evidence_ids': [n + 5]},
         {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '중복', 'rationale': '',
-         'question_type': 'RISK', 'criterion_key': '기술/중복', 'item_key': 'I9', 'crosswalk_id': 'R9', 'importance': 2,
+         'question_type': 'RISK', 'business_element': 'E10', 'criterion_key': '기술/중복', 'item_key': 'I9', 'crosswalk_id': 'R9', 'importance': 2,
          'attitude': 'NEUTRAL', 'evidence_ids': [1]},
-        {'answer_basis': 'SUPPORTED', 'question_text': '품질 감사 주기는?', 'model_answer': '분기별', 'rationale': '품질', 'question_type': 'FACT_CHECK',
+        {'answer_basis': 'SUPPORTED', 'question_text': '품질 감사 주기는?', 'model_answer': '분기별', 'rationale': '품질', 'question_type': 'FACT_CHECK', 'business_element': 'E09',
          'criterion_key': '평문', 'item_key': 'I9', 'crosswalk_id': '', 'importance': 2, 'attitude': 'FRIENDLY',
          'evidence_ids': [1]}]}
+
+
+class BusinessElementTest(unittest.TestCase):
+    """사업 요소 12개(질문의 큰 확인 사유)가 프롬프트·스키마·질문 데이터에 들어간다."""
+
+    def test_prompts_and_schema_carry_the_twelve_elements(self):
+        from src.ai_eval import agent_prompts as P
+        self.assertEqual(len(P.BUSINESS_ELEMENTS), 12)
+        self.assertEqual(sorted(c for codes in P.ROLE_ELEMENTS.values() for c in codes), list(P.ELEMENT_CODES))
+        for prompt in (P.PANEL_FINAL_PROMPT, P.JUDGE_QUESTION_SET_PROMPT):
+            self.assertIn('E12 인계·활용·사후관리', prompt)
+            self.assertIn('억지로 만들지 않습니다', prompt)
+        item = JUDGE_QUESTION_SET_SCHEMA['properties']['questions']['items']
+        self.assertEqual(item['properties']['business_element']['enum'], list(P.ELEMENT_CODES))
+
+    def test_judge_payload_and_questions(self):
+        seen = {}
+
+        def answer(payload):
+            seen['elements'] = payload['judge']['business_elements']
+            data = question_set_answer(payload)
+            data['questions'][3]['business_element'] = 'E07'
+            return data
+
+        gateway = ScriptedGateway({'ptssam_judge_question_set': answer})
+        judge = {'key': 'J3', 'base_role': 'OPS', 'name': '운영 위원', 'item_keys': ['I1'], 'crosswalk_ids': ['R1'],
+                 'focus_topics': []}
+        with patch.dict(os.environ, {'PTSSAM_AGENT_JUDGES': '0'}):
+            questions, _ = agents.run_judge_agent(gateway, judge=judge, items=ITEMS, crosswalk=CROSSWALK, summaries={},
+                                                  search=fake_search)
+        self.assertEqual([e['code'] for e in seen['elements']], ['E07', 'E11', 'E12'])
+        by_text = {q['question_text']: q for q in questions}
+        self.assertEqual(by_text['가용률 99.9%를 어떻게 보장합니까?']['business_element'], 'E05')
+        self.assertEqual(by_text['품질 감사 주기는?']['business_element'], 'E07')
+        self.assertTrue(by_text['품질 감사 주기는?']['criterion_key'].startswith('일정·수행 절차/'))   # '평문' → 요소 이름으로 보정
 
 
 class AgentUnitTest(unittest.TestCase):
@@ -252,7 +287,8 @@ class AgentUnitTest(unittest.TestCase):
         self.assertEqual((first['asker'], first['expected_qa_index'], first['category']['key']), ('J2', 2, 'J2'))
         self.assertEqual(first['model_answer'], '이중화로 보장합니다.')
         self.assertIsNone(second['item_key'])                               # I9 is not an evaluation item
-        self.assertEqual(second['criterion_key'], '기술 위원/품질 감사 주기는?')     # repaired '상위/세부' form
+        self.assertEqual(second['criterion_key'], '품질·검증/품질 감사 주기는?')     # repaired '사업 요소/세부' form (E09)
+        self.assertEqual(second['business_element'], 'E09')
 
     def test_judge_agent_without_tools_when_flag_off(self):
         judge = {'key': 'J1', 'name': 'n', 'item_keys': ['I1'], 'crosswalk_ids': [], 'focus_topics': []}
@@ -390,7 +426,8 @@ class AgentFakeGateway(P.FakeGateway):
         key = payload['judge']['key']
         return {'questions': [
             {'answer_basis': 'SUPPORTED', 'question_text': f'{key} 위원 질문 {n}: 조립 계획의 근거는 무엇입니까?', 'model_answer': '창원과 스프링필드에서 조립합니다.',
-             'rationale': '수행 계획 검증', 'question_type': 'EVIDENCE_REQUEST', 'criterion_key': f'{key} 관점/세부 {n}',
+             'rationale': '수행 계획 검증', 'question_type': 'EVIDENCE_REQUEST', 'business_element': ('E05', 'E07', 'E09')[n - 1],
+             'criterion_key': f'{key} 관점/세부 {n}',
              'item_key': 'I1', 'crosswalk_id': 'R1' if n == 1 else '', 'importance': n, 'attitude': 'NEUTRAL',
              'evidence_ids': [1]} for n in (1, 2, 3)]}
 
