@@ -6,11 +6,13 @@
 deploy/
 ├── base/                         # 서비스별 정의 (무엇을 띄우는지) — CI 가 적용
 │   ├── backend-api/              #   Deployment · Service
+│   ├── frontend/                 #   Deployment · Service (nginx 정적 파일)
 │   ├── ai-server/                #   Deployment(ai-server · ai-file-worker) · Service(ai-api)
 │   └── redis/                    #   Deployment · Service
 ├── overlays/dev/                 # EKS u1-6 설정 (어떻게 띄우는지) — CI 가 적용
-│   ├── common/                   #   Ingress · Redis (모든 배포에서 먼저 적용)
+│   ├── common/                   #   Ingress(/ → frontend, /api → backend-api) · Redis (모든 배포에서 먼저 적용)
 │   ├── backend-api/              #   이미지 태그(CI 전용) · ConfigMap(backend-api.env) · 자원(resources.yaml)
+│   ├── frontend/                 #   이미지 태그(CI 전용) · 자원(resources.yaml)
 │   └── ai-server/                #   이미지 태그(CI 전용) · ConfigMap(ai-server.env) · 자원(resources*.yaml)
 └── manual/                       # CI 배포 역할 권한 밖 → 사람이 team-kubectl 로 적용
     ├── ai-server-pvc.yaml        #   PVC ai-server-data (이미 있음. 없어졌을 때만 적용)
@@ -102,7 +104,7 @@ kubectl describe secret backend-api-secrets -n u1-6   # 키 이름과 크기만 
 | ------------------------------------ | --------------------- | -------------------- |
 | backend-api                          | 200m / 512Mi          | 650m / 1Gi           |
 | redis                                | 50m / 64Mi            | 200m / 128Mi         |
-| web                                  | 50m / 32Mi            | 100m / 64Mi          |
+| frontend                             | 50m / 32Mi            | 100m / 64Mi          |
 | ai-server (Service `ai-api:5001`)    | 200m / 768Mi          | 600m / 1536Mi        |
 | ai-file-worker                       | 100m / 512Mi          | 700m / 2Gi           |
 | **합계**                             | 600m / 1888Mi         | **2250m / 4800Mi**   |

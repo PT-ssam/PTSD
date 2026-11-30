@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-single
+.env
+.env.*
+!.env.example
+.DS_Store
+**/.DS_Store
+tests
+*.md
