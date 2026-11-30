@@ -55,7 +55,9 @@ jobs:
           for d in cli-plugins contexts buildx; do
             if [ -e "$src/$d" ]; then ln -sfn "$src/$d" "$dst/$d"; fi
           done
-          printf '{"currentContext":"%s"}\n' "$(docker context show)" > "$dst/config.json"
+          # credsStore 를 빼는 것만으로는 부족하다: auths 가 비어 있으면 맥 docker 가 osxkeychain 을 자동으로 고른다.
+          # 쓰이지 않는 자리표시 항목을 auths 에 넣어 자동 선택을 막고, 로그인 정보를 이 파일에 저장하게 한다
+          printf '{"currentContext":"%s","auths":{"placeholder.invalid":{}}}\n' "$(docker context show)" > "$dst/config.json"
           echo "DOCKER_CONFIG=$dst" >> "$GITHUB_ENV"
 
       - name: Docker 실행 확인
