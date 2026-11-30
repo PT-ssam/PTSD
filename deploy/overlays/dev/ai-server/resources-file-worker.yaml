@@ -1,0 +1,14 @@
+# ai-file-worker dev 자원. 파서는 파일마다 하위 프로세스에서 돌고 끝나면 내려간다(대기 메모리는 작음).
+# 실측(parser_v1): 182쪽 PDF 771MB, 1300쪽 PDF 약 1.3GB → 2Gi. 그림·표 비전 호출은 스레드(I/O)라 CPU 부담이 작아 700m.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-file-worker
+spec:
+  template:
+    spec:
+      containers:
+        - name: ai-file-worker
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { cpu: 700m, memory: 2Gi }
