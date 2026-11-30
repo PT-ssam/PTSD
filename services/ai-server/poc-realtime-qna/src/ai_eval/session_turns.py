@@ -30,6 +30,16 @@ from . import be_contract, be_registry, rounds
 from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
 
 logger = logging.getLogger('ptssam.session_turns')
+
+
+def _delivery(state: dict, turn: dict) -> dict | None:
+    """우호도 × 이벤트 × 압박 단계 → 질문 음성 연출(감정 · 속도 · 안정도). 실패해도 질문은 그대로 보낸다."""
+    try:
+        from .master_director import direct_turn
+        return {**direct_turn(state, turn).as_dict(), 'judge_key': turn.get('judge_key')}
+    except Exception:
+        logger.warning('question delivery unavailable', exc_info=True)
+        return None
 # BE 페르소나 작업의 affinity 코드 → 회차 설정(modes) attitude 값
 ATTITUDE_FROM_BE = {'FRIENDLY': 'friendly', 'NEUTRAL': 'neutral', 'CHALLENGING': 'hostile'}
 
@@ -229,7 +239,8 @@ class TurnLogic:
             kind={'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}.get(turn['kind'], 'MAIN'),
             question_no=int(turn.get('question_no') or 1), text=(turn.get('spoken_text') or turn['text'])[:300],
             parent_question_ref=parent, purpose_type=purpose_type if followup else None,
-            purpose=(question.get('purpose') or None) if followup else None)
+            purpose=(question.get('purpose') or None) if followup else None,
+            delivery=_delivery(state, turn))
 
     def _answer(self, turn_id: str, text: str, duration: float):
         result = rounds.answer_turn(self.round_id, self.owner, turn_id=turn_id, transcript=text,

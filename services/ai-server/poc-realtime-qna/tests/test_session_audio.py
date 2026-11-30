@@ -65,10 +65,11 @@ class FakeTurns:
 
 
 class Engines:
-    def __init__(self, probabilities=None, tts=True, tts_fail=False):
+    def __init__(self, probabilities=None, tts=True, tts_fail=False, directed=False, directed_fail=False):
         self.probabilities = list(probabilities or [])
-        self.voices, self.stt_inputs = [], []
+        self.voices, self.stt_inputs, self.directed_calls = [], [], []
         self.tts, self.tts_fail = tts, tts_fail
+        self.directed, self.directed_fail = directed, directed_fail
 
     def build(self):
         def synthesize(text, voice):
@@ -85,8 +86,15 @@ class Engines:
             time.sleep(0.05)                    # 판단 중에도 프레임이 계속 들어오는 상황을 일부러 만든다
             return self.probabilities.pop(0) if self.probabilities else 0.9
 
+        def synthesize_directed(text, voice, delivery):
+            self.directed_calls.append((voice, delivery))
+            if self.directed_fail:
+                raise RuntimeError('elevenlabs down')
+            return bytes(TTS_BYTES)
+
         return SA.AudioEngines(vad_factory=lambda: (lambda frame: any(frame)), transcribe=transcribe,
-                               turn_probability=probability, synthesize=synthesize if self.tts else None)
+                               turn_probability=probability, synthesize=synthesize if self.tts else None,
+                               synthesize_directed=synthesize_directed if self.directed else None)
 
 
 def start_message(**data):
@@ -321,6 +329,17 @@ class SessionAudioTest(unittest.TestCase):
             self.answer(ws)
             self.assertEqual(self.recv_turn_end(ws)['reason'], 'VAD')
             ws.receive_json()
+
+    def test_directed_tts_is_used_first_and_falls_back_to_default(self):
+        """PTSSAM_TTS_PROVIDER=elevenlabs: 연출 합성을 먼저 쓰고, 실패하면 기본 합성(OpenAI)으로 대신한다."""
+        for fail in (False, True):
+            with self.subTest(directed_fail=fail):
+                engines = Engines(directed=True, directed_fail=fail)
+                with self.client(engines, n=1) as client, self.connect(client) as ws:
+                    _, (ask, _) = self.start(ws)
+                    self.assertIsNotNone(ask['data']['audio'])
+                self.assertEqual(len(engines.directed_calls), 1)
+                self.assertEqual(len(engines.voices), 1 if fail else 0)   # 기본 합성은 실패했을 때만
 
     def test_start_failure_ends_session_with_error(self):
         with self.client(fail_start=True) as client, self.connect(client) as ws:
