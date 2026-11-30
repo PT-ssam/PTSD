@@ -1,5 +1,8 @@
 package com.ptssam.backendapi.domain.personas.service;
 
+import com.ptssam.backendapi.domain.notifications.NotificationService;
+import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.projects.dto.ProjectAnalysisNotification;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult;
 import com.ptssam.backendapi.domain.personas.dto.PersonaGenerationResult.Member;
 import com.ptssam.backendapi.domain.personas.repository.PersonaResultRepository;
@@ -26,6 +29,7 @@ public class PersonaResultService {
     private static final int MAX_RESULT_MEMBERS = 10;
     private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
     private final PersonaResultRepository results;
+    private final NotificationService notifications;
     private final JobLockTimeout lockTimeout;
 
     // 전송한 현재 시도만 처리한다. 같은 성공 콜백은 최초 결과를 유지하고 204로 응답한다.
@@ -49,8 +53,8 @@ public class PersonaResultService {
                         if (!recovering) return Mono.error(conflict());
                     }
                     if (job.initial() != (job.initialSetId() == null)) return Mono.error(conflict());
-                    if ("FAILED".equals(result.status())) return results.markFailed(job, result.errorCode());
-                    return saveAndPublish(job, result, recovering);
+                    if ("FAILED".equals(result.status())) return fail(job, result.errorCode());
+                    return saveAndPublish(job, result, recovering).then(record(job, true, recovering));
                 }), "페르소나 생성 결과를 잠시 후 다시 전송해 주세요.");
     }
 
@@ -58,8 +62,26 @@ public class PersonaResultService {
     @Transactional
     public Mono<Void> applyDispatchRejection(UUID jobId, int attemptNo) {
         return lockTimeout.apply(results.lockRejectedJob(jobId, attemptNo)
-                .flatMap(job -> results.markFailed(job, "AI_DISPATCH_REJECTED")),
+                .flatMap(job -> fail(job, "AI_DISPATCH_REJECTED")),
                 "페르소나 생성 전송 결과를 잠시 후 다시 처리해 주세요.");
+    }
+
+    private Mono<Void> fail(Job job, String errorCode) {
+        return results.markFailed(job, errorCode).then(record(job, false, false));
+    }
+
+    private Mono<Void> record(Job job, boolean succeeded, boolean recovering) {
+        if (job.initial()) {
+            if (!succeeded && job.initialSetId() != null) return Mono.empty();
+            if (!"PROCESSING".equals(job.projectStatus())
+                    && !(succeeded && recovering && "FAILED".equals(job.projectStatus()))) return Mono.empty();
+            return new ProjectAnalysisNotification(job.userId(), job.projectId(), job.analysisAttempt())
+                    .record(notifications, succeeded ? ProjectStatus.READY : ProjectStatus.FAILED);
+        }
+        if (!succeeded) return Mono.empty();
+        String type = "QUESTIONS_READY";
+        return notifications.record(job.userId(), type, job.projectId(), null, job.setId(),
+                "persona:" + job.id() + ":" + job.attemptNo() + ":" + type);
     }
 
     // 커스텀 작업은 프롬프트가 비어 있는 새 위원만 대상으로 삼는다. 기존 위원과 질문은 그대로 둔다.
