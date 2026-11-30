@@ -7,6 +7,7 @@ import { LIVE } from './mode.js'
 import { documentProgress } from './projectProgress.js'
 import { loadLivePrep } from './livePanel.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
+import { seedFieldData } from './fieldData.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
@@ -96,6 +97,16 @@ function seedEvents() {
 }
 // 예전 모양(date · time · kind) 일정을 기간 모양으로
 const fixEvent = (e) => (e.start ? e : { id: e.id, pid: e.pid || '', title: e.title, start: e.date, end: e.date, allDay: !e.time, t1: e.time || '', t2: '' })
+
+// 현장데이터(도입 전 보유 데이터) · 공통 연결 · 알림 예시 (목업만, 11/30). 처음 여는 브라우저(seed)와 예전 저장분(migrate) 모두에 넣음
+//   백엔드 연결 모드는 넣지 않음: 알림은 서버 알림함(lib/notifications), 현장데이터는 아직 API가 없음
+function addMockExtras(st) {
+  if (LIVE) return st
+  if (!st.fieldSeeded) { st.fieldData = [...seedFieldData(), ...(st.fieldData || [])]; st.fieldSeeded = true }
+  st.dataCommon ||= ['fd1']
+  if (st.notiSeeded !== 2) { st.notis = seedNotis(st.proposals || []); st.notiSeeded = 2 } // 11/30: 안 읽은 알림 7개로 다시 (숫자 배지 확인용)
+  return st
+}
 
 function seed() {
   // 우호도는 회차마다 다르게 (모드별로 쌓인 우호도가 대시보드에 모두 나옴)
@@ -226,6 +237,7 @@ function migrate(st) {
   if (!st.events.some((e) => e.cat === 'etc')) st.cats = st.cats.filter((c) => c.id !== 'etc')
   for (const e of st.events) e.cat ||= 'ev'
   st.trash ||= []
+  addMockExtras(st)
   // 심사위원 구성 라이브러리(목업 예시). 예시 구성은 한 번만 넣고, 사용자가 저장한 구성은 그대로 둠
   if (!st.libSeeded) { st.library = [...seedLibrary(), ...(st.library || [])]; st.libSeeded = true }
   { const names = Object.fromEntries(seedLibrary().map((k) => [k.id, k.projectName])); for (const k of st.library || []) { delete k.official; if (!k.projectName && names[k.id]) k.projectName = names[k.id] } } // 예전 저장분: '공식' 없앰 · 제안 이름 채움
@@ -254,7 +266,7 @@ function load() {
       return value
     }))
   } catch (e) { /* 저장소를 쓸 수 없으면 기본값 */ }
-  st ||= seed()
+  st ||= addMockExtras(seed())
   st.sort = 'recent' // 첫 화면 정렬은 항상 최근 연습순 (바꾼 정렬은 그 방문 동안만)
   // 백엔드 연결 모드: 로그인 상태는 저장하지 않고, 시작할 때 서버에서 복원(restoreSession)
   if (LIVE) {
@@ -268,7 +280,30 @@ function load() {
 }
 
 export const store = reactive(load())
-export const ui = reactive({ toast: null, add: null, start: null, notice: null, welcome: false, resume: null }) // resume: 이어서 하기 확인 창을 띄울 제안 id // notice: 로그인 화면에 한 번 보여 줄 안내 · welcome: 로그인 직후 전환 화면
+
+// ───────── 알림 (목업. 나중에 백엔드 SSE · API로 바꿈: 알림_SSE_API_프론트제안_1123.md)
+//   { id, type, pid, pname, sno, slabel, at, read }  문구는 화면(NotiBell)이 type으로 만듦
+function seedNotis(proposals) {
+  const now = Date.now()
+  const M = 60000
+  const ps = proposals.filter((p) => p.status === 'ready')
+  const out = []
+  let k = 0
+  const add = (o, min, read = false) => out.push({ id: 'n' + ++k, at: now - min * M, read, ...o })
+  for (const p of ps) {
+    const ss = [...(p.sessions || [])].reverse().slice(0, 2)
+    for (const s of ss) add({ type: 'SESSION_REPORT_READY', pid: p.id, pname: p.name, sno: s.no, slabel: `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차` }, 20 + k * 37)
+    add({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name }, 60 + k * 41)
+  }
+  add({ type: 'FIELD_DATA_READY', fid: 'fd2', pname: '△△시 교통 빅데이터 플랫폼' }, 320)
+  add({ type: 'FIELD_DATA_READY', fid: 'fd1', pname: '○○공사 통합 데이터 허브 구축' }, 1500, true)
+  return out.slice(0, 9).map((n, i) => ({ ...n, read: n.read || i >= 7 }))
+}
+export function pushNoti(n) {
+  store.notis = [{ id: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), at: Date.now(), read: false, ...n }, ...(store.notis || [])].slice(0, 50)
+}
+
+export const ui = reactive({ toast: null, add: null, start: null, notice: null, welcome: false, resume: null, intro: false, pop: null }) // pop: 지금 열린 작은 창 하나('noti' 알림 · 'bot' 가이드 · 'menu' 계정). 새로 열면 다른 것은 닫힘 // resume: 이어서 하기 확인 창을 띄울 제안 id // notice: 로그인 화면에 한 번 보여 줄 안내 · welcome: 로그인 직후 전환 화면 · intro: 로그인 화면 첫 등장(로고 → 카드)
 
 watch(store, (v) => {
   // 백엔드 연결 모드의 로그인 정보는 저장하지 않음 (목업 모드가 같은 저장소를 읽어 실제 계정으로 시작하지 않게)
@@ -277,7 +312,7 @@ watch(store, (v) => {
 }, { deep: true })
 
 export function resetDemo() {
-  Object.assign(store, seed())
+  Object.assign(store, addMockExtras(seed()))
 }
 
 // ───────── 테마
@@ -820,6 +855,7 @@ export function finishSession(id, { dur, counts, setup }) {
   const st = { cats: setup?.cats || [], panel: setup?.panel || defaultPanel(TEMPLATES[p.template]) }
   st.full = setup?.full || st.panel // 연습에서 일부만 골랐어도 그 회차의 전체 구성
   if (setup?.skip?.length) st.skip = [...setup.skip] // 이 회차에서 뺀 질문 (결과 계산에 그대로 씀)
+  if (!LIVE && store.dataCommon?.length) st.dataCommon = [...store.dataCommon] // 이 회차에 쓴 공통 현장데이터 (목업)
   p.sessions.push({ no, mode, seq, at: Date.now(), dur, counts, report: 0, setup: st })
   savePanel(p, { cats: st.cats, panel: st.panel }, `${MODES[mode].label} ${seq}회차`, mode)
   // 다음 회차의 심사위원 설정은 이 회차 구성으로 열림 (기본값 버튼은 처음 자동 구성)
@@ -838,12 +874,25 @@ if (!LIVE) setInterval(() => {
         p.template = 'B'
         autoPrep(p)
         toast(`${p.name} 자료 분석이 끝났습니다.`)
+        pushNoti({ type: 'PROJECT_ANALYSIS_DONE', pid: p.id, pname: p.name })
       }
     }
-    for (const s of p.sessions) if (s.report < 100) s.report = Math.min(100, s.report + 4)
+    for (const s of p.sessions) if (s.report < 100) {
+      s.report = Math.min(100, s.report + 4)
+      if (s.report >= 100) pushNoti({ type: 'SESSION_REPORT_READY', pid: p.id, pname: p.name, sno: s.no, slabel: `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차` })
+    }
     if (p.prep && p.prep.progress < 100) {
       p.prep.progress = Math.min(100, p.prep.progress + 10)
-      if (p.prep.progress >= 100) toast(`${p.name} 질문을 다 만들었습니다.`)
+      if (p.prep.progress >= 100) { toast(`${p.name} 질문을 다 만들었습니다.`); pushNoti({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name }) }
+    }
+  }
+  // 현장데이터: 등록하면 질문 · 답변을 뽑아 정리 (시안: 몇 초 뒤 끝남)
+  for (const d of store.fieldData || []) if (d.status === 'analyzing') {
+    d.progress = Math.min(100, d.progress + 20)
+    if (d.progress >= 100) {
+      d.status = 'ready'
+      d.extracted = Math.max(d.qa.filter((x) => x.q.trim()).length, 0) + d.qaFiles.length * 8 + 4
+      pushNoti({ type: 'FIELD_DATA_READY', fid: d.id, pname: d.name })
     }
   }
 }, 1000)
