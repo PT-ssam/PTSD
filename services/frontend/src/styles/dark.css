@@ -1,0 +1,47 @@
+/* 다크 모드 */
+/* 바탕은 검정, 상자는 한 단계 밝게(#1c1c1f) - 라이트 모드의 연보라 바탕 + 흰 상자처럼 면으로 구분 */
+:root[data-theme=dark]{--canvas:#000;--app:#000;--panel:#161618;--card:#1c1c1f;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.16);--ink:#eeedf8;--ink2:#c3c1dc;--ink3:#a6a6b0;--ink4:#7c7c86;
+--pri:#7c5cff;--pri2:#4a22cf;--chip:rgba(124,92,255,.18);--chipT:#c9bcff;--ok:#4fd39a;--okBg:rgba(79,211,154,.12);--okLn:rgba(79,211,154,.3);--bad:#ff6f86;--badBg:rgba(255,111,134,.12);--badLn:rgba(255,111,134,.35);
+--field:#26262a;--seg:rgba(255,255,255,.07);--sh:0 1px 0 rgba(255,255,255,.02);--dim:rgba(0,0,0,.7);--soft:#232327;--lab:#c3c1dc}
+[data-theme=dark] .hnav .on{color:#4a22cf}
+[data-theme=dark] .av{color:#4a22cf}
+[data-theme=dark] .m4 i{background:#6a55c9}
+[data-theme=dark] .pc.proc{border-color:rgba(124,92,255,.5)}
+[data-theme=dark] .toast{background:#1f1f1f;border:1px solid var(--line2)}
+[data-theme=dark] .h1{background:rgba(255,111,134,.32);color:#ffb3c0}
+[data-theme=dark] .h2{background:rgba(255,111,134,.14);color:#ff97a8}
+[data-theme=dark] .h4{background:rgba(79,211,154,.15);color:#7fe2b7}
+[data-theme=dark] .refc{border-color:rgba(111,140,255,.35);background:rgba(111,140,255,.08)}
+[data-theme=dark] .rfh svg,[data-theme=dark] .rfh .lk{color:#8fa6ff}
+[data-theme=dark] .st.r .stn{border-color:#8fa6ff;color:#8fa6ff}
+[data-theme=dark] .st.r .sth b{color:#8fa6ff}
+[data-theme=dark] .st.s .stn{border-color:#ff7ac8;color:#ff7ac8}
+[data-theme=dark] .st.s .sth b{color:#ff7ac8}
+[data-theme=dark] .src mark{background:rgba(255,220,90,.85)}
+[data-theme=dark] .tip .ti{background:rgba(255,196,64,.15);color:#ffcc66}
+[data-theme=dark] .lgc{box-shadow:0 30px 70px -30px rgba(0,0,0,.8)}
+[data-theme=dark] .simb2{background:radial-gradient(800px 460px at 50% 38%,#211b4a 0%,transparent 70%),radial-gradient(900px 600px at 0% 100%,rgba(124,92,255,.16),transparent 65%),radial-gradient(900px 600px at 100% 100%,rgba(91,46,230,.14),transparent 65%),#07060f}
+[data-theme=dark] .spot3{background:linear-gradient(180deg,rgba(124,92,255,.20),rgba(124,92,255,0))}
+[data-theme=dark] .spot3.o{background:linear-gradient(180deg,rgba(255,122,48,.18),rgba(255,122,48,0))}
+[data-theme=dark] .pav{box-shadow:0 10px 30px -14px rgba(0,0,0,.8)}
+[data-theme=dark] .seat.idle .pph{filter:grayscale(.85) brightness(.75);opacity:.5}
+[data-theme=dark] .plate{background:#1f1f1f;border:1px solid rgba(255,255,255,.08);box-shadow:0 6px 16px -8px rgba(0,0,0,.8)}
+[data-theme=dark] .seat.on .plate{background:var(--pri);border-color:transparent}
+[data-theme=dark] .seat.on.intr .plate{background:#e8590c}
+[data-theme=dark] .seat.on .pav{border-color:var(--pri);box-shadow:0 0 0 6px rgba(124,92,255,.18),0 18px 40px -12px rgba(124,92,255,.6)}
+[data-theme=dark] .seat.on.intr .pav{border-color:#ff7a30}
+[data-theme=dark] .wv2.o i{background:#ff7a30}
+[data-theme=dark] .wv2 i{background:#9b80ff}
+[data-theme=dark] .r1{border-color:rgba(124,92,255,.35)}
+[data-theme=dark] .r2{border-color:rgba(124,92,255,.15)}
+[data-theme=dark] .stb2.o{background:rgba(255,122,48,.16);color:#ffa66b}
+[data-theme=dark] .desk2 path{fill:rgba(124,92,255,.08)}
+[data-theme=dark] .desk2 path:last-child{fill:none;stroke:rgba(124,92,255,.5)}
+[data-theme=dark] .mic2.on{background:linear-gradient(160deg,#34d399,#0f9f6e)}
+[data-theme=dark] .lv2 i,[data-theme=dark] .atm2 em{background:#34d399}
+[data-theme=dark] .umh .av{background:var(--chip)}
+[data-theme=dark] .umh .av svg{color:var(--chipT)}
+[data-theme=dark] .lgh2 .tt small.en{color:rgba(255,255,255,.75)}
+[data-theme=dark] .howto li b{background:var(--chip)}
+[data-theme=dark] .rcn{color:var(--chipT)}
+[data-theme=dark] .pc.run{border-color:var(--pri)}

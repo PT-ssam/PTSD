@@ -1,0 +1,3481 @@
+{
+ "description": "계약 v1.1 예시. valid는 전부 통과, invalid는 전부 실패해야 한다(tests/test_contracts_v11.py).",
+ "valid": [
+  {
+   "schema": "personaGenerationJobRequest",
+   "why": "5명 최초 생성",
+   "body": {
+    "jobId": "0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "attemptNo": 1,
+    "projectId": "42",
+    "personaSetId": "7",
+    "files": [
+     {
+      "fileId": "101",
+      "fileType": "RFP",
+      "storageKey": "projects/42/files/101/source.pdf"
+     },
+     {
+      "fileId": "103",
+      "fileType": "PROPOSAL",
+      "storageKey": "projects/42/files/103/source.hwp"
+     }
+    ],
+    "personas": [
+     {
+      "personaId": "311",
+      "name": "이서연",
+      "position": "INDUSTRY_EXPERT",
+      "field": "FINANCE",
+      "specialty": null,
+      "gender": "MALE",
+      "affinity": "NEUTRAL"
+     },
+     {
+      "personaId": "312",
+      "name": "김도윤",
+      "position": "INDUSTRY_EXPERT",
+      "field": "TECHNOLOGY",
+      "specialty": null,
+      "gender": "MALE",
+      "affinity": "NEUTRAL"
+     },
+     {
+      "personaId": "313",
+      "name": "박지훈",
+      "position": "INDUSTRY_EXPERT",
+      "field": "OPERATIONS",
+      "specialty": null,
+      "gender": "MALE",
+      "affinity": "NEUTRAL"
+     },
+     {
+      "personaId": "314",
+      "name": "최민서",
+      "position": "INDUSTRY_EXPERT",
+      "field": "SECURITY",
+      "specialty": null,
+      "gender": "MALE",
+      "affinity": "NEUTRAL"
+     },
+     {
+      "personaId": "315",
+      "name": "정하늘",
+      "position": "INDUSTRY_EXPERT",
+      "field": "DOMAIN",
+      "specialty": null,
+      "gender": "MALE",
+      "affinity": "NEUTRAL"
+     }
+    ]
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "정본: 질문 객체 + meta",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "basePromptVersion": "persona-prompt/v1+judge-agents-v1.1",
+    "errorCode": null,
+    "personas": [
+     {
+      "personaId": 311,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "FINANCE",
+       "legacyRole": "BIZ",
+       "judgeKey": "J5",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d11",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "FINANCE"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J5",
+          "name": ""
+         },
+         "judgeKey": "J5",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 312,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "TECHNOLOGY",
+       "legacyRole": "TEC",
+       "judgeKey": "J2",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d12",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "TECHNOLOGY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J2",
+          "name": ""
+         },
+         "judgeKey": "J2",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 313,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "OPERATIONS",
+       "legacyRole": "OPS",
+       "judgeKey": "J3",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d13",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "OPERATIONS"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J3",
+          "name": ""
+         },
+         "judgeKey": "J3",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 314,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "SECURITY",
+       "legacyRole": "QSS",
+       "judgeKey": "J4",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d14",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "SECURITY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J4",
+          "name": ""
+         },
+         "judgeKey": "J4",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 315,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "DOMAIN",
+       "legacyRole": "PRF",
+       "judgeKey": "J1",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d15",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "DOMAIN"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J1",
+          "name": ""
+         },
+         "judgeKey": "J1",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "실패",
+   "body": {
+    "attemptNo": 1,
+    "status": "FAILED",
+    "basePromptVersion": null,
+    "errorCode": "ANALYSIS_NOT_READY",
+    "personas": null
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "폴백: 문자열 질문",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "basePromptVersion": "persona-prompt/v1+judge-agents-v1.1",
+    "errorCode": null,
+    "personas": [
+     {
+      "personaId": 311,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "FINANCE",
+       "legacyRole": "BIZ",
+       "judgeKey": "J5",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?"
+      ]
+     },
+     {
+      "personaId": 312,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "TECHNOLOGY",
+       "legacyRole": "TEC",
+       "judgeKey": "J2",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?"
+      ]
+     },
+     {
+      "personaId": 313,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "OPERATIONS",
+       "legacyRole": "OPS",
+       "judgeKey": "J3",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?"
+      ]
+     },
+     {
+      "personaId": 314,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "SECURITY",
+       "legacyRole": "QSS",
+       "judgeKey": "J4",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?"
+      ]
+     },
+     {
+      "personaId": 315,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "DOMAIN",
+       "legacyRole": "PRF",
+       "judgeKey": "J1",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "schema": "personaGenerationJobStatus",
+   "why": "GET 진행 중",
+   "body": {
+    "jobId": "0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "attemptNo": 1,
+    "status": "RUNNING",
+    "basePromptVersion": null,
+    "personas": null,
+    "errorCode": null
+   }
+  },
+  {
+   "schema": "personaGenerationJobStatus",
+   "why": "GET 종료",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "basePromptVersion": "persona-prompt/v1+judge-agents-v1.1",
+    "errorCode": null,
+    "personas": [
+     {
+      "personaId": 311,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "FINANCE",
+       "legacyRole": "BIZ",
+       "judgeKey": "J5",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d11",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "FINANCE"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J5",
+          "name": ""
+         },
+         "judgeKey": "J5",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 312,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "TECHNOLOGY",
+       "legacyRole": "TEC",
+       "judgeKey": "J2",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d12",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "TECHNOLOGY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J2",
+          "name": ""
+         },
+         "judgeKey": "J2",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 313,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "OPERATIONS",
+       "legacyRole": "OPS",
+       "judgeKey": "J3",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d13",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "OPERATIONS"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J3",
+          "name": ""
+         },
+         "judgeKey": "J3",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 314,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "SECURITY",
+       "legacyRole": "QSS",
+       "judgeKey": "J4",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d14",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "SECURITY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J4",
+          "name": ""
+         },
+         "judgeKey": "J4",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 315,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "DOMAIN",
+       "legacyRole": "PRF",
+       "judgeKey": "J1",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d15",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "DOMAIN"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J1",
+          "name": ""
+         },
+         "judgeKey": "J1",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     }
+    ],
+    "jobId": "0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10"
+   }
+  },
+  {
+   "schema": "jobAccepted",
+   "why": "202",
+   "body": {
+    "jobId": "0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "attemptNo": 1,
+    "status": "QUEUED"
+   }
+  },
+  {
+   "schema": "errorBody",
+   "why": "409",
+   "body": {
+    "error": {
+     "code": "JOB_ID_CONFLICT"
+    }
+   }
+  },
+  {
+   "schema": "questionMeta",
+   "why": "meta 단독",
+   "body": {
+    "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+    "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+    "evidenceRefs": [
+     {
+      "fileId": "103",
+      "fileType": "PROPOSAL",
+      "elementId": "page:12",
+      "page": 12,
+      "logicalPage": null,
+      "bbox": null,
+      "charStart": null,
+      "charEnd": null,
+      "locator": "page:12",
+      "section": "3.2 전환 계획",
+      "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+     }
+    ],
+    "locations": [
+     "제안서 · p.12 · 3.2 전환 계획"
+    ],
+    "questionType": "EVIDENCE_REQUEST",
+    "purposeType": null,
+    "basePriority": 1,
+    "expectedQa": true,
+    "criterionKey": "기술 수행 방안/전환·이행 계획",
+    "itemKey": "I2",
+    "crosswalkId": "C07",
+    "gap": {
+     "id": "C07",
+     "status": "PARTIAL",
+     "requirement": "무중단 전환 기준 제시",
+     "reason": "일정만 있음",
+     "severity": "HIGH"
+    },
+    "category": {
+     "key": "J2",
+     "name": "기술·수행방안 위원"
+    },
+    "judgeKey": "J2",
+    "confidence": 0.5,
+    "userIndex": 0.0
+   }
+  },
+  {
+   "schema": "fileParsingJobRequest",
+   "why": "",
+   "body": {
+    "jobId": "j1",
+    "projectId": "42",
+    "fileId": "103",
+    "fileType": "PROPOSAL",
+    "storageKey": "projects/42/files/103/source.hwp"
+   }
+  },
+  {
+   "schema": "fileEmbeddingJobRequest",
+   "why": "",
+   "body": {
+    "jobId": "j2",
+    "projectId": "42",
+    "fileId": "103"
+   }
+  },
+  {
+   "schema": "sessionStartMessage",
+   "why": "",
+   "body": {
+    "v": 1,
+    "type": "session.start",
+    "data": {
+     "sessionId": "123",
+     "projectId": "42",
+     "userId": "9",
+     "mode": "REAL",
+     "roundNo": 3,
+     "personaSetId": "7",
+     "participantPersonaIds": [
+      "311",
+      "312",
+      "313",
+      "314",
+      "315"
+     ],
+     "limits": {
+      "maxDurationSec": 1800,
+      "noSpeechTimeoutSec": 15
+     },
+     "resume": null
+    }
+   }
+  },
+  {
+   "schema": "questionAskEvent",
+   "why": "",
+   "body": {
+    "v": 1,
+    "type": "question.ask",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t5",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "questionId": null,
+     "personaId": 312,
+     "kind": "MAIN",
+     "parentQuestionRef": null,
+     "questionNo": 5,
+     "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+     "purposeType": null,
+     "purpose": null,
+     "audio": {
+      "utteranceId": "u5",
+      "durationMs": 6100
+     }
+    },
+    "seq": 11
+   }
+  },
+  {
+   "schema": "turnEndEvent",
+   "why": "",
+   "body": {
+    "v": 1,
+    "type": "turn.end",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t5",
+     "reason": "VAD",
+     "speechEndMs": 640
+    },
+    "seq": 12
+   }
+  },
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "미완료=RED",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t5",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "RED",
+     "resolution": "UNRESOLVED",
+     "updateStatus": "incomplete",
+     "reason": "수치 불일치, 롤백 조건 누락",
+     "missingPoints": [
+      "롤백 조건"
+     ],
+     "satisfiedPoints": [
+      "병행 기간"
+     ],
+     "propagated": [],
+     "feedback": {
+      "summary": "절체 기준 수치가 제안서와 다르다.",
+      "numericIssues": [
+       {
+        "claim": "가용률 99.9%",
+        "correct": "99.95%",
+        "locator": "page:12"
+       }
+      ],
+      "weakLogic": [
+       "롤백 책임 주체 없음"
+      ],
+      "suggestions": [
+       "절체 기준표를 첫 문장에 제시"
+      ]
+     }
+    },
+    "seq": 12
+   }
+  },
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "보류=YELLOW",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t6",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "YELLOW",
+     "resolution": "UNVERIFIABLE",
+     "updateStatus": "hold",
+     "reason": "제안서에서 확인 불가",
+     "missingPoints": [],
+     "satisfiedPoints": [],
+     "propagated": [],
+     "feedback": {
+      "summary": "절체 기준 수치가 제안서와 다르다.",
+      "numericIssues": [
+       {
+        "claim": "가용률 99.9%",
+        "correct": "99.95%",
+        "locator": "page:12"
+       }
+      ],
+      "weakLogic": [
+       "롤백 책임 주체 없음"
+      ],
+      "suggestions": [
+       "절체 기준표를 첫 문장에 제시"
+      ]
+     }
+    },
+    "seq": 13
+   }
+  },
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "완료=BLUE",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t7",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "BLUE",
+     "resolution": "RESOLVED",
+     "updateStatus": "complete",
+     "reason": "기준·근거 모두 제시",
+     "missingPoints": [],
+     "satisfiedPoints": [],
+     "propagated": [
+      {
+       "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d99",
+       "grade": "BLUE"
+      }
+     ]
+    },
+    "seq": 14
+   }
+  },
+  {
+   "schema": "followupAddedEvent",
+   "why": "",
+   "body": {
+    "v": 1,
+    "type": "followup.added",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "questionRef": "7b2e0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "parentQuestionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "personaId": 312,
+     "text": "롤백 조건과 책임 주체는 무엇입니까?",
+     "purposeType": "FACT_CHECK",
+     "purpose": "누락된 롤백 조건 확인",
+     "priority": 1
+    },
+    "seq": 15
+   }
+  },
+  {
+   "schema": "sessionEndedEvent",
+   "why": "",
+   "body": {
+    "v": 1,
+    "type": "session.ended",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "reason": "USER",
+     "completedTurns": 12,
+     "mainAsked": 9,
+     "followupsAsked": 3
+    },
+    "seq": 40
+   }
+  },
+  {
+   "schema": "evaluationJobRequest",
+   "why": "",
+   "body": {
+    "jobId": "c3d2a1b0-0000-4000-8000-000000000001",
+    "attemptNo": 1,
+    "sessionId": "123",
+    "projectId": "42",
+    "mode": "REAL",
+    "personaSetId": "7",
+    "participantPersonaIds": [
+     "311",
+     "312",
+     "313",
+     "314",
+     "315"
+    ],
+    "endedAt": "2026-11-27T05:20:00Z"
+   }
+  },
+  {
+   "schema": "evaluationJobResult",
+   "why": "",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "errorCode": null,
+    "reportVersion": "ptssam.report/v1",
+    "report": {
+     "sessionId": "123",
+     "mode": "REAL",
+     "questions": [
+      {
+       "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+       "grade": "RED",
+       "resolution": "UNRESOLVED",
+       "updateStatus": "incomplete",
+       "feedback": "절체 기준을 수치로 먼저 제시하세요.",
+       "answerFeedback": {
+        "summary": "절체 기준 수치가 제안서와 다르다.",
+        "numericIssues": [
+         {
+          "claim": "가용률 99.9%",
+          "correct": "99.95%",
+          "locator": "page:12"
+         }
+        ],
+        "weakLogic": [
+         "롤백 책임 주체 없음"
+        ],
+        "suggestions": [
+         "절체 기준표를 첫 문장에 제시"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "schema": "evaluationJobResult",
+   "why": "",
+   "body": {
+    "attemptNo": 1,
+    "status": "FAILED",
+    "errorCode": "SESSION_RECORD_NOT_FOUND",
+    "reportVersion": null,
+    "report": null
+   }
+  },
+  {
+   "schema": "initialDraftJobRequest",
+   "why": "조직 BE InitialDraftRequest",
+   "body": {
+    "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "projectId": "42",
+    "files": [
+     {
+      "fileId": "101",
+      "fileType": "RFP",
+      "embeddingJobId": "e1"
+     },
+     {
+      "fileId": "103",
+      "fileType": "PROPOSAL",
+      "embeddingJobId": "e3"
+     }
+    ],
+    "options": {
+     "requiredFields": [
+      {
+       "id": "1",
+       "name": "재무"
+      },
+      {
+       "id": "2",
+       "name": "기술"
+      },
+      {
+       "id": "3",
+       "name": "보안"
+      },
+      {
+       "id": "4",
+       "name": "도메인"
+      },
+      {
+       "id": "5",
+       "name": "운영"
+      }
+     ],
+     "positions": [
+      {
+       "id": "11",
+       "name": "교수"
+      },
+      {
+       "id": "13",
+       "name": "산업계 전문가"
+      }
+     ],
+     "genders": [
+      {
+       "id": "21",
+       "name": "남성"
+      },
+      {
+       "id": "22",
+       "name": "여성"
+      }
+     ],
+     "affinities": [
+      {
+       "id": "31",
+       "name": "우호"
+      },
+      {
+       "id": "32",
+       "name": "중립"
+      }
+     ],
+     "specialties": [
+      {
+       "id": "41",
+       "name": "철도 신호",
+       "fieldId": "2"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "schema": "initialDraftJobResult",
+   "why": "진행 중",
+   "body": {
+    "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "projectId": "42",
+    "status": "RUNNING",
+    "errorCode": null,
+    "personas": null
+   }
+  },
+  {
+   "schema": "initialDraftJobResult",
+   "why": "성공(선택지 id)",
+   "body": {
+    "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "projectId": "42",
+    "status": "SUCCEEDED",
+    "errorCode": null,
+    "personas": [
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "1",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "2",
+      "specialtyId": "41",
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "3",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "4",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "5",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     }
+    ]
+   }
+  },
+  {
+   "schema": "initialDraftJobResult",
+   "why": "실패",
+   "body": {
+    "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "projectId": "42",
+    "status": "FAILED",
+    "errorCode": "PARSED_DOCUMENT_NOT_FOUND",
+    "personas": null
+   }
+  },
+  {
+   "schema": "registerInitialPersonaSetRequest",
+   "why": "personas/initial 본문",
+   "body": {
+    "personas": [
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "1",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "2",
+      "specialtyId": "41",
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "3",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "4",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "5",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     }
+    ]
+   }
+  },
+  {
+   "schema": "documentJobResult",
+   "why": "성공",
+   "body": {
+    "status": "SUCCEEDED",
+    "errorCode": null
+   }
+  },
+  {
+   "schema": "documentJobResult",
+   "why": "실패",
+   "body": {
+    "status": "FAILED",
+    "errorCode": "ANALYSIS_TIMEOUT"
+   }
+  },
+  {
+   "schema": "beSessionQuestions",
+   "why": "BE 세션 시작 질문 조회 응답",
+   "body": {
+    "status": 200,
+    "message": "세션 질문을 조회했습니다.",
+    "data": [
+     {
+      "questionId": "9812",
+      "personaId": "312",
+      "text": "절체 기준은 무엇입니까?",
+      "priority": 1,
+      "metadata": {
+       "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+       "kind": "MAIN"
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "invalid": [
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "PARTIAL 폐기(D34)",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t5",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "RED",
+     "resolution": "PARTIAL",
+     "updateStatus": "incomplete",
+     "reason": "수치 불일치, 롤백 조건 누락",
+     "missingPoints": [
+      "롤백 조건"
+     ],
+     "satisfiedPoints": [
+      "병행 기간"
+     ],
+     "propagated": [],
+     "feedback": {
+      "summary": "절체 기준 수치가 제안서와 다르다.",
+      "numericIssues": [
+       {
+        "claim": "가용률 99.9%",
+        "correct": "99.95%",
+        "locator": "page:12"
+       }
+      ],
+      "weakLogic": [
+       "롤백 책임 주체 없음"
+      ],
+      "suggestions": [
+       "절체 기준표를 첫 문장에 제시"
+      ]
+     }
+    },
+    "seq": 12
+   }
+  },
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "미완료는 항상 RED",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t5",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "YELLOW",
+     "resolution": "UNRESOLVED",
+     "updateStatus": "incomplete",
+     "reason": "수치 불일치, 롤백 조건 누락",
+     "missingPoints": [
+      "롤백 조건"
+     ],
+     "satisfiedPoints": [
+      "병행 기간"
+     ],
+     "propagated": [],
+     "feedback": {
+      "summary": "절체 기준 수치가 제안서와 다르다.",
+      "numericIssues": [
+       {
+        "claim": "가용률 99.9%",
+        "correct": "99.95%",
+        "locator": "page:12"
+       }
+      ],
+      "weakLogic": [
+       "롤백 책임 주체 없음"
+      ],
+      "suggestions": [
+       "절체 기준표를 첫 문장에 제시"
+      ]
+     }
+    },
+    "seq": 12
+   }
+  },
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "보류·미완료는 feedback 필수",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t6",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "YELLOW",
+     "resolution": "UNVERIFIABLE",
+     "updateStatus": "hold",
+     "reason": "제안서에서 확인 불가",
+     "missingPoints": [],
+     "satisfiedPoints": [],
+     "propagated": []
+    },
+    "seq": 13
+   }
+  },
+  {
+   "schema": "judgmentUpdateEvent",
+   "why": "updateStatus 필수",
+   "body": {
+    "v": 1,
+    "type": "judgment.update",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "turnId": "t7",
+     "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "grade": "BLUE",
+     "resolution": "RESOLVED",
+     "reason": "기준·근거 모두 제시",
+     "missingPoints": [],
+     "satisfiedPoints": [],
+     "propagated": [
+      {
+       "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d99",
+       "grade": "BLUE"
+      }
+     ]
+    },
+    "seq": 14
+   }
+  },
+  {
+   "schema": "followupAddedEvent",
+   "why": "CLARIFY는 D21로 폐기",
+   "body": {
+    "v": 1,
+    "type": "followup.added",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "questionRef": "7b2e0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "parentQuestionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "personaId": 312,
+     "text": "롤백 조건과 책임 주체는 무엇입니까?",
+     "purposeType": "CLARIFY",
+     "purpose": "누락된 롤백 조건 확인",
+     "priority": 1
+    },
+    "seq": 15
+   }
+  },
+  {
+   "schema": "followupAddedEvent",
+   "why": "purposeType 필수",
+   "body": {
+    "v": 1,
+    "type": "followup.added",
+    "ts": "2026-11-23T04:48:51.077+00:00",
+    "data": {
+     "questionRef": "7b2e0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "parentQuestionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+     "personaId": 312,
+     "text": "롤백 조건과 책임 주체는 무엇입니까?",
+     "purpose": "누락된 롤백 조건 확인",
+     "priority": 1
+    },
+    "seq": 15
+   }
+  },
+  {
+   "schema": "questionMeta",
+   "why": "변하는 값(priority)은 meta에 넣지 않음",
+   "body": {
+    "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+    "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+    "evidenceRefs": [
+     {
+      "fileId": "103",
+      "fileType": "PROPOSAL",
+      "elementId": "page:12",
+      "page": 12,
+      "logicalPage": null,
+      "bbox": null,
+      "charStart": null,
+      "charEnd": null,
+      "locator": "page:12",
+      "section": "3.2 전환 계획",
+      "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+     }
+    ],
+    "locations": [
+     "제안서 · p.12 · 3.2 전환 계획"
+    ],
+    "questionType": "EVIDENCE_REQUEST",
+    "purposeType": null,
+    "basePriority": 1,
+    "expectedQa": true,
+    "criterionKey": "기술 수행 방안/전환·이행 계획",
+    "itemKey": "I2",
+    "crosswalkId": "C07",
+    "gap": {
+     "id": "C07",
+     "status": "PARTIAL",
+     "requirement": "무중단 전환 기준 제시",
+     "reason": "일정만 있음",
+     "severity": "HIGH"
+    },
+    "category": {
+     "key": "J2",
+     "name": "기술·수행방안 위원"
+    },
+    "judgeKey": "J2",
+    "confidence": 0.5,
+    "userIndex": 0.0,
+    "priority": 1
+   }
+  },
+  {
+   "schema": "questionMeta",
+   "why": "modelAnswer 필수",
+   "body": {
+    "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+    "evidenceRefs": [
+     {
+      "fileId": "103",
+      "fileType": "PROPOSAL",
+      "elementId": "page:12",
+      "page": 12,
+      "logicalPage": null,
+      "bbox": null,
+      "charStart": null,
+      "charEnd": null,
+      "locator": "page:12",
+      "section": "3.2 전환 계획",
+      "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+     }
+    ],
+    "locations": [
+     "제안서 · p.12 · 3.2 전환 계획"
+    ],
+    "questionType": "EVIDENCE_REQUEST",
+    "purposeType": null,
+    "basePriority": 1,
+    "expectedQa": true,
+    "criterionKey": "기술 수행 방안/전환·이행 계획",
+    "itemKey": "I2",
+    "crosswalkId": "C07",
+    "gap": {
+     "id": "C07",
+     "status": "PARTIAL",
+     "requirement": "무중단 전환 기준 제시",
+     "reason": "일정만 있음",
+     "severity": "HIGH"
+    },
+    "category": {
+     "key": "J2",
+     "name": "기술·수행방안 위원"
+    },
+    "judgeKey": "J2",
+    "confidence": 0.5,
+    "userIndex": 0.0
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "근거 없는 질문 금지(meta.evidenceRefs 비어 있음)",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "basePromptVersion": "persona-prompt/v1+judge-agents-v1.1",
+    "errorCode": null,
+    "personas": [
+     {
+      "personaId": 311,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "FINANCE",
+       "legacyRole": "BIZ",
+       "judgeKey": "J5",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d11",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "FINANCE"
+        ],
+        "evidence": [],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J5",
+          "name": ""
+         },
+         "judgeKey": "J5",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 312,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "TECHNOLOGY",
+       "legacyRole": "TEC",
+       "judgeKey": "J2",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d12",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "TECHNOLOGY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J2",
+          "name": ""
+         },
+         "judgeKey": "J2",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 313,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "OPERATIONS",
+       "legacyRole": "OPS",
+       "judgeKey": "J3",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d13",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "OPERATIONS"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J3",
+          "name": ""
+         },
+         "judgeKey": "J3",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 314,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "SECURITY",
+       "legacyRole": "QSS",
+       "judgeKey": "J4",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d14",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "SECURITY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J4",
+          "name": ""
+         },
+         "judgeKey": "J4",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 315,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "DOMAIN",
+       "legacyRole": "PRF",
+       "judgeKey": "J1",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d15",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "DOMAIN"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J1",
+          "name": ""
+         },
+         "judgeKey": "J1",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "questionType 6종",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "basePromptVersion": "persona-prompt/v1+judge-agents-v1.1",
+    "errorCode": null,
+    "personas": [
+     {
+      "personaId": 311,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "FINANCE",
+       "legacyRole": "BIZ",
+       "judgeKey": "J5",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d11",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "FINANCE"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "CLARIFY",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J5",
+          "name": ""
+         },
+         "judgeKey": "J5",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 312,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "TECHNOLOGY",
+       "legacyRole": "TEC",
+       "judgeKey": "J2",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d12",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "TECHNOLOGY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J2",
+          "name": ""
+         },
+         "judgeKey": "J2",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 313,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "OPERATIONS",
+       "legacyRole": "OPS",
+       "judgeKey": "J3",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d13",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "OPERATIONS"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J3",
+          "name": ""
+         },
+         "judgeKey": "J3",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 314,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "SECURITY",
+       "legacyRole": "QSS",
+       "judgeKey": "J4",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d14",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "SECURITY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J4",
+          "name": ""
+         },
+         "judgeKey": "J4",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 315,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "DOMAIN",
+       "legacyRole": "PRF",
+       "judgeKey": "J1",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d15",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "DOMAIN"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J1",
+          "name": ""
+         },
+         "judgeKey": "J1",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "성공이면 errorCode null",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "basePromptVersion": "persona-prompt/v1+judge-agents-v1.1",
+    "errorCode": "TIMEOUT",
+    "personas": [
+     {
+      "personaId": 311,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "FINANCE",
+       "legacyRole": "BIZ",
+       "judgeKey": "J5",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d11",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "FINANCE"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J5",
+          "name": ""
+         },
+         "judgeKey": "J5",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 312,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "TECHNOLOGY",
+       "legacyRole": "TEC",
+       "judgeKey": "J2",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d12",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "TECHNOLOGY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J2",
+          "name": ""
+         },
+         "judgeKey": "J2",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 313,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "OPERATIONS",
+       "legacyRole": "OPS",
+       "judgeKey": "J3",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d13",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "OPERATIONS"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J3",
+          "name": ""
+         },
+         "judgeKey": "J3",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 314,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "SECURITY",
+       "legacyRole": "QSS",
+       "judgeKey": "J4",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d14",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "SECURITY"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J4",
+          "name": ""
+         },
+         "judgeKey": "J4",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     },
+     {
+      "personaId": 315,
+      "prompt": "당신은 철도 신호·통신 분야 25년차 산업계 전문가인 기술 심사위원 김도윤이다. 평가항목 I2, I5를 담당한다.",
+      "attributes": {
+       "fieldCode": "DOMAIN",
+       "legacyRole": "PRF",
+       "judgeKey": "J1",
+       "focus": "신호·통신",
+       "itemKeys": [
+        "I2"
+       ],
+       "voice": "ash",
+       "questionAttitude": "CHALLENGING"
+      },
+      "questions": [
+       {
+        "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d15",
+        "text": "CBTC 전환 기간 중 기존 신호 시스템과의 병행 운영 계획이 제안서 12쪽에 일정만 있고 절체 기준이 없습니다. 절체 판단 기준은 무엇입니까?",
+        "kind": "MAIN",
+        "purposeType": null,
+        "purpose": "절체 기준 근거 확인",
+        "origin": "GAP",
+        "criterionKey": "기술 수행 방안/전환·이행 계획",
+        "itemKey": "I2",
+        "priority": 1,
+        "expertFieldCodes": [
+         "DOMAIN"
+        ],
+        "evidence": [
+         {
+          "fileId": "103",
+          "fileType": "PROPOSAL",
+          "elementId": "page:12",
+          "page": 12,
+          "logicalPage": null,
+          "bbox": null,
+          "charStart": null,
+          "charEnd": null,
+          "locator": "page:12",
+          "section": "3.2 전환 계획",
+          "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+         }
+        ],
+        "expectedPoints": [],
+        "meta": {
+         "modelAnswer": "가용률 99.95% 이상 30일 유지, 장애 0건을 절체 기준으로 하고, 미달 시 기존 신호로 즉시 롤백합니다.",
+         "rationale": "RFP 3.2는 무중단 전환을 요구하지만 제안서는 일정만 제시한다.",
+         "evidenceRefs": [
+          {
+           "fileId": "103",
+           "fileType": "PROPOSAL",
+           "elementId": "page:12",
+           "page": 12,
+           "logicalPage": null,
+           "bbox": null,
+           "charStart": null,
+           "charEnd": null,
+           "locator": "page:12",
+           "section": "3.2 전환 계획",
+           "quote": "신호 시스템은 CBTC 기반으로 단계적으로 전환한다."
+          }
+         ],
+         "locations": [
+          "제안서 · p.12 · 3.2 전환 계획"
+         ],
+         "questionType": "EVIDENCE_REQUEST",
+         "purposeType": null,
+         "basePriority": 1,
+         "expectedQa": true,
+         "criterionKey": "기술 수행 방안/전환·이행 계획",
+         "itemKey": "I2",
+         "crosswalkId": "C07",
+         "gap": {
+          "id": "C07",
+          "status": "PARTIAL",
+          "requirement": "무중단 전환 기준 제시",
+          "reason": "일정만 있음",
+          "severity": "HIGH"
+         },
+         "category": {
+          "key": "J1",
+          "name": ""
+         },
+         "judgeKey": "J1",
+         "confidence": 0.5,
+         "userIndex": 0.0
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "schema": "personaGenerationJobResult",
+   "why": "실패면 errorCode 필수",
+   "body": {
+    "attemptNo": 1,
+    "status": "FAILED",
+    "basePromptVersion": null,
+    "errorCode": null,
+    "personas": null
+   }
+  },
+  {
+   "schema": "evaluationJobResult",
+   "why": "보고서도 미완료=RED",
+   "body": {
+    "attemptNo": 1,
+    "status": "SUCCEEDED",
+    "errorCode": null,
+    "reportVersion": "ptssam.report/v1",
+    "report": {
+     "sessionId": "123",
+     "mode": "REAL",
+     "questions": [
+      {
+       "questionRef": "6a1f0a3c-92a2-4c1b-8a1d-3f5c2b7e9d01",
+       "grade": "YELLOW",
+       "resolution": "UNRESOLVED",
+       "updateStatus": "incomplete",
+       "feedback": "절체 기준을 수치로 먼저 제시하세요.",
+       "answerFeedback": {
+        "summary": "절체 기준 수치가 제안서와 다르다.",
+        "numericIssues": [
+         {
+          "claim": "가용률 99.9%",
+          "correct": "99.95%",
+          "locator": "page:12"
+         }
+        ],
+        "weakLogic": [
+         "롤백 책임 주체 없음"
+        ],
+        "suggestions": [
+         "절체 기준표를 첫 문장에 제시"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "schema": "initialDraftJobResult",
+   "why": "진행 중인데 personas 있음",
+   "body": {
+    "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "projectId": "42",
+    "status": "RUNNING",
+    "errorCode": null,
+    "personas": [
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "1",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "2",
+      "specialtyId": "41",
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "3",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "4",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     },
+     {
+      "name": "기술 위원",
+      "positionId": "13",
+      "fieldId": "5",
+      "specialtyId": null,
+      "genderId": "21",
+      "affinityId": "32"
+     }
+    ]
+   }
+  },
+  {
+   "schema": "initialDraftJobResult",
+   "why": "실패인데 errorCode 형식 오류",
+   "body": {
+    "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
+    "projectId": "42",
+    "status": "FAILED",
+    "errorCode": "bad code",
+    "personas": null
+   }
+  },
+  {
+   "schema": "registerInitialPersonaSetRequest",
+   "why": "코드값(positionCode)은 BE가 받지 않음",
+   "body": {
+    "personas": [
+     {
+      "name": "x",
+      "positionCode": "PROFESSOR",
+      "fieldCode": "FINANCE",
+      "genderCode": "MALE",
+      "affinityCode": "NEUTRAL"
+     }
+    ]
+   }
+  },
+  {
+   "schema": "documentJobResult",
+   "why": "성공인데 errorCode",
+   "body": {
+    "status": "SUCCEEDED",
+    "errorCode": "X"
+   }
+  }
+ ]
+}

@@ -1,0 +1,172 @@
+// 백엔드 API 공통 클라이언트
+// - 주소는 항상 /api (로컬은 vite 프록시, 배포는 같은 도메인의 /api)
+// - 응답: { timestamp, status, message, data }. 204는 본문이 없음
+// - 액세스 토큰은 메모리에만 보관. 리프레시 토큰은 백엔드가 주는 HttpOnly 쿠키
+// - POST · PUT · PATCH · DELETE에는 /user/csrf 로 받은 CSRF 헤더를 붙임
+const BASE = '/api'
+
+let accessToken = null
+let csrf = null // { headerName, token }
+let refreshing = null // 동시에 여러 요청이 만료돼도 refresh는 한 번만
+const expireHandlers = new Set()
+
+export class ApiError extends Error {
+  constructor(status, message, data) {
+    super(message)
+    this.status = status
+    this.data = data
+  }
+}
+
+// 로그인이 풀렸을 때(리프레시 실패) 알림 받기
+export function onExpire(fn) { expireHandlers.add(fn) }
+function expire() {
+  accessToken = null
+  expireHandlers.forEach((fn) => fn())
+}
+
+// 액세스 토큰이 만료 · 무효일 때만 refresh 대상. 비밀번호 확인 실패 같은 401은 그대로 보여 줌
+// (백엔드 JwtAuthenticationFilter / 인증 필요 응답의 메시지 기준)
+const TOKEN_401 = /액세스 토큰|인증이 필요합니다/
+const CSRF_403 = /CSRF/
+
+async function loadCsrf() {
+  const res = await fetch(`${BASE}/user/csrf`, { credentials: 'include' })
+  const json = await res.json().catch(() => null)
+  if (!res.ok || !json?.data) throw new ApiError(res.status, json?.message || '보안 토큰을 받지 못했습니다.', null)
+  csrf = json.data
+}
+
+async function send(method, path, { body, form, auth }) {
+  const headers = {}
+  const usedToken = auth ? accessToken : null
+  if (body !== undefined) headers['Content-Type'] = 'application/json' // FormData는 브라우저가 boundary를 붙이도록 비워 둠
+  if (auth && accessToken) headers.Authorization = `Bearer ${accessToken}`
+  if (method !== 'GET') {
+    if (!csrf) await loadCsrf()
+    headers[csrf.headerName] = csrf.token
+  }
+  let res
+  try {
+    res = await fetch(BASE + path, {
+      method, headers, credentials: 'include',
+      body: form || (body !== undefined ? JSON.stringify(body) : undefined),
+    })
+  } catch {
+    throw new ApiError(0, '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.', null)
+  }
+  if (res.status === 204) return { res, data: null, message: '', usedToken }
+  const json = await res.json().catch(() => null)
+  return { res, data: json?.data ?? null, message: json?.message || '', usedToken }
+}
+
+// auth: false → 가입 · 로그인 · refresh · logout 처럼 Bearer를 붙이지 않는 요청
+export async function request(method, path, opts = {}) {
+  const o = { auth: true, ...opts }
+  const r = await send(method, path, o)
+  if (r.res.status === 403 && CSRF_403.test(r.message) && !o.csrfRetried) {
+    csrf = null // CSRF가 맞지 않으면 새로 받아 한 번만 다시
+    return request(method, path, { ...o, csrfRetried: true })
+  }
+  if (r.res.status === 401 && o.auth && r.usedToken && TOKEN_401.test(r.message) && !o.refreshed) {
+    // 동시에 만료된 다른 요청이 이미 새 토큰을 받았으면 refresh 없이 그 토큰으로 다시 (refresh는 한 번만)
+    if (accessToken && accessToken !== r.usedToken) return request(method, path, { ...o, refreshed: true })
+    if (await refreshOnce()) return request(method, path, { ...o, refreshed: true })
+    expire()
+  }
+  if (!r.res.ok) throw new ApiError(r.res.status, r.message || '요청을 처리하지 못했습니다.', r.data)
+  return r.data
+}
+
+function refreshOnce() {
+  refreshing ||= request('POST', '/user/refresh', { auth: false })
+    .then((d) => { accessToken = d.accessToken; return true })
+    .catch(() => { accessToken = null; return false })
+    .finally(() => { setTimeout(() => (refreshing = null)) })
+  return refreshing
+}
+
+// ───────── 인증 · 내 계정
+export const auth = {
+  async login(email, password) {
+    const d = await request('POST', '/user/login', { auth: false, body: { email, password } })
+    accessToken = d.accessToken
+  },
+  signup: (body) => request('POST', '/user/signup', { auth: false, body }),
+  // 새로고침 뒤: CSRF 발급 → refresh(쿠키) → 내 정보
+  async restore() {
+    csrf = null
+    await loadCsrf()
+    if (!(await refreshOnce())) return null
+    return request('GET', '/user/me')
+  },
+  me: () => request('GET', '/user/me'),
+  updateName: (name) => request('PATCH', '/user/me', { body: { name } }),
+  async changePassword(currentPassword, newPassword) {
+    await request('PATCH', '/user/me/password', { body: { currentPassword, newPassword } })
+    clearAuth()
+  },
+  async withdraw(currentPassword) {
+    await request('DELETE', '/user/me', { body: { currentPassword } })
+    clearAuth()
+  },
+  async logout() {
+    try { await request('POST', '/user/logout', { auth: false }) } finally { clearAuth() }
+  },
+}
+// 로그아웃 · 비밀번호 변경 · 탈퇴 뒤에는 토큰과 CSRF를 모두 비움 (다음 로그인 전에 새 CSRF를 받음)
+export function clearAuth() {
+  accessToken = null
+  csrf = null
+}
+
+// ───────── 프로젝트 · 파일
+// 목록은 복수형 /projects, 생성 · 상세 · 수정 · 파일은 단수형 /project (경로를 통일하면 404)
+export const projects = {
+  list: () => request('GET', '/projects'),
+  detail: (id) => request('GET', `/project/${id}`),
+  // presentationAt: 시간대가 들어간 ISO 문자열 또는 null
+  create: (title, presentationAt) => request('POST', '/project', { body: { title, presentationAt } }),
+  // 보낸 항목만 바뀜. presentationAt 를 빼면 유지, null 이면 해제
+  update: (id, patch) => request('PATCH', `/project/${id}`, { body: patch }),
+  files: (id) => request('GET', `/project/${id}/files`),
+  // 파일 하나씩. FormData 필드 이름은 file, Content-Type 은 브라우저가 정함(boundary)
+  upload(id, fileType, file) {
+    const form = new FormData()
+    form.append('file', file)
+    return request('PUT', `/project/${id}/files/${fileType}`, { form })
+  },
+  // 제안 삭제: 백엔드에 아직 없음(요청함). 생기면 이 주소로 맞춤
+  remove: (id) => request('DELETE', `/project/${id}`),
+  removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
+  // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
+  complete: (id) => request('POST', `/project/${id}/complete`),
+}
+
+export const sessions = {
+  report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
+}
+
+// A stream keeps its response body open, so it cannot use the JSON request helper.
+export async function notificationStream(signal) {
+  const connect = () => fetch(BASE + '/notifications/stream', {
+    signal, credentials: 'include',
+    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + accessToken },
+  })
+  const token = accessToken
+  let response = await connect()
+  if (response.status === 401 && token && !signal.aborted) {
+    await response.body?.cancel()
+    if (token === accessToken && !(await refreshOnce())) {
+      if (!signal.aborted) expire()
+      throw new ApiError(401, '로그인이 만료됐습니다.', null)
+    }
+    signal.throwIfAborted()
+    response = await connect()
+  }
+  if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    await response.body?.cancel()
+    throw new Error('알림 연결을 다시 시도합니다.')
+  }
+  return response
+}

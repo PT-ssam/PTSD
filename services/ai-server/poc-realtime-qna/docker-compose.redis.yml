@@ -1,0 +1,21 @@
+# PT쌤 질문 세트 저장소 (연습 회차 중 실시간으로 갱신되는 질문 큐·상태)
+# 실행: docker compose -f docker-compose.redis.yml --env-file .env up -d
+services:
+  ptssam-redis:
+    image: redis:7.0-alpine
+    container_name: ptssam-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${PTSSAM_REDIS_PASSWORD:?set in .env}"]
+    ports:
+      - "127.0.0.1:${PTSSAM_REDIS_PORT:-56379}:6379"
+    volumes:
+      - ptssam-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${PTSSAM_REDIS_PASSWORD}
+volumes:
+  ptssam-redis-data:

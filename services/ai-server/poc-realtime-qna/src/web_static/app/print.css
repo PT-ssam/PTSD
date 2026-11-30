@@ -1,0 +1,46 @@
+/* F01 "PDF 내보내기" · G01 "누적 보고서 PDF" (window.print) 전용 */
+@page { size: A4; margin: 14mm 12mm; }
+html, body, #app { height: auto !important; overflow: visible !important; background: #fff !important; }
+body { -webkit-print-color-adjust: exact; print-color-adjust: exact; font-size: 12px; }
+.hdr, .side, .toasts, .menu-tg, .dim, .modal, .umenu, .kmenu, .pddm, .mhr, .play, .ex, .rfh .lk, .ht .dl, .ht th:nth-last-child(-n+3), .ht td:nth-last-child(-n+3), .pddb svg, .dots, .gen .btn { display: none !important; }
+.body { display: block !important; }
+.main { overflow: visible !important; padding: 0 !important; height: auto !important; }
+.mh { margin-bottom: 12px; }
+.mh h1 { font-size: 18px; }
+.card, .sig, .mv, .refc { box-shadow: none !important; break-inside: avoid; page-break-inside: avoid; }
+.card { padding: 12px 14px; }
+.card + .card, .sigs { margin-top: 10px !important; }
+.st { break-inside: avoid; page-break-inside: avoid; }
+.qsh { break-after: avoid; page-break-after: avoid; }
+.rg2 { grid-template-columns: 1fr 1fr !important; }
+.sigs { grid-template-columns: repeat(3, 1fr) !important; }
+.mavg { grid-template-columns: repeat(4, 1fr) !important; }
+.chart svg { max-width: 100%; }
+.tw { overflow: visible !important; }
+/* 접혀 있던 나머지 질문도 인쇄에서는 질문 줄만 보이고, 펼친 상세는 그대로 */
+.qrw { break-inside: avoid; }
+.qr p { white-space: normal; }
+a[href]::after { content: none !important; }
+/* 긴 질문 상세 카드는 페이지를 넘겨도 되게(단계 단위로만 끊김) */
+.card:has(.sts), .card:has(.qrw) { break-inside: auto; page-break-inside: auto; }
+/* 답변 사실 확인·불일치 패널도 PDF에 유지 */
+.fsc, .gap, .clm, .alc { break-inside: avoid; page-break-inside: avoid; }
+.clmh .lk, .gpr .lk { display: none !important; }
+.gpg { grid-template-columns: 1fr 1fr !important; }
+.qt.clamp { display: block !important; -webkit-line-clamp: unset !important; overflow: visible !important; }
+.qtm { display: none !important; }
+/* 11.16 시안 누적 보고서(#/p/:id/summary): 툴바 숨김, 종이를 그대로 A4에 */
+.no-print, .rp-bar { display: none !important; }
+.rp-wrap { background: #fff !important; padding: 0 !important; min-height: 0 !important; }
+.rp { width: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; font-size: 11px; }
+.rp-kpis { grid-template-columns: repeat(4, 1fr) !important; }
+.rp-two { grid-template-columns: 1.15fr 1fr !important; }
+.rp section, .rp-t tr { break-inside: avoid; page-break-inside: avoid; }
+.rp section .rp-t { display: table !important; }
+/* 11.18 시안 회차 보고서(#/p/:id/report/:rid/pdf) · 누적 보고서: 질문 카드는 카드 단위로만 끊김 */
+.rp-kpis.sum { grid-template-columns: 1.4fr 1fr 1fr 1fr !important; }
+.rp-two.half { grid-template-columns: 1fr 1fr !important; }
+.rp-top { grid-template-columns: 150px 1fr !important; }
+.rp section.rp-qs { break-inside: auto; page-break-inside: auto; }
+.rp-q { break-inside: avoid; page-break-inside: avoid; }
+.rp-q dl { grid-template-columns: 72px 1fr !important; }

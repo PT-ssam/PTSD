@@ -1,0 +1,15 @@
+# ai-server dev 자원. 팀 쿼터(CPU 4 · 메모리 16Gi) 안에서 잡는다.
+# STT 는 Deepgram API(외부)라 CPU 를 쓰지 않는다. 남는 건 VAD · Smart Turn · AI 작업(초안·페르소나·평가) → 600m.
+# 로컬 BGE-M3(약 3.2Gi)는 넣지 않으므로 임베딩은 원격(FILE_EMBEDDING_URL)만 쓴다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: ai-server
+          resources:
+            requests: { cpu: 200m, memory: 768Mi }
+            limits: { cpu: 600m, memory: 1536Mi }

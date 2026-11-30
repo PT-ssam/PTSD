@@ -1,0 +1,51 @@
+{
+  "description": "계약 초안(be_ai_v1.json)용 예시. valid는 반드시 통과, invalid는 반드시 실패해야 한다(why에 실패 이유). 실제 BE 요청·AI 응답 캡처를 받으면 valid에 추가한다.",
+  "valid": [
+    {"schema": "personaGenerationJobRequest", "body": {
+      "jobId": "pj-1", "attemptNo": 1, "projectId": "p-1", "personaSetId": "ps-1",
+      "files": [{"fileId": "f-rfp", "fileType": "RFP", "storageKey": "projects/p-1/files/f-rfp/source.pdf"},
+                {"fileId": "f-prop", "fileType": "PROPOSAL", "storageKey": "projects/p-1/files/f-prop/source.hwpx"}],
+      "personas": [
+        {"personaId": "pe-1", "name": "김기술", "position": "수석", "field": "TECHNOLOGY", "specialty": "클라우드", "gender": "MALE", "affinity": "NEUTRAL"},
+        {"personaId": "pe-2", "name": "이재무", "position": "책임", "field": "FINANCE", "specialty": null, "gender": "FEMALE", "affinity": "HOSTILE"}]}},
+    {"schema": "personaGenerationJobResult", "body": {
+      "attemptNo": 1, "status": "SUCCEEDED", "basePromptVersion": "judge-personas-v1",
+      "personas": [
+        {"personaId": "pe-1", "prompt": "당신은 클라우드 인프라 20년 경력의 기술 심사위원입니다. 제안서의 성능 근거를 확인합니다.",
+         "questions": [{"questionText": "동시 접속 300명 기준 응답 시간 시험 결과가 있습니까?", "criterionKey": "성능/응답시간",
+                        "evidenceRefs": [{"fileId": "f-rfp", "locator": "p.15", "quote": "동시 접속 300명 기준 평균 3초 이내"}]}]},
+        {"personaId": "pe-2", "prompt": "당신은 공공 사업 재무 심사 경력 25년의 심사위원입니다. 비용 산정 근거를 따집니다.",
+         "questions": [{"questionText": "운영 인력 6명의 인건비 산정 근거는 무엇입니까?"}]}]}},
+    {"schema": "personaGenerationJobResult", "body": {"attemptNo": 2, "status": "FAILED", "errorCode": "LLM_TIMEOUT"}},
+    {"schema": "fileParsingJobRequest", "body": {"jobId": "fj-1", "projectId": "p-1", "fileId": "f-rfp", "fileType": "RFP", "storageKey": "projects/p-1/files/f-rfp/source.pdf"}},
+    {"schema": "fileEmbeddingJobRequest", "body": {"jobId": "ej-1", "projectId": "p-1", "fileId": "f-rfp"}},
+    {"schema": "sessionStartMessage", "body": {"v": 1, "type": "session.start", "data": {"sessionId": "s-1"}}},
+    {"schema": "turnGradeEvent", "body": {"v": 1, "type": "turn.judged", "data": {"questionRef": "q-1", "grade": "YELLOW", "status": "incomplete", "missingPoints": ["시험 기관"]}}}
+  ],
+  "invalid": [
+    {"schema": "personaGenerationJobRequest", "why": "J1~J5 같은 옛 분야 코드는 D3에서 5대 분야로 통일", "body": {
+      "jobId": "pj-1", "attemptNo": 1, "projectId": "p-1", "personaSetId": "ps-1",
+      "files": [{"fileId": "f", "fileType": "RFP", "storageKey": "projects/p-1/files/f/source.pdf"}],
+      "personas": [{"personaId": "pe-1", "name": "a", "position": "b", "field": "J2"}]}},
+    {"schema": "personaGenerationJobRequest", "why": "attemptNo는 최초 1회 + 재전송 3회 = 최대 4", "body": {
+      "jobId": "pj-1", "attemptNo": 5, "projectId": "p-1", "personaSetId": "ps-1",
+      "files": [{"fileId": "f", "fileType": "RFP", "storageKey": "projects/p-1/files/f/source.pdf"}],
+      "personas": [{"personaId": "pe-1", "name": "a", "position": "b", "field": "SECURITY"}]}},
+    {"schema": "personaGenerationJobRequest", "why": "인원 상한 8명(DB v2.03)", "body": {
+      "jobId": "pj-1", "attemptNo": 1, "projectId": "p-1", "personaSetId": "ps-1",
+      "files": [{"fileId": "f", "fileType": "RFP", "storageKey": "projects/p-1/files/f/source.pdf"}],
+      "personas": [
+        {"personaId": "1", "name": "a", "position": "b", "field": "SECURITY"}, {"personaId": "2", "name": "a", "position": "b", "field": "SECURITY"},
+        {"personaId": "3", "name": "a", "position": "b", "field": "SECURITY"}, {"personaId": "4", "name": "a", "position": "b", "field": "SECURITY"},
+        {"personaId": "5", "name": "a", "position": "b", "field": "SECURITY"}, {"personaId": "6", "name": "a", "position": "b", "field": "SECURITY"},
+        {"personaId": "7", "name": "a", "position": "b", "field": "SECURITY"}, {"personaId": "8", "name": "a", "position": "b", "field": "SECURITY"},
+        {"personaId": "9", "name": "a", "position": "b", "field": "SECURITY"}]}},
+    {"schema": "personaGenerationJobResult", "why": "FAILED에는 errorCode 필수", "body": {"attemptNo": 1, "status": "FAILED"}},
+    {"schema": "personaGenerationJobResult", "why": "SUCCEEDED인데 personas 없음", "body": {"attemptNo": 1, "status": "SUCCEEDED", "basePromptVersion": "v1", "personas": []}},
+    {"schema": "personaGenerationJobResult", "why": "질문 0개 위원", "body": {"attemptNo": 1, "status": "SUCCEEDED", "basePromptVersion": "v1",
+      "personas": [{"personaId": "pe-1", "prompt": "당신은 클라우드 인프라 20년 경력의 기술 심사위원입니다.", "questions": []}]}},
+    {"schema": "fileParsingJobRequest", "why": "S3 키 규칙(DB v2.07) 위반", "body": {"jobId": "fj-1", "projectId": "p-1", "fileId": "f", "fileType": "RFP", "storageKey": "uploads/f.pdf"}},
+    {"schema": "sessionStartMessage", "why": "프로토콜 버전 누락", "body": {"type": "session.start", "data": {"sessionId": "s-1"}}},
+    {"schema": "turnGradeEvent", "why": "D4 등급은 BLUE/YELLOW/RED만", "body": {"v": 1, "type": "turn.judged", "data": {"questionRef": "q-1", "grade": "GREEN", "status": "complete"}}}
+  ]
+}

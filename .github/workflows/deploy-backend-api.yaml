@@ -1,0 +1,33 @@
+# backend-api: main 에 push 되면 빌드·ECR push → EKS 배포
+name: Deploy backend-api
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/backend-api/**"
+      - "deploy/base/backend-api/**"
+      - "deploy/base/redis/**"
+      - "deploy/overlays/dev/common/**"
+      - "deploy/overlays/dev/backend-api/**"
+      - ".github/workflows/deploy-backend-api.yaml"
+      - ".github/workflows/_deploy.yaml"
+
+concurrency: # 모든 서비스 배포를 한 줄로 세운다 (공통 리소스를 동시에 적용하지 않게). 진행 중인 배포는 취소하지 않는다
+  group: deploy-u1-6
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/_deploy.yaml
+    with:
+      service: backend-api
+      health-path: /api/user/csrf
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }} # 필요한 Secret 하나만 넘김 (inherit 대신)
+    permissions:
+      id-token: write # GitHub OIDC 로 AWS Role 받기
+      contents: read

@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PT쌤 실시간 QnA 웹 데모</title>
+<!-- Pipeline A(캐스케이드)로 대화를 이어가고, 같은 답변 음성을 Pipeline B(Realtime 사전주입)에도
+     흘려서 같은 턴 안에서 두 아키텍처의 응답/지연시간을 나란히 비교한다. -->
+
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1d212a;
+    --line: #2a2f3a;
+    --fg: #e7e9ee;
+    --sub: #8b93a3;
+    --accent: #e0574b;
+    --accent-2: #4b8ee0;
+    --ok: #4caf7d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Pretendard", "Apple SD Gothic Neo", -apple-system, BlinkMacSystemFont, sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 28px 16px 60px;
+  }
+  main { width: 100%; max-width: 720px; }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  .subtitle { color: var(--sub); font-size: 13px; margin-bottom: 22px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .card h2 { font-size: 13px; color: var(--sub); margin: 0 0 12px; font-weight: 600; letter-spacing: .02em; }
+  .jurors { display: flex; gap: 8px; flex-wrap: wrap; }
+  .juror-btn {
+    flex: 1 1 140px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--fg);
+    border-radius: 8px;
+    padding: 10px 12px;
+    cursor: pointer;
+    text-align: left;
+    font-size: 13px;
+  }
+  .juror-btn b { display: block; font-size: 14px; margin-bottom: 3px; }
+  .juror-btn span { color: var(--sub); font-size: 11.5px; line-height: 1.4; }
+  .juror-btn.selected { border-color: var(--accent); background: #251a19; }
+  button.primary {
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 11px 18px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.primary:disabled { opacity: .4; cursor: default; }
+  button.ghost {
+    background: transparent;
+    border: 1px solid var(--line);
+    color: var(--fg);
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  #questionPanel { display: none; }
+  .question-tag {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+    border-radius: 20px;
+    padding: 2px 10px;
+    margin-bottom: 10px;
+  }
+  .question-text { font-size: 17px; line-height: 1.55; margin-bottom: 14px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .rec-dot {
+    width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+    display: inline-block; margin-right: 6px; animation: pulse 1.1s infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+  .status { color: var(--sub); font-size: 13px; margin-top: 10px; min-height: 18px; }
+  .replay-note { color: var(--sub); font-size: 11.5px; margin-top: 8px; }
+  #resultPanel { display: none; }
+  .result-block { margin-bottom: 12px; }
+  .result-label { font-size: 11px; color: var(--sub); margin-bottom: 4px; letter-spacing: .02em; }
+  .stt-text { background: var(--panel-2); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+  .followup-text { font-size: 16px; line-height: 1.5; }
+  .citation { color: var(--accent-2); font-size: 12.5px; margin-top: 4px; }
+  table.lat { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.lat td { padding: 4px 6px; border-bottom: 1px solid var(--line); color: var(--sub); }
+  table.lat td:last-child { text-align: right; color: var(--fg); font-weight: 600; }
+  table.lat tr.total td { color: var(--fg); font-weight: 700; border-bottom: none; }
+  #log { display: flex; flex-direction: column; gap: 10px; }
+  .log-item { border-left: 2px solid var(--line); padding-left: 10px; font-size: 12.5px; color: var(--sub); }
+  .log-item b { color: var(--fg); }
+  .none-box { border: 1px dashed var(--line); border-radius: 8px; padding: 14px; text-align: center; color: var(--sub); font-size: 13px; }
+  .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .compare-grid.one { grid-template-columns: 1fr; }
+  @media (max-width: 620px) { .compare-grid { grid-template-columns: 1fr; } }
+  .mode-btn.selected { border-color: var(--accent-2); background: #16222e; }
+  .pipe-col { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+  .pipe-col h3 { font-size: 12.5px; margin: 0 0 10px; display: flex; align-items: center; gap: 6px; }
+  .pipe-badge { font-size: 10px; padding: 2px 7px; border-radius: 20px; font-weight: 700; }
+  .pipe-badge.a { background: #2a2f3a; color: var(--accent); }
+  .pipe-badge.b { background: #2a2f3a; color: var(--accent-2); }
+  .pipe-col .followup-text { font-size: 14px; }
+  .pipe-col .citation { font-size: 11.5px; }
+  .pipe-error { color: var(--sub); font-size: 12.5px; font-style: italic; }
+  .play-small { font-size: 11.5px; padding: 5px 10px; margin-top: 8px; }
+  .winner-tag { font-size: 10.5px; color: var(--ok); margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row" style="justify-content: space-between; align-items: flex-start; margin-bottom: 2px;">
+    <h1>PT쌤 — 실시간 QnA 웹 데모</h1>
+    <button class="ghost" id="resetBtn">🔄 초기화</button>
+  </div>
+  <div class="subtitle">질문이 끝나면 마이크가 자동으로 켜진다 · 답변이 끝나면 버튼을 눌러 종료 · 파이프라인은 언제든 바꿔서 체험 가능</div>
+
+  <div class="card" id="modePanel">
+    <h2>파이프라인 모드 (언제든 변경 가능)</h2>
+    <div class="jurors" id="modeButtons">
+      <button class="juror-btn mode-btn selected" data-mode="compare">
+        <b>A+B 비교</b><span>같은 답변을 두 파이프라인에 동시에 흘려 나란히 비교 (느리지만 비교 가능)</span>
+      </button>
+      <button class="juror-btn mode-btn" data-mode="a">
+        <b>Pipeline A만</b><span>캐스케이드(STT→RAG→생성→TTS)만 실행 — 비교 없이 빠르게</span>
+      </button>
+      <button class="juror-btn mode-btn" data-mode="b">
+        <b>Pipeline B만</b><span>Realtime(음성↔음성, 사전주입)만 실행 — 비교 없이 빠르게</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="card" id="jurorPanel">
+    <h2>1. 심사위원 선택</h2>
+    <div class="jurors" id="jurors"></div>
+    <div style="margin-top:14px;">
+      <button class="primary" id="startBtn" disabled>심사 시작</button>
+    </div>
+  </div>
+
+  <div class="card" id="questionPanel">
+    <h2>2. 질문</h2>
+    <div class="question-tag" id="jurorTag"></div>
+    <div class="question-text" id="questionText"></div>
+    <div class="row">
+      <button class="ghost" id="replayBtn">🔁 질문 다시 듣기</button>
+      <button class="primary" id="recordBtn" disabled>질문 재생 중...</button>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="replay-note" id="replayNote"></div>
+  </div>
+
+  <div class="card" id="resultPanel">
+    <h2>3. 결과</h2>
+    <div class="result-block">
+      <div class="result-label">STT 전사 (내 답변 — 어느 모드든 1회만 수행, B도 이 텍스트를 재사용)</div>
+      <div class="stt-text" id="sttText"></div>
+    </div>
+
+    <div class="compare-grid" id="compareGrid">
+      <div class="pipe-col" id="pipeColA">
+        <h3><span class="pipe-badge a">A</span> 캐스케이드 (STT→RAG→생성→TTS)</h3>
+        <table class="lat" id="latTableA"></table>
+        <div class="result-block" id="followupBlockA" style="margin-top:10px;">
+          <div class="result-label">꼬리질문</div>
+          <div class="followup-text" id="followupTextA"></div>
+          <div class="citation" id="citationTextA"></div>
+        </div>
+        <div class="none-box" id="noneBlockA" style="display:none;">근거 부족으로 꼬리질문 생략 (NONE)</div>
+      </div>
+
+      <div class="pipe-col" id="pipeColB">
+        <h3><span class="pipe-badge b">B</span> Realtime (사전주입, 음성↔음성)</h3>
+        <table class="lat" id="latTableB"></table>
+        <div class="result-block" id="followupBlockB" style="margin-top:10px;">
+          <div class="result-label">꼬리질문</div>
+          <div class="followup-text" id="followupTextB"></div>
+          <div class="citation" id="citationTextB"></div>
+          <button class="ghost play-small" id="playBBtn">▶ B 응답 듣기</button>
+        </div>
+        <div class="pipe-error" id="errorBlockB" style="display:none;"></div>
+      </div>
+    </div>
+
+    <div class="none-box" id="noneBlock" style="display:none; margin-top:14px;">
+      <span id="noneBlockText"></span>
+      <div style="margin-top:10px;"><button class="ghost" id="restartBtn">다른 심사위원으로 다시 시작</button></div>
+    </div>
+  </div>
+
+  <div class="card" id="logPanel" style="display:none;">
+    <h2>진행 기록</h2>
+    <div id="log"></div>
+  </div>
+</main>
+
+<audio id="player" hidden></audio>
+
+<script>
+const jurorsEl = document.getElementById('jurors');
+const startBtn = document.getElementById('startBtn');
+const jurorPanel = document.getElementById('jurorPanel');
+const questionPanel = document.getElementById('questionPanel');
+const resultPanel = document.getElementById('resultPanel');
+const logPanel = document.getElementById('logPanel');
+const logEl = document.getElementById('log');
+const player = document.getElementById('player');
+
+let selectedJuror = null;
+let jurorsData = [];
+let currentQuestionAudioB64 = null;
+let replayCount = 0;
+let mediaRecorder = null;
+let currentStream = null;
+let recordedChunks = [];
+let turnIndex = 0;
+let currentMode = 'compare'; // 'compare' | 'a' | 'b' — 질문/답변 사이 아무 때나 바꿀 수 있다
+let lastBAudioB64 = null;
+
+document.querySelectorAll('.mode-btn').forEach(btn => {
+  btn.onclick = () => {
+    currentMode = btn.dataset.mode;
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+  };
+});
+
+function b64ToAudioUrl(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+}
+
+// onEnded: 질문 음성이 끝난 뒤 자동으로 녹음을 시작하고 싶을 때만 넘긴다.
+// 다시 듣기/B 응답 재생처럼 단순 재생일 땐 생략한다(이미 녹음 중이므로 건드리지 않음).
+function playAudioB64(b64, onEnded) {
+  player.src = b64ToAudioUrl(b64);
+  player.onended = onEnded || null;
+  player.play().catch(() => { if (onEnded) onEnded(); });
+}
+
+async function loadJurors() {
+  const res = await fetch('/api/jurors');
+  const data = await res.json();
+  jurorsData = data.jurors;
+  jurorsEl.innerHTML = '';
+  jurorsData.forEach(j => {
+    const btn = document.createElement('button');
+    btn.className = 'juror-btn';
+    btn.innerHTML = `<b>${j.name}</b><span>${j.focus}</span>`;
+    btn.onclick = () => {
+      selectedJuror = j.key;
+      [...jurorsEl.children].forEach(c => c.classList.remove('selected'));
+      btn.classList.add('selected');
+      startBtn.disabled = false;
+    };
+    jurorsEl.appendChild(btn);
+  });
+}
+
+function jurorName(key) {
+  const j = jurorsData.find(x => x.key === key);
+  return j ? j.name : key;
+}
+
+async function startSession() {
+  startBtn.disabled = true;
+  startBtn.textContent = '질문 준비 중...';
+  const fd = new FormData();
+  fd.append('juror_key', selectedJuror);
+  const res = await fetch('/api/seed', { method: 'POST', body: fd });
+  const data = await res.json();
+  startBtn.textContent = '심사 시작';
+  startBtn.disabled = false;
+
+  jurorPanel.style.display = 'none';
+  questionPanel.style.display = 'block';
+  logPanel.style.display = 'block';
+  resultPanel.style.display = 'none';
+
+  showQuestion(selectedJuror, data.question, data.audio_base64, true);
+}
+
+function showQuestion(jurorKey, questionText, audioB64, autoplay) {
+  replayCount = 0;
+  currentQuestionAudioB64 = audioB64;
+  document.getElementById('jurorTag').textContent = jurorName(jurorKey);
+  document.getElementById('questionText').textContent = questionText;
+  document.getElementById('status').textContent = '';
+  document.getElementById('replayNote').textContent = '';
+
+  const btn = document.getElementById('recordBtn');
+  btn.disabled = true;
+  btn.textContent = '질문 재생 중... (끝나면 자동으로 마이크가 켜집니다)';
+
+  if (autoplay) {
+    playAudioB64(audioB64, () => startRecording());
+  } else {
+    startRecording();
+  }
+
+  turnIndex++;
+  const item = document.createElement('div');
+  item.className = 'log-item';
+  item.innerHTML = `<b>Q${turnIndex} · ${jurorName(jurorKey)}</b><br>${questionText}`;
+  logEl.prepend(item);
+}
+
+document.getElementById('replayBtn').onclick = () => {
+  if (!currentQuestionAudioB64) return;
+  replayCount++;
+  playAudioB64(currentQuestionAudioB64); // 녹음은 이미 진행 중이므로 콜백 없이 재생만
+  const penalty = Math.min(replayCount, 1) * 3;
+  const score = 10 - penalty;
+  document.getElementById('replayNote').textContent =
+    `질문 다시 듣기 ${replayCount}회 사용 — 대응 태도 예상 점수: ${score}/10 (감점 ${penalty}점, 2회차부터는 추가 감점 없음)`;
+};
+
+async function startRecording() {
+  const btn = document.getElementById('recordBtn');
+  try {
+    currentStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    document.getElementById('status').textContent = '마이크 권한이 필요합니다. 브라우저 권한 설정을 확인해주세요.';
+    return;
+  }
+  recordedChunks = [];
+  mediaRecorder = new MediaRecorder(currentStream);
+  mediaRecorder.ondataavailable = e => recordedChunks.push(e.data);
+  mediaRecorder.onstop = () => {
+    currentStream.getTracks().forEach(t => t.stop());
+    submitAnswer(new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'audio/webm' }));
+  };
+  mediaRecorder.start();
+  btn.disabled = false;
+  btn.innerHTML = '<span class="rec-dot"></span>녹음 중... 답변이 끝나면 클릭하세요';
+}
+
+document.getElementById('recordBtn').onclick = () => {
+  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  mediaRecorder.stop();
+  const btn = document.getElementById('recordBtn');
+  btn.disabled = true;
+  btn.textContent = '처리 중...';
+};
+
+function renderPipelineA(a) {
+  const col = document.getElementById('pipeColA');
+  if (!a) { col.style.display = 'none'; return; }
+  col.style.display = 'block';
+  document.getElementById('latTableA').innerHTML = `
+    <tr><td>STT (답변 전사)</td><td>${a.latencies.stt}s</td></tr>
+    <tr><td>RAG 검색</td><td>${a.latencies.retrieve}s</td></tr>
+    <tr><td>RAG 생성 (꼬리질문)</td><td>${a.latencies.generate}s</td></tr>
+    <tr><td>TTS (다음 질문)</td><td>${a.latencies.tts}s</td></tr>
+    <tr class="total"><td>체감 지연시간</td><td>${a.latencies.total}s</td></tr>
+  `;
+  if (a.followup_question) {
+    document.getElementById('followupBlockA').style.display = 'block';
+    document.getElementById('noneBlockA').style.display = 'none';
+    document.getElementById('followupTextA').textContent = a.followup_question;
+    document.getElementById('citationTextA').textContent = a.citation ? `근거: ${a.citation}` : '';
+  } else {
+    document.getElementById('followupBlockA').style.display = 'none';
+    document.getElementById('noneBlockA').style.display = 'block';
+  }
+}
+
+function renderPipelineB(b) {
+  const col = document.getElementById('pipeColB');
+  const playBBtn = document.getElementById('playBBtn');
+  lastBAudioB64 = null;
+  if (!b) { col.style.display = 'none'; return; }
+  col.style.display = 'block';
+  const latTableB = document.getElementById('latTableB');
+  if (!b.error) {
+    const firstAudio = b.latencies.first_audio !== null ? `${b.latencies.first_audio}s` : '응답 없음';
+    latTableB.innerHTML = `
+      <tr><td>사전 STT (검색용, B 고유 제약)</td><td>${b.latencies.pre_stt}s</td></tr>
+      <tr><td>첫 오디오까지 (체감 반응)</td><td>${firstAudio}</td></tr>
+      <tr class="total"><td>전체 완료까지</td><td>${b.latencies.done}s</td></tr>
+    `;
+    document.getElementById('followupBlockB').style.display = 'block';
+    document.getElementById('errorBlockB').style.display = 'none';
+    document.getElementById('followupTextB').textContent = b.followup_question || '(응답 없음)';
+    document.getElementById('citationTextB').textContent = b.citation ? `근거: ${b.citation}` : '';
+    if (b.audio_base64) {
+      lastBAudioB64 = b.audio_base64;
+      playBBtn.style.display = 'inline-block';
+    } else {
+      playBBtn.style.display = 'none';
+    }
+  } else {
+    latTableB.innerHTML = '';
+    document.getElementById('followupBlockB').style.display = 'none';
+    document.getElementById('errorBlockB').style.display = 'block';
+    document.getElementById('errorBlockB').textContent = b.error;
+  }
+}
+
+async function submitAnswer(blob) {
+  document.getElementById('status').textContent =
+    currentMode === 'compare' ? '답변 분석 중... (A+B 둘 다 실행, 보통 5~12초)' :
+    currentMode === 'a' ? '답변 분석 중... (STT→RAG→생성→TTS, 보통 5~10초)' :
+    '답변 분석 중... (사전 STT → Realtime 세션, 보통 3~6초)';
+
+  const fd = new FormData();
+  fd.append('audio', blob, 'answer.webm');
+  fd.append('juror_key', selectedJuror);
+  fd.append('mode', currentMode);
+
+  const res = await fetch('/api/turn', { method: 'POST', body: fd });
+  const data = await res.json();
+
+  document.getElementById('status').textContent = '';
+  resultPanel.style.display = 'block';
+  document.getElementById('sttText').textContent = data.stt_text || '(인식된 텍스트 없음)';
+
+  const compareGrid = document.getElementById('compareGrid');
+  compareGrid.classList.toggle('one', !(data.pipeline_a && data.pipeline_b));
+
+  renderPipelineA(data.pipeline_a);
+  renderPipelineB(data.pipeline_b);
+
+  // 대화는 선택된 모드의 "주" 파이프라인 결과로 이어간다.
+  // compare 모드에선 A가 주 파이프라인(공식 대화 흐름), B는 그 턴의 비교용일 뿐이다.
+  const driverKey = currentMode === 'b' ? 'pipeline_b' : 'pipeline_a';
+  const driver = data[driverKey];
+  const driverLabel = driverKey === 'pipeline_a' ? 'A' : 'B';
+
+  if (driver && driver.followup_question) {
+    document.getElementById('noneBlock').style.display = 'none';
+
+    const other = driverKey === 'pipeline_a' ? data.pipeline_b : data.pipeline_a;
+    const otherLabel = driverKey === 'pipeline_a' ? 'B' : 'A';
+    const otherLine = other
+      ? `<br><span style="color:#8b93a3">(${otherLabel} 비교: ${other.error || other.followup_question || '응답 없음'})</span>`
+      : '';
+
+    const item = document.createElement('div');
+    item.className = 'log-item';
+    item.innerHTML = `<b>A${turnIndex}</b> ${data.stt_text}<br>` +
+      `<span style="color:#e0574b">→ ${driverLabel}: ${driver.followup_question}</span>${otherLine}`;
+    logEl.prepend(item);
+
+    showQuestion(selectedJuror, driver.followup_question, driver.audio_base64, true);
+  } else {
+    document.getElementById('noneBlock').style.display = 'block';
+    document.getElementById('noneBlockText').textContent =
+      driverKey === 'pipeline_a'
+        ? 'Pipeline A가 근거 부족으로 꼬리질문을 생략했습니다. (NONE) — 대화는 여기서 멈춥니다.'
+        : 'Pipeline B가 응답을 생성하지 못했습니다 — 대화는 여기서 멈춥니다.';
+    document.getElementById('recordBtn').disabled = true;
+    document.getElementById('replayBtn').disabled = true;
+
+    const item = document.createElement('div');
+    item.className = 'log-item';
+    item.innerHTML = `<b>A${turnIndex}</b> ${data.stt_text}<br><span style="color:#8b93a3">→ ${driverLabel}: 응답 없음/생략</span>`;
+    logEl.prepend(item);
+  }
+}
+
+document.getElementById('playBBtn').onclick = () => {
+  if (lastBAudioB64) playAudioB64(lastBAudioB64);
+};
+
+function resetSession() {
+  // 녹음 중이면 onstop(제출)을 타지 않게 핸들러를 떼고 그냥 멈춘다.
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.onstop = null;
+    mediaRecorder.stop();
+  }
+  if (currentStream) {
+    currentStream.getTracks().forEach(t => t.stop());
+    currentStream = null;
+  }
+  player.pause();
+  player.onended = null;
+
+  jurorPanel.style.display = 'block';
+  questionPanel.style.display = 'none';
+  resultPanel.style.display = 'none';
+  logPanel.style.display = 'none';
+  logEl.innerHTML = '';
+
+  selectedJuror = null;
+  currentQuestionAudioB64 = null;
+  lastBAudioB64 = null;
+  replayCount = 0;
+  turnIndex = 0;
+
+  startBtn.disabled = true;
+  startBtn.textContent = '심사 시작';
+  [...jurorsEl.children].forEach(c => c.classList.remove('selected'));
+}
+
+document.getElementById('restartBtn').onclick = resetSession;
+document.getElementById('resetBtn').onclick = resetSession;
+
+startBtn.onclick = startSession;
+loadJurors();
+</script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+package com.ptssam.backendapi.domain.sessions;
+
+import com.ptssam.backendapi.domain.user.repository.UserRepository;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.test.StepVerifier;
+
+import java.time.Duration;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(properties = "spring.sql.init.data-locations=classpath:db/local/session-seed.sql")
+@ActiveProfiles("local")
+// local 초기화 동작을 재현하되 DB 주소는 테스트 전용으로 고정한다.
+@TestPropertySource("classpath:application-test.properties")
+@DisplayName("[저장소] 세션 · 스키마·로컬 테스트 데이터")
+class SessionSchemaTest {
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+    @Autowired UserRepository users;
+    @Autowired DatabaseClient database;
+    @Autowired PasswordEncoder passwordEncoder;
+    @Autowired ReactiveTransactionManager transactions;
+
+    @ParameterizedTest(name = "{index}. {0}")
+    @MethodSource("com.ptssam.backendapi.domain.sessions.SessionSchemaTest#seedAccountCases")
+    @DisplayName("테스트 계정은 로그인 가능하며 각자 READY 프로젝트 하나를 소유한다")
+    void seedsAccountsAndProjects(String email, long projectId) {
+        var user = users.findByEmailAndDeletedAtIsNull(email).block(TIMEOUT);
+        assertThat(user).isNotNull();
+        assertThat(passwordEncoder.matches("Test1234!", user.getPassword())).isTrue();
+
+        var projects = database.sql("""
+                SELECT id, status::text AS status FROM projects WHERE user_id = :userId
+                """)
+                .bind("userId", user.getId())
+                .map((row, metadata) -> new SeedProject(
+                        row.get("id", Long.class), row.get("status", String.class)))
+                .all()
+                .collectList()
+                .block(TIMEOUT);
+
+        assertThat(projects).containsExactly(new SeedProject(projectId, "READY"));
+    }
+
+    @Test
+    @DisplayName("세션 상태의 기본값은 READY다")
+    void defaultsSessionToReady() {
+        var status = TransactionalOperator.create(transactions).execute(transaction -> {
+            // 기본값만 검증하고 테스트용 세션은 남기지 않는다.
+            transaction.setRollbackOnly();
+            return database.sql("""
+                    INSERT INTO sessions (project_id, user_id)
+                    SELECT id, user_id FROM projects WHERE id = 1
+                    RETURNING status::text
+                    """).mapValue(String.class).one();
+        }).single();
+
+        StepVerifier.create(status).expectNext("READY").expectComplete().verify(TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("존재하지 않는 프로젝트에 세션을 저장할 수 없다")
+    void rejectsSessionWithoutProject() {
+        var result = database.sql("""
+                INSERT INTO sessions (project_id, user_id)
+                SELECT -1, user_id FROM projects WHERE id = 1
+                """).fetch().rowsUpdated();
+
+        StepVerifier.create(result).expectError(DataIntegrityViolationException.class).verify(TIMEOUT);
+    }
+
+    private record SeedProject(long id, String status) {}
+
+    static Stream<Arguments> seedAccountCases() {
+        return Stream.of(
+                Arguments.of(Named.of("첫 번째 테스트 계정", "session01@example.invalid"), 1L),
+                Arguments.of(Named.of("두 번째 테스트 계정", "session02@example.invalid"), 2L));
+    }
+}
