@@ -137,6 +137,9 @@ class DocumentJobHttpIntegrationTest {
 
             assertThat(scanDraftsFor(project)).isEmpty();
             assertThat(draftState(project)).containsEntry("dispatch_attempts", 0);
+            assertThat(database.sql("SELECT type FROM user_notifications WHERE project_id=:p AND user_id=:u")
+                    .bind("p", project).bind("u", owner).mapValue(String.class).all().collectList().block(TIMEOUT))
+                    .containsExactly("PROJECT_ANALYSIS_FAILED");
             detail(project, owner).expectStatus().isOk().expectBody()
                     .jsonPath("$.data.status").isEqualTo("FAILED")
                     .jsonPath("$.data.jobStatus").isEqualTo("FAILED")
@@ -279,6 +282,9 @@ class DocumentJobHttpIntegrationTest {
             callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
             callback(job, WORKER_TOKEN, SUCCESS).expectStatus().isNoContent();
             callback(job, WORKER_TOKEN, FAILURE).expectStatus().isEqualTo(409);
+            assertThat(database.sql("SELECT type FROM user_notifications WHERE project_id=:p AND user_id=:u")
+                    .bind("p", project).bind("u", owner).mapValue(String.class).all().collectList().block(TIMEOUT))
+                    .containsExactly("PROJECT_ANALYSIS_DONE");
             detail(project, owner).expectStatus().isOk().expectBody()
                     .jsonPath("$.data.status").isEqualTo("READY")
                     .jsonPath("$.data.jobStatus").isEqualTo("SUCCEEDED")
