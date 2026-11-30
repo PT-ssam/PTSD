@@ -123,6 +123,26 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(be_registry.session_for('123')['ended_at'])
         self.assert_valid()
 
+    async def test_persona_affinity_from_settings_shapes_round(self):
+        """심사위원 설정에서 고른 우호도(BE 페르소나 작업 본문의 affinity)가 회차 설정 attitude 로 들어간다
+        → 질문 말머리 · 꼬리질문 수 · 질문 음성 감정에 쓰인다."""
+        import json as _json
+        from src.ai_eval import be_jobs
+        body = {'jobId': 'j-aff', 'attemptNo': 1, 'projectId': '42', 'personaSetId': '7', 'files': [],
+                'personas': [{'personaId': '312', 'affinity': 'CHALLENGING'}, {'personaId': '315', 'affinity': 'FRIENDLY'},
+                             {'personaId': '313', 'affinity': 'NEUTRAL'}]}
+        with be_jobs._db() as db:
+            db.execute('INSERT INTO ai_be_persona_jobs (job_id, attempt_no, body_sha256, body_json, status, created_at, '
+                       'updated_at) VALUES (?,?,?,?,?,?,?)', ('j-aff', 1, 'x', _json.dumps(body), 'SUCCEEDED',
+                                                             '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z'))
+        self.assertEqual(be_jobs.persona_affinities(['312', '315', '999']), {'312': 'CHALLENGING', '315': 'FRIENDLY'})
+        await self.logic.on_session_start(self.ctx)
+        state = rounds.get_round(self.logic.round_id, None)['state']
+        self.assertEqual(state['persona_settings']['J2'], {'attitude': 'hostile'})
+        self.assertEqual(state['persona_settings']['J1'], {'attitude': 'friendly'})
+        self.assertEqual(state['persona_settings']['J3'], {'attitude': 'neutral'})
+        self.assertNotIn('J4', state['persona_settings'])
+
     async def test_no_speech_is_red_without_llm(self):
         await self.logic.on_session_start(self.ctx)
         first = self.transport.questions()[0]
