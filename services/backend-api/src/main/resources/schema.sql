@@ -1,6 +1,7 @@
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 
 -- 로컬·테스트 DB를 초기화한다. 외래 키가 걸린 하위 테이블부터 삭제한다.
+DROP TABLE IF EXISTS ai_states;
 DROP TABLE IF EXISTS archived_orphan_notifications;
 DROP TABLE IF EXISTS user_notifications;
 DROP TABLE IF EXISTS project_document_jobs;
@@ -544,3 +545,17 @@ CREATE INDEX IF NOT EXISTS user_notifications_page_idx
     ON user_notifications (user_id, notification_id DESC);
 CREATE INDEX IF NOT EXISTS user_notifications_unread_idx
     ON user_notifications (user_id, notification_id DESC) WHERE read_at IS NULL;
+
+-- AI 서버 작업 상태(BE↔AI ID 연결·작업 기록·분석 원본·회차 상태). AI 는 DB 에 직접 접근하지 않고 /internal/ai-states 로만 읽고 쓴다.
+CREATE TABLE IF NOT EXISTS ai_states (
+    namespace  TEXT NOT NULL,
+    state_key  TEXT NOT NULL,
+    tag        TEXT,
+    body       JSONB NOT NULL,
+    version    BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (namespace, state_key)
+);
+
+CREATE INDEX IF NOT EXISTS ai_states_tag_idx ON ai_states (namespace, tag, state_key) WHERE tag IS NOT NULL;
