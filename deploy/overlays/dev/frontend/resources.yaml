@@ -1,0 +1,13 @@
+# frontend dev 자원. 정적 파일만 서빙해서 작게 잡는다. 팀 쿼터(CPU 4 · 메모리 16Gi) 배분은 deploy/README.md 참고.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  template:
+    spec:
+      containers:
+        - name: frontend
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 64Mi }

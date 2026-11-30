@@ -83,7 +83,7 @@
       </div>
     </template>
     <template #overlay>
-      <PanelLibrary v-if="hist" :p="p" @close="hist = false" @load="load" />
+      <PanelLibrary v-if="hist" :p="p" @close="hist = false" @close-all="hist = false" @load="load" />
       <MicCheckModal v-if="check" @close="check = false" @done="check = false; confirm = true" />
       <Confirm v-if="confirm" :title="`${MODES[mode].label} ${nextSeq(p, mode)}회차를 시작할까요?`" icon="mic" ok="시작" cancel="취소" @ok="go" @cancel="confirm = false">
         <p>시작하면 녹음이 켜집니다.</p>

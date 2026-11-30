@@ -1,8 +1,8 @@
 <!-- 고르기 상자: 브라우저 기본 select 대신 일정 화면의 시간 고르기와 같은 모양의 목록.
      목록은 body로 옮겨 띄워서(Teleport) 모달 · 스크롤 상자에 잘리지 않습니다. -->
 <template>
-  <button ref="btn" type="button" class="sb-btn" :class="{ on: open }" @click.stop="toggle">
-    <span>{{ label(modelValue) }}</span>
+  <button ref="btn" type="button" class="sb-btn" :class="{ on: open, off: !opts.length, miss: invalid }" :disabled="!opts.length" @click.stop="toggle">
+    <span :class="{ ph: !modelValue }">{{ modelValue ? label(modelValue) : placeholder }}</span>
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6" /></svg>
   </button>
   <Teleport to="body">
@@ -16,7 +16,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 // options: ['값', ...] 또는 [{ v, t }, ...]
-const props = defineProps({ modelValue: String, options: Array })
+// placeholder: 아직 안 골랐을 때 글자 / clearable: 고른 항목을 다시 누르면 선택 해제('')
+const props = defineProps({ modelValue: String, options: Array, placeholder: { type: String, default: '선택' }, clearable: Boolean, invalid: Boolean }) // invalid: 꼭 골라야 하는데 비어 있음(빨간 테두리)
 const emit = defineEmits(['update:modelValue', 'change'])
 const open = ref(false)
 const btn = ref(null)
@@ -37,7 +38,10 @@ function toggle() {
 }
 function choose(v) {
   open.value = false
-  if (v === props.modelValue) return
+  if (v === props.modelValue) {
+    if (!props.clearable) return
+    v = ''
+  }
   emit('update:modelValue', v)
   emit('change', v)
 }
@@ -50,6 +54,9 @@ onBeforeUnmount(() => { document.removeEventListener('click', close); window.rem
 <style scoped>
 .sb-btn { width: 100%; min-width: 0; height: 32px; padding: 0 9px 0 11px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; text-align: left }
 .sb-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.sb-btn span.ph { color: var(--ink4); font-weight: 500 }
+.sb-btn.miss { border-color: color-mix(in srgb, var(--bad) 55%, transparent) }
+.sb-btn.off { cursor: default; opacity: .55 } .sb-btn.off:hover { border-color: var(--line2) }
 .sb-btn svg { flex: none; color: var(--ink3); transition: transform .15s }
 .sb-btn:hover, .sb-btn.on { border-color: var(--pri) }
 .sb-btn.on svg { transform: rotate(180deg) }

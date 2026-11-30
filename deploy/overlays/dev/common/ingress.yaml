@@ -26,3 +26,8 @@ spec:
             pathType: Prefix
             backend:
               service: { name: backend-api, port: { number: 8080 } }
+          # 화면(프론트엔드). 더 긴 경로인 /api 가 먼저 매칭되므로 API 요청은 backend-api 로 간다
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: frontend, port: { number: 8080 } }

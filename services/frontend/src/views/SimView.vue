@@ -12,43 +12,36 @@
       </div>
     </header>
 
-    <div class="simb2" :class="{ ans: answering }">
-      <div v-if="speaker >= 0" class="spot3" :class="{ o: cur.t === 'intr' }" :style="spotStyle" />
-      <!-- 같은 분야 위원은 한 자리로 묶고(명패 하나), 얼굴 아래에 세부 분야 · 직책. 분야는 최대 5개라 10명이어도 5묶음 -->
-      <div ref="juryEl" class="jury2">
-        <div v-for="(g, gi) in groups" :key="g.key" class="grp" :class="{ on: g.members.some((m) => m.i === speaker), intr: g.members.some((m) => m.i === speaker) && cur.t === 'intr' }" :style="{ transform: `translateY(${DY(gi)}px)`, '--pav': pav + 'px' }">
-          <div class="gm">
-            <div v-for="m in g.members" :key="m.j.id || m.i" :ref="(el) => (seatEls[m.i] = el)" class="seat" :class="seatCls(m.i)">
-              <div class="tag">
-                <template v-if="speaker === m.i">
-                  <span class="wv2 live" :class="{ o: cur.t === 'intr' }"><i v-for="(h, k) in WAVE" :key="k" :style="{ height: h + 'px' }" /></span>
-                  <span class="stb2" :class="{ o: cur.t === 'intr' }">{{ cur.t === 'intr' ? '끼어들기' : cur.tail ? '꼬리질문' : '질문 중' }}</span>
-                </template>
-                <span v-else-if="cur.done && askerIndex(seats, cur.done) === m.i" class="stb2 g"><Icon n="check" :s="12" :w="2.6" />확인함</span>
-              </div>
-              <div class="pav"><template v-if="speaker === m.i"><span class="r1" /><span class="r2" /></template><div class="pph" v-html="faceSvg(m.j)" /></div>
-              <div class="cap"><b>{{ m.j.sub }}</b><small>{{ m.j.rank }}</small></div>
-            </div>
+    <!-- 화상 회의처럼: 큰 화면 = 지금 질문하는 위원(답하는 동안엔 방금 질문한 위원), 오른쪽 작은 화면들 = 나머지 위원, 아래 = 내 마이크 · 일시정지 -->
+    <div class="simb2 vc" :class="{ ans: answering }">
+      <!-- 갤러리 보기(줌의 '갤러리'처럼): 위원 모두 같은 크기의 정사각형 칸. 화면에 맞춰 줄 · 칸 수를 자동으로 정하고, 너무 커지지 않게 최대 크기 제한.
+           말하는 위원은 크게 키우지 않고 테두리 · '질문 중' 표시로만 구분. 말하지 않는 위원은 부드러운 보통 표정 -->
+      <div ref="galEl" class="vc-gal">
+        <div class="vc-grid" :style="{ '--w': tileW + 'px', width: gridW + 'px' }">
+          <div v-for="(j, i) in seats" :key="j.id || i" class="vc-tile" :class="{ talk: speaker === i, intr: speaker === i && cur.t === 'intr' }">
+            <div class="vc-tph" v-html="tileFace(j, i)" />
+            <span v-if="speaker === i" class="vc-chip" :class="{ o: cur.t === 'intr' }"><span class="wv2 live" :class="{ o: cur.t === 'intr' }"><i v-for="(h, k) in WAVE.slice(0, 6)" :key="k" :style="{ height: h * 0.5 + 'px' }" /></span>{{ cur.t === 'intr' ? '끼어들기' : cur.tail ? '꼬리질문' : '질문 중' }}</span>
+            <span v-else-if="cur.done && askerIndex(seats, cur.done) === i" class="vc-chip g"><Icon n="check" :s="11" :w="2.8" />확인함</span>
+            <div class="vc-name"><b>{{ j.key }} 위원</b><small>{{ [j.sub, j.rank].filter(Boolean).join(' · ') }}</small></div>
           </div>
-          <div class="plate"><b>{{ g.key }} 위원</b><small v-if="g.members.length > 1">{{ g.members.length }}명</small></div>
         </div>
       </div>
-      <svg class="desk2" viewBox="0 0 1440 180" width="1440" height="180"><path d="M150 140 Q720 0 1290 140 L1290 170 Q720 30 150 170 Z" fill="#5b2ee60d" /><path d="M150 140 Q720 0 1290 140" fill="none" stroke="#5b2ee640" stroke-width="2" /></svg>
       <div v-if="left < 0" class="ovw"><div class="ovb"><Icon n="clock" :s="16" />30분이 지났습니다. 지금 질문까지만 진행합니다.</div></div>
-      <div class="ctl2">
-        <template v-if="answering">
-          <div class="me">
-            <div class="lv2"><i v-for="(h, k) in bars.slice(0, 7)" :key="k" :style="{ height: h + 'px' }" /></div>
-            <div class="mic2 on"><span class="m1" /><span class="m2" /><Icon n="mic" :s="38" /></div>
-            <div class="lv2"><i v-for="(h, k) in bars.slice(7)" :key="k" :style="{ height: h + 'px' }" /></div>
-          </div>
-          <div class="atm2"><span v-if="cur.cont" class="cont">이어서 답변</span><span><em />{{ fmtDur(Math.floor(answerSec)) }}</span></div>
-        </template>
-        <div v-else class="me"><div class="mic2"><Icon n="mic" :s="28" /></div></div>
+      <!-- 아래 조작 줄 -->
+      <div class="vc-bar">
+        <div class="vc-me" :class="{ on: answering }">
+          <span class="vc-mic"><Icon n="mic" :s="20" /></span>
+          <span class="lv2"><i v-for="(h, k) in bars.slice(0, 10)" :key="k" :style="{ height: Math.max(4, h * 0.6) + 'px' }" /></span>
+          <span class="vc-st"><template v-if="answering"><em />{{ cur.cont ? '이어서 답변' : '답변 중' }} {{ fmtDur(Math.floor(answerSec)) }}</template><template v-else>질문을 듣는 중</template></span>
+        </div>
+        <button type="button" class="vc-pz" aria-label="일시정지" title="일시정지" @click="pause('pause')"><Icon n="pause" :s="18" /></button>
       </div>
-      <button class="pz2" @click="pause('pause')"><Icon n="pause" :s="15" />일시정지</button>
     </div>
 
+    <Confirm v-if="modal === 'leave'" title="질의응답을 나갈까요?" icon="out" ok="계속 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leaveNow">
+      <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
+      <p class="note2">나가도 멈춘 곳이 저장되어<br>메인에서 이어서 할 수 있습니다.</p>
+    </Confirm>
     <Confirm v-if="modal === 'pause'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
       <p class="note2">멈춘 동안에는 시간이 흐르지 않습니다.<br>나가도 메인에서 이어서 할 수 있습니다.</p>
@@ -144,6 +137,24 @@ const answerSec = computed(() => {
   while (cur.value.cont && i >= 0 && script[i].t !== 'ask') { if (script[i].t === 'answer') s += script[i].dur; i-- }
   return s
 })
+// 갤러리 줄 나누기: 4명까지 한 줄, 5명부터 두 줄(5 → 3 · 2, 6 → 3 · 3, … 10 → 5 · 5). 칸은 정사각형, 화면에 맞춰 크기를 정하고 최대 300px
+const galEl = ref(null)
+const gal = ref({ w: 1000, h: 500 })
+const GAP = 18, MAXW = 300
+const layout = computed(() => {
+  const n = seats.length || 1
+  const c = n <= 4 ? n : Math.ceil(n / 2)
+  const r = Math.ceil(n / c)
+  const w = Math.min((gal.value.w - (c - 1) * GAP) / c, (gal.value.h - (r - 1) * GAP) / r)
+  return { c, w: Math.floor(Math.min(MAXW, w)) }
+})
+const tileW = computed(() => layout.value.w)
+const gridW = computed(() => layout.value.c * layout.value.w + (layout.value.c - 1) * GAP)
+let ro = null
+onMounted(() => { ro = new ResizeObserver(([e]) => { gal.value = { w: e.contentRect.width, h: e.contentRect.height } }); if (galEl.value) ro.observe(galEl.value) })
+onBeforeUnmount(() => ro?.disconnect())
+// 말하는 위원만 우호도 표정, 나머지는 보통 표정 (공격적인 얼굴이 계속 보이면 무섭다는 의견)
+const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCode: 'NEUTRAL', stance: '중립' })
 const spotStyle = computed(() => (spotX.value == null ? {} : { left: spotX.value + 'px' }))
 watch(speaker, () => nextTick(measureSpot), { immediate: true })
 const asked = computed(() => {
@@ -209,10 +220,22 @@ function saveRun() {
   p.value.run = { no, label, setup, q: cur.value.qi, left: left.value, at: Date.now() }
 }
 function leave() {
+  leaving = true
   saveRun()
   router.push('/')
 }
-onBeforeRouteLeave(() => { hush(); saveRun() })
+// 뒤로 가기 등으로 화면을 벗어나려 하면: 먼저 '나갈까요?' 확인 (나가도 멈춘 곳은 저장되어 메인에서 이어서 할 수 있음)
+let leaving = false
+const nextTo = ref(null)
+onBeforeRouteLeave((to) => {
+  if (leaving || finished.value || to.name === 'login') { hush(); saveRun(); return true } // 로그인 만료로 로그인 화면에 보내질 때는 막지 않음
+  nextTo.value = to.fullPath
+  pause('leave')
+  return false
+})
+function leaveNow() { leaving = true; saveRun(); router.push(nextTo.value || '/') }
+// 새로고침 · 탭 닫기: 브라우저 기본 경고
+const warnUnload = (e) => { saveRun(); if (!finished.value) { e.preventDefault(); e.returnValue = '' } }
 
 // ───────── 마이크
 async function startMic() {
@@ -257,12 +280,12 @@ onMounted(() => {
   addEventListener('offline', offline)
   addEventListener('online', online)
   addEventListener('keydown', keys)
-  addEventListener('beforeunload', saveRun)
+  addEventListener('beforeunload', warnUnload)
 })
 onBeforeUnmount(() => {
   clearInterval(timer); clearInterval(endTimer); cancelAnimationFrame(raf); hush(); mic?.close()
   removeEventListener('offline', offline); removeEventListener('online', online); removeEventListener('keydown', keys)
-  removeEventListener('beforeunload', saveRun)
+  removeEventListener('beforeunload', warnUnload)
 })
 </script>
 
@@ -292,4 +315,32 @@ onBeforeUnmount(() => {
 .grp.on.intr .plate { background: #c2410c }
 :global([data-theme=dark] .grp.on .plate) { background: var(--pri) }
 :global([data-theme=dark] .grp.on.intr .plate) { background: #e8590c }
+/* ───── 갤러리 보기 */
+.vc { display: flex; flex-direction: column; gap: 18px; padding: 28px 40px 20px; min-height: 0; position: relative }
+.vc-gal { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center }
+.vc-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px }
+.vc-tile { position: relative; width: var(--w); height: var(--w); border-radius: 16px; overflow: hidden; background: var(--soft); border: 2px solid transparent; box-shadow: 0 14px 32px -22px rgba(30, 15, 90, .45); transition: border-color .3s, box-shadow .3s, transform .3s }
+.vc-tile.talk { border-color: var(--pri); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pri) 18%, transparent), 0 14px 32px -18px rgba(91, 46, 230, .5) }
+.vc-tile.intr { border-color: #e8590c; box-shadow: 0 0 0 4px rgba(232, 89, 12, .16), 0 14px 32px -18px rgba(232, 89, 12, .45) }
+.vc-tph { position: absolute; inset: 0 }
+.vc-tph :deep(img) { object-position: center 30% }
+.vc-tph :deep(svg) { width: 100%; height: 100% }
+.vc-chip { position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(255, 255, 255, .94); color: var(--chipT); font-size: 12px; font-weight: 800 }
+.vc-chip .wv2 { height: 14px; gap: 2px } .vc-chip .wv2 i { width: 3px }
+.vc-chip.o { color: #c2410c } .vc-chip.g { color: var(--ok); background: color-mix(in srgb, var(--okBg) 90%, #fff) }
+.vc-name { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px; padding: 22px 12px 10px; background: linear-gradient(transparent, rgba(20, 12, 50, .72)); color: #fff }
+.vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap }
+.vc-name small { font-size: 11.5px; color: rgba(255, 255, 255, .82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* 아래 조작 줄: 가운데 알약 모양 */
+.vc-bar { position: relative; z-index: 1; flex: none; align-self: center; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 30px; background: color-mix(in srgb, var(--card) 88%, transparent); border: 1px solid var(--line); box-shadow: 0 14px 34px -20px rgba(30, 15, 90, .45); backdrop-filter: blur(10px) }
+.vc-me { display: flex; align-items: center; gap: 12px; padding-right: 8px }
+.vc-mic { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--seg); color: var(--ink3); transition: background .3s, color .3s }
+.vc-me.on .vc-mic { background: linear-gradient(160deg, #22b573, #128a55); color: #fff; box-shadow: 0 0 0 5px rgba(22, 146, 79, .14) }
+.vc-me .lv2 { height: 26px; gap: 3px } .vc-me .lv2 i { width: 3px; background: var(--line2) } .vc-me.on .lv2 i { background: #22b573 }
+.vc-st { min-width: 128px; display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink2); font-variant-numeric: tabular-nums }
+.vc-me.on .vc-st { color: var(--ok) }
+.vc-st em { width: 8px; height: 8px; border-radius: 50%; background: #22b573; animation: vc-rec 1.2s ease-in-out infinite }
+@keyframes vc-rec { 50% { opacity: .3 } }
+.vc-pz { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #ef4f5f; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer }
+.vc-pz:hover { background: #d93a4b }
 </style>
