@@ -1,5 +1,10 @@
-package com.ptssam.backendapi.domain.aistate;
+package com.ptssam.backendapi.domain.aistate.service;
 
+import com.ptssam.backendapi.domain.aistate.dto.AiStatePage;
+import com.ptssam.backendapi.domain.aistate.dto.AiStatePutRequest;
+import com.ptssam.backendapi.domain.aistate.dto.AiStateWriteResult;
+import com.ptssam.backendapi.domain.aistate.entity.AiState;
+import com.ptssam.backendapi.domain.aistate.repository.AiStateRepository;
 import java.util.List;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;

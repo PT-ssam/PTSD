@@ -1,5 +1,7 @@
-package com.ptssam.backendapi.domain.aistate;
+package com.ptssam.backendapi.domain.aistate.repository;
 
+import com.ptssam.backendapi.domain.aistate.dto.AiStateWriteResult;
+import com.ptssam.backendapi.domain.aistate.entity.AiState;
 import io.r2dbc.spi.Row;
 import java.time.OffsetDateTime;
 import lombok.RequiredArgsConstructor;
@@ -11,19 +13,19 @@ import tools.jackson.databind.ObjectMapper;
 
 @Repository
 @RequiredArgsConstructor
-class AiStateRepository {
+public class AiStateRepository {
     private static final String COLUMNS = "namespace, state_key, tag, CAST(body AS text) AS body, version, updated_at";
 
     private final DatabaseClient db;
     private final ObjectMapper mapper;
 
-    Mono<AiState> find(String namespace, String key) {
+    public Mono<AiState> find(String namespace, String key) {
         return db.sql("SELECT " + COLUMNS + " FROM ai_states WHERE namespace = :namespace AND state_key = :key")
                 .bind("namespace", namespace).bind("key", key)
                 .map((row, metadata) -> state(row)).one();
     }
 
-    Flux<AiState> page(String namespace, String prefix, String tag, String after, int limit) {
+    public Flux<AiState> page(String namespace, String prefix, String tag, String after, int limit) {
         var sql = new StringBuilder("SELECT " + COLUMNS + " FROM ai_states WHERE namespace = :namespace");
         if (prefix != null) sql.append(" AND starts_with(state_key, :prefix)");
         if (tag != null) sql.append(" AND tag = :tag");
@@ -37,7 +39,7 @@ class AiStateRepository {
     }
 
     // 조건 없는 쓰기: 있으면 덮어쓰고 버전을 올린다.
-    Mono<AiStateWriteResult> upsert(String namespace, String key, String tag, String body) {
+    public Mono<AiStateWriteResult> upsert(String namespace, String key, String tag, String body) {
         return bindWrite(db.sql("""
                 INSERT INTO ai_states (namespace, state_key, tag, body)
                 VALUES (:namespace, :key, :tag, CAST(:body AS jsonb))
@@ -49,7 +51,7 @@ class AiStateRepository {
     }
 
     // 없을 때만 만든다. 이미 있으면 빈 결과.
-    Mono<AiStateWriteResult> insertIfAbsent(String namespace, String key, String tag, String body) {
+    public Mono<AiStateWriteResult> insertIfAbsent(String namespace, String key, String tag, String body) {
         return bindWrite(db.sql("""
                 INSERT INTO ai_states (namespace, state_key, tag, body)
                 VALUES (:namespace, :key, :tag, CAST(:body AS jsonb))
@@ -59,7 +61,7 @@ class AiStateRepository {
     }
 
     // 현재 버전이 expected 일 때만 바꾼다. 맞지 않으면 빈 결과.
-    Mono<AiStateWriteResult> updateIfVersion(String namespace, String key, String tag, String body, long expected) {
+    public Mono<AiStateWriteResult> updateIfVersion(String namespace, String key, String tag, String body, long expected) {
         return bindWrite(db.sql("""
                 UPDATE ai_states SET tag = :tag, body = CAST(:body AS jsonb), version = version + 1,
                        updated_at = CURRENT_TIMESTAMP
@@ -68,7 +70,7 @@ class AiStateRepository {
                 """), namespace, key, tag, body).bind("expected", expected).map((row, metadata) -> result(row)).one();
     }
 
-    Mono<Long> delete(String namespace, String key) {
+    public Mono<Long> delete(String namespace, String key) {
         return db.sql("DELETE FROM ai_states WHERE namespace = :namespace AND state_key = :key")
                 .bind("namespace", namespace).bind("key", key).fetch().rowsUpdated();
     }

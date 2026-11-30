@@ -1,4 +1,4 @@
-package com.ptssam.backendapi.domain.aistate;
+package com.ptssam.backendapi.domain.aistate.dto;
 
 import tools.jackson.databind.JsonNode;
 
