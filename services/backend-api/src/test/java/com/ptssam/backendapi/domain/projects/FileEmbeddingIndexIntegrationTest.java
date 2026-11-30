@@ -411,6 +411,92 @@ class FileEmbeddingIndexIntegrationTest {
         assertThat(indexState().get("index_status")).isNull();
     }
 
+    @Test
+    @DisplayName("v3 산출물: part 파일을 차례로 읽어 청크 순서를 이어 붙이고 base64 벡터를 복원한다")
+    void indexesPartedManifest() {
+        completeEmbedding();
+        serveByKey(Map.of(artifactKey(), manifest(List.of(partKey(0), partKey(1)), List.of(2, 1), 3),
+                partKey(0), partBody(0, 2), partKey(1), partBody(2, 1)));
+
+        indexer.indexDueJobs().block(WAIT);
+
+        assertThat(indexState()).containsEntry("index_status", "SUCCEEDED").containsEntry("embedding_model", "BAAI/bge-m3");
+        assertThat(db.sql("""
+                SELECT chunk_order, chunk_key, public.vector_dims(embedding) AS dimensions,
+                       CAST(embedding AS text) LIKE '[0.25,%' AS restored
+                FROM project_file_chunks WHERE embedding_job_id=:id ORDER BY chunk_order
+                """).bind("id", job).fetch().all().collectList().block(WAIT))
+                .extracting(row -> row.get("chunk_order") + ":" + row.get("chunk_key") + ":" + row.get("dimensions") + ":" + row.get("restored"))
+                .containsExactly("0:" + file + ":e0#0:1024:true", "1:" + file + ":e1#0:1024:true", "2:" + file + ":e2#0:1024:true");
+    }
+
+    @Test
+    @DisplayName("v3 산출물: 다른 파일 경로의 part 나 개수가 맞지 않는 manifest 는 재시도 없이 실패한다")
+    void rejectsUnsafeManifest() {
+        completeEmbedding();
+        String foreign = "projects/999/files/1/file-jobs/v1/embeddings/x/part-0000.json";
+        serveByKey(Map.of(artifactKey(), manifest(List.of(foreign), List.of(1), 1), foreign, partBody(0, 1)));
+        indexer.indexDueJobs().block(WAIT);
+        assertThat(indexState()).containsEntry("index_status", "FAILED")
+                .containsEntry("index_error_code", "INVALID_EMBEDDING_ARTIFACT");
+        assertThat(chunkCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("v3 산출물: 뒤 part 가 잘못되면 앞 part 에서 넣은 청크와 성공 표시를 모두 되돌린다")
+    void rollsBackWhenLaterPartInvalid() {
+        completeEmbedding();
+        serveByKey(Map.of(artifactKey(), manifest(List.of(partKey(0), partKey(1)), List.of(2, 2), 4),
+                partKey(0), partBody(0, 2), partKey(1), partBody(2, 1)));
+        indexer.indexDueJobs().block(WAIT);
+        assertThat(indexState()).containsEntry("index_status", "FAILED")
+                .containsEntry("index_error_code", "INVALID_EMBEDDING_ARTIFACT");
+        assertThat(chunkCount()).isZero();
+    }
+
+    private String partKey(int number) {
+        return "projects/%d/files/%d/file-jobs/v1/embeddings/%s/part-%04d.json".formatted(project, file, job, number);
+    }
+
+    private byte[] manifest(List<String> keys, List<Integer> counts, int total) {
+        var body = mapper.createObjectNode().put("schema", "ptssam.embedding/v3")
+                .put("projectId", Long.toString(project)).put("fileId", Long.toString(file))
+                .put("sourceSha256", sourceHash).put("model", "BAAI/bge-m3").put("dimensions", 1024)
+                .put("vectorEncoding", "f32le-base64").put("chunkCount", total);
+        var parts = body.putArray("parts");
+        for (int i = 0; i < keys.size(); i++) parts.addObject().put("key", keys.get(i)).put("count", counts.get(i));
+        return mapper.writeValueAsBytes(body);
+    }
+
+    private byte[] partBody(int first, int count) {
+        var buffer = java.nio.ByteBuffer.allocate(1024 * Float.BYTES).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int j = 0; j < 1024; j++) buffer.putFloat(0.25f);
+        String vector = java.util.Base64.getEncoder().encodeToString(buffer.array());
+        var body = mapper.createObjectNode();
+        var chunks = body.putArray("chunks");
+        for (int i = first; i < first + count; i++) {
+            var chunk = chunks.addObject().put("chunkId", file + ":e" + i + "#0").put("text", TEXT)
+                    .put("contentSha256", "a".repeat(64)).put("vectorB64", vector);
+            chunk.putArray("sectionPath").add("복구");
+            var ref = chunk.putArray("sourceRefs").addObject().put("elementId", "e" + i);
+            ref.putObject("loc").put("page", 1);
+            ref.putObject("textRange").put("start", 0).put("end", TEXT.codePointCount(0, TEXT.length()));
+        }
+        return mapper.writeValueAsBytes(body);
+    }
+
+    private void serveByKey(Map<String, byte[]> objects) {
+        doAnswer(invocation -> {
+            GetObjectRequest request = invocation.getArgument(0);
+            byte[] data = objects.get(request.key());
+            if (data == null) {
+                return CompletableFuture.failedFuture(S3Exception.builder().statusCode(404).message("missing").build());
+            }
+            return response(data);
+        }).when(s3).getObject(any(GetObjectRequest.class),
+                org.mockito.ArgumentMatchers.<AsyncResponseTransformer<GetObjectResponse, ResponsePublisher<GetObjectResponse>>>any());
+    }
+
     private void markPreviouslySucceeded() {
         db.sql("UPDATE project_file_embedding_jobs SET status='SUCCEEDED' WHERE job_id=:id")
                 .bind("id", job).then().block(WAIT);
