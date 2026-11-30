@@ -141,6 +141,7 @@ export const projects = {
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
   complete: (id) => request('POST', `/project/${id}/complete`),
+  retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
 }
 
 export function sessionSocketUrl(sessionId, ticket) {

@@ -67,8 +67,7 @@ export async function openMic(id = device.micId, onStream = () => {}, signal) {
   let ctx, speaker
   const Context = window.AudioContext || window.webkitAudioContext
   try {
-    // 입력 측정이 기본 출력 장치 초기화에 의존하지 않도록 한다.
-    ctx = new Context('setSinkId' in Context.prototype ? { sinkId: { type: 'none' } } : {})
+    ctx = new Context()
     const src = ctx.createMediaStreamSource(stream)
     const an = ctx.createAnalyser()
     an.fftSize = 512
