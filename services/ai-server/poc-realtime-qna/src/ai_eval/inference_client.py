@@ -35,6 +35,8 @@ class InferenceClient:
                  transport: httpx.BaseTransport | None = None, timeout: float = 300, proxy: str | None = None,
                  embedding_retries: int | None = None) -> None:
         url = (base_url or os.environ.get('PTSSAM_INFERENCE_URL', '')).rstrip('/')
+        if url.endswith('/v1/embed'):   # 주소에 경로까지 넣어도 /v1/embed/v1/embed 가 되지 않게
+            url = url[:-len('/v1/embed')].rstrip('/')
         token = token or os.environ.get('PTSSAM_INFERENCE_TOKEN', '')
         parsed = urlparse(url)
         if not parsed.hostname or (parsed.scheme != 'https' and not (parsed.scheme == 'http' and parsed.hostname in {'127.0.0.1', 'localhost', '::1'})):

@@ -113,6 +113,9 @@ ai-server · ai-file-worker · redis 는 `Recreate` 전략이라 교체 중 추�
 BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 limits 는 CPU 2900m, 메모리 5824Mi 다.
 ⚠️ 같은 네임스페이스에 다른 테스트 파드(ptssam-* 등)를 함께 띄우면 쿼터가 차서 BE 교체용 파드를 만들지 못하고 배포가 멈춘다. 그때는 테스트 파드를 내리거나, `base/backend-api/deployment.yaml` 을 `maxSurge: 0` · `maxUnavailable: 1` 로 바꾼다(배포 중 BE 1~3분 끊김).
 임베딩은 원격 주소(`FILE_EMBEDDING_URL`)만 쓴다 (로컬 BGE-M3 약 3.2Gi 는 ai-server 에 넣지 않는다).
+- `FILE_EMBEDDING_URL` 에는 **주소만** 넣는다(예: `https://<원격 BGE-M3 주소>`). 코드가 `/v1/embed` 를 붙인다. 경로까지 넣어도 떼어 내지만, 11/30 에는 `/v1/embed/v1/embed` → 404 로 임베딩이 실패했다.
+- ai-server 의 분석·질문 생성·회차도 같은 원격을 쓴다(`FILE_EMBEDDING_PROVIDER=remote` 이면 `FILE_EMBEDDING_URL`·`TOKEN` 을 함께 씀). 다른 서버를 쓰려면 `PTSSAM_EMBED_URL`·`PTSSAM_EMBED_TOKEN` 을 Secret 에 넣는다.
+- `PTSSAM_LOCAL_EMBEDDING=off`(ai-server.env): 원격 설정이 빠졌을 때 BGE-M3 를 파드 안에 올리지 않고 원인을 말하는 오류로 멈춘다. 11/30 에는 분석 중 BGE-M3 를 올리다 메모리 한도(1.5Gi)를 넘어 OOMKilled 됐다.
 외부 터널(Tailscale·cloudflared·ngrok) 파드는 새로 만들 수 없으니, 원격 임베딩은 파드가 밖으로 호출하는 HTTPS 주소여야 한다.
 
 ### ai-server 처음 켤 때
