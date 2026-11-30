@@ -115,3 +115,65 @@ def test_storage_capability_is_authenticated_and_uses_the_embedding_route_prefix
     with TestClient(app) as client:
         assert client.get(path).status_code == 401
         assert client.get(path, headers={'Authorization': 'Bearer test-token'}).status_code == 204
+
+
+def test_v3_embedding_writes_parts_before_manifest(monkeypatch, tmp_path):
+    """FILE_EMBEDDING_ARTIFACT=v3: part 파일을 모두 쓴 뒤 manifest 를 manifest 키에 쓴다."""
+    monkeypatch.setenv('FILE_JOBS_REDIS_URL', 'redis://127.0.0.1:6379/15')
+    monkeypatch.setenv('FILE_EMBEDDING_ARTIFACT', 'v3')
+    from src.file_jobs import embedding, worker
+
+    doc_key = 'projects/42/files/7/file-jobs/v1/parsed/doc.json'
+    objects = {doc_key: b'{"schema":"ptssam.parse/v1"}'}
+    order = []
+
+    class Storage:
+        def get_bytes(self, key):
+            return objects.get(key)
+
+        def put_if_absent(self, key, data, mime):
+            order.append(key)
+            objects[key] = data
+            return True
+
+    chunks = [{'chunkId': f'7:e{i}#0', 'text': f'원문 {i}', 'sectionPath': [], 'sourceRefs': [],
+               'contentSha256': 'a' * 64, 'vector': [0.5] * 1024} for i in range(3)]
+    result = {'schema': embedding.LEGACY_SCHEMA, 'projectId': '42', 'fileId': '7', 'sourceSha256': 'b' * 64,
+              'model': 'BAAI/bge-m3', 'dimensions': 1024, 'chunks': chunks}
+    monkeypatch.setattr(worker, 'S3Storage', Storage)
+    monkeypatch.setattr(embedding, 'PART_CHUNKS', 2)
+    monkeypatch.setattr('src.file_jobs.embedding.embed_document', lambda doc, **kwargs: result)
+
+    artifact = worker.process(worker.EMBED, {'projectId': '42', 'fileId': '7', 'jobId': 'job-1',
+                                             'docJsonKey': doc_key}, tmp_path)
+    assert artifact == 'projects/42/files/7/file-jobs/v1/embeddings/job-1.json'
+    base = artifact.removesuffix('.json')
+    assert order == [f'{base}/part-0000.json', f'{base}/part-0001.json', artifact]
+    manifest = json.loads(objects[artifact])
+    assert (manifest['schema'], manifest['chunkCount'], [p['count'] for p in manifest['parts']]) == \
+        ('ptssam.embedding/v3', 3, [2, 1])
+
+
+def test_default_embedding_artifact_is_single_v2_json(monkeypatch, tmp_path):
+    monkeypatch.setenv('FILE_JOBS_REDIS_URL', 'redis://127.0.0.1:6379/15')
+    monkeypatch.delenv('FILE_EMBEDDING_ARTIFACT', raising=False)
+    from src.file_jobs import worker
+
+    doc_key = 'projects/42/files/7/file-jobs/v1/parsed/doc.json'
+    objects = {doc_key: b'{"schema":"ptssam.parse/v1"}'}
+
+    class Storage:
+        def get_bytes(self, key):
+            return objects.get(key)
+
+        def put_if_absent(self, key, data, mime):
+            objects[key] = data
+            return True
+
+    monkeypatch.setattr(worker, 'S3Storage', Storage)
+    monkeypatch.setattr('src.file_jobs.embedding.embed_document',
+                        lambda doc, **kwargs: {'schema': 'ptssam.embedding/v2', 'chunks': []})
+    artifact = worker.process(worker.EMBED, {'projectId': '42', 'fileId': '7', 'jobId': 'job-2',
+                                             'docJsonKey': doc_key}, tmp_path)
+    assert set(objects) == {doc_key, artifact}
+    assert json.loads(objects[artifact])['schema'] == 'ptssam.embedding/v2'
