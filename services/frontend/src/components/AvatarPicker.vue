@@ -39,7 +39,7 @@ const ordered = computed(() => [...groups.value].sort((a, b) => rank(a[1][0].gen
 .ap-g + .ap-g { margin-top: 14px } /* 남 · 여 묶음 사이 */
 .ap-g small { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 700; color: var(--ink2) }
 .options { display: flex; flex-wrap: wrap; gap: 6px }
-.options button { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 50%; overflow: hidden; background: var(--seg); cursor: pointer }
+.options button { width: 44px; height: 44px; padding: 0; border: 2px solid transparent; border-radius: 11px; overflow: hidden; background: var(--seg); cursor: pointer }
 .options button:hover, .options button[aria-pressed=true] { border-color: var(--pri) }
 .options span, .options :deep(svg) { display: block; width: 100%; height: 100% }
 </style>

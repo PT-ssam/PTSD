@@ -135,7 +135,7 @@ function drop(k) {
 .pl-js { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px }
 .pl-js li { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 5px; border-radius: 20px; background: var(--soft); border: 1px solid var(--line) }
 .pl-fs { display: flex }
-.pl-f { width: 26px; height: 26px; border-radius: 50%; overflow: hidden; background: var(--seg); flex: none; box-shadow: 0 0 0 2px var(--soft) }
+.pl-f { width: 26px; height: 26px; border-radius: 7px; overflow: hidden; background: var(--seg); flex: none; box-shadow: 0 0 0 2px var(--soft) }
 .pl-f + .pl-f { margin-left: -9px } /* 여러 명이면 얼굴을 겹쳐서 */
 .pl-f :deep(svg) { width: 100%; height: 100%; display: block }
 .pl-t { display: flex; align-items: center; gap: 4px; white-space: nowrap; line-height: 1 }
