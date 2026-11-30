@@ -8,6 +8,8 @@
 
 - PTSSAM_TEST_STATE_BACKEND=fake-be: AI 작업 상태(ai_state)를 BE 내부 API 경로(BeStateStore → HTTP 모양 그대로)로
   보낸다. BE 는 tests/test_ai_state.FakeBe 가 흉내 낸다(상태 코드 404·409 포함). 테스트마다 PTSSAM_LAB_DB_PATH 폴더에 따로 둔다.
+- PTSSAM_TEST_STATE_BACKEND=live + PTSSAM_TEST_BE_URL(+PTSSAM_TEST_BE_TOKEN): 실제 BE 로 보낸다. 테스트끼리 저장소를
+  나누지 않으므로 테스트 하나씩(-k) 돌리고, 사이에 BE 의 ai_states 를 비운다.
 
 예) docker run -d --name ptssam-pg-test -p 55433:5432 -e POSTGRES_PASSWORD=test pgvector/pgvector:pg17
     PTSSAM_TEST_PG_DSN=postgresql://postgres:test@127.0.0.1:55433/postgres PTSSAM_TEST_DB_BACKEND=postgres \
@@ -33,9 +35,18 @@ def _install_fake_be_state() -> None:
     ai_state.configured_store = configured_store
 
 
+def _install_live_be_state() -> None:
+    from src.ai_eval import ai_state
+    store = ai_state.BeStateStore(os.environ['PTSSAM_TEST_BE_URL'], os.environ.get('PTSSAM_TEST_BE_TOKEN', ''))
+    ai_state.configured_store = lambda: store
+
+
 def pytest_configure(config):
-    if os.environ.get('PTSSAM_TEST_STATE_BACKEND', '').strip().lower() == 'fake-be':
+    mode = os.environ.get('PTSSAM_TEST_STATE_BACKEND', '').strip().lower()
+    if mode == 'fake-be':
         _install_fake_be_state()
+    elif mode == 'live':
+        _install_live_be_state()
     dsn = os.environ.get('PTSSAM_TEST_PG_DSN', '').strip()
     if dsn and os.environ.get('PTSSAM_TEST_DB_BACKEND', '').strip().lower() == 'postgres':
         from src.ai_eval import dbconn

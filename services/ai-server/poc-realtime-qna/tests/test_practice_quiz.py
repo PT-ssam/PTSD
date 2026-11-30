@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
-from src.ai_eval import practice_quiz as quiz, rounds
+from src.ai_eval import lab_store, practice_quiz as quiz, rounds
 from src.ai_eval.bedrock_gateway import StructuredModelResult, bedrock_schema_subset, validate_bedrock_strict_shape
 from src.ai_eval.lab_auth import auth_middleware, router as auth_router
 
@@ -202,11 +202,8 @@ class QuizApiTest(unittest.TestCase):
             self.assertEqual(client.post('/api/auth/register', json={'email': email, 'password': 'correct horse battery staple'}).status_code, 200)
         self.owner = self.client.get('/api/auth/me').json()['user']['id']
         self.pid = str(uuid.uuid4())
-        with rounds._db() as db:
-            db.execute('INSERT INTO lab_projects(id,title,owner_id,status,analysis_json) VALUES(?,?,?,?,?)',
-                       (self.pid, '퀴즈 테스트', self.owner, 'READY', json.dumps(analysis(), ensure_ascii=False)))
-            db.execute('INSERT INTO lab_project_files(id,project_id,kind,filename,size,stored_path) VALUES(?,?,?,?,?,?)',
-                       ('f-prop', self.pid, 'PROPOSAL', '제안서.pdf', 10, '/dev/null'))
+        lab_store.seed_project(self.pid, title='퀴즈 테스트', owner_id=self.owner, analysis=analysis())
+        lab_store.seed_file(self.pid, 'f-prop', 'PROPOSAL', '제안서.pdf', 10, '/dev/null')
 
     def tearDown(self):
         self.gw.stop()
@@ -253,8 +250,7 @@ class QuizApiTest(unittest.TestCase):
     def test_reanalysis_invalidates_cache(self):
         self.client.get(f'/api/proposals/{self.pid}/practice/quiz/I1')
         changed = analysis() | {'analyzed_at': '2026-11-12T00:00:00+00:00'}
-        with rounds._db() as db:
-            db.execute('UPDATE lab_projects SET analysis_json=? WHERE id=?', (json.dumps(changed, ensure_ascii=False), self.pid))
+        lab_store.update_proposal(self.pid, analysis_json=json.dumps(changed, ensure_ascii=False))
         self.assertFalse(self.client.get(f'/api/proposals/{self.pid}/practice/quiz/I1').json()['cached'])
 
     def test_section_without_sources(self):
