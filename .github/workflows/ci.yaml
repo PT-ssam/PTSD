@@ -95,6 +95,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-ci-${{ github.run_id }}
           mask-aws-account-id: true
+          retry-max-attempts: 1 # 신뢰 정책이 PR 을 허용하지 않으면 바로 러너 빌드로 넘어간다(기본 12번 재시도 ≈ 100초)
 
       - name: ECR 로그인
         id: ecr
