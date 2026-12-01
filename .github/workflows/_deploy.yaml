@@ -2,6 +2,12 @@
 #   1) GitHub OIDC 로 AWS Role(Secret AWS_ROLE_ARN) 을 받는다. 키를 저장하지 않으며 main push 에서만 허용된다
 #   2) services/<service> 를 linux/amd64 로 빌드해 ECR(teams/u1-6/app:<service>-<커밋>) 에 push
 #   3) deploy/overlays/dev 를 그 태그로 적용하고 rollout 완료와 접속을 확인한다
+# 버전: 배포마다 CI 가 <서비스>/v<버전> git 태그를 보고 +0.01 한 버전을 정한다 (사람이 VERSION 을 올리지 않아도 됨)
+#   - version job(GitHub 러너, 읽기만): 이 커밋에 이미 태그가 있으면 그 버전, 없으면 max(마지막 태그 +0.01, VERSION 파일)
+#   - tag job(GitHub 러너, contents: write): 배포 성공 뒤 새 버전이면 태그를 만든다. 저장소 코드는 내려받지 않는다
+#   - 캠퍼스 러너(deploy job)는 그대로 contents: read. 쓰기 토큰은 러너 PC 에 닿지 않는다
+#   - VERSION 파일은 큰 버전을 바꿀 때(예: 2.00)만 손으로 고친다
+#   - 실패해도 배포는 막지 않는다: version 실패 → VERSION 파일 값으로 배포(태그 없음), tag 실패 → 경고만 남김
 name: deploy (공통)
 
 on:
@@ -30,8 +36,53 @@ env:
   SITE: https://u1-6.skala-us.com
 
 jobs:
+  version:
+    name: 버전 정하기
+    runs-on: ubuntu-latest # AWS 를 쓰지 않으므로 GitHub 러너 (gh CLI 기본 설치)
+    timeout-minutes: 5
+    continue-on-error: true # 실패해도 배포는 진행한다 (deploy 가 VERSION 파일 값으로 대신함)
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - name: 다음 버전 계산 (태그 = 카운터)
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          S: ${{ inputs.service }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$S/v"
+
+          # 1) 이 커밋에 이미 버전 태그가 있으면 그대로 쓴다 (Re-run · 같은 커밋 재배포)
+          hit=$(gh api --paginate "$api" --jq ".[] | select(.object.sha == \"$GITHUB_SHA\") | .ref" | sed -n '1p')
+          if [ -n "$hit" ]; then
+            v="${hit#refs/tags/"$S"/v}"
+            echo "이 커밋은 이미 $hit → 버전 $v 재사용"
+            { echo "version=$v"; echo "new=false"; } >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          # 2) VERSION 파일(큰 버전 기준)과 마지막 태그 +0.01 중 큰 쪽
+          base=$(gh api "repos/$GITHUB_REPOSITORY/contents/services/$S/VERSION?ref=$GITHUB_SHA" --jq .content | base64 -d | tr -d '[:space:]')
+          [[ "$base" =~ ^[1-9][0-9]*\.[0-9]{2}$ ]] || { echo "::error file=services/$S/VERSION::버전 형식이 아닙니다 (예: 1.01, 현재: '$base')"; exit 1; }
+          last=$(gh api --paginate "$api" --jq '.[].ref' | sed "s#^refs/tags/$S/v##" | { grep -E '^[1-9][0-9]*\.[0-9]{2}$' || true; } | sort -V | tail -n 1)
+          if [ -z "$last" ]; then
+            v="$base"
+          else
+            major=${last%.*}; minor=$((10#${last#*.} + 1))
+            if [ "$minor" -gt 99 ]; then major=$((major + 1)); minor=0; fi
+            next=$(printf '%d.%02d' "$major" "$minor")
+            v=$(printf '%s\n%s\n' "$next" "$base" | sort -V | tail -n 1)
+          fi
+          echo "마지막 태그: ${last:-없음}, VERSION 파일: $base → 이번 버전 $v"
+          { echo "version=$v"; echo "new=true"; } >> "$GITHUB_OUTPUT"
+
   deploy:
     name: 빌드 · push · 배포
+    needs: version
+    if: ${{ !cancelled() }} # version job 이 실패해도 배포는 진행한다
     runs-on: [self-hosted, u1-6-deploy] # 캠퍼스 러너만 (ECR push·AWS 인증이 캠퍼스 IP 에서만 됨)
     timeout-minutes: 40
     permissions:
@@ -77,15 +128,22 @@ jobs:
       - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
         id: ecr # job 이 끝나면 자동으로 로그아웃 (러너 PC 에 로그인 정보가 남지 않음)
 
-      # 버전 규칙: <큰 버전>.<두 자리 번호>. 태그는 안내문 규칙대로 <서비스>-<커밋>, 버전은 이미지 라벨로 남긴다
+      # 버전 규칙: <큰 버전>.<두 자리 번호>. 태그는 안내문 규칙대로 <서비스>-<커밋>, 버전은 이미지 라벨·git 태그로 남긴다
       - name: 이미지 이름 정하기
         id: img
+        env:
+          V: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          f="services/$SERVICE/VERSION"
-          [ -f "$f" ] || { echo "::error file=$f::VERSION 파일이 없습니다"; exit 1; }
-          v=$(tr -d '[:space:]' < "$f")
-          [[ "$v" =~ ^[1-9][0-9]*\.[0-9]{2}$ ]] || { echo "::error file=$f::버전 형식이 아닙니다 (예: 1.01, 현재: '$v')"; exit 1; }
+          v="$V"   # version job 이 정한 버전
+          if [ -z "$v" ]; then
+            # version job 실패(GitHub API·러너 문제 등) → 예전처럼 VERSION 파일 값으로 배포. 이번 배포는 git 태그를 남기지 않는다
+            f="services/$SERVICE/VERSION"
+            [ -f "$f" ] || { echo "::error file=$f::VERSION 파일이 없습니다"; exit 1; }
+            v=$(tr -d '[:space:]' < "$f")
+            echo "::warning::버전 자동 계산에 실패해 VERSION 파일 값($v)으로 배포합니다. 이번 배포는 git 태그를 남기지 않습니다"
+          fi
+          [[ "$v" =~ ^[1-9][0-9]*\.[0-9]{2}$ ]] || { echo "::error::버전 형식이 아닙니다 (예: 1.01, 현재: '$v')"; exit 1; }
           tag="${SERVICE}-${GITHUB_SHA::7}"
           {
             echo "version=$v"
@@ -165,3 +223,32 @@ jobs:
       - name: 러너 PC 정리 (빌드한 이미지 삭제)
         if: always()
         run: docker image rm "${{ steps.img.outputs.image }}" >/dev/null 2>&1 || true
+
+  tag:
+    name: 배포 태그 남기기
+    needs: [version, deploy] # 배포가 성공했을 때만
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest # 쓰기 토큰은 GitHub 러너에서만 쓴다 (캠퍼스 러너 PC 에 닿지 않음)
+    timeout-minutes: 5
+    continue-on-error: true # 태그를 못 만들어도 배포는 이미 끝났으므로 workflow 는 성공으로 둔다
+    permissions:
+      contents: write # 태그 만들기. 저장소 코드는 내려받지 않고 API 만 호출한다
+    steps:
+      - name: <서비스>/v<버전> 태그 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.service }}/v${{ needs.version.outputs.version }}
+        run: |
+          set -uo pipefail # -e 없음: 실패해도 경고만 남기고 넘어간다
+          # 같은 이름이 이미 있으면 (동시에 다른 실행이 만든 경우 등) 덮어쓰지 않는다
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::warning::$TAG 태그가 이미 있어 건너뜁니다"; exit 0
+          fi
+          err="$RUNNER_TEMP/tag-error.txt"
+          if gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null 2> "$err"; then
+            echo "### 태그 생성: \`$TAG\` → \`${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # 권한·Rulesets 등으로 막힌 경우. 배포는 이미 끝났으니 경고만 남긴다
+            echo "::warning::$TAG 태그를 만들지 못했습니다 (배포는 정상 완료). $(head -c 300 "$err" | tr '\n' ' ')"
+            echo "### ⚠️ 태그 생성 실패: \`$TAG\` (배포는 정상 완료)" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -32,4 +32,4 @@ jobs:
       AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }} # 필요한 Secret 하나만 넘김 (inherit 대신)
     permissions:
       id-token: write # GitHub OIDC 로 AWS Role 받기
-      contents: read
+      contents: write # 상한선: 실제 write 는 _deploy.yaml 의 tag job(GitHub 러너)만 받는다. deploy job 은 read
