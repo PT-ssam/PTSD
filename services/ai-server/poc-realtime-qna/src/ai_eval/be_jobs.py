@@ -54,7 +54,7 @@ from .ai_records import Table, key, now_seq
 logger = logging.getLogger('ptssam.be_jobs')
 router = APIRouter()
 
-FIELD_ROLE = {field: role for role, field in be_contract.ROLE_FIELD.items()}   # FINANCE→BIZ, TECHNOLOGY→TEC, …
+FIELD_ROLE = dict(be_contract.FIELD_ROLE)   # BUSINESS→PRF, TECHNOLOGY→TEC, DELIVERY→QSS, FINANCE→BIZ, OPERATIONS→OPS (+구 코드)
 # PoC panel order (agent_prompts.BASE_ROLES ↔ JUDGE_KEYS): J1 BIZ · J2 TEC · J3 OPS · J4 QSS · J5 PRF. The judge is found by
 # its base_role, never by key (keys are positional; base_role is what the composer assigned).
 VOICES = {'MALE': ('ash', 'cedar'), 'FEMALE': ('marin', 'coral', 'sage')}
@@ -459,8 +459,9 @@ def _custom_judge(judge: dict, persona: dict) -> dict:
     custom = dict(judge)
     custom['specialty'] = specialty or judge.get('specialty') or ''
     if specialty:
+        topics = [item.strip() for item in specialty.split(',') if item.strip()]
         custom['focus'] = f"{specialty} — {judge.get('focus') or ''}".strip(' —')
-        custom['focus_topics'] = [specialty, *[t for t in judge.get('focus_topics') or [] if t != specialty]][:6]
+        custom['focus_topics'] = [*topics, *[t for t in judge.get('focus_topics') or [] if t not in topics]][:6]
     extra = [f"이 위원({persona.get('name') or ''}, {persona.get('position') or ''})은 같은 분야의 다른 위원과 달리"
              f" 세부 분야 '{custom['specialty']}' 관점에서만 묻는다. 다른 세부 분야 질문을 되풀이하지 않는다."]
     custom['persona_prompt'] = ' '.join(x for x in (str(judge.get('persona_prompt') or '').strip(), *extra) if x)

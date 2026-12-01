@@ -23,8 +23,12 @@ CONTRACT_PATH = Path(__file__).resolve().parents[2] / 'contracts' / 'be_ai_v1_1.
 CONTRACT_VERSION = '1.2.1'
 BASE_PROMPT_VERSION = 'persona-prompt/v1+judge-agents-v1.1'
 
-# 02 8.2: PoC base_role / judge key → BE field code
-ROLE_FIELD = {'BIZ': 'FINANCE', 'TEC': 'TECHNOLOGY', 'OPS': 'OPERATIONS', 'QSS': 'SECURITY', 'PRF': 'DOMAIN'}
+# 02 8.2: PoC base_role / judge key → BE field code (신규 5대분야 + 구 보안/도메인 호환)
+ROLE_FIELD = {'BIZ': 'FINANCE', 'TEC': 'TECHNOLOGY', 'OPS': 'OPERATIONS', 'QSS': 'DELIVERY', 'PRF': 'BUSINESS'}
+FIELD_ROLE = {
+    'BUSINESS': 'PRF', 'TECHNOLOGY': 'TEC', 'DELIVERY': 'QSS', 'FINANCE': 'BIZ', 'OPERATIONS': 'OPS',
+    'SECURITY': 'QSS', 'DOMAIN': 'PRF',
+}
 # PoC 위원 키 순서 = agent_prompts.JUDGE_KEYS × BASE_ROLES (09 문서의 J번호와 다르다 — 분야는 base_role로 찾는 게 정답)
 JUDGE_ROLE = {'J1': 'BIZ', 'J2': 'TEC', 'J3': 'OPS', 'J4': 'QSS', 'J5': 'PRF'}
 # 02 8.6: PoC source_type → BE project_file_type

@@ -48,15 +48,22 @@ logger = logging.getLogger('ptssam.be_initial_drafts')
 router = APIRouter()
 
 OPTION_GROUPS = ('requiredFields', 'positions', 'genders', 'affinities', 'specialties')
-FIELD_NAMES = {'재무': 'FINANCE', '기술': 'TECHNOLOGY', '보안': 'SECURITY', '도메인': 'DOMAIN', '운영': 'OPERATIONS'}
-# 역할별 선호(직위 키워드, 성별 키워드, 성향 키워드) — PoC 위원에는 이 속성이 없어서 02 2.6 예시 분포를 쓴다
-# role → (position keywords, gender keyword, affinity keywords, default specialty keywords)
-# Positions cover both the 11/23 seed (교수/발주기관 담당자/산업계 전문가/…) and the 032 seed (실무진/팀장/임원/대학교수).
-PREFERENCE = {'TEC': (('산업', '전문가', '실무'), '남', ('공격', '압박', '도전'), ('아키텍처', '소프트웨어', '데이터')),
-              'BIZ': (('교수',), '여', ('중립',), ('사업비', '원가', '투자')),
-              'OPS': (('발주', '공무', '담당', '팀장'), '남', ('중립',), ('유지보수', '서비스 운영', '장애')),
-              'QSS': (('산업', '전문가', '실무'), '여', ('공격', '압박', '도전'), ('정보보호', '개인정보', '인증')),
-              'PRF': (('컨설', '연구', '임원'), '남', ('우호', '친화'), ('업무 프로세스', '현장', '정책'))}
+FIELD_NAMES = {
+    '사업': 'BUSINESS', '기술': 'TECHNOLOGY', '수행': 'DELIVERY', '재무': 'FINANCE', '운영': 'OPERATIONS',
+    '보안': 'SECURITY', '도메인': 'DOMAIN',
+}
+DEFAULT_TECH_SPECIALTY = '기술 요구 검토'
+# 대분야 코드별 선호(직위 키워드, 성별 키워드, 성향 키워드, 고정 세부분야 매칭 키워드)
+FIELD_PREFERENCE = {
+    'BUSINESS':   (('컨설', '연구', '임원', '팀장'), '남', ('우호', '친화'), ('필요성', '목적', '목표', '성과', '범위', '대상')),
+    'TECHNOLOGY': (('산업', '전문가', '실무'),       '남', ('공격', '압박', '도전'), ('아키텍처', '소프트웨어', '데이터', 'AI')),
+    'DELIVERY':   (('산업', '전문가', '실무', '팀장'), '여', ('공격', '압박', '도전'), ('일정', '절차', '인력', '자원', '책임', '변경')),
+    'FINANCE':    (('교수', '임원'),                 '여', ('중립',),               ('사업비', '비용', '경제성', '원가', '투자')),
+    'OPERATIONS': (('발주', '공무', '담당', '팀장'), '남', ('중립',),               ('인수', '전환', '유지', '지원', '교육', '활용', '운영')),
+    # 구 코드 하위 호환
+    'SECURITY':   (('산업', '전문가', '실무'),       '여', ('공격', '압박', '도전'), ('정보보호', '개인정보', '인증', '네트워크')),
+    'DOMAIN':     (('컨설', '연구', '임원'),         '남', ('우호', '친화'),        ('업무 프로세스', '현장', '정책')),
+}
 ERROR_CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 
 # 초안 작업 기록 (ai_records → ai_state 문서, PTSD-254). tag = status (재기동 복구 때 QUEUED·RUNNING 을 찾는다)
@@ -74,9 +81,13 @@ def _set(job_id: str, **fields) -> None:
 def status_body(row: dict) -> dict:
     """BE InitialDraftResult shape (status rules enforced by BE applyDraftLookup)."""
     done = row['status'] == 'SUCCEEDED'
-    return {'jobId': row['job_id'], 'projectId': row['project_id'], 'status': row['status'],
-            'errorCode': row['error_code'] if row['status'] == 'FAILED' else None,
-            'personas': json.loads(row['personas_json']) if done and row.get('personas_json') else None}
+    tech = json.loads(row['tech_specialties_json']) if done and row.get('tech_specialties_json') else None
+    out = {'jobId': row['job_id'], 'projectId': row['project_id'], 'status': row['status'],
+           'errorCode': row['error_code'] if row['status'] == 'FAILED' else None,
+           'personas': json.loads(row['personas_json']) if done and row.get('personas_json') else None}
+    if tech is not None:
+        out['technologySpecialties'] = tech
+    return out
 
 
 # ---------------------------------------------------------------- HTTP
@@ -229,41 +240,140 @@ def _pick(options: list[dict], keywords) -> dict | None:
     return None
 
 
-def build_drafts(analysis: dict, options: dict) -> list[dict]:
-    """One BE PersonaDraft per required field, from the composer's panel (judge with the matching base_role)."""
+_TECH_ITEM_KEYWORDS = (
+    '기술', '아키텍처', '시스템', '설계', '구현', '개발', '데이터', 'AI', '인공지능', '모델',
+    '성능', '보안', '인증', '권한', '인프라', '클라우드', '연동', 'API', '인터페이스', '테스트', '검증', '품질', '이관',
+)
+
+
+def _clean_specialty_name(raw: Any) -> str:
+    text = re.sub(r'\s+', ' ', str(raw or '')).strip(' -·:,./')
+    return text[:60]
+
+
+def extract_technology_specialties(analysis: dict) -> list[dict]:
+    """RFP 평가 항목·기술 심사위원 분석 결과에서 프로젝트별 기술 세부분야 후보를 추출한다.
+    기술 요구가 전혀 없으면 fallback 1건('기술 요구 검토')을 반환한다."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: Any) -> None:
+        name = _clean_specialty_name(raw)
+        key_norm = re.sub(r'\s+', '', name).lower()
+        if not name or len(name) < 2 or key_norm in seen:
+            return
+        seen.add(key_norm)
+        candidates.append(name)
+
+    # 1. RFP 평가 항목 중 기술/구현/검증 관련 항목
+    for item in analysis.get('evaluation_items') or []:
+        name = _clean_specialty_name(item.get('name') or item.get('item_name') or item.get('title'))
+        desc = str(item.get('description') or item.get('criteria') or '')
+        if any(kw in name or kw in desc for kw in _TECH_ITEM_KEYWORDS):
+            add(name)
+
+    # 2. TEC 심사위원의 focus_topics / specialty
+    for judge in analysis.get('judges') or []:
+        if judge.get('base_role') != 'TEC':
+            continue
+        for topic in judge.get('focus_topics') or []:
+            add(topic)
+        add(judge.get('specialty'))
+
+    if not candidates:
+        candidates = [DEFAULT_TECH_SPECIALTY]
+
+    return [{'ref': f'tech-{idx}', 'name': name} for idx, name in enumerate(candidates[:6], start=1)]
+
+
+def _pick_fixed_specialties(specialties: list[dict], wanted: str, keywords: tuple[str, ...]) -> list[str]:
+    """고정 대분야는 BE가 전달한 options.specialties ID 목록에서만 선택한다(임의 생성 금지)."""
+    picked: list[str] = []
+    seen: set[str] = set()
+
+    def push(opt: dict | None) -> None:
+        if not opt or opt.get('id') is None:
+            return
+        sid = str(opt['id'])
+        if sid not in seen:
+            seen.add(sid)
+            picked.append(sid)
+
+    for opt in specialties:
+        name = str(opt.get('name') or '').strip()
+        if name and (name in wanted or wanted in name):
+            push(opt)
+    for kw in keywords:
+        for opt in specialties:
+            if kw in str(opt.get('name') or ''):
+                push(opt)
+                break
+        if len(picked) >= 2:
+            break
+    if not picked and specialties:
+        push(specialties[0])
+    return picked[:2]
+
+
+def build_drafts_bundle(analysis: dict, options: dict) -> dict:
+    """RFP 기반 기술 세부분야 후보와 필수 대분야별 5인 초안을 함께 생성한다."""
     judges = {judge.get('base_role'): judge for judge in analysis.get('judges') or []}
     required = options.get('requiredFields') or []
     if not required:
         raise JobFailed('PERSONA_DRAFT_INVALID', 'no requiredFields in options')
+
+    tech_specialties = extract_technology_specialties(analysis)
     drafts = []
     for field in required:
         code = FIELD_NAMES.get(str(field.get('name') or '').strip())
-        role = next((r for r, f in be_contract.ROLE_FIELD.items() if f == code), None)
-        judge = judges.get(role)
+        role = be_contract.FIELD_ROLE.get(code) if code else None
+        judge = judges.get(role) if role else None
         if not judge:
             raise JobFailed('PERSONA_DRAFT_INVALID', f"no judge for required field {field.get('name')!r}")
-        positions, gender_kw, affinity_kws, specialty_kws = PREFERENCE[role]
+        positions, gender_kw, affinity_kws, specialty_kws = FIELD_PREFERENCE[code]
         position = _pick(options.get('positions') or [], positions) or (options.get('positions') or [None])[0]
         gender = _pick(options.get('genders') or [], gender_kw) or (options.get('genders') or [None])[0]
         affinity = _pick(options.get('affinities') or [], affinity_kws) or (options.get('affinities') or [None])[0]
         if not (position and gender and affinity):
             raise JobFailed('PERSONA_DRAFT_INVALID', 'positions/genders/affinities options are empty')
+
         specialties = [s for s in options.get('specialties') or [] if str(s.get('fieldId')) == str(field['id'])]
-        wanted = str(judge.get('specialty') or judge.get('name') or '')
-        specialty = (next((s for s in specialties if s.get('name') and (s['name'] in wanted or wanted in s['name'])), None)
-                     or _pick(specialties, specialty_kws))
-        drafts.append({'name': (str(judge.get('name') or role).strip() or role)[:40],
-                       'positionId': str(position['id']), 'fieldId': str(field['id']),
-                       'specialtyId': str(specialty['id']) if specialty else None,
-                       'genderId': str(gender['id']), 'affinityId': str(affinity['id'])})
-    return drafts
+        wanted = ' '.join(filter(None, [str(judge.get('specialty') or ''), str(judge.get('focus') or ''),
+                                        ' '.join(str(t) for t in judge.get('focus_topics') or [])]))
+        if code == 'TECHNOLOGY':
+            tech_refs = [item['ref'] for item in tech_specialties[:2]]
+            legacy_spec = _pick_fixed_specialties(specialties, wanted, specialty_kws) if specialties else []
+            drafts.append({
+                'name': (str(judge.get('name') or role).strip() or role)[:40],
+                'positionId': str(position['id']), 'fieldId': str(field['id']),
+                'specialtyId': legacy_spec[0] if legacy_spec else None,
+                'specialtyIds': [],
+                'technologySpecialtyRefs': tech_refs,
+                'genderId': str(gender['id']), 'affinityId': str(affinity['id']),
+            })
+        else:
+            picked_ids = _pick_fixed_specialties(specialties, wanted, specialty_kws)
+            drafts.append({
+                'name': (str(judge.get('name') or role).strip() or role)[:40],
+                'positionId': str(position['id']), 'fieldId': str(field['id']),
+                'specialtyId': picked_ids[0] if picked_ids else None,
+                'specialtyIds': picked_ids,
+                'technologySpecialtyRefs': [],
+                'genderId': str(gender['id']), 'affinityId': str(affinity['id']),
+            })
+    return {'technologySpecialties': tech_specialties, 'personas': drafts}
+
+
+def build_drafts(analysis: dict, options: dict) -> list[dict]:
+    """One BE PersonaDraft per required field (backward-compatible wrapper)."""
+    return build_drafts_bundle(analysis, options)['personas']
 
 
 def recover_draft_jobs() -> None:
     # 실행 중에 끊긴 작업은 실패로 둔다(BE 가 다시 보낸다). 아직 시작 전인 작업은 다시 큐에 넣는다.
     for row in DRAFT_JOBS.list(tag='RUNNING'):
         DRAFT_JOBS.set(key(row['job_id']), when=lambda r: r['status'] == 'RUNNING', status='FAILED',
-                       error_code='AI_JOB_INTERRUPTED', personas_json=None, updated_at=_now())
+                       error_code='AI_JOB_INTERRUPTED', personas_json=None, tech_specialties_json=None, updated_at=_now())
     for row in sorted(DRAFT_JOBS.list(tag='QUEUED'), key=lambda r: r.get('seq') or 0):
         _submit(run_draft_job, row['job_id'])
 
@@ -278,25 +388,30 @@ def run_draft_job(job_id: str) -> dict:
         project_id = row.get('poc_project_id') or resolve_project(body)
         file_map = build_file_map(body['files'], lab_store.list_project_files(project_id))
         _set(job_id, poc_project_id=project_id)
-        drafts = build_drafts(_wait_ready(project_id), body['options'])
-        callback = {'jobId': job_id, 'personas': drafts}
+        bundle = build_drafts_bundle(_wait_ready(project_id), body['options'])
+        drafts = bundle['personas']
+        tech_specs = bundle['technologySpecialties']
+        callback = {'jobId': job_id, 'technologySpecialties': tech_specs, 'personas': drafts}
         errors = be_contract.validate('registerInitialPersonaSetRequest', callback)
         if errors:
             raise JobFailed('PERSONA_DRAFT_INVALID', '; '.join(errors[:5]))
         if not be_registry.link_project_for_draft(str(body['projectId']), job_id, project_id, file_map):
             raise JobFailed('PERSONA_DRAFT_SUPERSEDED', 'newer draft already accepted')
-        _set(job_id, status='SUCCEEDED', error_code=None, personas_json=json.dumps(drafts, ensure_ascii=False))
+        _set(job_id, status='SUCCEEDED', error_code=None,
+             personas_json=json.dumps(drafts, ensure_ascii=False),
+             tech_specialties_json=json.dumps(tech_specs, ensure_ascii=False))
         if os.environ.get('PTSSAM_BE_DRAFT_CALLBACK', 'on').strip().lower() not in ('0', 'off', 'false', 'no'):
             status_code = post_to_be(f"/internal/project/{body['projectId']}/personas/initial", callback)
             _set(job_id, callback_status=str(status_code) if status_code is not None else 'SKIPPED')
             if status_code is not None and 400 <= status_code < 500 and status_code not in (408, 409, 429):
                 # BE rejected the drafts: GET would return the same rejected list, so fail the job instead.
-                _set(job_id, status='FAILED', error_code='PERSONA_DRAFT_REJECTED', personas_json=None)
+                _set(job_id, status='FAILED', error_code='PERSONA_DRAFT_REJECTED',
+                     personas_json=None, tech_specialties_json=None)
     except JobFailed as exc:
         logger.warning('draft job %s failed: %s', job_id, exc)
         code = exc.code if ERROR_CODE.fullmatch(exc.code or '') else 'INTERNAL_ERROR'
-        _set(job_id, status='FAILED', error_code=code, personas_json=None)
+        _set(job_id, status='FAILED', error_code=code, personas_json=None, tech_specialties_json=None)
     except Exception:
         logger.exception('draft job %s crashed', job_id)
-        _set(job_id, status='FAILED', error_code='INTERNAL_ERROR', personas_json=None)
+        _set(job_id, status='FAILED', error_code='INTERNAL_ERROR', personas_json=None, tech_specialties_json=None)
     return status_body(_row(job_id))
