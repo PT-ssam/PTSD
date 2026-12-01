@@ -202,7 +202,9 @@ def materialize_project(body: dict, fetch: Callable[[str, str], dict] | None = N
         data = '\n\n---\n\n'.join(parts).encode('utf-8')
         sources[kind] = (field, f'{field}.md', io.BytesIO(data))
     try:
-        return create_proposal(None, f"BE 프로젝트 {body['projectId']}", None, sources)
+        from .be_evidence import scope_from_request
+        return create_proposal(None, f"BE 프로젝트 {body['projectId']}", None, sources,
+                               be_scope=scope_from_request(body))
     except ValueError as exc:
         raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', str(exc)) from exc
 

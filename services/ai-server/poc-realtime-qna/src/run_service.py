@@ -10,6 +10,8 @@ from .service_profile import profile
 
 def main():
     import uvicorn
+    from .log_setup import configure_logging
+    configure_logging()
     from .ai_eval.dbconn import prepare_schema_on_start
     message = prepare_schema_on_start()  # PTSSAM_PG_PREPARE_ON_START=1 일 때만. 실패해도 계속 뜬다
     if message:
