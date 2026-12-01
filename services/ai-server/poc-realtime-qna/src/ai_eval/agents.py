@@ -410,7 +410,7 @@ def judge_elements(judge: dict) -> list[dict]:
 
 def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[dict], summaries: dict,
                     search: Search, presenter_qas: list[dict] | None = None, target_count: int | None = None,
-                    flow: str = 'analysis') -> tuple[list[dict], dict]:
+                    field_questions: list[dict] | None = None, flow: str = 'analysis') -> tuple[list[dict], dict]:
     """(questions, agent summary) for one judge. The agent gathers evidence (RAG tools); the fallback makes the
     same structured call with the seed evidence only. Raises only if that call also fails."""
     target = target_count or judge_target_count()
@@ -425,6 +425,8 @@ def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[
                'summaries': {kind: {k: v for k, v in summary.items() if k in ('title', 'overview', 'numbers')}
                              for kind, summary in summaries.items()},
                'presenter_expected_qa': (presenter_qas or [])[:20], 'target_count': target}
+    if field_questions:   # 현장 Q&A(field_data.references): 실제 심사에서 나온 이 분야 질문
+        payload['field_questions'] = field_questions[:8]
     tools = [search_tool(search, pool, 5), crosswalk_tool(crosswalk, pool, judge.get('crosswalk_ids')),
              summary_tool(summaries)]
 

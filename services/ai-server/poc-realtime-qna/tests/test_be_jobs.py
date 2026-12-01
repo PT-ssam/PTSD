@@ -535,6 +535,28 @@ class BeJobsTest(BeJobsBase):
         rerun = be_jobs.run_persona_job(custom['jobId'], 1)
         self.assertEqual({q['questionRef'] for q in rerun['personas'][0]['questions']}, refs2)
 
+    def test_persona_with_field_data_echoes_field_data_id(self):
+        """PTSD-271: 위원에 연결한 현장 자료 id 를 결과에 그대로 돌려준다(다르면 BE 가 409)."""
+        self.analyzed_project()
+        request = persona_request(job='9a1b2c3d-0000-4000-8000-000000000271')
+        request['personas'][2]['fieldDataId'] = '12'
+        linked_pid = request['personas'][2]['personaId']
+        seen = []
+
+        def references(job_id, attempt_no, persona, judge):
+            seen.append(persona['personaId'])
+            return [{'question': '현장 질문', 'origin': 'SELECTED'}]
+        with patch.object(be_jobs.field_data, 'references', side_effect=references):
+            self.client.post('/internal/persona-generation-jobs', json=request)
+        body = self.callbacks('/result')[-1][1]
+        self.assertEqual(body['status'], 'SUCCEEDED', body)
+        by_pid = {str(m['personaId']): m for m in body['personas']}
+        self.assertEqual(by_pid[linked_pid].get('fieldDataId'), '12')
+        self.assertTrue(all('fieldDataId' not in m for pid, m in by_pid.items() if pid != linked_pid))
+        self.assertIn(linked_pid, seen)                          # 연결 위원은 자료를 반영해 새로 만든다
+        status = self.client.get(f"/internal/persona-generation-jobs/{request['jobId']}?attemptNo=1").json()
+        self.assertEqual({str(m['personaId']): m.get('fieldDataId') for m in status['personas']}[linked_pid], '12')
+
     def test_custom_persona_verifies_selected_questions_against_original_file(self):
         """커스텀 위원이 새로 만든 질문을 원본 청크에서 검증해 저장한다."""
         request = persona_request()
