@@ -52,7 +52,7 @@
             <span class="cl-n" :class="{ today: c.key === today, on: c.key === sel }">{{ c.d }}</span>
             <div class="cl-evs">
               <template v-for="(e, n) in c.evs.slice(0, maxEv)" :key="n">
-                <span v-if="e" class="cl-ev" :style="{ '--k': e.color }" :class="[e.kind, { done: e.done }, { l: e.start < c.key && ci % 7, r: e.end > c.key && ci % 7 < 6 }]">{{ e.start === c.key || ci % 7 === 0 ? e.title : '\u00a0' }}</span>
+                <span v-if="e" class="cl-ev" :title="e.title" :style="{ '--k': e.color }" :class="[e.kind, { done: e.done }, { l: e.start < c.key && ci % 7, r: e.end > c.key && ci % 7 < 6 }]">{{ e.start === c.key || ci % 7 === 0 ? e.title : '\u00a0' }}</span>
                 <span v-else class="cl-gap" />
               </template>
               <span v-if="c.all.length > c.evs.slice(0, maxEv).filter(Boolean).length" class="cl-more">+{{ c.all.length - c.evs.slice(0, maxEv).filter(Boolean).length }}개</span>

@@ -66,7 +66,8 @@
     <div class="ai-foot">
       <ol class="ai-steps" :class="{ all: stage >= 4, gone: stage === 5 }">
         <li v-for="(s, i) in STEPS" :key="s.k" :class="{ on: i === stage, done: i < stage }">
-          <svg viewBox="0 0 24 24"><path v-for="d in s.icon" :key="d" :d="d" /></svg><b>{{ s.k }}</b><span class="ko">{{ s.ko }}</span>
+          <!-- 글자만 깔끔하게: P ㅣ 발표 (동그라미 · 아이콘 없음) -->
+          <b class="lt">{{ s.k }}</b><span class="sep" aria-hidden="true">|</span><span class="ko">{{ s.ko }}</span>
         </li>
         <i class="shine" />
       </ol>
@@ -83,10 +84,10 @@ import MascotMark from './MascotMark.vue'
 const emit = defineEmits(['done'])
 // 예전 첫 화면(SplashView)과 같은 글자 · 뜻 · 선 아이콘
 const STEPS = [
-  { k: 'P', ko: '발표', icon: ['M3 4.5h18v11.5H3z', 'M8 20h8', 'M12 16v4', 'M7 12.5l3-3 2.5 2 4.5-4.5'] },
-  { k: 'T', ko: '연습', icon: ['M20 12a8 8 0 1 1-2.3-5.6', 'M20 4.5v3.9h-3.9', 'M10 9.5l4 2.5-4 2.5z'] },
-  { k: 'S', ko: '모의 심사', icon: ['M3.5 4.5h11v7.5H8l-3.5 3v-3h-1z', 'M14.5 9h6v7.5h-1v3l-3-3H10v-3'] },
-  { k: 'D', ko: '복기', icon: ['M6 3h9l4 4v14H6z', 'M15 3v4h4', 'M9.5 17v-3', 'M12.5 17v-6', 'M15.5 17v-4'] },
+  { k: 'P', ko: '발표' },
+  { k: 'T', ko: '연습' },
+  { k: 'S', ko: '모의 심사' },
+  { k: 'D', ko: '복기' },
 ]
 // 복기 메모: 마스코트 기준 자리(px)
 const NOTES = [
@@ -180,11 +181,13 @@ onBeforeUnmount(() => timers.forEach(clearTimeout))
 
 /* 단계 표시 */
 .ai-foot { position: relative; display: flex; flex-direction: column; align-items: center; gap: 30px }
-.ai-steps { position: relative; display: flex; gap: 12px; margin: 0; padding: 0; list-style: none }
+.ai-steps { position: relative; display: flex; gap: 26px; margin: 0; padding: 0; list-style: none } /* 칸 사이에 › 표시가 들어갈 자리 */
 .ai-steps li { display: flex; align-items: center; gap: 7px; padding: 8px 17px 8px 13px; border-radius: 20px; font: 700 15.5px Pretendard, sans-serif; color: rgba(255, 255, 255, .38); background: rgba(255, 255, 255, .05);
   transition: color .5s, background .5s, box-shadow .5s }
-.ai-steps li svg { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
-.ai-steps li b { font-weight: 900 }
+.ai-steps li { position: relative; gap: 6px; padding: 8px 16px !important }
+.ai-steps li + li::before { content: '›'; position: absolute; left: -18px; top: 50%; translate: 0 -54%; font: 400 20px/1 Pretendard, sans-serif; color: rgba(255, 255, 255, .3) } /* 단계 사이 화살표 */
+.ai-steps li b.lt { font-weight: 900; font-size: 16px }
+.ai-steps li .sep { font-weight: 400; opacity: .55; translate: 0 -1px }
 .ai-steps li.done { color: #c9b8ff }
 .ai-steps li.on { color: #fff; background: rgba(201, 184, 255, .24) }
 /* 마무리 ① 네 칸이 함께 켜짐 + 빛이 왼쪽 → 오른쪽으로 한 번 훑음 */
