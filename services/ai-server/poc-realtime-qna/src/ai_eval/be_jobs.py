@@ -28,6 +28,7 @@ PoC 한계(정직하게):
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -515,6 +516,60 @@ def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona:
     return out
 
 
+def persona_concurrency() -> int:
+    """PTSSAM_PERSONA_CONCURRENCY (기본 5): 위원 질문을 동시에 만드는 위원 수. 1이면 예전처럼 한 명씩."""
+    try:
+        value = int(os.environ.get('PTSSAM_PERSONA_CONCURRENCY', '').strip() or 5)
+    except ValueError:
+        return 5
+    return max(1, min(value, 10))
+
+
+def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int) -> tuple:
+    """(persona, judge, personaId, 기본 질문 풀, 새로 만들어야 하는가). LLM 호출 없이 정한다."""
+    field = persona['field']
+    judge = judges.get(FIELD_ROLE.get(field, ''))
+    if not judge:
+        raise JobFailed('PERSONA_LLM_FAILED', f'no judge for field {field}')
+    key = judge['key']
+    pid = _persona_id(persona['personaId'])
+    seen: set[str] = set()
+    pool = []
+    for item in analysis.get('questions') or []:
+        asker = item.get('asker') or (item.get('category') or {}).get('key')
+        text_key = _norm(item.get('question_text', ''))
+        if asker != key or not item.get('evidence_refs') or not text_key or text_key in seen:
+            continue
+        seen.add(text_key)
+        pool.append(item)
+    if not pool:
+        raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
+    own = _needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+    return persona, judge, pid, pool, own
+
+
+def _generate_all(project_id: str, analysis: dict, job_id: str, attempt_no: int,
+                  plans: list[tuple]) -> dict[int, list[dict]]:
+    """새 질문이 필요한 위원마다 위원 에이전트를 동시에 돌린다(예전에는 위원 5명 × 1.5~2분을 한 명씩 돌렸다).
+
+    결과는 위원 순서(index)로 돌려준다. 실패가 있으면 앞 순서 위원의 오류를 올린다. 먼저 끝난 위원의 질문은
+    be_registry 에 저장돼 있어 재시도 때 다시 만들지 않는다."""
+    targets = [(index, plan) for index, plan in enumerate(plans) if plan[4]]
+    if not targets:
+        return {}
+
+    def one(plan: tuple) -> list[dict]:
+        persona, judge, pid, pool, _ = plan
+        return _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool)
+
+    workers = min(len(targets), persona_concurrency())
+    if workers == 1:
+        return {index: one(plan) for index, plan in targets}
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f'persona-{job_id[:8]}') as executor:
+        futures = [(index, executor.submit(contextvars.copy_context().run, one, plan)) for index, plan in targets]
+        return {index: future.result() for index, future in futures}
+
+
 def _free_ref(ref: str, pid, used: set[str]) -> str:
     """다른 위원이 이미 가진 참조·이번 응답에서 쓴 참조와 겹치지 않는 questionRef."""
     candidate, n = ref, 0
@@ -554,27 +609,13 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
     targets = [p for p in request['personas'] if p.get('regenerate', True) is not False]
     if not targets:
         raise JobFailed('QUESTION_VALIDATION_FAILED', 'no persona to generate')
-    for index, persona in enumerate(targets):
+    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no) for persona in targets]
+    generated = _generate_all(project_id, analysis, job_id, attempt_no, plans)
+    for index, (persona, judge, pid, pool, own) in enumerate(plans):
         field = persona['field']
         role = FIELD_ROLE.get(field, '')
-        judge = judges.get(role)
-        if not judge:
-            raise JobFailed('PERSONA_LLM_FAILED', f'no judge for field {field}')
         key = judge['key']
-        pid = _persona_id(persona['personaId'])
-        seen: set[str] = set()
-        pool = []
-        for item in analysis.get('questions') or []:
-            asker = item.get('asker') or (item.get('category') or {}).get('key')
-            text_key = _norm(item.get('question_text', ''))
-            if asker != key or not item.get('evidence_refs') or not text_key or text_key in seen:
-                continue
-            seen.add(text_key)
-            pool.append(item)
-        if not pool:
-            raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
-        own = _needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
-        source = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool) if own else pool
+        source = generated[index] if own else pool
         questions = []
         for item in source:
             # 기본·커스텀 모두 실제 반환할 질문의 인용을 원본 파일에서 확인한다.
