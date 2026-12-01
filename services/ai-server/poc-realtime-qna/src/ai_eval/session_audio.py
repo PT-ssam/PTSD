@@ -214,8 +214,10 @@ def openai_tts(text: str, voice: str | None, instructions: str | None = None) ->
     """OpenAI TTS → 24 kHz PCM s16le(response_format=pcm). 실제 API 호출(비용 발생).
     instructions: 말투 지시(gpt-4o-mini-tts 만 받는다. tts-1 계열이면 보내지 않는다)."""
     from openai import OpenAI
+    from ..voice_casting import openai_voice
     model = os.environ.get('PTSSAM_TTS_MODEL', 'gpt-4o-mini-tts')
     extra = {'instructions': instructions} if instructions and 'gpt-4o' in model else {}
+    voice = openai_voice(voice)            # 한국어 ElevenLabs 목소리 키면 같은 성별 OpenAI 목소리로
     response = OpenAI().audio.speech.create(
         model=model, voice=voice or os.environ.get('PTSSAM_TTS_VOICE', 'marin'), input=text, response_format='pcm',
         **extra)
@@ -651,7 +653,8 @@ class AudioSession:
                                   fatal=True)
             return
         for persona in (ready or {}).get('personas') or []:
-            self.voices[str(persona.get('personaId'))] = persona.get('voice')
+            # ttsVoice(한국어 목소리 배정)는 내부용이라 session.ready 에서 뺀다
+            self.voices[str(persona.get('personaId'))] = persona.pop('ttsVoice', None) or persona.get('voice')
         self.started = True
         self._watchdog = asyncio.create_task(self._watch())
         if self.settings.calibration or bool(data.get('calibration')):

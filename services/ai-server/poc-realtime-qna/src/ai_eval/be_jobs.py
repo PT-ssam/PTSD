@@ -297,6 +297,29 @@ def recover_persona_jobs() -> None:
         _submit(run_persona_job, row['job_id'], row['attempt_no'])
 
 
+def persona_profiles(persona_ids) -> dict[str, dict]:
+    """BE personaId → {gender, position, affinity, avatarId?, ageGroup?, voicePackId?} (가장 최근 위원 작업 본문).
+    목소리 배정(voice_casting)이 쓴다. 아바타 나이대·보이스팩은 BE 가 보내기 시작하면 함께 들어온다."""
+    wanted = {str(pid) for pid in persona_ids or []}
+    found: dict[str, dict] = {}
+    if not wanted:
+        return found
+    for row in sorted(PERSONA_JOBS.list(), key=lambda r: r.get('seq') or 0, reverse=True):
+        try:
+            personas = json.loads(row['body_json']).get('personas') or []
+        except (TypeError, ValueError, AttributeError):
+            continue
+        for persona in personas:
+            pid = str(persona.get('personaId'))
+            if pid in wanted and pid not in found:
+                found[pid] = {key: persona.get(key) for key in
+                              ('gender', 'position', 'affinity', 'avatarId', 'ageGroup', 'voicePackId')
+                              if persona.get(key) not in (None, '')}
+        if len(found) == len(wanted):
+            break
+    return found
+
+
 def persona_affinities(persona_ids) -> dict[str, str]:
     """BE personaId → 우호도 코드(FRIENDLY · NEUTRAL · CHALLENGING).
 
