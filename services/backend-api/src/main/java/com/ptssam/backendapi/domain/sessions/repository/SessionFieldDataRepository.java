@@ -13,6 +13,17 @@ import java.util.Map;
 public class SessionFieldDataRepository {
     private final DatabaseClient database;
 
+    // 참여한 위원만 설정 창에서 확정한 연결을 새 회차에 복사한다.
+    public Mono<Void> insertConfiguredLinks(long sessionId) {
+        return database.sql("""
+                INSERT INTO session_persona_field_data_links (session_id, persona_id, field_data_id)
+                SELECT sp.session_id, sp.persona_id, p.field_data_id
+                FROM session_personas sp JOIN personas p USING (persona_id)
+                WHERE sp.session_id = :sessionId AND p.field_data_id IS NOT NULL
+                ON CONFLICT (session_id, persona_id) DO NOTHING
+                """).bind("sessionId", sessionId).then();
+    }
+
     // 세션 생성 트랜잭션에서 호출한다. 자료 삭제와 겹치면 공유 잠금으로 유효성을 다시 확인한다.
     public Mono<Long> insertLinks(long sessionId, long userId, Map<Long, Long> links) {
         var entries = List.copyOf(links.entrySet());
@@ -23,7 +34,8 @@ public class SessionFieldDataRepository {
                 JOIN session_personas sp ON sp.session_id = :sessionId AND sp.persona_id = requested.persona_id
                 JOIN personas p ON p.persona_id = sp.persona_id
                 JOIN field_data d ON d.id = requested.data_id AND d.user_id = :userId AND d.deleted_at IS NULL
-                WHERE EXISTS (
+                WHERE (p.field_data_id IS NULL OR p.field_data_id = requested.data_id)
+                  AND EXISTS (
                     SELECT 1 FROM field_data_qa_items q
                     WHERE q.field_data_id = d.id AND q.persona_field_id = p.persona_field_id
                 )

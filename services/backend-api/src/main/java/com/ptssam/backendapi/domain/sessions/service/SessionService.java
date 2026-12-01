@@ -101,6 +101,7 @@ public class SessionService {
                         .flatMap(ids -> sessionRepository.insert(projectId, userId, mode, setId)
                                 .flatMap(id -> sessionRepository.insertParticipants(id, ids)
                                         .then(Mono.defer(() -> saveFieldDataLinks(id, userId, ids, fieldDataSelections)))
+                                        .then(fieldDataRepository.insertConfiguredLinks(id))
                                         .thenReturn(id))));
     }
 

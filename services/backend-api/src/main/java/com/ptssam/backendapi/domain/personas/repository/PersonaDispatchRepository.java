@@ -32,7 +32,10 @@ public class PersonaDispatchRepository {
                         SELECT jsonb_agg(jsonb_build_object(
                             'personaId', person.persona_id::text, 'name', person.name,
                             'position', pos.code, 'field', f.code, 'specialty', sp.name,
-                            'gender', g.code, 'affinity', a.code) ORDER BY m.display_order)
+                            'gender', g.code, 'affinity', a.code)
+                            || CASE WHEN person.field_data_id IS NULL THEN '{}'::jsonb
+                                    ELSE jsonb_build_object('fieldDataId', person.field_data_id::text) END
+                            ORDER BY m.display_order)
                             FILTER (WHERE person.prompt IS NULL) AS personas
                         FROM persona_set_members m
                         JOIN personas person USING (persona_id)

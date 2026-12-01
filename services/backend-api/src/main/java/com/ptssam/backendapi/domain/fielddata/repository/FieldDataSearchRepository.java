@@ -18,11 +18,9 @@ import java.util.UUID;
 public class FieldDataSearchRepository {
     private final DatabaseClient database;
 
-    // 작업 권한과 순위를 한 SQL에서 확인하고, 상위 후보의 Q&A 본문만 조인한다.
-    public Mono<List<SearchMatch>> search(UUID jobId, int attemptNo, long personaId, String model, String embedding) {
-        return database.sql("""
+    private static final String JOB_SCOPE = """
                 WITH scope AS (
-                    SELECT p.id AS project_id, p.user_id, person.persona_field_id
+                    SELECT p.id AS project_id, p.user_id, person.persona_field_id, person.field_data_id
                     FROM persona_generation_jobs j
                     JOIN persona_sets s USING (persona_set_id)
                     JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
@@ -33,7 +31,29 @@ public class FieldDataSearchRepository {
                       AND j.dispatch_attempts > 0 AND j.status IN ('PENDING', 'DISPATCHED')
                       AND j.dispatch_rejection_retry_at IS NULL
                       AND person.persona_id = :personaId AND person.prompt IS NULL
-                ), candidates AS MATERIALIZED (
+                )
+                """;
+
+    // 선택한 자료의 같은 분야 Q&A만 현재 생성 작업에 반환한다.
+    public Mono<String> findSelected(UUID jobId, int attemptNo, long personaId) {
+        return database.sql(JOB_SCOPE + """
+                SELECT jsonb_build_object('fieldDataId', d.id::text, 'items',
+                    jsonb_agg(jsonb_build_object('fieldQuestionId', q.id::text,
+                        'fieldCode', f.code, 'question', q.question_text, 'answer', q.answer_text,
+                        'sourceType', q.source_type, 'askedAt', q.asked_at) ORDER BY q.id))::text
+                FROM scope s
+                JOIN field_data d ON d.id = s.field_data_id AND d.user_id = s.user_id AND d.deleted_at IS NULL
+                JOIN field_data_qa_items q ON q.field_data_id = d.id AND q.persona_field_id = s.persona_field_id
+                JOIN persona_fields f ON f.persona_field_id = q.persona_field_id
+                GROUP BY d.id
+                """).bind("jobId", jobId).bind("attemptNo", attemptNo).bind("personaId", personaId)
+                .mapValue(String.class).one();
+    }
+
+    // 작업 권한과 순위를 한 SQL에서 확인하고, 상위 후보의 Q&A 본문만 조인한다.
+    public Mono<List<SearchMatch>> search(UUID jobId, int attemptNo, long personaId, String model, String embedding) {
+        return database.sql(JOB_SCOPE + """
+                , candidates AS MATERIALIZED (
                     SELECT q.id, COALESCE(d.source_project_id = s.project_id, false) AS same_project,
                            q.embedding OPERATOR(public.<=>) CAST(:embedding AS public.vector) AS distance
                     FROM scope s

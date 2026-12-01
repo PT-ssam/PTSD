@@ -21,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -60,7 +61,7 @@ public class PersonaService {
                     validateRoster(request);
                     long sourceSetId = request.sourcePersonaSetId();
                     return readyMembers(projectId, sourceSetId, null)
-                            .flatMap(source -> saveResolvedRoster(projectId, sourceSetId, source, request.members()));
+                            .flatMap(source -> saveResolvedRoster(projectId, userId, sourceSetId, source, request.members()));
                 });
     }
 
@@ -87,38 +88,86 @@ public class PersonaService {
         }
     }
 
-    private Mono<Revision> saveResolvedRoster(long projectId, long sourceSetId, List<Member> source,
-                                              List<SavePersonaSetRequest.Member> requested) {
+    private Mono<Revision> saveResolvedRoster(long projectId, long userId, long sourceSetId, List<Member> source,
+                                             List<SavePersonaSetRequest.Member> requested) {
         var byId = source.stream().collect(Collectors.toMap(Member::personaId, Function.identity()));
         var roster = requested.stream().map(member -> planMember(member, byId.get(member.personaId()))).toList();
-        // 생략한 아바타와 동일한 설정까지 보낸 위원도 최종 명단이 같으면 같은 키를 사용한다.
-        return repository.bulkRevisionKey(sourceSetId, objectMapper.writeValueAsString(roster))
+        return Flux.fromIterable(roster).index()
+                .concatMap(entry -> validateMemberOptions(projectId, userId, entry.getT2(),
+                        requested.get(entry.getT1().intValue()), byId))
+                .then(repository.bulkRevisionKey(sourceSetId, objectMapper.writeValueAsString(roster)))
                 .flatMap(key -> repository.findRevision(projectId, key)
                         .map(setId -> new Revision(setId, false))
-                        .switchIfEmpty(Mono.defer(() -> Flux.fromIterable(roster)
-                                .concatMap(member -> validateMemberOptions(projectId, member))
-                                .then(Mono.defer(() -> storeRoster(projectId, sourceSetId, source, roster, key))))));
+                        .switchIfEmpty(Mono.defer(() -> reusePrepared(projectId, roster)
+                                .flatMap(resolved -> storeRoster(projectId, sourceSetId, source, resolved, key)))));
     }
 
     private PersonaSetMemberPlan planMember(SavePersonaSetRequest.Member member, Member previous) {
         if (member.personaId() != null && previous == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "기준 구성의 심사위원을 찾을 수 없습니다.");
         }
-        var draft = member.draft();
-        var avatar = member.avatarId();
-        // 아바타를 생략하면 기존 위원의 선택을 계승한다.
-        String selectedAvatar = avatar != null ? avatar : (previous == null ? null : previous.avatarId());
-        boolean changed = previous == null || (draft != null && !draft.equals(previous.draft()));
-        return changed ? new PersonaSetMemberPlan(null, draft, selectedAvatar)
-                : new PersonaSetMemberPlan(previous.personaId(), null, selectedAvatar);
+        var draft = member.draft() == null ? previous.draft() : member.draft();
+        String avatar = member.avatarId() != null ? member.avatarId() : (previous == null ? null : previous.avatarId());
+        Long fieldDataId = member.fieldData() != null ? member.fieldData().fieldDataId()
+                : inheritedFieldData(previous, draft);
+        boolean unchanged = previous != null && draft.equals(previous.draft())
+                && Objects.equals(fieldDataId, previous.fieldDataId());
+        return unchanged ? new PersonaSetMemberPlan(previous.personaId(), null, avatar, null)
+                : new PersonaSetMemberPlan(null, draft, avatar, fieldDataId);
     }
 
-    // 보존하는 위원의 기존 선택지는 유지하고, 새 위원의 설정만 활성 선택지인지 검사한다.
-    private Mono<Void> validateMemberOptions(long projectId, PersonaSetMemberPlan member) {
-        Mono<Void> options = member.newDraft() == null ? Mono.empty() : validateOptions(projectId, member.newDraft()).then();
-        Mono<Void> avatar = member.avatarId() == null ? Mono.empty() : repository.lockAvatar(member.avatarId())
+    private static Long inheritedFieldData(Member previous, PersonaDraft draft) {
+        return previous != null && previous.draft().fieldId() == draft.fieldId() ? previous.fieldDataId() : null;
+    }
+
+    // 저장할 때는 미리보기와 별개로 활성 선택지와 자료 소유권을 다시 확인한다.
+    private Mono<Void> validateMemberOptions(long projectId, long userId, PersonaSetMemberPlan plan,
+                                             SavePersonaSetRequest.Member requested, Map<Long, Member> previous) {
+        Mono<Void> options = plan.newDraft() == null ? Mono.empty() : validateOptions(projectId, plan.newDraft()).then();
+        Long fieldDataId = plan.newDraft() != null ? plan.fieldDataId()
+                : requested.fieldData() == null ? null : requested.fieldData().fieldDataId();
+        if (fieldDataId != null) {
+            long fieldId = plan.newDraft() == null
+                    ? previous.get(requested.personaId()).draft().fieldId() : plan.newDraft().fieldId();
+            options = options.then(requireFieldData(userId, fieldId, fieldDataId));
+        }
+        Mono<Void> avatar = plan.avatarId() == null ? Mono.empty() : repository.lockAvatar(plan.avatarId())
                 .switchIfEmpty(Mono.error(new PersonaOptionInvalidException("등록되지 않은 아바타입니다."))).then();
         return options.then(avatar);
+    }
+
+    // 같은 자료를 연결해 질문을 이미 만든 위원이 있으면 그 위원의 질문 ID를 그대로 사용한다.
+    private Mono<List<PersonaSetMemberPlan>> reusePrepared(long projectId, List<PersonaSetMemberPlan> roster) {
+        var used = new HashSet<Long>();
+        roster.stream().map(PersonaSetMemberPlan::reusedPersonaId).filter(Objects::nonNull).forEach(used::add);
+        return Flux.fromIterable(roster).concatMap(member -> {
+            if (member.newDraft() == null) return Mono.just(member);
+            return repository.findPreparedPersona(projectId, member.newDraft(), member.fieldDataId(), used.toArray(Long[]::new))
+                    .map(id -> {
+                        used.add(id);
+                        return new PersonaSetMemberPlan(id, null, member.avatarId(), null);
+                    }).defaultIfEmpty(member);
+        }).collectList();
+    }
+
+    /** 설정 창에서 현재 위원과 자료 조합의 질문이 이미 준비됐는지 확인한다. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<Boolean> questionReadiness(long projectId, long userId, PersonaDraft draft, Long fieldDataId) {
+        if (invalidName(draft)) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 심사위원 설정이 필요합니다."));
+        }
+        return repository.lockOwnedProject(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
+                .then(validateOptions(projectId, draft))
+                .then(fieldDataId == null ? Mono.empty() : requireFieldData(userId, draft.fieldId(), fieldDataId))
+                .then(repository.findPreparedPersona(projectId, draft, fieldDataId, new Long[0]).hasElement());
+    }
+
+    private Mono<Void> requireFieldData(long userId, long fieldId, long fieldDataId) {
+        return repository.lockFieldData(userId, fieldId, fieldDataId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "선택한 현장데이터를 사용할 수 없거나 위원 분야의 Q&A가 없습니다.")))
+                .then();
     }
 
     private Mono<Revision> storeRoster(long projectId, long sourceSetId, List<Member> source,
@@ -135,7 +184,7 @@ public class PersonaService {
         return newSet.flatMap(setId -> Flux.fromIterable(roster).index().concatMap(entry -> {
                     var member = entry.getT2();
                     Mono<Long> persona = member.newDraft() == null ? Mono.just(member.reusedPersonaId())
-                            : repository.insertPersona(projectId, member.newDraft());
+                            : repository.insertPersona(projectId, member.newDraft(), member.fieldDataId());
                     return persona.flatMap(id -> repository.insertMember(
                             setId, id, entry.getT1().intValue(), member.avatarId()));
                 })
@@ -167,10 +216,10 @@ public class PersonaService {
                 })
                 .flatMap(revisionKey -> repository.findRevision(projectId, revisionKey)
                         .map(resultId -> new Revision(resultId, false))
-                        .switchIfEmpty(Mono.defer(() -> reviseSource(projectId, setId, personaId, draft, revisionKey))));
+                        .switchIfEmpty(Mono.defer(() -> reviseSource(projectId, userId, setId, personaId, draft, revisionKey))));
     }
 
-    private Mono<Revision> reviseSource(long projectId, long setId, Long personaId, PersonaDraft draft,
+    private Mono<Revision> reviseSource(long projectId, long userId, long setId, Long personaId, PersonaDraft draft,
                                         byte[] revisionKey) {
         return readyMembers(projectId, setId, personaId)
                 .flatMap(members -> {
@@ -195,7 +244,9 @@ public class PersonaService {
                         newOrder = target.displayOrder();
                         avatarId = target.avatarId();
                     }
-                    return createRevision(projectId, members, newOrder, avatarId, draft, revisionKey);
+                    Long fieldDataId = members.stream().filter(member -> Objects.equals(member.personaId(), personaId))
+                            .findFirst().map(member -> inheritedFieldData(member, draft)).orElse(null);
+                    return createRevision(projectId, userId, members, newOrder, avatarId, draft, fieldDataId, revisionKey);
                 });
     }
 
@@ -249,10 +300,11 @@ public class PersonaService {
                 });
     }
 
-    private Mono<Revision> createRevision(long projectId, List<Member> members, int newOrder, String avatarId, PersonaDraft draft,
-                                          byte[] revisionKey) {
+    private Mono<Revision> createRevision(long projectId, long userId, List<Member> members, int newOrder,
+                                          String avatarId, PersonaDraft draft, Long fieldDataId, byte[] revisionKey) {
         return validateOptions(projectId, draft)
-                .then(repository.insertPersona(projectId, draft))
+                .then(fieldDataId == null ? Mono.empty() : requireFieldData(userId, draft.fieldId(), fieldDataId))
+                .then(repository.insertPersona(projectId, draft, fieldDataId))
                 .flatMap(newId -> repository.insertSet(projectId, revisionKey)
                         .flatMap(newSet -> copyMembers(newSet, members, newOrder, newId, avatarId)));
     }

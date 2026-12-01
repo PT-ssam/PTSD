@@ -12,6 +12,14 @@ public record SavePersonaSetRequest(
     public record Member(
             @JsonDeserialize(using = LongIdDeserializer.class) Long personaId,
             PersonaDraft draft,
-            String avatarId
-    ) {}
+            String avatarId,
+            FieldDataSelection fieldData
+    ) {
+        public Member(Long personaId, PersonaDraft draft, String avatarId) {
+            this(personaId, draft, avatarId, null);
+        }
+    }
+
+    // fieldData 생략은 기존 연결 유지, { "fieldDataId": null }은 연결 해제.
+    public record FieldDataSelection(@JsonDeserialize(using = LongIdDeserializer.class) Long fieldDataId) {}
 }

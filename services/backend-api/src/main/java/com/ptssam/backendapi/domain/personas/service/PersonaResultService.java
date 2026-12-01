@@ -18,10 +18,11 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-import static java.util.stream.Collectors.toSet;
+import static java.util.stream.Collectors.toMap;
 
 @Service
 @RequiredArgsConstructor
@@ -46,7 +47,7 @@ public class PersonaResultService {
                     }
                     boolean recovering = "FAILED".equals(job.status()) && "AI_JOB_LOST".equals(job.errorCode());
                     if ("SUCCEEDED".equals(job.status()) || "FAILED".equals(job.status())) {
-                        if (job.status().equals(result.status()) && java.util.Objects.equals(job.errorCode(), result.errorCode())) {
+                        if (job.status().equals(result.status()) && Objects.equals(job.errorCode(), result.errorCode())) {
                             return Mono.empty();
                         }
                         // 미접수로 기록한 상태는 같은 시도의 실제 AI 결과로 정정할 수 있다.
@@ -91,9 +92,13 @@ public class PersonaResultService {
             if (targets.stream().anyMatch(t -> t.projectId() != job.projectId())) {
                 return Mono.error(conflict());
             }
-            var pending = targets.stream().filter(t -> t.prompt() == null).map(Target::id).collect(toSet());
-            if ((job.initial() && pending.size() != targets.size())
-                    || !pending.equals(people.stream().map(Member::personaId).collect(toSet()))) {
+            var pending = targets.stream().filter(t -> t.prompt() == null).collect(toMap(Target::id, t -> t));
+            // 자료를 반영했다는 AI 결과만 해당 조합의 준비 질문으로 인정한다.
+            if ((job.initial() && pending.size() != targets.size()) || pending.size() != people.size()
+                    || people.stream().anyMatch(person -> {
+                        var target = pending.get(person.personaId());
+                        return target == null || !Objects.equals(target.fieldDataId(), person.fieldDataId());
+                    })) {
                 return Mono.error(conflict());
             }
             return Flux.fromIterable(people).concatMap(person ->
