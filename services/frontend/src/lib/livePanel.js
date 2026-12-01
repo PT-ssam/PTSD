@@ -5,13 +5,18 @@
 //   - 바뀐 위원이 있으면 서버가 질문을 다시 만들고, 상태(GET …/persona-sets/{id}/status)가 끝날 때까지 '질문 생성 중'
 import { reactive } from 'vue'
 import { request } from './api.js'
-import { affinityCodeOf } from './panel.js'
+import { affinityCodeOf, normalizeSubs } from './panel.js'
 
 // 서버 위원 → 화면 자리. 서버가 정한 성별 · 얼굴(sv*)은 따로 남겨 두고, 바꾸지 않은 위원은 그대로 보냄
 export function seatFromServer(m) {
+  const list = Array.isArray(m.specialties) && m.specialties.length
+    ? m.specialties
+    : (m.specialty ? [m.specialty] : [])
+  const subs = list.map((s) => s.name).filter(Boolean)
   return {
     id: 'sv' + m.personaId, personaId: m.personaId, name: m.name || '',
-    key: m.field?.name || '', sub: m.specialty?.name || '', rank: m.position?.name || '',
+    key: m.field?.name || '', sub: subs.join(', '), subs,
+    rank: m.position?.name || '',
     stance: m.affinity?.name || '', affinityCode: m.affinity?.code ?? null, avatarId: m.avatarId ?? null, added: false,
     svGenderId: m.gender?.id ?? null, svGenderCode: m.gender?.code ?? null, svAvatarId: m.avatarId ?? null,
   }
@@ -58,15 +63,24 @@ export const liveSubs = (p, key) => (specialties[p.id]?.[key] || []).map((s) => 
 
 // 화면 자리 → 서버 위원 설정(draft). 이름이 없으면(새로 추가한 위원) '분야 위원'
 //   성별: 얼굴을 바꾸지 않았으면 서버가 정한 성별, 바꿨으면 고른 얼굴의 성별
-function draftOf(p, seat, options) {
+export function draftOf(p, seat, options) {
   const pick = (list, ok) => list.find(ok)?.id
   const avatar = options.avatars.find((a) => a.avatarId === seat.avatarId)
   const keepGender = seat.svGenderId != null && (seat.avatarId === seat.svAvatarId || !avatar || avatar.genderCode === seat.svGenderCode)
+  const available = specialties[p.id]?.[seat.key] || []
+  const selectedNames = normalizeSubs(seat)
+  const specialtyIds = [...new Set(
+    selectedNames
+      .map((name) => available.find((s) => s.name === name)?.specialtyId)
+      .filter((id) => id != null)
+      .map(String),
+  )].sort((a, b) => Number(a) - Number(b))
   return {
     name: seat.name || `${seat.key} 위원`,
     positionId: pick(options.positions, (x) => x.name === seat.rank),
     fieldId: pick(options.fields, (x) => x.name === seat.key),
-    specialtyId: (specialties[p.id]?.[seat.key] || []).find((s) => s.name === seat.sub)?.specialtyId ?? null,
+    specialtyId: specialtyIds[0] ?? null,
+    specialtyIds,
     genderId: keepGender ? seat.svGenderId : pick(options.genders, (x) => x.code === avatar?.genderCode),
     affinityId: pick(options.affinities, (x) => x.code === affinityCodeOf(seat)),
   }

@@ -16,20 +16,35 @@ export const MODES = {
 
 // 심사위원 직책
 export const RANKS = ['실무진', '팀장', '임원', '대학교수']
-export const RANK_OF = { 재무: '임원', 기술: '실무진', 보안: '팀장', 도메인: '대학교수', 운영: '실무진' }
+export const RANK_OF = {
+  사업: '임원', 기술: '실무진', 수행: '팀장', 재무: '대학교수', 운영: '실무진',
+  보안: '팀장', 도메인: '대학교수',
+}
 // 예전 직책 이름 → 새 직책 (2026-11-23 확정: 실무진 · 팀장 · 임원 · 대학교수)
 export const OLD_RANK = { '대학 교수': '대학교수', '발주기관 담당자': '팀장', '업계 전문가': '실무진', '연구기관 연구원': '대학교수', '팀장급': '팀장', 'C-level': '임원' }
 
-// 분야는 5개 고정(서버 persona_fields): 재무 · 기술 · 보안 · 도메인 · 운영
-// 세부 분야: 같은 기술 위원이라도 보는 파트가 다름. 값은 AI 서버(ai_eval/modes.py SPECIALTY_OPTIONS)와 같게 고정
+// 신규 5개 대분야(사업·기술·수행·재무·운영) + 구(보안·도메인) 표시 호환
 export const SUBS = {
-  재무: ['사업비 산정', '원가 · 예산', '투자 효과'],
-  기술: ['아키텍처', '데이터', 'AI · 분석', '소프트웨어 개발', '품질 · 테스트'],
+  사업: ['필요성·목적', '대상·요구', '목표·성과', '범위·결과물'],
+  기술: ['기술 요구 검토'],
+  수행: ['인력·자원', '일정·절차', '책임·변경관리'],
+  재무: ['사업비 산정', '비용누락·변동', '경제성·효과'],
+  운영: ['인수·전환', '교육·활용', '유지·지원'],
   보안: ['정보보호 관리', '개인정보', '네트워크 보안', '인증 · 접근통제'],
   도메인: ['정책 · 제도', '업무 프로세스', '현장 적용'],
-  운영: ['유지보수', '서비스 운영', '교육 · 이관', '장애 대응'],
 }
-export const subsOf = (key) => SUBS[key] || ['일반']
+export const subsOf = (key) => SUBS[key] || []
+
+export function normalizeSubs(seat) {
+  if (Array.isArray(seat?.subs)) {
+    return [...new Set(seat.subs.map((x) => String(x || '').trim()).filter(Boolean))]
+  }
+  if (typeof seat?.sub === 'string' && seat.sub.trim()) {
+    return [...new Set(seat.sub.split(',').map((x) => x.trim()).filter(Boolean))]
+  }
+  return []
+}
+export const subsKey = (seat) => normalizeSubs(seat).sort().join('|')
 
 // 우호도: 질문의 세기와 꼬리질문 · 끼어들기 횟수를 바꿉니다. 채점 기준은 바꾸지 않습니다.
 export const STANCES = [
@@ -67,8 +82,14 @@ export function shuffleFaces(panel) {
   for (const j of panel) { j.avatarId = randomFace(used); used.push(j.avatarId) }
   return panel
 }
-export const newSeat = (key, used = []) => ({ id: newSeatId(), key, sub: subsOf(key)[0], rank: RANK_OF[key] || RANKS[0], stance: '중립', affinityCode: 'NEUTRAL', avatarId: randomFace(used) })
-export const defaultPanel = (tpl) => shuffleFaces(tpl.judges.map((j) => ({ id: newSeatId(), key: j.key, sub: subsOf(j.key)[0], rank: RANK_OF[j.key] || RANKS[0], stance: '중립', affinityCode: 'NEUTRAL' })))
+export const newSeat = (key, used = []) => {
+  const first = subsOf(key)[0]
+  return { id: newSeatId(), key, sub: first || '', subs: first ? [first] : [], rank: RANK_OF[key] || RANKS[0], stance: '중립', affinityCode: 'NEUTRAL', avatarId: randomFace(used) }
+}
+export const defaultPanel = (tpl) => shuffleFaces(tpl.judges.map((j) => {
+  const first = subsOf(j.key)[0]
+  return { id: newSeatId(), key: j.key, sub: first || '', subs: first ? [first] : [], rank: RANK_OF[j.key] || RANKS[0], stance: '중립', affinityCode: 'NEUTRAL' }
+}))
 // 예전 기록(얼굴 · id 없음)도 그릴 수 있게
 //   얼굴은 프론트가 그림: 서버는 아바타 id만 주고, 표정은 우호도에 맞춤(우호 웃음 · 중립 보통 · 공격 정색).
 //   우호도가 없는 곳(프로필 고르기)은 보통 표정. 모르는 id 는 회색 기본 얼굴
@@ -109,8 +130,8 @@ export function stanceCount(panel) {
 export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
 // 완전히 같은 심사위원: 분야 · 세부 분야 · 직책 · 우호도 · 성별이 모두 같음 (얼굴 그림은 달라도 같은 위원으로 봄)
 //   genderOf(avatarId): 얼굴의 성별
-export const sameJudge = (a, b, genderOf) => a.key === b.key && (a.sub || '') === (b.sub || '') && a.rank === b.rank &&
+export const sameJudge = (a, b, genderOf) => a.key === b.key && subsKey(a) === subsKey(b) && a.rank === b.rank &&
   (affinityCodeOf(a) ?? a.stance) === (affinityCodeOf(b) ?? b.stance) && genderOf(a.avatarId) === genderOf(b.avatarId)
 // 기록 비교용: 얼굴 · id는 빼고 분야 · 직책 · 우호도만
-const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, j.sub || '', j.rank, affinityCodeOf(j) ?? j.stance])])
+const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, subsKey(j), j.rank, affinityCodeOf(j) ?? j.stance])])
 export const sameSetup = (a, b) => sig(a) === sig(b)
