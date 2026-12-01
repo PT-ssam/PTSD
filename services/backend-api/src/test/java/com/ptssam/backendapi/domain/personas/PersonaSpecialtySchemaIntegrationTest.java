@@ -130,10 +130,14 @@ class PersonaSpecialtySchemaIntegrationTest {
 
     @Test
     @DisplayName("신규 대분야 BUSINESS·DELIVERY가 선등록되어 있고 기존 보안·도메인도 보존된다")
-    void preregistersNewFieldsWhilePreservingLegacyFields() {
+    void preregistersNewFieldsWhilePreservingLegacyFields() throws IOException {
         List<String> allCodes = database.sql("SELECT code FROM persona_fields")
                 .mapValue(String.class).all().collectList().block(TIMEOUT);
         assertThat(allCodes).contains("BUSINESS", "DELIVERY", "TECHNOLOGY", "FINANCE", "OPERATIONS", "SECURITY", "DOMAIN");
+
+        String v011 = new ClassPathResource("db/migration/V011__activate_new_persona_fields.sql")
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(v011).contains("FROM projects p").contains("WHERE p.deleted_at IS NULL");
     }
 
     private Long fieldId(String code) {
