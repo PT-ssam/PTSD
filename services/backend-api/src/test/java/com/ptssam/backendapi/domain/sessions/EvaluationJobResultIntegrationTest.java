@@ -214,6 +214,26 @@ class EvaluationJobResultIntegrationTest {
     }
 
     @Test
+    @DisplayName("한 회차의 질문 참조값이 중복되면 보고서를 저장하지 않는다")
+    void rejectsDuplicateQuestionReferencesInOneReport() {
+        var job = createJob(1, 1);
+        saveCheckpoint(job.sessionId());
+        var first = Map.of("questionRef", "q1", "grade", "BLUE", "resolution", "RESOLVED");
+        var duplicate = Map.of("questionRef", "q1", "grade", "RED", "resolution", "UNRESOLVED");
+
+        assertThat(post(job.id(), success(job.sessionId(), VERSION, List.of(first, duplicate), ""), TOKEN)
+                .block(TIMEOUT)).isEqualTo(400);
+        assertThat(state(job.id())).containsEntry("job_status", "PENDING").containsEntry("session_status", "EVALUATING");
+        assertThat(reportCount(job.sessionId())).isZero();
+        assertThat(hasCheckpoint(job.sessionId())).isTrue();
+
+        var second = Map.of("questionRef", "q2", "grade", "RED", "resolution", "UNRESOLVED");
+        assertThat(post(job.id(), success(job.sessionId(), VERSION, List.of(first, second), ""), TOKEN)
+                .block(TIMEOUT)).isEqualTo(204);
+        assertThat(reportCount(job.sessionId())).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("선택 피드백이 있으면 v1 구조를 검사하고 유효한 값은 그대로 저장한다")
     void validatesOptionalQuestionFeedback() {
         var job = createJob(1, 1);
