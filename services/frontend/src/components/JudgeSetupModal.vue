@@ -100,7 +100,7 @@ import { TEMPLATES } from '../lib/templates'
 import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge, normalizeSubs } from '../lib/panel'
 import { FACE_META } from '../lib/faces'
 import { usePersonaOptions, refreshPersonaOptions, personaOptionsData } from '../lib/personaOptions'
-import { loadSpecialties, liveSubs, questionReadiness, saveLivePanel } from '../lib/livePanel'
+import { loadSpecialties, liveSubs, questionReadiness, saveLivePanel, isLegacyNullSpecialtySeat } from '../lib/livePanel'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelLibrary from './PanelLibrary.vue'
@@ -253,7 +253,7 @@ const copyPanel = (list) => {
     return { ...j, id: newSeatId(), avatarId, added: false, subs: resolved, sub: resolved.join(', ') }
   })
 }
-const hasSubs = (j) => Array.isArray(j.subs) && j.subs.length > 0
+const hasSubs = (j) => (Array.isArray(j.subs) && j.subs.length > 0) || (LIVE && isLegacyNullSpecialtySeat(j))
 function syncSubs(j, next) {
   const clean = [...new Set((next || []).filter(Boolean))]
   j.subs = clean

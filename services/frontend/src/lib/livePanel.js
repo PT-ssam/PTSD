@@ -27,10 +27,14 @@ export function seatFromServer(m) {
       specialtyIds,
       genderId: m.gender?.id, affinityId: m.affinity?.id,
     },
-    svSpecialtyName: subs.join(', '), svFieldDataId: m.fieldDataId ?? null,
+    svSpecialtyName: subs.join(', '), svFieldName: m.field?.name || '', svFieldDataId: m.fieldDataId ?? null,
     svGenderId: m.gender?.id ?? null, svGenderCode: m.gender?.code ?? null, svAvatarId: m.avatarId ?? null,
   }
 }
+// V011 이전 '분야 전체'(specialty=null)로 저장됐던 기존 위원이 대분야 변경 없이 유지 중인지 판별한다.
+export const isLegacyNullSpecialtySeat = (seat) => !!(
+  seat?.personaId && seat?.svDraft && !(seat.svDraft.specialtyIds?.length) && seat.key && seat.key === seat.svFieldName
+)
 const order = (list) => [...(list || [])].sort((a, b) => a.displayOrder - b.displayOrder)
 
 // 얼굴이 없는 위원(최초 구성)은 그 위원 성별의 얼굴 중 아직 안 쓴 첫 얼굴 (열 때마다 같은 얼굴)
@@ -109,12 +113,13 @@ export function draftOf(p, seat, options) {
   if (!specialtyIds.length && fieldId === seat.svDraft?.fieldId && selectedNames.join(', ') === seat.svSpecialtyName) {
     specialtyIds = seat.svDraft?.specialtyIds || (seat.svDraft?.specialtyId != null ? [String(seat.svDraft.specialtyId)] : [])
   }
+  const preserveLegacyNull = !specialtyIds.length && isLegacyNullSpecialtySeat(seat)
   return {
     name: seat.name || `${seat.key} 위원`,
     positionId: pick(options.positions, (x) => x.name === seat.rank),
     fieldId,
     specialtyId: specialtyIds[0] ?? null,
-    specialtyIds,
+    specialtyIds: preserveLegacyNull ? null : specialtyIds,
     genderId: keepGender ? seat.svGenderId : pick(options.genders, (x) => x.code === avatar?.genderCode),
     affinityId: pick(options.affinities, (x) => x.code === affinityCodeOf(seat)),
   }
