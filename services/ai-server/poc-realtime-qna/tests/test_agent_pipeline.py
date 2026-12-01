@@ -104,6 +104,16 @@ class QuestionSetFormulaTest(unittest.TestCase):
         self.assertGreater(failing, base_only)
         self.assertLess(question_set.score_to_priority(failing), question_set.score_to_priority(base_only) + 1)
 
+    def test_priority_change_moves_bands_from_the_last_judgment(self):
+        cases = [(None, 3), ({'asked': 1, 'incomplete': 1, 'last_status': 'incomplete'}, 2),
+                 ({'asked': 2, 'incomplete': 2, 'last_status': 'incomplete'}, 1),
+                 ({'asked': 1, 'hold': 1, 'last_status': 'unclassified'}, 2),
+                 ({'asked': 1, 'complete': 1, 'last_status': 'complete'}, 4),
+                 ({'asked': 3, 'complete': 2, 'incomplete': 1, 'last_status': 'complete'}, 5)]
+        for stats, expected in cases:
+            self.assertEqual(question_set.effective_priority(3, stats), expected, stats)
+        self.assertEqual(question_set.effective_priority(1, {'incomplete': 2, 'last_status': 'incomplete'}), 1)
+
     def test_weights_from_env(self):
         with patch.dict(os.environ, {'PTSSAM_PRIORITY_WEIGHTS': '1,1,2'}):
             self.assertEqual(question_set.weights(), (0.25, 0.25, 0.5))
@@ -119,6 +129,8 @@ class QuestionSetFormulaTest(unittest.TestCase):
         self.assertEqual(enriched['judgment_status'], '보류')
         self.assertEqual(enriched['base_priority'], 3)
         self.assertGreater(enriched['user_index'], 0)
+        self.assertEqual((enriched['priority'], enriched['priority_change']), (1, -2))   # 보류 −1, 현장 출제 −1
+        self.assertEqual(enriched['priority_reason'], '지난 회차 보류 · 현장 출제')
         row = question_set.public_row(enriched)
         self.assertEqual(row['question_type_label'], '수치·사실 확인')
         self.assertEqual(row['category'], {'key': 'J2', 'name': '기술 위원'})
@@ -691,6 +703,27 @@ class QuestionUpdateRoundTest(unittest.TestCase):
         self.assertGreater(item['user_index'], 0.7)
         self.assertEqual(item['judgment_status'], '미완료')
         self.assertLessEqual(item['priority'], 2)
+
+    def test_next_round_moves_failed_questions_sooner_and_completed_ones_later(self):
+        """다음 회차: 지난 회차 미완료는 앞으로, 완료는 아직 안 물은 질문 뒤로(빼지는 않음)."""
+        analysis = agent_analysis()
+        by_band = {}
+        for q in analysis['questions']:
+            by_band.setdefault(int(q.get('priority') or 3), []).append(q['id'])
+        band = next(b for b, ids in sorted(by_band.items()) if len(ids) >= 3 and 2 <= b <= 4)
+        failed, done, untouched = by_band[band][:3]
+        doc_store.record_judgment(self.project_id, failed, 'q', 'incomplete', 'round-1')
+        doc_store.record_judgment(self.project_id, done, 'q', 'complete', 'round-1')
+        state = self.round_state(self.start()['round_id'])
+        item = {q['id']: q for q in state['questions']}
+        self.assertEqual(item[failed]['priority'], band - 1)
+        self.assertEqual(item[untouched]['priority'], band)
+        self.assertEqual(item[done]['priority'], band + 1)
+        self.assertIn('미완료', item[failed]['priority_reason'])
+        self.assertIn('완료', item[done]['priority_reason'])
+        score = {qid: item[qid]['queue_score'] for qid in (failed, untouched, done)}
+        self.assertLess(score[failed], score[untouched])
+        self.assertLess(score[untouched], score[done])
 
     def test_complete_moves_siblings_later_and_legacy_rounds_do_not_use_the_agent(self):
         UpdateGateway.update_status = 'complete'
