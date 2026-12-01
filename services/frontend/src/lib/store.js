@@ -8,10 +8,10 @@ import { documentProgress } from './projectProgress.js'
 import { prepView } from './prepProgress.js'
 import { loadLivePrep } from './livePanel.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
-import { seedFieldData } from './fieldData.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
+const RETIRED_FIELD_DATA_IDS = new Set(['fd1', 'fd2'])
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
 const DATA_VER = 45 // 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
@@ -99,12 +99,9 @@ function seedEvents() {
 // 예전 모양(date · time · kind) 일정을 기간 모양으로
 const fixEvent = (e) => (e.start ? e : { id: e.id, pid: e.pid || '', title: e.title, start: e.date, end: e.date, allDay: !e.time, t1: e.time || '', t2: '' })
 
-// 현장데이터(도입 전 보유 데이터) · 공통 연결 · 알림 예시 (목업만, 11/30). 처음 여는 브라우저(seed)와 예전 저장분(migrate) 모두에 넣음
-//   백엔드 연결 모드는 알림·현장데이터를 서버에서 조회하므로 예시를 넣지 않음
+// 알림 예시는 목업 모드에서만 넣는다.
 function addMockExtras(st) {
   if (LIVE) return st
-  if (!st.fieldSeeded) { st.fieldData = [...seedFieldData(), ...(st.fieldData || [])]; st.fieldSeeded = true }
-  st.dataCommon ||= ['fd1']
   if (st.notiSeeded !== 2) { st.notis = seedNotis(st.proposals || []); st.notiSeeded = 2 } // 11/30: 안 읽은 알림 7개로 다시 (숫자 배지 확인용)
   return st
 }
@@ -247,6 +244,13 @@ function migrate(st) {
   if (!st.events.some((e) => e.cat === 'etc')) st.cats = st.cats.filter((c) => c.id !== 'etc')
   for (const e of st.events) e.cat ||= 'ev'
   st.trash ||= []
+  if (!LIVE) {
+    // 이전 목업의 샘플 자료와 해당 샘플을 가리키는 알림·공통 연결을 정리한다.
+    st.fieldData = (st.fieldData || []).filter(data => !RETIRED_FIELD_DATA_IDS.has(data.id))
+    st.dataCommon = (st.dataCommon || []).filter(id => !RETIRED_FIELD_DATA_IDS.has(id))
+    st.notis = (st.notis || []).filter(noti => noti.type !== 'FIELD_DATA_READY' || !RETIRED_FIELD_DATA_IDS.has(noti.fid))
+    delete st.fieldSeeded
+  }
   addMockExtras(st)
   // 심사위원 구성 라이브러리(목업 예시). 예시 구성은 한 번만 넣고, 사용자가 저장한 구성은 그대로 둠
   if (!st.libSeeded) { st.library = [...seedLibrary(), ...(st.library || [])]; st.libSeeded = true }
@@ -271,6 +275,10 @@ function load() {
       if (value && typeof value.face === 'string' && 'key' in value) {
         value.avatarId ??= legacyAvatarId(value.face)
         delete value.face
+      }
+      // 이전 목업에서 저장한 위원마다 사라진 샘플 연결만 제거한다.
+      if (!LIVE && typeof value?.key === 'string' && Array.isArray(value.data)) {
+        value.data = value.data.filter(id => !RETIRED_FIELD_DATA_IDS.has(id))
       }
       if (!LIVE && value && typeof value.rank === 'string' && Object.hasOwn(OLD_RANK, value.rank)) value.rank = OLD_RANK[value.rank] // 예전 직책 이름 (목업만. 백엔드 모드는 서버 직책 이름 그대로)
       return value
@@ -299,15 +307,13 @@ function seedNotis(proposals) {
   const ps = proposals.filter((p) => p.status === 'ready')
   const out = []
   let k = 0
-  const add = (o, min, read = false) => out.push({ id: 'n' + ++k, at: now - min * M, read, ...o })
+  const add = (o, min) => out.push({ id: 'n' + ++k, at: now - min * M, ...o })
   for (const p of ps) {
     const ss = [...(p.sessions || [])].reverse().slice(0, 2)
     for (const s of ss) add({ type: 'SESSION_REPORT_READY', pid: p.id, pname: p.name, sno: s.no, slabel: `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차` }, 20 + k * 37)
     add({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name }, 60 + k * 41)
   }
-  add({ type: 'FIELD_DATA_READY', fid: 'fd2', pname: '△△시 교통 빅데이터 플랫폼' }, 320)
-  add({ type: 'FIELD_DATA_READY', fid: 'fd1', pname: '○○공사 통합 데이터 허브 구축' }, 1500, true)
-  return out.slice(0, 9).map((n, i) => ({ ...n, read: n.read || i >= 7 }))
+  return out.slice(0, 9).map((n, i) => ({ ...n, read: i >= 7 }))
 }
 export function pushNoti(n) {
   store.notis = [{ id: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), at: Date.now(), read: false, ...n }, ...(store.notis || [])].slice(0, 50)
