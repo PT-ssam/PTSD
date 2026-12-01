@@ -108,6 +108,24 @@ class S3Storage:
                 return None
             raise
 
+    def list_objects(self, prefix: str) -> list[dict]:
+        """prefix 아래 객체 [{key, last_modified(datetime), size}] (페이지를 모두 읽는다)."""
+        out: list[dict] = []
+        token = None
+        while True:
+            kwargs = {'Bucket': self.bucket, 'Prefix': prefix}
+            if token:
+                kwargs['ContinuationToken'] = token
+            response = self._client.list_objects_v2(**kwargs)
+            for item in response.get('Contents') or []:
+                out.append({'key': item['Key'], 'last_modified': item.get('LastModified'), 'size': item.get('Size')})
+            if not response.get('IsTruncated'):
+                return out
+            token = response.get('NextContinuationToken')
+
+    def delete_key(self, key: str) -> None:
+        self._client.delete_object(Bucket=self.bucket, Key=key)
+
     def object_exists(self, key: str) -> bool:
         """Check the final object without downloading its contents."""
         from botocore.exceptions import ClientError

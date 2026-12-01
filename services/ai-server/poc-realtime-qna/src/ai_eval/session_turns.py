@@ -99,6 +99,8 @@ class TurnLogic:
         self._tasks: set[asyncio.Task] = set()
         self._main_asked = 0
         self._followups_asked = 0
+        # ① 실시간 STT keyterm(제안 용어 사전). 세션 시작 뒤 백그라운드로 읽는다. None 이면 오디오 계층이 기본값을 쓴다.
+        self.stt_keyterms: list[str] | None = None
 
     # ------------------------------------------------------------ TurnHandler
 
@@ -118,11 +120,27 @@ class TurnLogic:
                              'voice': mapped.get('voice')})
         ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
                  'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
+        self._spawn(self._load_stt_keyterms())
         first = await asyncio.to_thread(self._turn_question, started['turn']['turn_id'])
         await self._send(first)
         return ready
 
-    async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None) -> None:
+    async def _load_stt_keyterms(self) -> None:
+        """제안 용어 사전 → Deepgram keyterm(실험 03번: 문서 용어, 숫자 제외, 50개). 세션 시작을 막지 않는다."""
+        from . import deepgram_stt, term_dictionary
+
+        def load():
+            return deepgram_stt.select_keyterms(term_dictionary.load_dictionary(self.project_id).terms)
+        try:
+            self.stt_keyterms = await asyncio.to_thread(load)
+        except Exception:
+            logger.warning('session %s: STT keyterms unavailable; streaming without the proposal dictionary',
+                           self.ctx.session_id if self.ctx else '-', exc_info=True)
+
+    async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None, *,
+                          audio: bytes | None = None, stt: dict | None = None) -> None:
+        """audio: 이 턴의 16 kHz PCM(보고서용 최종 전사 · 저장), stt: 실시간 전사 정보. stt 가 있으면 음성 회차 경로
+        (판단은 실시간 전사, 최종 전사는 rounds 'stt' 작업)로 기록한다."""
         if self.round_id is None or self.ended:
             return
         if turn_id != self.current_turn_id:
@@ -133,7 +151,8 @@ class TurnLogic:
         duration = max(0.0, time.monotonic() - (self.asked_at or time.monotonic()))
         started = time.perf_counter()
         try:
-            result, question = await asyncio.to_thread(self._answer, turn_id, text, duration)
+            result, question = await asyncio.to_thread(self._answer, turn_id, text, duration,
+                                                       None if reason == 'NO_SPEECH' else audio, stt)
         except rounds.RoundConflict as exc:
             await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
                                                       'message': str(exc)})
@@ -191,6 +210,17 @@ class TurnLogic:
 
     async def send_interruption(self, question: OutgoingQuestion) -> None:
         await self._send(question, count=False)
+
+    async def on_turn_interrupted(self, turn_id: str, *, audio: bytes | None, stt: dict | None = None) -> None:
+        """끼어들기로 끊긴 턴의 음성: 실시간 partial 로 남은 답변에 붙여 보고서용 최종 전사를 돌린다(판단은 그대로)."""
+        if self.round_id is None or not audio:
+            return
+        from . import deepgram_stt
+        try:
+            await asyncio.to_thread(rounds.attach_part_audio, self.round_id, self.owner, turn_id=turn_id,
+                                    audio=deepgram_stt.wav_bytes(audio), live_stt=stt)
+        except Exception:
+            logger.warning('could not attach the interrupted answer audio for turn %s', turn_id, exc_info=True)
 
     async def on_answer_finish(self, turn_id: str) -> None:
         """No-op: the audio layer emits turn.end reason=MANUAL and then calls on_turn_end."""
@@ -303,9 +333,14 @@ class TurnLogic:
             purpose=(question.get('purpose') or None) if followup else None,
             delivery=delivery)
 
-    def _answer(self, turn_id: str, text: str, duration: float):
+    def _answer(self, turn_id: str, text: str, duration: float, audio: bytes | None = None, stt: dict | None = None):
+        voice: dict = {}
+        if stt is not None:
+            from . import deepgram_stt
+            voice = {'live_stt': stt,
+                     'audio': ('turn.wav', 'audio/wav', deepgram_stt.wav_bytes(audio)) if audio else None}
         result = rounds.answer_turn(self.round_id, self.owner, turn_id=turn_id, transcript=text,
-                                    duration_sec=round(duration, 1))
+                                    duration_sec=round(duration, 1), **voice)
         if result.get('pending_return'):
             # 음성 회차: 끼어든 질문에 답하면 원래 질문은 끼어들기 전까지의 답으로 판정하고 다음 질문으로 넘어간다
             result = rounds.return_after_interruption(self.round_id, self.owner, 'next')

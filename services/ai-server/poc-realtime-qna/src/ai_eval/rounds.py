@@ -20,6 +20,7 @@ import copy
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -341,6 +342,9 @@ def _asked_ids(state: dict) -> set[str]:
 # ---------------------------------------------------------------- background work & TTS prefetch
 
 _BG = ThreadPoolExecutor(max_workers=int(os.environ.get('PTSSAM_ROUND_BG_WORKERS', '6')), thread_name_prefix='round-bg')
+# 보고서용 최종 STT(음성 저장 + Deepgram REST, 턴당 3~11초 대기)는 따로 돌려 판단 · 다음 질문 고르기 작업이 밀리지 않게 한다.
+_STT_POOL = ThreadPoolExecutor(max_workers=int(os.environ.get('PTSSAM_ROUND_STT_WORKERS', '2')),
+                               thread_name_prefix='round-stt')
 _TTS_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix='round-tts')
 _bg_futures: dict[str, set[tuple[str, Future]]] = {}
 _bg_guard = threading.Lock()
@@ -358,7 +362,8 @@ def _guarded(fn: Callable[..., Any], *args) -> Any:
 
 
 def _background(round_id: str, kind: str, fn: Callable[..., Any], *args) -> Future:
-    future = _BG.submit(contextvars.copy_context().run, _guarded, fn, *args)
+    pool = _STT_POOL if kind == 'stt' else _BG
+    future = pool.submit(contextvars.copy_context().run, _guarded, fn, *args)
     entry = (kind, future)
     with _bg_guard:
         _bg_futures.setdefault(round_id, set()).add(entry)
@@ -571,6 +576,17 @@ def _join_answer(answer: dict) -> None:
         answer.pop('stt_corrections', None)
 
 
+def judge_text(answer: dict | None) -> str:
+    """판단(luna)이 읽는 답변 글자. 음성 회차 part(judge_on=live)는 실시간 전사(live_transcript)만 쓰고, 보고서용 최종
+    전사가 먼저 끝나 transcript 가 바뀌었어도 판단 입력은 바뀌지 않는다. 그 밖의 part 는 예전처럼 transcript."""
+    texts = []
+    for part in (answer or {}).get('parts') or []:
+        text = part.get('live_transcript', part['transcript']) if part.get('judge_on') == 'live' else part['transcript']
+        if text.strip():
+            texts.append(text.strip())
+    return ' '.join(texts)
+
+
 def _record_answer(state: dict, turn: dict, transcript: str, duration_sec: float, audio_file: str | None) -> dict:
     part = {'transcript': transcript, 'duration_sec': round(float(duration_sec or 0), 1), 'audio_file': audio_file,
             'seq': _next_seq(state), 'at': _now()}
@@ -670,12 +686,156 @@ def ensure_final_transcripts(round_id: str, owner: str | None, *, timeout: float
     row = get_round(round_id, owner)
     if row is None:
         return
-    pending = [(turn['id'], part['seq'], part['audio_file']) for turn in row['state']['turns']
+    pending = [(turn['id'], part) for turn in row['state']['turns']
                for part in (turn.get('answer') or {}).get('parts', []) if part.get('final_stt') == 'pending']
-    for turn_id, seq, audio_file in pending:
+    for turn_id, part in pending:
+        if part.get('judge_on') == 'live':
+            # 음성 회차: 작업이 사라졌으면(파드 재시작 등) 저장해 둔 턴 음성으로 다시 전사한다. 음성도 없으면 failed(실시간 전사 유지).
+            from . import turn_audio
+            wav = turn_audio.load(part.get('audio'))
+            _voice_final_job(round_id, owner, turn_id, part['seq'], wav or b'', store=False)
+            continue
+        audio_file = part.get('audio_file')
         path = audio_root() / round_id / str(audio_file or '')
         data = path.read_bytes() if audio_file and path.is_file() else b''
-        _final_stt_job(round_id, owner, turn_id, seq, data)
+        _final_stt_job(round_id, owner, turn_id, part['seq'], data)
+
+
+# ---------------------------------------------------------------- voice rounds: live (judgment) / final (report)
+#
+# 음성 회차(WS, session_turns)는 STT 를 두 갈래로 쓴다(deepgram_stt 모듈 설명):
+#   ① 실시간 전사(스트리밍) → part.live_transcript → 판단(luna). 판단은 최종 전사를 기다리지 않고, 다시 돌리지도 않는다.
+#   ② 턴 음성(WAV) 저장 + Deepgram REST(문서 keyterm, 후처리 OFF) → part.final_transcript → 보고서(terra).
+# part 기록: judge_on='live', live_transcript, final_transcript, final_stt(pending|done|failed),
+#            stt={'live': {...}, 'final': {...}}, audio={'store','key','bytes','status','stored_at'}.
+# transcript 는 "지금 쓸 수 있는 최선"(최종 전사가 끝나면 그것, 아니면 실시간 전사)이라 보고서 코드는 그대로 읽는다.
+
+def voice_final_stt() -> str:
+    """PTSSAM_VOICE_FINAL_STT: deepgram(DEEPGRAM_API_KEY 가 있으면 기본) | off."""
+    from . import deepgram_stt
+    raw = os.environ.get('PTSSAM_VOICE_FINAL_STT', '').strip().lower()
+    if raw == 'off':
+        return 'off'
+    return 'deepgram' if deepgram_stt.configured() else 'off'
+
+
+def _voice_final_transcript(project_id: str | None, wav: bytes) -> dict:
+    """② 보고서용 최종 전사: Deepgram REST + 제안 용어 사전 keyterm. 실험 11번처럼 후처리 교정은 끈다
+    (PTSSAM_VOICE_FINAL_CORRECTION=on 이면 켠다). 실패하면 text=''."""
+    from . import deepgram_stt
+    dictionary = term_dictionary.load_dictionary(project_id) if project_id else term_dictionary.Dictionary()
+    keyterms = deepgram_stt.final_keyterms(dictionary.terms if dictionary else ())
+    try:
+        result = deepgram_stt.transcribe_bytes_detailed(wav, keyterms)
+    except Exception as exc:
+        logger.warning('voice final STT failed (%s); keeping the live transcript', type(exc).__name__)
+        return {'text': '', 'raw': '', 'corrections': [], 'info': {'engine': 'deepgram-rest', 'error': type(exc).__name__,
+                                                                   'keyterms': len(keyterms)}}
+    text, corrections = result['text'], []
+    if text and dictionary and _env_on('PTSSAM_VOICE_FINAL_CORRECTION', 'off'):
+        try:
+            text, corrections = term_dictionary.correct_transcript(text, dictionary)
+        except Exception:
+            logger.exception('term correction failed; keeping the raw final transcript')
+            text, corrections = result['text'], []
+    info = {'engine': 'deepgram-rest', 'keyterms': result['keyterms'], 'model_versions': result['model_versions'],
+            'stt_ms': result['stt_ms']}
+    return {'text': text, 'raw': result['text'], 'corrections': corrections, 'info': info}
+
+
+def _voice_final_job(round_id: str, owner: str | None, turn_id: str, seq: int, wav: bytes, *, store: bool = True) -> None:
+    """'stt' 작업(_STT_POOL): 턴 음성 저장 ∥ 최종 전사 → part 반영. 판단 결과는 건드리지 않는다."""
+    from . import turn_audio
+    with log_context(round_id=round_id, turn_id=turn_id, purpose='final_stt'):
+        row = get_round(round_id, owner)
+        if row is None:
+            return
+        part = next((p for p in ((_turn(row['state'], turn_id) or {}).get('answer') or {}).get('parts', [])
+                     if p['seq'] == seq), None)
+        meta = (part or {}).get('audio')
+        saved: dict = {}
+        saver = None
+        if store and wav and isinstance(meta, dict) and meta.get('status') == 'pending':
+            def save():
+                started = time.perf_counter()
+                try:
+                    turn_audio.save(meta, wav)
+                    saved.update(status='stored', stored_at=_now(), save_ms=round((time.perf_counter() - started) * 1000))
+                except Exception as exc:
+                    logger.warning('could not store turn audio %s (%s)', meta.get('key'), type(exc).__name__)
+                    saved.update(status='failed', error=type(exc).__name__)
+            saver = threading.Thread(target=contextvars.copy_context().run, args=(save,), daemon=True,
+                                     name='turn-audio-save')
+            saver.start()
+        final_on = (part or {}).get('final_stt') == 'pending' and voice_final_stt() != 'off'
+        result = _voice_final_transcript(row['project_id'], wav) if final_on and wav else None
+        if saver is not None:
+            saver.join()
+
+    def apply(state):
+        turn = _turn(state, turn_id)
+        target = next((p for p in ((turn or {}).get('answer') or {}).get('parts', []) if p['seq'] == seq), None)
+        if target is None:
+            return
+        if saved and isinstance(target.get('audio'), dict):
+            target['audio'].update(saved)
+        if target.get('final_stt') != 'pending':
+            return
+        if result is None or not result['text']:
+            target['final_stt'] = 'failed'          # 실시간 전사를 보고서에 그대로 쓴다
+            if result is not None:
+                target.setdefault('stt', {})['final'] = result['info']
+            _join_answer(turn['answer'])
+            return
+        _apply_final_transcript(turn, seq, result['text'], result['raw'], result['corrections'])
+        target['final_transcript'] = result['text']
+        target.setdefault('stt', {})['final'] = result['info']
+    try:
+        update_state(round_id, owner, apply)
+    except KeyError:
+        pass
+
+
+def _prepare_voice_part(round_id: str, owner: str | None, part: dict, turn_id: str, wav: bytes | None,
+                        live_stt: dict | None) -> Callable[[], Any] | None:
+    """음성 회차 part 에 실시간/최종 구분 기록을 붙이고, 'stt' 작업을 예약할 함수를 돌려준다(음성이 없으면 None)."""
+    from . import turn_audio
+    part['judge_on'] = 'live'
+    part['live_transcript'] = part['transcript']
+    part['stt'] = {'live': dict(live_stt or {})}
+    if not wav:
+        return None
+    meta = turn_audio.describe(round_id, part['seq'], turn_id, len(wav))
+    if meta is not None:
+        part['audio'] = meta
+    if voice_final_stt() != 'off':
+        part['final_stt'] = 'pending'
+    if meta is None and part.get('final_stt') != 'pending':
+        return None
+    seq = part['seq']
+    return lambda: _background(round_id, 'stt', _voice_final_job, round_id, owner, turn_id, seq, wav)
+
+
+def attach_part_audio(round_id: str, owner: str | None, *, turn_id: str, audio: bytes,
+                      live_stt: dict | None = None) -> bool:
+    """끼어들기로 끊긴 턴: interrupt_check 가 실시간 partial 로 남긴 마지막 part 에 턴 음성을 붙이고 최종 전사를 예약한다.
+    (끊기기 직전까지 한 말이 partial 에 빠졌어도 보고서에는 최종 전사로 들어간다.) 붙였으면 True."""
+    with round_lock(round_id):
+        row = get_round(round_id, owner)
+        if row is None:
+            return False
+        state = row['state']
+        turn = _turn(state, turn_id)
+        parts = ((turn or {}).get('answer') or {}).get('parts') or []
+        part = parts[-1] if parts else None
+        if part is None or part.get('judge_on') == 'live' or part.get('audio') or part.get('audio_file'):
+            return False
+        job = _prepare_voice_part(round_id, owner, part, turn_id, audio, live_stt)
+        _join_answer(turn['answer'])
+        _write_state(round_id, owner, state)
+    if job is not None:
+        job()
+    return True
 
 
 # ---------------------------------------------------------------- turn processing
@@ -851,7 +1011,7 @@ def next_select_collect(round_id: str, owner: str | None) -> dict:
     payload = {
         'judges': [{'key': judge['key'], 'name': judge.get('name'), 'focus': judge.get('focus')} for judge in state['judges']],
         'last_answer': ({'question': last['text'], 'judge_key': last['judge_key'],
-                         'answer': (last['answer'].get('transcript') or '')[:400],
+                         'answer': judge_text(last['answer'])[:400],
                          'judgment': ({'status': last['judgment']['status'],
                                        'missing_points': last['judgment'].get('missing_points', [])[:3]}
                                       if last.get('judgment') else None)} if last else None),
@@ -962,7 +1122,7 @@ def _turn_context(round_id: str, owner: str | None, turn_id: str) -> tuple[dict,
     state = row['state']
     turn = _turn(state, turn_id)
     current = _question(state, turn['question_id'])
-    return state, turn, current, ((turn.get('answer') or {}).get('transcript') or '').strip()
+    return state, turn, current, judge_text(turn.get('answer')).strip()
 
 
 def _judgment_inputs(state: dict, turn: dict, current: dict) -> tuple[str, list[dict]]:
@@ -1399,9 +1559,12 @@ def _pop_after_wait(round_id: str, owner: str | None) -> tuple[dict | None, bool
 
 
 def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: str, duration_sec: float,
-                audio: tuple[str, str, bytes] | None = None) -> dict:
+                audio: tuple[str, str, bytes] | None = None, live_stt: dict | None = None) -> dict:
+    """live_stt 가 있으면 음성 회차(WS) 답변: 판단은 실시간 전사로 하고, audio(턴 WAV)는 'stt' 작업이 저장 · 최종 전사한다
+    (위 voice rounds 설명). 없으면 예전 경로(HTTP 녹음 업로드: 로컬 저장 + 판단 전에 최종 STT)."""
     started = time.perf_counter()
     jobs: list = []
+    voice = live_stt is not None
     with round_lock(round_id):
         row = get_round(round_id, owner)
         state = _require_active(row)
@@ -1410,11 +1573,16 @@ def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: s
             raise RoundConflict('현재 답변할 차례의 질문이 아닙니다.')
         store = _sync_store(state)
         jobs.extend(_recover_orphan_judgments(state, owner, store))
-        audio_file = _save_audio(round_id, turn_id, audio)
+        audio_file = None if voice else _save_audio(round_id, turn_id, audio)
         part = _record_answer(state, turn, transcript.strip(), duration_sec, audio_file)
         audio_bytes = audio[2] if audio_file else None
         if audio_file and _final_stt_enabled():
             part['final_stt'] = 'pending'
+        if voice:
+            stt_job = _prepare_voice_part(round_id, owner, part, turn_id, audio[2] if audio else None, live_stt)
+            _join_answer(turn['answer'])
+            if stt_job is not None:
+                jobs.append(stt_job)
         if turn['kind'] == 'INTERRUPTION':
             original = _turn(state, turn['parent_turn_id'])
             # Enough for the UI to draw the return choice after a reload: who asked the original question.
@@ -1422,7 +1590,7 @@ def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: s
                                        'question_no': original['question_no'], 'interruption_turn_id': turn['id'],
                                        'interruption_judge_key': turn['judge_key']}
             state['current_turn_id'] = None
-            if part.get('final_stt') == 'pending':
+            if part.get('final_stt') == 'pending' and not voice:
                 jobs.append(lambda: _background(round_id, 'stt', _final_stt_job, round_id, owner, turn_id,
                                                 part['seq'], audio_bytes))
             _write_state(round_id, owner, state)
@@ -1432,7 +1600,8 @@ def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: s
             return {'judgment': None, 'judgment_pending': False, 'turn': None, 'ended': False, 'propagations': [],
                     'counts': counts(state), 'pending_return': state['pending_return'], 'timing': timing,
                     'notices': ['끼어들기 질문에 대한 답변을 기록했습니다. 원래 질문으로 돌아갈지 다음 질문으로 넘어갈지 선택해 주세요.']}
-        jobs.append(_schedule_judgment(state, turn, part, audio_bytes, allow_followups=True, owner=owner, store=store))
+        jobs.append(_schedule_judgment(state, turn, None if voice else part, audio_bytes, allow_followups=True,
+                                       owner=owner, store=store))
         next_turn = _pop_turn(state, store)
         _write_state(round_id, owner, state)
         _run_jobs(jobs)
@@ -1572,7 +1741,8 @@ def _spawn(target: Callable[..., Any], *args) -> None:
 
 def turn_answered(turn: dict) -> bool:
     """A turn counts as answered if any answer part has text or a recording (an interrupted partial counts)."""
-    return any(part['transcript'].strip() or part.get('audio_file') for part in (turn.get('answer') or {}).get('parts', []))
+    return any(part['transcript'].strip() or part.get('audio_file') or part.get('audio')
+               for part in (turn.get('answer') or {}).get('parts', []))
 
 
 def answered_count(state: dict) -> int:
@@ -1682,11 +1852,11 @@ def delete_round(round_id: str, owner: str | None) -> None:
         logger.warning('could not delete the live question set of round %s (it expires by TTL)', round_id)
     from .proposals import delete_round_vectors  # lazy: proposals imports round modules
     delete_round_vectors(round_id)               # follow-up vectors q:<round_id> (never raises)
+    from . import turn_audio
+    turn_audio.delete_round(round_id)            # S3 턴 음성(never raises)
     directory = audio_root() / round_id
     if directory.is_dir():
-        for path in directory.iterdir():
-            path.unlink(missing_ok=True)
-        directory.rmdir()
+        shutil.rmtree(directory, ignore_errors=True)   # 녹음 파일 + turn-audio/(로컬 턴 음성)
 
 
 def audio_path(round_id: str, owner: str | None, turn_id: str) -> Path | None:
