@@ -51,7 +51,7 @@ public class AdminService {
         return adminRepository.findAllActiveUsers().collectList();
     }
 
-    public Mono<AdminUserItem> createUser(CreateAdminUserRequest request) {
+    public Mono<AdminUserItem> createUser(long actorUserId, int actorAuthVersion, CreateAdminUserRequest request) {
         if (PasswordPolicy.exceedsBcryptLimit(request.password())) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "비밀번호가 허용 길이를 초과했습니다."));
         }
@@ -59,27 +59,27 @@ public class AdminService {
         String name = request.name().trim();
         UserRole role = request.role() != null ? request.role() : UserRole.USER;
 
-        return adminRepository.existsActiveEmail(email)
-                .flatMap(exists -> {
-                    if (Boolean.TRUE.equals(exists)) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "이미 등록된 이메일입니다."));
-                    }
-                    return Mono.fromCallable(() -> passwordEncoder.encode(request.password()))
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .flatMap(hash -> adminRepository.insertUser(email, hash, name, role));
-                });
+        return Mono.fromCallable(() -> passwordEncoder.encode(request.password()))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(hash -> transactions.transactional(
+                        adminRepository.lockAdminMutation()
+                                .then(Mono.defer(() -> verifyActiveAdmin(actorUserId, actorAuthVersion)))
+                                .then(Mono.defer(() -> adminRepository.existsActiveEmail(email)))
+                                .flatMap(exists -> Boolean.TRUE.equals(exists)
+                                        ? Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "이미 등록된 이메일입니다."))
+                                        : adminRepository.insertUser(email, hash, name, role))
+                ));
     }
 
-    public Mono<AdminUserItem> updateRole(long actorUserId, long targetUserId, UserRole role) {
+    public Mono<AdminUserItem> updateRole(long actorUserId, int actorAuthVersion, long targetUserId, UserRole role) {
         if (actorUserId == targetUserId) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "본인의 권한은 변경할 수 없습니다."));
         }
         return transactions.transactional(
-                adminRepository.lockActiveAdminIds().collectList()
+                adminRepository.lockAdminMutation()
+                        .then(Mono.defer(() -> verifyActiveAdmin(actorUserId, actorAuthVersion)))
+                        .then(Mono.defer(() -> adminRepository.lockActiveAdminIds().collectList()))
                         .flatMap(adminIds -> {
-                            if (!adminIds.contains(actorUserId)) {
-                                return Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN, "관리자 권한이 없습니다."));
-                            }
                             if (role != UserRole.ADMIN && adminIds.contains(targetUserId) && adminIds.size() <= 1) {
                                 return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최소 1명의 관리자가 남아 있어야 합니다."));
                             }
@@ -89,14 +89,16 @@ public class AdminService {
         );
     }
 
-    public Mono<Void> resetPassword(long targetUserId, String rawPassword) {
+    public Mono<Void> resetPassword(long actorUserId, int actorAuthVersion, long targetUserId, String rawPassword) {
         if (PasswordPolicy.exceedsBcryptLimit(rawPassword)) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "비밀번호가 허용 길이를 초과했습니다."));
         }
         return Mono.fromCallable(() -> passwordEncoder.encode(rawPassword))
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(hash -> transactions.transactional(
-                        userRepository.lockActiveUser(targetUserId)
+                        adminRepository.lockAdminMutation()
+                                .then(Mono.defer(() -> verifyActiveAdmin(actorUserId, actorAuthVersion)))
+                                .then(Mono.defer(() -> userRepository.lockActiveUser(targetUserId)))
                                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "사용자를 찾을 수 없습니다.")))
                                 .flatMap(sessionRepository::hasInProgress)
                                 .flatMap(inProgress -> Boolean.TRUE.equals(inProgress)
@@ -108,16 +110,15 @@ public class AdminService {
                 ));
     }
 
-    public Mono<Void> deleteUser(long actorUserId, long targetUserId) {
+    public Mono<Void> deleteUser(long actorUserId, int actorAuthVersion, long targetUserId) {
         if (actorUserId == targetUserId) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "본인 계정은 삭제할 수 없습니다."));
         }
         return transactions.transactional(
-                adminRepository.lockActiveAdminIds().collectList()
+                adminRepository.lockAdminMutation()
+                        .then(Mono.defer(() -> verifyActiveAdmin(actorUserId, actorAuthVersion)))
+                        .then(Mono.defer(() -> adminRepository.lockActiveAdminIds().collectList()))
                         .flatMap(adminIds -> {
-                            if (!adminIds.contains(actorUserId)) {
-                                return Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN, "관리자 권한이 없습니다."));
-                            }
                             if (adminIds.contains(targetUserId) && adminIds.size() <= 1) {
                                 return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최소 1명의 관리자가 남아 있어야 합니다."));
                             }
@@ -132,6 +133,13 @@ public class AdminService {
                                     .then();
                         })
         );
+    }
+
+    private Mono<Void> verifyActiveAdmin(long actorUserId, int actorAuthVersion) {
+        return adminRepository.isActiveAdmin(actorUserId, actorAuthVersion)
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN, "관리자 권한이 없습니다.")))
+                .then();
     }
 
     public Mono<AdminOverviewResponse> getOverview() {

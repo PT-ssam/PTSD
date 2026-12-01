@@ -8,12 +8,13 @@ import com.ptssam.backendapi.domain.admin.dto.AdminDtos.ResetPasswordRequest;
 import com.ptssam.backendapi.domain.admin.dto.AdminDtos.UpdateAdminRoleRequest;
 import com.ptssam.backendapi.domain.admin.service.AdminService;
 import com.ptssam.backendapi.global.response.ApiResponse;
+import com.ptssam.backendapi.global.security.JwtService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.annotation.CurrentSecurityContext;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -42,37 +43,39 @@ public class AdminController {
 
     @PostMapping("/users")
     public Mono<ResponseEntity<ApiResponse<AdminUserItem>>> createUser(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
             @Valid @RequestBody CreateAdminUserRequest request
     ) {
-        return adminService.createUser(request)
+        return adminService.createUser(claims.userId(), claims.authVersion(), request)
                 .map(user -> ApiResponse.respond(HttpStatus.CREATED, "계정을 생성했습니다.", user));
     }
 
     @PatchMapping("/users/{userId}/role")
     public Mono<ResponseEntity<ApiResponse<AdminUserItem>>> updateRole(
-            @AuthenticationPrincipal Long actorUserId,
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
             @PathVariable("userId") @Positive long targetUserId,
             @Valid @RequestBody UpdateAdminRoleRequest request
     ) {
-        return adminService.updateRole(actorUserId, targetUserId, request.role())
+        return adminService.updateRole(claims.userId(), claims.authVersion(), targetUserId, request.role())
                 .map(user -> ApiResponse.respond(HttpStatus.OK, "권한을 변경했습니다.", user));
     }
 
     @PostMapping("/users/{userId}/reset-password")
     public Mono<ResponseEntity<ApiResponse<Void>>> resetPassword(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
             @PathVariable("userId") @Positive long targetUserId,
             @Valid @RequestBody ResetPasswordRequest request
     ) {
-        return adminService.resetPassword(targetUserId, request.password())
+        return adminService.resetPassword(claims.userId(), claims.authVersion(), targetUserId, request.password())
                 .thenReturn(ApiResponse.respond(HttpStatus.OK, "비밀번호를 초기화했습니다.", null));
     }
 
     @DeleteMapping("/users/{userId}")
     public Mono<ResponseEntity<ApiResponse<Void>>> deleteUser(
-            @AuthenticationPrincipal Long actorUserId,
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
             @PathVariable("userId") @Positive long targetUserId
     ) {
-        return adminService.deleteUser(actorUserId, targetUserId)
+        return adminService.deleteUser(claims.userId(), claims.authVersion(), targetUserId)
                 .thenReturn(ApiResponse.respond(HttpStatus.OK, "계정을 삭제했습니다.", null));
     }
 

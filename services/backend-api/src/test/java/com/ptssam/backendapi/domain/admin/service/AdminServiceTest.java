@@ -55,14 +55,17 @@ class AdminServiceTest {
         lenient().when(transactionManager.getReactiveTransaction(any())).thenReturn(Mono.just(tx));
         lenient().when(transactionManager.commit(any())).thenReturn(Mono.empty());
         lenient().when(transactionManager.rollback(any())).thenReturn(Mono.empty());
+        lenient().when(adminRepository.lockAdminMutation()).thenReturn(Mono.empty());
+        lenient().when(adminRepository.isActiveAdmin(1L, 0)).thenReturn(Mono.just(true));
         adminService = new AdminService(adminRepository, userRepository, sessionRepository, passwordEncoder, transactionManager);
     }
 
     @Test
     void createUserRejectsDuplicateEmail() {
+        when(passwordEncoder.encode("Test1234!")).thenReturn("HASHED");
         when(adminRepository.existsActiveEmail("dup@ptsd.demo")).thenReturn(Mono.just(true));
 
-        StepVerifier.create(adminService.createUser(
+        StepVerifier.create(adminService.createUser(1L, 0,
                 new CreateAdminUserRequest(" DUP@ptsd.demo ", "테스터", "Test1234!", UserRole.USER)))
                 .expectErrorSatisfies(err -> {
                     assertThat(err).isInstanceOf(ResponseStatusException.class);
@@ -72,9 +75,23 @@ class AdminServiceTest {
     }
 
     @Test
+    void createUserRejectsDemotedActor() {
+        when(passwordEncoder.encode("Test1234!")).thenReturn("HASHED");
+        when(adminRepository.isActiveAdmin(1L, 0)).thenReturn(Mono.just(false));
+
+        StepVerifier.create(adminService.createUser(1L, 0,
+                new CreateAdminUserRequest("new@ptsd.demo", "신규", "Test1234!", UserRole.USER)))
+                .expectErrorSatisfies(err -> {
+                    assertThat(err).isInstanceOf(ResponseStatusException.class);
+                    assertThat(((ResponseStatusException) err).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+                })
+                .verify();
+    }
+
+    @Test
     void createUserRejectsPasswordExceedingBcryptLimit() {
         String tooLong = "a".repeat(73);
-        StepVerifier.create(adminService.createUser(
+        StepVerifier.create(adminService.createUser(1L, 0,
                 new CreateAdminUserRequest("new@ptsd.demo", "신규", tooLong, UserRole.USER)))
                 .expectErrorSatisfies(err -> {
                     assertThat(err).isInstanceOf(ResponseStatusException.class);
@@ -90,7 +107,7 @@ class AdminServiceTest {
         AdminUserItem saved = new AdminUserItem("10", "new@ptsd.demo", "신규", UserRole.USER, null, null, OffsetDateTime.now());
         when(adminRepository.insertUser("new@ptsd.demo", "HASHED", "신규", UserRole.USER)).thenReturn(Mono.just(saved));
 
-        StepVerifier.create(adminService.createUser(
+        StepVerifier.create(adminService.createUser(1L, 0,
                 new CreateAdminUserRequest("NEW@ptsd.demo", " 신규 ", "Test1234!", null)))
                 .expectNext(saved)
                 .verifyComplete();
@@ -98,7 +115,7 @@ class AdminServiceTest {
 
     @Test
     void updateRoleBlocksSelfChange() {
-        StepVerifier.create(adminService.updateRole(1L, 1L, UserRole.USER))
+        StepVerifier.create(adminService.updateRole(1L, 0, 1L, UserRole.USER))
                 .expectErrorSatisfies(err -> {
                     assertThat(err).isInstanceOf(ResponseStatusException.class);
                     assertThat(((ResponseStatusException) err).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -112,7 +129,7 @@ class AdminServiceTest {
         when(userRepository.lockActiveUser(2L)).thenReturn(Mono.just(2L));
         when(sessionRepository.hasInProgress(2L)).thenReturn(Mono.just(true));
 
-        StepVerifier.create(adminService.deleteUser(1L, 2L))
+        StepVerifier.create(adminService.deleteUser(1L, 0, 2L))
                 .expectErrorSatisfies(err -> {
                     assertThat(err).isInstanceOf(ResponseStatusException.class);
                     assertThat(((ResponseStatusException) err).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -126,7 +143,7 @@ class AdminServiceTest {
         when(userRepository.lockActiveUser(2L)).thenReturn(Mono.just(2L));
         when(sessionRepository.hasInProgress(2L)).thenReturn(Mono.just(true));
 
-        StepVerifier.create(adminService.resetPassword(2L, "NewPass123!"))
+        StepVerifier.create(adminService.resetPassword(1L, 0, 2L, "NewPass123!"))
                 .expectErrorSatisfies(err -> {
                     assertThat(err).isInstanceOf(ResponseStatusException.class);
                     assertThat(((ResponseStatusException) err).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);

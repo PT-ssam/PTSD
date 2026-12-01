@@ -110,6 +110,31 @@ public class AdminRepository {
                 .rowsUpdated();
     }
 
+    private static final long ADMIN_MUTATION_LOCK_KEY = 265001L;
+
+    public Mono<Void> lockAdminMutation() {
+        return databaseClient.sql("SELECT pg_advisory_xact_lock(:key)")
+                .bind("key", ADMIN_MUTATION_LOCK_KEY)
+                .fetch()
+                .rowsUpdated()
+                .then();
+    }
+
+    public Mono<Boolean> isActiveAdmin(long userId, int authVersion) {
+        return databaseClient.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM users
+                    WHERE id = :id AND auth_version = :authVersion
+                      AND role = 'ADMIN' AND deleted_at IS NULL
+                )
+                """)
+                .bind("id", userId)
+                .bind("authVersion", authVersion)
+                .mapValue(Boolean.class)
+                .one()
+                .defaultIfEmpty(false);
+    }
+
     public Flux<Long> lockActiveAdminIds() {
         return databaseClient.sql("""
                 SELECT id FROM users
@@ -204,7 +229,7 @@ public class AdminRepository {
                            CAST(j.job_id AS text) AS job_id,
                            p.id AS project_id, p.title AS project_title,
                            COALESCE(j.error_code, j.index_error_code, 'FAILED') AS error_code,
-                           j.indexed_at AS occurred_at
+                           COALESCE(j.indexed_at, p.updated_at) AS occurred_at
                     FROM project_file_embedding_jobs j
                     JOIN project_files f ON f.id = j.file_id
                     JOIN projects p ON p.id = f.project_id

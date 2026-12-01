@@ -52,8 +52,9 @@ public class AccountWithdrawalService {
     }
 
     private Mono<Void> softDelete(long userId, String verifiedHash) {
-        // 마지막 관리자 탈퇴를 막기 위해 활성 관리자 잠금을 먼저 확인한 뒤, 사용자 잠금과 진행 중 세션을 검사한다.
-        return adminRepository.lockActiveAdminIds().collectList()
+        // 관리자 변경 트랜잭션과 동일한 어드바이저리 락으로 직렬화한 뒤 잔여 관리자 수·진행 중 세션을 검사한다.
+        return adminRepository.lockAdminMutation()
+                .then(adminRepository.lockActiveAdminIds().collectList())
                 .flatMap(adminIds -> {
                     if (adminIds.contains(userId) && adminIds.size() <= 1) {
                         return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최소 1명의 관리자가 남아 있어야 합니다."));

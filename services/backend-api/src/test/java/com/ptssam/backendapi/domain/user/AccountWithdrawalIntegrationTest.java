@@ -104,36 +104,53 @@ class AccountWithdrawalIntegrationTest {
         @DisplayName("탈퇴 이메일로 재가입 → 새 회원 ID 발급·기존 소유권 미승계")
         @Test
         void reregistrationCreatesANewAccountWithoutInheritingOldOwnership() {
+            Long extraAdminId = database.sql("""
+                    INSERT INTO users (email, password, name, role)
+                    VALUES (:email, 'hash', '보조관리자', 'ADMIN') RETURNING id
+                    """).bind("email", "extra-admin-" + UUID.randomUUID() + "@ptsd.demo")
+                    .mapValue(Long.class).one().block(TIMEOUT);
+            try {
+                database.sql("UPDATE users SET role = 'ADMIN' WHERE id = :id")
+                        .bind("id", userId).then().block(TIMEOUT);
+                withdraw(PASSWORD).expectStatus().isNoContent();
+
+                String newPassword = "Different123!";
+                var registered = signUp(newPassword).expectStatus().isCreated().expectBody().returnResult();
+                newUserId = mapper.readTree(registered.getResponseBody()).path("data").path("userId").asLong();
+                assertThat(newUserId).isNotEqualTo(userId);
+                assertThat(users.findActiveRoleByIdAndAuthVersion(newUserId, 0).block(TIMEOUT)).isEqualTo("USER");
+                assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
+                assertThat(database.sql("SELECT user_id FROM projects WHERE id = :id")
+                        .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+                assertThat(database.sql("SELECT user_id FROM sessions WHERE id = :id")
+                        .bind("id", sessionId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
+
+                login(PASSWORD).expectStatus().isUnauthorized();
+                var loggedIn = login(newPassword).expectStatus().isOk().expectBody().returnResult();
+                var tokens = mapper.readTree(loggedIn.getResponseBody()).path("data");
+                String newAccess = tokens.path("accessToken").asString();
+                var newRefresh = jwt.validateRefreshToken(loggedIn.getResponseCookies().getFirst("refreshToken").getValue());
+                try {
+                    assertThat(jwt.validateAccessToken(newAccess).userId()).isEqualTo(newUserId);
+                    http.get().uri("/api/project/{id}", projectId).headers(headers -> headers.setBearerAuth(newAccess))
+                            .exchange().expectStatus().isNotFound();
+                    http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
+                            .exchange().expectStatus().isUnauthorized();
+                    signUp(newPassword).expectStatus().isEqualTo(HttpStatus.CONFLICT);
+                } finally {
+                    refreshTokens.delete(newRefresh.tokenId(), newUserId).block(TIMEOUT);
+                }
+            } finally {
+                if (extraAdminId != null) users.deleteById(extraAdminId).block(TIMEOUT);
+            }
+        }
+
+        @DisplayName("유일한 관리자 탈퇴 요청 → 409 반환")
+        @Test
+        void blocksWithdrawalOfLastRemainingAdmin() {
             database.sql("UPDATE users SET role = 'ADMIN' WHERE id = :id")
                     .bind("id", userId).then().block(TIMEOUT);
-            withdraw(PASSWORD).expectStatus().isNoContent();
-
-            String newPassword = "Different123!";
-            var registered = signUp(newPassword).expectStatus().isCreated().expectBody().returnResult();
-            newUserId = mapper.readTree(registered.getResponseBody()).path("data").path("userId").asLong();
-            assertThat(newUserId).isNotEqualTo(userId);
-            assertThat(users.findActiveRoleByIdAndAuthVersion(newUserId, 0).block(TIMEOUT)).isEqualTo("USER");
-            assertThat(users.findById(userId).block(TIMEOUT).getDeletedAt()).isNotNull();
-            assertThat(database.sql("SELECT user_id FROM projects WHERE id = :id")
-                    .bind("id", projectId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
-            assertThat(database.sql("SELECT user_id FROM sessions WHERE id = :id")
-                    .bind("id", sessionId).mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(userId);
-
-            login(PASSWORD).expectStatus().isUnauthorized();
-            var loggedIn = login(newPassword).expectStatus().isOk().expectBody().returnResult();
-            var tokens = mapper.readTree(loggedIn.getResponseBody()).path("data");
-            String newAccess = tokens.path("accessToken").asString();
-            var newRefresh = jwt.validateRefreshToken(loggedIn.getResponseCookies().getFirst("refreshToken").getValue());
-            try {
-                assertThat(jwt.validateAccessToken(newAccess).userId()).isEqualTo(newUserId);
-                http.get().uri("/api/project/{id}", projectId).headers(headers -> headers.setBearerAuth(newAccess))
-                        .exchange().expectStatus().isNotFound();
-                http.get().uri(ME).headers(headers -> headers.setBearerAuth(access))
-                        .exchange().expectStatus().isUnauthorized();
-                signUp(newPassword).expectStatus().isEqualTo(HttpStatus.CONFLICT);
-            } finally {
-                refreshTokens.delete(newRefresh.tokenId(), newUserId).block(TIMEOUT);
-            }
+            withdraw(PASSWORD).expectStatus().isEqualTo(HttpStatus.CONFLICT);
         }
 
         @DisplayName("동일 이메일 동시 재가입 → 한 요청만 성공")
