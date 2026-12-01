@@ -576,6 +576,33 @@ class BeJobsTest(BeJobsBase):
         owner = be_registry.question_for(question['questionRef'])
         self.assertEqual((owner['be_persona_id'], owner['question_id']), ('311', 'q-custom'))
 
+    def test_be_native_evidence_is_sent_as_is_without_rematching(self):
+        """근거를 BE 원문에서 가져온 질문은 결과를 보낼 때 BE 원문에서 다시 찾지 않는다(PTSD-269)."""
+        request = persona_request()
+        custom = {**request['personas'][0], 'specialty': '원가 검증'}
+        request['personas'] = [custom]
+        be_registry.link_project('42', 'poc', {'101': 'combined-rfp'})
+        native = {'file_id': '101', 'source_type': 'RFP', 'element_id': 'e00007', 'locator': 'page:5', 'page': 5,
+                  'quote': '표에 없는 형식으로 잘려도 그대로 쓴다', 'be_chunk_id': '101:e00007#0'}
+        base_question = {'id': 'q-base', 'asker': 'J1', 'question_text': '기본 위원 질문', 'priority': 1,
+                         'evidence_refs': [native]}
+        new_question = {**base_question, 'id': 'q-custom', 'question_text': '단가 근거는 무엇입니까?'}
+        analysis = {'judges': [{'key': 'J1', 'name': '위원', 'base_role': 'BIZ', 'specialty': '재무'}],
+                    'questions': [base_question]}
+        client = httpx.Client(transport=httpx.MockTransport(lambda r: self.fail('BE 원문을 다시 찾으면 안 된다')))
+        with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true'}), \
+                patch.object(be_jobs, '_ready_analysis', return_value=analysis), \
+                patch.object(be_jobs.httpx, 'Client', return_value=client), \
+                patch.object(be_jobs, '_resolve_be_evidence', side_effect=AssertionError('rematched')), \
+                patch.object(be_jobs, '_generate_for_persona', return_value=[new_question]):
+            self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
+        [(_, result, _)] = self.callbacks('/result')
+        self.assertEqual(result['status'], 'SUCCEEDED', result)
+        [question] = result['personas'][0]['questions']
+        [ref] = question['meta']['evidenceRefs']
+        self.assertEqual((ref['fileId'], ref['page'], ref['elementId'], ref['quote']),
+                         ('101', 5, 'e00007', native['quote']))
+
     def test_bearer_auth(self):
         with patch.dict(os.environ, {'DOCUMENT_JOB_DISPATCH_TOKEN': 'secret-in'}):
             self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=persona_request()).status_code, 401)
