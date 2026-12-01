@@ -1,13 +1,14 @@
-"""DB storage for the agent pipeline (same SQLite file as lab_store; tables are created on first use).
+"""Storage for the agent pipeline.
 
+lab SQLite (same file as lab_store; tables are created on first use) — 크고 다시 만들 수 있는 원문:
   lab_document_units    원문: every parsed text unit (page / slide / paragraph) of a project's current files
   lab_document_images   이미지: one row per extracted image (bytes stay on disk next to the upload) + its summary
-  lab_document_summaries 요약: RFP / PROPOSAL summary JSON (일반 API 호출 결과)
-  lab_question_stats    질문 세트의 누적 지표: 판정 횟수(완료·미완료·보류), 현장 등장 횟수, 신뢰도, 사용자 지수
-  lab_field_questions   현장(실제 심사)에서 나온 질문 피드백 원문과 매칭된 질문
 
-In production these map to the `ai` schema in the BE PostgreSQL (docs/sprint-1123/02, D2·D12); the PoC keeps
-them in SQLite next to lab_projects.
+ai_records (ai_state 문서, PTSSAM_STATE_BACKEND=be 이면 BE → RDS ai_states, PTSD-254) — 작고 다시 만들 수 없는 기록:
+  doc_summaries         요약: RFP / PROPOSAL summary JSON (일반 API 호출 결과)            key project:kind
+  question_stats        질문 세트의 누적 지표: 판정 횟수(완료·미완료·보류), 현장 등장 횟수   key project:question
+  field_questions       현장(실제 심사)에서 나온 질문 피드백 원문과 매칭된 질문            key project:seq
+모두 tag = project id 라서 제안 하나의 행을 목록으로 읽고 지울 수 있다.
 """
 from __future__ import annotations
 
@@ -16,6 +17,11 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from . import lab_store
+from .ai_records import Table, key, now_seq
+
+SUMMARIES = Table('doc_summaries', tag_of=lambda row: row['project_id'])
+QUESTION_STATS = Table('question_stats', tag_of=lambda row: row['project_id'])
+FIELD_QUESTIONS = Table('field_questions', tag_of=lambda row: row['project_id'])
 
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS lab_document_units (
@@ -29,21 +35,6 @@ CREATE TABLE IF NOT EXISTS lab_document_images (
     stored_path TEXT, summary_json TEXT, model TEXT, status TEXT NOT NULL DEFAULT 'OK',
     PRIMARY KEY (project_id, file_id, locator)
 );
-CREATE TABLE IF NOT EXISTS lab_document_summaries (
-    project_id TEXT NOT NULL, kind TEXT NOT NULL, file_id TEXT, summary_json TEXT NOT NULL, model TEXT,
-    updated_at TEXT NOT NULL, PRIMARY KEY (project_id, kind)
-);
-CREATE TABLE IF NOT EXISTS lab_question_stats (
-    project_id TEXT NOT NULL, question_id TEXT NOT NULL, question_text TEXT NOT NULL DEFAULT '',
-    asked INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0,
-    hold INTEGER NOT NULL DEFAULT 0, field_hits INTEGER NOT NULL DEFAULT 0, last_status TEXT,
-    last_round_id TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (project_id, question_id)
-);
-CREATE TABLE IF NOT EXISTS lab_field_questions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, text TEXT NOT NULL,
-    matched_question_id TEXT, score REAL, source TEXT, created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS lab_field_questions_project ON lab_field_questions(project_id);
 '''
 
 
@@ -102,67 +93,75 @@ def list_images(project_id: str) -> list[dict]:
 
 
 def save_summary(project_id: str, kind: str, file_id: str | None, summary: dict, model: str | None) -> None:
-    with _db() as db:
-        db.execute('INSERT OR REPLACE INTO lab_document_summaries VALUES (?,?,?,?,?,?)',
-                   (project_id, kind, file_id, json.dumps(summary, ensure_ascii=False), model, _now()))
+    SUMMARIES.put(key(project_id, kind), {'project_id': project_id, 'kind': kind, 'file_id': file_id,
+                                          'summary': summary, 'model': model, 'updated_at': _now()})
 
 
 def get_summaries(project_id: str) -> dict[str, dict]:
-    with _db() as db:
-        rows = db.execute('SELECT kind, file_id, summary_json, model, updated_at FROM lab_document_summaries '
-                          'WHERE project_id=?', (project_id,)).fetchall()
-    return {row['kind']: {**json.loads(row['summary_json']), '_meta': {
+    rows = [row for row in SUMMARIES.list(tag=project_id) if row['project_id'] == project_id]
+    return {row['kind']: {**row['summary'], '_meta': {
         'file_id': row['file_id'], 'model': row['model'], 'updated_at': row['updated_at']}} for row in rows}
 
 
 # ---------------------------------------------------------------- 질문 세트 누적 지표
 
 def question_stats(project_id: str) -> dict[str, dict]:
-    with _db() as db:
-        return {row['question_id']: dict(row) for row in db.execute(
-            'SELECT * FROM lab_question_stats WHERE project_id=?', (project_id,))}
+    return {row['question_id']: row for row in QUESTION_STATS.list(tag=project_id) if row['project_id'] == project_id}
 
 
 _STATUS_COLUMN = {'complete': 'complete', 'incomplete': 'incomplete', 'hold': 'hold', 'unclassified': 'hold'}
+_COUNTERS = ('asked', 'complete', 'incomplete', 'hold', 'field_hits')
+
+
+def _stats_row(row: dict | None, project_id: str, question_id: str, question_text: str) -> dict:
+    if row is not None:
+        return dict(row)
+    return {'project_id': project_id, 'question_id': question_id, 'question_text': question_text[:1000],
+            **{name: 0 for name in _COUNTERS}, 'last_status': None, 'last_round_id': None, 'updated_at': _now()}
 
 
 def record_judgment(project_id: str, question_id: str, question_text: str, status: str, round_id: str | None) -> dict:
     """One judged answer: asked += 1 and the status counter += 1. Returns the updated row."""
     column = _STATUS_COLUMN.get(status)
-    with _db() as db:
-        db.execute('INSERT OR IGNORE INTO lab_question_stats (project_id, question_id, question_text, updated_at) '
-                   'VALUES (?,?,?,?)', (project_id, question_id, question_text[:1000], _now()))
-        db.execute(f'UPDATE lab_question_stats SET asked = asked + 1'
-                   f'{f", {column} = {column} + 1" if column else ""}, last_status=?, last_round_id=?, updated_at=? '
-                   f'WHERE project_id=? AND question_id=?',
-                   (status, round_id, _now(), project_id, question_id))
-        return dict(db.execute('SELECT * FROM lab_question_stats WHERE project_id=? AND question_id=?',
-                               (project_id, question_id)).fetchone())
+
+    def change(row):
+        row = _stats_row(row, project_id, question_id, question_text)
+        row['asked'] += 1
+        if column:
+            row[column] += 1
+        row.update(last_status=status, last_round_id=round_id, updated_at=_now())
+        return row
+    return QUESTION_STATS.update(key(project_id, question_id), change)
 
 
 def add_field_hit(project_id: str, question_id: str, question_text: str) -> None:
-    with _db() as db:
-        db.execute('INSERT OR IGNORE INTO lab_question_stats (project_id, question_id, question_text, updated_at) '
-                   'VALUES (?,?,?,?)', (project_id, question_id, question_text[:1000], _now()))
-        db.execute('UPDATE lab_question_stats SET field_hits = field_hits + 1, updated_at=? '
-                   'WHERE project_id=? AND question_id=?', (_now(), project_id, question_id))
+    def change(row):
+        row = _stats_row(row, project_id, question_id, question_text)
+        row.update(field_hits=row['field_hits'] + 1, updated_at=_now())
+        return row
+    QUESTION_STATS.update(key(project_id, question_id), change)
 
 
 def add_field_question(project_id: str, text: str, matched_question_id: str | None, score: float | None,
                        source: str | None) -> None:
-    with _db() as db:
-        db.execute('INSERT INTO lab_field_questions (project_id, text, matched_question_id, score, source, created_at) '
-                   'VALUES (?,?,?,?,?,?)', (project_id, text[:2000], matched_question_id, score, source, _now()))
+    seq = now_seq()
+    FIELD_QUESTIONS.insert(key(project_id, seq), {
+        'id': seq, 'project_id': project_id, 'text': text[:2000], 'matched_question_id': matched_question_id,
+        'score': score, 'source': source, 'created_at': _now()})
 
 
 def list_field_questions(project_id: str) -> list[dict]:
-    with _db() as db:
-        return [dict(row) for row in db.execute(
-            'SELECT * FROM lab_field_questions WHERE project_id=? ORDER BY id', (project_id,))]
+    rows = [row for row in FIELD_QUESTIONS.list(tag=project_id) if row['project_id'] == project_id]
+    return sorted(rows, key=lambda row: row['id'])
 
 
 def purge_project(project_id: str) -> None:
     with _db() as db:
-        for table in ('lab_document_units', 'lab_document_images', 'lab_document_summaries', 'lab_question_stats',
-                      'lab_field_questions'):
+        for table in ('lab_document_units', 'lab_document_images'):
             db.execute(f'DELETE FROM {table} WHERE project_id=?', (project_id,))
+    for table, key_of in ((SUMMARIES, lambda r: key(project_id, r['kind'])),
+                          (QUESTION_STATS, lambda r: key(project_id, r['question_id'])),
+                          (FIELD_QUESTIONS, lambda r: key(project_id, r['id']))):
+        for row in table.list(tag=project_id):
+            if row['project_id'] == project_id:
+                table.delete(key_of(row))

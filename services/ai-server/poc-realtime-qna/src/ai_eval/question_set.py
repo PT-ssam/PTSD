@@ -6,13 +6,15 @@ Columns (사용자 정의, docs/sprint-1123/10-agent-architecture.md §4):
   분류 category (심사위원) · 유형 question_type · 판정 유무 judgment_status (미판정 / 완료 / 미완료 / 보류) ·
   신뢰도 confidence · 사용자 지수 user_index
 
-Learning signals (lab_question_stats, doc_store):
+Learning signals (doc_store.question_stats → ai_records question_stats):
   신뢰도 confidence  = 1 − (1 − C0)·exp(−field_hits / K_FIELD)      C0 = 0.5 prior; a question that really came up
                        in the field (record_field_feedback) climbs toward 1.
   사용자 지수 user_index = (incomplete + hold·W_HOLD + PRIOR_FAIL) / (asked + PRIOR_N)
                        — the presenter's own history on this question over previous rounds (high = keeps failing).
   priority_score     = W_BASE·base + W_CONF·confidence + W_USER·user_index,   base = (6 − composer priority) / 5
-  priority (1–5)     = ceil((1 − priority_score)·5) clamped  → used by the round queue (lower = sooner).
+  priority (1–5)     = base priority moved by the last judgment (priority_change): 미완료 −1/−2, 보류 −1,
+                       완료 +1/+2, 현장 출제 −1 → used by the round queue (lower = sooner).
+                       priority_score only orders questions inside the same band.
 Weights: PTSSAM_PRIORITY_WEIGHTS="base,confidence,user" (default 0.6,0.2,0.2).
 
 In-round updates (질문 업데이트 에이전트, rounds.judge_step_judgment):
@@ -84,6 +86,43 @@ def score_to_priority(score: float) -> int:
     return int(min(5, max(1, math.ceil(round((1 - score) * 5, 6)))))
 
 
+def priority_change(stats: dict | None) -> tuple[int, str]:
+    """(우선순위 이동, 이유). 음수 = 앞당김. 다음 회차가 지난 회차 결과를 실제로 반영하도록 구간을 옮긴다.
+
+    가중합(priority_score)만으로는 기본 3인 질문이 미완료 3번이 쌓여야 한 구간 움직였고, 완료한 질문은
+    전혀 뒤로 가지 않았다(12/1 계산). 그래서 마지막 판정과 누적 횟수로 구간을 직접 옮긴다.
+      마지막 판정 미완료  -1 (미완료 2회 이상이면 -2)
+      마지막 판정 보류    -1
+      마지막 판정 완료    +1 (완료 2회 이상이면 +2) — 빼지는 않고 아직 안 물은 질문 뒤로 보낸다
+      현장에서 실제 나온 질문(field_hits ≥ 1)  -1 추가"""
+    if not stats:
+        return 0, ''
+    last = stats.get('last_status')
+    incomplete, complete = int(stats.get('incomplete') or 0), int(stats.get('complete') or 0)
+    change, reasons = 0, []
+    if last == 'incomplete':
+        change -= 2 if incomplete >= 2 else 1
+        reasons.append(f'지난 회차 미완료({incomplete}회)')
+    elif last in ('hold', 'unclassified'):
+        change -= 1
+        reasons.append('지난 회차 보류')
+    elif last == 'complete':
+        change += 2 if complete >= 2 else 1
+        reasons.append(f'지난 회차 완료({complete}회)')
+    if int(stats.get('field_hits') or 0) >= 1:
+        change -= 1
+        reasons.append('현장 출제')
+    return change, ' · '.join(reasons)
+
+
+def effective_priority(base_priority: int | None, stats: dict | None) -> int:
+    try:
+        base = min(5, max(1, int(base_priority or 3)))
+    except (TypeError, ValueError):
+        base = 3
+    return min(5, max(1, base + priority_change(stats)[0]))
+
+
 def judgment_status(stats: dict | None) -> str:
     return STATUS_LABELS.get((stats or {}).get('last_status'), '미판정')
 
@@ -112,8 +151,10 @@ def enrich(questions: Iterable[dict], stats: dict[str, dict]) -> list[dict]:
         conf = confidence(int(row.get('field_hits') or 0))
         user = user_index(row)
         score = priority_score(base, conf, user)
+        change, reason = priority_change(row)
         item.update(base_priority=base, confidence=conf, user_index=user, priority_score=score,
-                    priority=score_to_priority(score), judgment_status=judgment_status(row),
+                    priority=effective_priority(base, row), priority_change=change, priority_reason=reason,
+                    judgment_status=judgment_status(row),
                     judgment_counts={key: int(row.get(key) or 0) for key in ('asked', 'complete', 'incomplete', 'hold')},
                     field_hits=int(row.get('field_hits') or 0))
         result.append(item)
@@ -143,7 +184,8 @@ def public_row(item: dict, files: dict | None = None) -> dict:
         'source_quotes': [str(ref.get('quote') or '')[:400] for ref in refs],
         'locations': [location(ref, files) for ref in refs],
         'priority': item.get('priority'), 'priority_score': item.get('priority_score'),
-        'base_priority': item.get('base_priority'),
+        'base_priority': item.get('base_priority'), 'priority_change': item.get('priority_change', 0),
+        'priority_reason': item.get('priority_reason', ''),
         'category': {'key': judge.get('key') or item.get('asker'), 'name': judge.get('name') or ''},
         'question_type': item.get('question_type'),
         'question_type_label': QUESTION_TYPE_LABELS.get(item.get('question_type'), item.get('question_type') or ''),
