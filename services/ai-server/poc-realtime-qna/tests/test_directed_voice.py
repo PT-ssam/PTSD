@@ -82,12 +82,13 @@ class ElevenLabsDeliveryTest(unittest.TestCase):
         self.assertEqual((calls['voice_id'], calls['model']), ('v-ash', 'eleven_flash_v2_5'))
 
     @patch.object(session_audio, 'silero_vad_factory', lambda: (lambda: (lambda frame: False)))
-    def test_engine_selected_only_with_provider_and_key(self):
-        with patch.dict('os.environ', {'PTSSAM_TTS_PROVIDER': 'elevenlabs'}), patch.object(el, 'configured', lambda: True):
-            self.assertIs(session_audio.default_engines().synthesize_directed, session_audio.elevenlabs_tts)
-        with patch.dict('os.environ', {'PTSSAM_TTS_PROVIDER': 'elevenlabs'}), patch.object(el, 'configured', lambda: False):
-            self.assertIsNone(session_audio.default_engines().synthesize_directed)
-        with patch.dict('os.environ', {'PTSSAM_TTS_PROVIDER': 'openai'}):
+    def test_directed_engine_always_present_unless_tts_off(self):
+        # 감정 연출은 항상 켠다: ElevenLabs(키 있을 때) → OpenAI 말투 지시. 순서는 test_tts_emotion 에서 본다.
+        for provider, configured in (('elevenlabs', True), ('elevenlabs', False), ('openai', True)):
+            with patch.dict('os.environ', {'PTSSAM_TTS_PROVIDER': provider, 'PTSSAM_TTS': 'on'}), \
+                    patch.object(el, 'configured', lambda c=configured: c):
+                self.assertIsNotNone(session_audio.default_engines().synthesize_directed)
+        with patch.dict('os.environ', {'PTSSAM_TTS': 'off'}):
             self.assertIsNone(session_audio.default_engines().synthesize_directed)
 
 

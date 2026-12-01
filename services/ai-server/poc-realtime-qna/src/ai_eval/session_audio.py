@@ -44,6 +44,8 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
                                실패하면 턴 전체를 REST → SenseVoice 순으로 다시 전사한다(설정은 deepgram_stt.py)
   PTSSAM_INTERRUPTIONS       on(기본)|off. 답변 중 다른 위원 끼어들기(PTSSAM_INTERRUPT_CHECK_SEC마다 턴 로직에 묻는다)
   PTSSAM_TTS                 off면 TTS 없이 글자만(audio=null)
+  PTSSAM_TTS_PROVIDER        elevenlabs 면 감정 태그 TTS 먼저(ELEVENLABS_EMOTION_MODEL=eleven_v3), 실패하거나 키가 없으면
+                               OpenAI TTS 에 같은 감정을 말투 지시(instructions)로 넣는다(master_director.tts_instructions)
   PTSSAM_TTS_MODEL / PTSSAM_TTS_VOICE   OpenAI TTS 모델·기본 목소리(기본 gpt-4o-mini-tts / marin)
   PTSSAM_VOICE_MODELS_DIR    음성 모델 폴더(기본 poc-realtime-qna/models/voice, 클러스터는 EFS voice-models)
 """
@@ -200,13 +202,41 @@ def smart_turn_probability(pcm: bytes) -> float:
     return float(json.loads(proc.stdout.decode('utf-8'))['probability'])
 
 
-def openai_tts(text: str, voice: str | None) -> bytes | None:
-    """OpenAI TTS → 24 kHz PCM s16le(response_format=pcm). 실제 API 호출(비용 발생)."""
+def openai_tts(text: str, voice: str | None, instructions: str | None = None) -> bytes | None:
+    """OpenAI TTS → 24 kHz PCM s16le(response_format=pcm). 실제 API 호출(비용 발생).
+    instructions: 말투 지시(gpt-4o-mini-tts 만 받는다. tts-1 계열이면 보내지 않는다)."""
     from openai import OpenAI
+    model = os.environ.get('PTSSAM_TTS_MODEL', 'gpt-4o-mini-tts')
+    extra = {'instructions': instructions} if instructions and 'gpt-4o' in model else {}
     response = OpenAI().audio.speech.create(
-        model=os.environ.get('PTSSAM_TTS_MODEL', 'gpt-4o-mini-tts'),
-        voice=voice or os.environ.get('PTSSAM_TTS_VOICE', 'marin'), input=text, response_format='pcm')
+        model=model, voice=voice or os.environ.get('PTSSAM_TTS_VOICE', 'marin'), input=text, response_format='pcm',
+        **extra)
     return response.read()
+
+
+def openai_tts_directed(text: str, voice: str | None, delivery: dict | None) -> bytes | None:
+    """마스터 오케스트레이터 연출(mood · speed)을 OpenAI TTS 말투 지시로 바꿔 합성한다."""
+    from .master_director import tts_instructions
+    return openai_tts(text, voice, tts_instructions(delivery))
+
+
+def chain_directed(*engines):
+    """연출 TTS 를 순서대로 시도한다(ElevenLabs → OpenAI 말투 지시). 하나가 실패하면 다음 것을 쓴다."""
+    def synthesize(text: str, voice: str | None, delivery: dict | None) -> bytes | None:
+        last: Exception | None = None
+        for engine in engines:
+            try:
+                pcm = engine(text, voice, delivery)
+                if pcm:
+                    return pcm
+            except Exception as exc:
+                last = exc
+                logger.warning('directed TTS %s failed (%s); trying next', getattr(engine, '__name__', engine),
+                               type(exc).__name__)
+        if last is not None:
+            raise last
+        return None
+    return synthesize
 
 
 def interruptions_enabled() -> bool:
@@ -260,11 +290,17 @@ def default_engines() -> AudioEngines:
         transcribe = deepgram_transcribe
         stream_factory = deepgram_stt.open_stream if deepgram_stt.streaming_enabled() else None
     directed = None
-    if tts_on and os.environ.get('PTSSAM_TTS_PROVIDER', 'openai').strip().lower() == 'elevenlabs':
-        from .. import elevenlabs_tts as el
-        directed = elevenlabs_tts if el.configured() else None
-        if directed is None:
-            logger.warning('PTSSAM_TTS_PROVIDER=elevenlabs but no ElevenLabs key; using OpenAI TTS')
+    if tts_on:
+        # 우호도 · 압박 단계에 따른 감정 연출. ElevenLabs(감정 태그)를 먼저, 실패하거나 없으면 OpenAI 말투 지시로 낸다.
+        engines = []
+        if os.environ.get('PTSSAM_TTS_PROVIDER', 'openai').strip().lower() == 'elevenlabs':
+            from .. import elevenlabs_tts as el
+            if el.configured():
+                engines.append(elevenlabs_tts)
+            else:
+                logger.warning('PTSSAM_TTS_PROVIDER=elevenlabs but no ElevenLabs key; using OpenAI TTS')
+        engines.append(openai_tts_directed)
+        directed = chain_directed(*engines)
     return AudioEngines(vad_factory=silero_vad_factory(), transcribe=transcribe,
                         turn_probability=smart_turn_probability, synthesize=openai_tts if tts_on else None,
                         synthesize_directed=directed, stream_factory=stream_factory)

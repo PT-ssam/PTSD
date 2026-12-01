@@ -98,6 +98,34 @@ def direct_turn(state: dict | None, turn: dict) -> Delivery:
 
 # ---------------------------------------------------------------- 끼어들기 이벤트 판단 시점
 
+# mood → OpenAI gpt-4o-mini-tts instructions. ElevenLabs 를 못 쓸 때(키 없음 · 실패)도 같은 감정을 말투 지시로 낸다.
+TTS_BASE = ('You are a member of a Korean public-procurement proposal evaluation committee, asking the presenter a '
+            'question in Korean. Pronounce Korean naturally. Stay polite and professional: no insults or shouting.')
+MOOD_INSTRUCTIONS = {
+    'warm': 'Tone: warm and encouraging, genuinely interested, a slight smile in the voice.',
+    'firm': 'Tone: firm, clear and businesslike, with a decisive ending.',
+    'neutral': 'Tone: calm, neutral and matter-of-fact.',
+    'calm': 'Tone: calm, neutral and matter-of-fact.',
+    'skeptical': 'Tone: skeptical and doubtful, slightly questioning, stressing the doubtful point.',
+    'pressing': 'Tone: impatient and pressing, slightly annoyed, demanding concrete evidence.',
+    'frustrated': 'Tone: audibly frustrated, with a short sigh before the question, still polite.',
+    'angry': 'Tone: sharp and tense, clearly displeased and intense, but never rude.',
+    'urgent': 'Tone: urgent, cutting in quickly as an interruption.',
+}
+
+
+def tts_instructions(delivery: dict | None) -> str:
+    """연출(mood · speed) → OpenAI TTS instructions."""
+    delivery = delivery or {}
+    lines = [TTS_BASE, MOOD_INSTRUCTIONS.get(str(delivery.get('mood') or 'neutral'), MOOD_INSTRUCTIONS['neutral'])]
+    speed = float(delivery.get('speed') or 1.0)
+    if speed >= 1.1:
+        lines.append('Pace: noticeably faster than normal.')
+    elif speed > 1.0:
+        lines.append('Pace: slightly faster than normal.')
+    return ' '.join(lines)
+
+
 def _env(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, default))
