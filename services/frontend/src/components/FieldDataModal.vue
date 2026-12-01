@@ -1,7 +1,7 @@
 <!-- 현장데이터 등록 · 수정 창 (기본 정보 → 자료, '다음'으로 넘어감). 현장 Q&A는 자료 단계에서 파일로 올리거나 2-1(Q&A 직접 작성)에서 씀. RFP · 제안서는 필수, 기타 참고자료는 선택.
      질문 · 배경 · 답변은 직접 쓰거나 TXT · DOCX 같은 파일로 등록. 이 단계에서는 심사위원과 연결하지 않음 -->
 <template>
-  <Modal :title="edit ? '현장데이터 수정' : '현장데이터 등록'" icon="db" :width="780" body-class="fdm" @close="emit('close')">
+  <Modal :title="edit ? '현장데이터 수정' : '현장데이터 등록'" icon="db" :width="780" body-class="fdm" @close="!busy && emit('close')">
     <!-- 단계: 기본 정보 → 자료(파일 + 질의응답) -->
     <ol class="fdm-steps">
       <li v-for="(t, k) in STEPS" :key="t" :class="{ on: step === k + 1 && !sub, done: step > k + 1, go: canGo(k + 1) }" @click="canGo(k + 1) && ((step = k + 1), (sub = false))"><i><Icon v-if="step > k + 1" n="check" :s="12" :w="2.8" /><template v-else>{{ k + 1 }}</template></i>{{ t }}</li>
@@ -10,19 +10,26 @@
 
     <template v-if="step === 1">
       <!-- 입력 방법: 직접 입력 / 내 기록에서 가져오기 -->
-      <div v-if="!edit" class="fdm-src" role="radiogroup" aria-label="입력 방법">
+      <div v-if="!LIVE && !edit" class="fdm-src" role="radiogroup" aria-label="입력 방법">
         <button type="button" role="radio" :aria-checked="src === 'new'" :class="{ on: src === 'new' }" @click="src = 'new'"><Icon n="edit" :s="16" /><span><b>직접 입력</b><small>자료와 질문을 하나씩 넣습니다.</small></span></button>
         <button type="button" role="radio" :aria-checked="src === 'mine'" :class="{ on: src === 'mine', off: !mine.length }" :disabled="!mine.length" @click="src = 'mine'"><Icon n="history" :s="16" /><span><b>내 기록에서 가져오기</b><small>{{ mine.length ? '연습한 제안의 질문 · 답변을 채웁니다.' : '결과가 나온 기록이 없습니다.' }}</small></span></button>
       </div>
-      <div v-if="!edit && src === 'mine'" class="fdm-pick">
+      <div v-if="!LIVE && !edit && src === 'mine'" class="fdm-pick">
         <SelectBox v-model="pickP" :options="mine.map((p) => ({ v: p.id, t: p.name }))" placeholder="제안 고르기" />
         <button type="button" class="btn pri" :class="{ off: !pickP }" :disabled="!pickP" @click="fill">가져오기</button>
       </div>
       <div class="fdm-g">
-        <label class="w2"><span class="lab">사업 이름<em>*</em></span><span class="fld"><input v-model="d.name" maxlength="40" placeholder="예: ○○공사 통합 데이터 허브 구축" /></span></label>
-        <label><span class="lab">발주기관</span><span class="fld"><input v-model="d.org" maxlength="20" placeholder="예: ○○공사" /></span></label>
-        <label><span class="lab">제안 연도</span><span class="fld"><input v-model.number="d.year" type="number" min="2000" :max="thisYear" /></span></label>
-        <div class="w2"><span class="lab">제안 결과</span>
+        <label class="w2"><span class="lab">{{ LIVE ? '자료 이름' : '사업 이름' }}<em>*</em></span><span class="fld"><input v-model="d.name" :maxlength="LIVE ? 100 : 40" placeholder="예: ○○공사 통합 데이터 허브 구축" /></span></label>
+        <label v-if="LIVE" class="w2">
+          <span class="lab">출처 프로젝트</span>
+          <select v-model="sourceProjectId">
+            <option value="">선택 안 함</option>
+            <option v-for="p in sourceProjects" :key="p.id" :value="String(p.id)">{{ p.name }}</option>
+          </select>
+        </label>
+        <label v-if="!LIVE"><span class="lab">발주기관</span><span class="fld"><input v-model="d.org" maxlength="20" placeholder="예: ○○공사" /></span></label>
+        <label v-if="!LIVE"><span class="lab">제안 연도</span><span class="fld"><input v-model.number="d.year" type="number" min="2000" :max="thisYear" /></span></label>
+        <div v-if="!LIVE" class="w2"><span class="lab">제안 결과</span>
           <div class="fdm-res" role="radiogroup" aria-label="제안 결과">
             <button v-for="r in RESULTS" :key="r.v" type="button" role="radio" :aria-checked="d.result === r.v" :class="[r.v, { on: d.result === r.v }]" @click="d.result = r.v"><i><Icon :n="RES_ICON[r.v]" :s="13" :w="2.6" /></i>{{ r.t }}</button>
           </div>
@@ -31,7 +38,7 @@
     </template>
 
     <!-- 2단계: 자료 (파일 2 × 2 + 올릴 수 있는 형식 안내 + Q&A 직접 작성으로 가는 칸) -->
-    <template v-else-if="!sub">
+    <template v-else-if="!sub && !LIVE">
       <div class="fdm-files">
         <FileSlot v-for="sl in SLOTS" :key="sl.key" v-model="d.files[sl.key]" :def="sl" />
         <FileSlot v-model="d.qaFiles" :def="QA_SLOT" />
@@ -42,29 +49,34 @@
 
     <!-- 2-1: Q&A 직접 작성 (이 화면에서만 질문 카드를 씀) -->
     <template v-else>
+      <p v-if="LIVE && fieldsFailed" class="fdm-need" role="alert">분야를 불러오지 못했습니다. <button type="button" class="btn sm" @click="reloadFields">다시 시도</button></p>
       <div v-for="(x, i) in d.qa" :key="i" class="fdm-qa">
         <div class="fdm-qt"><b>질문 {{ i + 1 }}</b><button type="button" class="fdm-x" aria-label="이 질문 빼기" @click="d.qa.splice(i, 1)"><Icon n="x" :s="15" /></button></div>
-        <label><span class="lab">받은 질문</span><textarea v-model="x.q" rows="2" placeholder="예: 병행 운영 기간에 데이터 정합성은 어떻게 보장합니까?" /></label>
+        <div v-if="LIVE" class="fdm-g">
+          <label><span class="lab">분야<em>*</em></span><select v-model="x.personaFieldId" :disabled="busy || fieldsLoading"><option value="">분야 선택</option><option v-for="field in serverFields" :key="field.id" :value="String(field.id)">{{ field.name }}</option></select></label>
+          <label><span class="lab">출처</span><select v-model="x.sourceType" :disabled="busy"><option value="REVIEW">실제 심사</option><option value="REHEARSAL">발표 리허설</option></select></label>
+        </div>
+        <label><span class="lab">받은 질문</span><textarea v-model="x.q" :maxlength="LIVE ? 1500 : undefined" :disabled="busy" rows="2" placeholder="예: 병행 운영 기간에 데이터 정합성은 어떻게 보장합니까?" /></label>
         <div class="fdm-g">
-          <label><span class="lab">배경<i>누가, 왜 물었는지</i></span><input v-model="x.bg" placeholder="예: 기술 위원 · 이관 사고 경험" /></label>
-          <label><span class="lab">답변</span><input v-model="x.a" placeholder="그때 한 답변" /></label>
+          <label v-if="!LIVE"><span class="lab">배경<i>누가, 왜 물었는지</i></span><input v-model="x.bg" placeholder="예: 기술 위원 · 이관 사고 경험" /></label>
+          <label :class="{ w2: LIVE }"><span class="lab">답변</span><input v-model="x.a" :maxlength="LIVE ? 3000 : undefined" :disabled="busy" placeholder="그때 한 답변" /></label>
         </div>
       </div>
-      <button type="button" class="fdm-add" @click="addQa"><Icon n="plus" :s="14" />질문 추가</button>
+      <button type="button" class="fdm-add" :disabled="busy || (LIVE && d.qa.length >= 24)" @click="addQa"><Icon n="plus" :s="14" />질문 추가</button>
     </template>
 
     <template #foot>
       <!-- 왼쪽 아래: 자료 단계에서는 올릴 수 있는 형식(제안 추가와 같음), 그 밖엔 채울 것 안내 -->
-      <div class="fdm-fl"><p v-if="need" class="fdm-need">{{ need }}</p><p v-if="step === 2 && !sub" class="fdm-fmt">{{ FORMAT_TEXT.replaceAll(', ', ' · ') }} · 파일당 {{ MAX_MB }}MB</p></div>
+      <div class="fdm-fl"><p v-if="need" class="fdm-need">{{ need }}</p><p v-if="!LIVE && step === 2 && !sub" class="fdm-fmt">{{ FORMAT_TEXT.replaceAll(', ', ' · ') }} · 파일당 {{ MAX_MB }}MB</p></div>
       <template v-if="sub">
         <button class="btn" style="margin-left:auto" @click="sub = false">이전</button>
         <button class="btn pri" @click="closeSub">작성 완료</button>
       </template>
       <template v-else>
-        <button v-if="step > 1" class="btn" style="margin-left:auto" @click="step--">이전</button>
+        <button v-if="step > 1" class="btn" style="margin-left:auto" :disabled="busy" @click="step--">이전</button>
         <button v-else class="btn" style="margin-left:auto" @click="emit('close')">취소</button>
         <button v-if="step < STEPS.length" class="btn pri" :class="{ off: need }" :disabled="!!need" @click="step++">다음<Icon n="right" :s="15" /></button>
-        <button v-else class="btn pri" :class="{ off: need }" :disabled="!!need" @click="save">{{ edit ? '저장' : '등록' }}</button>
+        <button v-else class="btn pri" :class="{ off: need || busy }" :disabled="!!need || busy" @click="save">{{ busy ? '등록 중' : edit ? '저장' : '등록' }}</button>
       </template>
     </template>
   </Modal>
@@ -81,8 +93,10 @@ import Modal from './Modal.vue'
 import FileSlot from './FileSlot.vue'
 import Icon from './Icon.vue'
 import { FORMAT_TEXT, MAX_MB } from '../lib/files'
+import { LIVE } from '../lib/mode'
+import { personaOptionsData, usePersonaOptions } from '../lib/personaOptions'
 
-const props = defineProps({ item: Object })
+const props = defineProps({ item: Object, busy: Boolean })
 const emit = defineEmits(['close', 'save'])
 const edit = !!props.item
 const thisYear = new Date().getFullYear()
@@ -92,14 +106,19 @@ const SLOTS = [
   { key: 'ref', name: '참고자료', req: false, multi: true, max: 3 },
 ]
 const QA_SLOT = { key: 'qa', name: '현장 Q&A', req: false, multi: true, max: 5 }
-const STEPS = ['기본 정보', '자료']
+const STEPS = ['기본 정보', LIVE ? '질의응답' : '자료']
 const RES_ICON = { win: 'check', lose: 'x', unknown: 'info' }
 const step = ref(1)
 const sub = ref(false) // 2-1 Q&A 직접 작성 화면
 function openSub() { if (!d.qa.length) addQa(); sub.value = true }
 function closeSub() { d.qa = d.qa.filter((x) => x.q.trim() || x.bg.trim() || x.a.trim()); sub.value = false } // 빈 질문 카드는 정리
 const d = reactive(edit ? JSON.parse(JSON.stringify(props.item)) : { ...newFieldData(), qa: [] }) // 질문은 '질문 추가'로 (빈 칸으로 시작하지 않음)
-const addQa = () => d.qa.push({ q: '', bg: '', a: '' })
+const addQa = () => d.qa.push({ q: '', bg: '', a: '', personaFieldId: '', sourceType: 'REVIEW' })
+const { loading: fieldsLoading, failed: fieldsFailed, reload: reloadFields } = usePersonaOptions()
+const serverFields = computed(() => personaOptionsData()?.fields ?? [])
+const sourceProjectId = ref('')
+const sourceProjects = computed(() => store.proposals.filter(p => p.live))
+if (LIVE) addQa()
 // ───── 내 기록에서 가져오기: 결과가 나온 회차가 있는 제안만
 const src = ref('new')
 const mine = computed(() => store.proposals.filter((p) => p.template && p.sessions.some((x) => x.report >= 100)))
@@ -129,12 +148,38 @@ const okFiles = (xs) => (xs || []).length && xs.every((x) => !x.err)
 // 단계마다 꼭 채울 것: 1 사업 이름 · 2 RFP · 제안서 (질의응답은 선택)
 const missing = (k) => k === 1 ? (d.name.trim() ? [] : ['사업 이름']) : [!okFiles(d.files.rfp) && 'RFP', !okFiles(d.files.proposal) && '제안서'].filter(Boolean)
 const josa = (w) => ((w.charCodeAt(w.length - 1) - 0xac00) % 28 ? '을' : '를') // 받침 있으면 '을'
-const need = computed(() => { if (sub.value) return ''; const m = missing(step.value); return m.length ? `${m.join(' · ')}${josa(m.at(-1))} 넣어 주세요.` : '' })
+const need = computed(() => {
+  if (sub.value) return ''
+  if (LIVE && step.value === 2) {
+    if (!d.qa.length) return '질문을 한 개 이상 추가해 주세요.'
+    if (d.qa.some(x => !x.q.trim() || !serverFields.value.some(f => String(f.id) === x.personaFieldId))) {
+      return '각 질문의 분야와 질문을 입력해 주세요.'
+    }
+    return ''
+  }
+  const m = missing(step.value)
+  return m.length ? `${m.join(' · ')}${josa(m.at(-1))} 넣어 주세요.` : ''
+})
 // 위 단계 표시를 눌러 이동: 앞 단계가 모두 채워져 있어야 함
-const canGo = (k) => k <= step.value || !missing(1).length
+const canGo = (k) => !props.busy && (k <= step.value || !missing(1).length)
 // 저장: 브라우저 저장소에는 파일 이름 · 크기만 (실제 파일은 백엔드 연결 때 올림)
 const strip = (xs) => (xs || []).filter((x) => !x.err).map(({ name, meta }) => ({ name, meta }))
 function save() {
+  if (LIVE) {
+    if (props.busy || missing(1).length || need.value) return
+    const body = {
+      title: d.name.trim(),
+      qaItems: d.qa.map(x => ({
+        personaFieldId: x.personaFieldId,
+        question: x.q.trim(),
+        answer: x.a.trim() || null,
+        sourceType: x.sourceType,
+      })),
+    }
+    if (sourceProjectId.value) body.sourceProjectId = sourceProjectId.value
+    emit('save', body)
+    return
+  }
   if (missing(1).length || missing(2).length) return
   const out = {
     ...d,
@@ -205,9 +250,9 @@ h3 .seg { margin-left: auto }
 .fdm-qh { display: flex; align-items: center; justify-content: space-between }
 .fdm-qa label { display: flex; flex-direction: column }
 .fdm-qa .lab { margin-bottom: 5px }
-.fdm-qa textarea, .fdm-qa input { width: 100%; padding: 9px 11px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); font: inherit; font-size: 13px; line-height: 1.5; color: var(--ink); resize: vertical; outline: 0 }
-.fdm-qa input { height: 38px }
-.fdm-qa textarea:focus, .fdm-qa input:focus { border-color: var(--pri) }
+.fdm-qa textarea, .fdm-qa input, .fdm-g select { width: 100%; padding: 9px 11px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); font: inherit; font-size: 13px; line-height: 1.5; color: var(--ink); resize: vertical; outline: 0 }
+.fdm-qa input, .fdm-g select { height: 38px }
+.fdm-qa textarea:focus, .fdm-qa input:focus, .fdm-g select:focus { border-color: var(--pri) }
 .fdm-x { width: 28px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--ink3); cursor: pointer; display: flex; align-items: center; justify-content: center }
 .fdm-x:hover:not(:disabled) { background: var(--badBg); color: var(--bad) }
 .fdm-x:disabled { opacity: .3; cursor: default }
