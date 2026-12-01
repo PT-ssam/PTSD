@@ -83,6 +83,7 @@ class MicStreamer {
     return this
   }
   setSending(on) {
+    if (on && this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {}) // Safari: 멈춰 있으면 소리가 안 넘어감
     if (on === this.sending) return
     this.sending = on
     this.framer?.reset()

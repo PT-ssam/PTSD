@@ -273,9 +273,15 @@ h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
 .rp-empty { padding: 60px; text-align: center; color: var(--ink3) }
 .rp-empty a { color: var(--pri); cursor: pointer }
 @media print {
+  /* 종이 여백 0(주소 · 날짜 줄이 안 찍히게) + 보고서 안 여백을 쪽마다 다시 넣음 */
   @page { size: A4; margin: 0 }
   .no-print { display: none !important }
-  .rp-wrap { background: #fff; padding: 0 }
-  .rp { margin: 0; box-shadow: none }
+  .rp-wrap { background: #fff; padding: 0; min-height: 0 }
+  .rp { width: auto; min-height: 0; margin: 0; padding: 14mm 15mm; box-shadow: none; box-decoration-break: clone; -webkit-box-decoration-break: clone }
+  .rp, .rp * { -webkit-print-color-adjust: exact; print-color-adjust: exact }
+  section { break-inside: auto }
+  h2 { break-after: avoid }
+  tr, li { break-inside: avoid }
+  thead { display: table-header-group }
 }
 </style>

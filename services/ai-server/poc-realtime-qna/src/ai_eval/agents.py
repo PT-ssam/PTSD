@@ -35,6 +35,8 @@ logger = logging.getLogger('ptssam.agents')
 
 Search = Callable[[str, str, int], list]     # (query, source_type | '', limit) -> evidence metadata dicts
 EVIDENCE_KEYS = ('file_id', 'source_type', 'locator', 'quote')
+# BE 원문 근거(be_evidence)에만 있는 위치 정보. 근거를 옮길 때 같이 옮긴다(없으면 넣지 않음).
+BE_REF_KEYS = ('element_id', 'page', 'logical_page', 'bbox', 'be_chunk_id')
 POOL_QUOTE_CHARS = 700
 TOOL_QUOTE_CHARS = 260
 
@@ -60,7 +62,8 @@ class EvidencePool:
                 return index
         if len(self.items) >= self.cap:
             return None
-        self.items.append({**ref, 'section': str(meta.get('section') or '')})
+        extra = {key: meta[key] for key in BE_REF_KEYS if meta.get(key) not in (None, '')}
+        self.items.append({**ref, 'section': str(meta.get('section') or ''), **extra})
         return len(self.items)
 
     def brief(self, n: int, chars: int = TOOL_QUOTE_CHARS) -> dict:
@@ -75,7 +78,12 @@ class EvidencePool:
         if not isinstance(n, int) or not 1 <= n <= len(self.items):
             return None
         item = self.items[n - 1]
-        return {key: item[key] for key in EVIDENCE_KEYS} | ({'section': item['section']} if item.get('section') else {})
+        return (ref_fields(item) | ({'section': item['section']} if item.get('section') else {}))
+
+
+def ref_fields(ref: dict) -> dict:
+    """질문 evidence_refs 에 남길 칸: 기본 4개 + BE 원문 위치(있을 때)."""
+    return {key: ref[key] for key in EVIDENCE_KEYS} | {key: ref[key] for key in BE_REF_KEYS if key in ref}
 
 
 def _query(args: dict) -> str:
@@ -312,12 +320,22 @@ def judge_target_count() -> int:
 def _seed_pool(judge: dict, items: list[dict], crosswalk: list[dict], search: Search) -> EvidencePool:
     pool = EvidencePool(cap=40)
     by_id = {row['id']: row for row in crosswalk}
+    be_native = getattr(search, 'be_native', False)
     for cid in judge.get('crosswalk_ids') or []:
         row = by_id.get(cid)
         if row:
             for ref in [row.get('rfp_ref'), *(row.get('proposal_refs') or [])[:2]]:
-                if isinstance(ref, dict):
+                if not isinstance(ref, dict):
+                    continue
+                if not be_native:
                     pool.add(ref)
+                    continue
+                # 대조표 근거는 분석 때 AI 가 자른 조각이다. BE 원문 근거를 쓰는 중이면 같은 문장으로 BE 원문을 찾아 넣는다.
+                try:
+                    for meta in search(str(ref.get('quote') or '')[:300], str(ref.get('source_type') or ''), 1):
+                        pool.add(meta)
+                except Exception:
+                    logger.warning('seed crosswalk search failed for %s', judge.get('key'), exc_info=True)
     names = {item['key']: f"{item['name']} {item.get('description', '')}" for item in items}
     queries = [names[key] for key in judge.get('item_keys') or [] if key in names] + list(judge.get('focus_topics') or [])
     for query in queries[:8]:
@@ -372,7 +390,7 @@ def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswal
             'priority': int(raw.get('importance') or 3), 'base_priority': int(raw.get('importance') or 3),
             'attitude': raw.get('attitude') or 'NEUTRAL', 'asker': judge['key'], 'expert_roles': [judge['key']],
             'category': {'key': judge['key'], 'name': judge.get('name') or ''},
-            'evidence_refs': [{k: ref[k] for k in EVIDENCE_KEYS} for ref in refs],
+            'evidence_refs': [ref_fields(ref) for ref in refs],
             'evidence_sections': [ref.get('section') or '' for ref in refs],
             'expected_qa_index': JUDGE_KEYS.index(judge['key']) + 1, 'origin': 'AGENT'}
         from .alignment import GAP_STATUSES
@@ -505,7 +523,7 @@ def check_answered(gateway, questions: list[dict], search: Search, *, judge_key:
                 known = {tuple(r[k] for k in EVIDENCE_KEYS) for r in q['evidence_refs']}
                 for ref in refs:
                     if tuple(ref[k] for k in EVIDENCE_KEYS) not in known and len(q['evidence_refs']) < 4:
-                        q['evidence_refs'].append({k: ref[k] for k in EVIDENCE_KEYS})
+                        q['evidence_refs'].append(ref_fields(ref))
                         q.setdefault('evidence_sections', []).append(ref.get('section') or '')
         if verdict == 'ANSWERED' or not row.get('premise_ok', True):
             drop.append(q['id'])
@@ -674,7 +692,7 @@ def run_question_update(gateway, *, current: dict, question_text: str, transcrip
                     known.add(key)
                     drafts.append({'question_text': item['question_text'].strip(), 'purpose_type': item['purpose_type'],
                                    'purpose': item.get('purpose', ''), 'model_answer': item.get('model_answer', ''),
-                                   'evidence_refs': [{k: ref[k] for k in EVIDENCE_KEYS} for ref in refs]})
+                                   'evidence_refs': [ref_fields(ref) for ref in refs]})
         return judgment, drafts[:max(0, followup_budget)]
 
     def agent(trace: A.AgentTrace):

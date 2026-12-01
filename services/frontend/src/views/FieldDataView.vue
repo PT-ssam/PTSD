@@ -38,7 +38,7 @@
         <div class="fd-dh">
           <div>
             <h2>{{ cur.name }}<span class="bdg" :class="{ ok: cur.result === 'win', bad: cur.result === 'lose' }">{{ resultText(cur.result) }}</span></h2>
-            <p>{{ [cur.org, cur.year && cur.year + '년 제안', fmtMD(cur.at) + ' 등록', cur.from && '내 기록에서 가져왔습니다'].filter(Boolean).join(' · ') }}</p>
+            <p>{{ [cur.org, cur.year && cur.year + '년 제안', fmtMD(cur.at) + ' 등록', cur.from && '내 기록에서 가져온 자료'].filter(Boolean).join(' · ') }}</p>
           </div>
           <div class="fd-act">
             <button class="btn sm" @click="editing = cur"><Icon n="edit" :s="14" />수정</button>
@@ -80,7 +80,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { store, toast, fmtMD } from '../lib/store'
 import { resultText } from '../lib/fieldData'
 import AppShell from '../components/AppShell.vue'
@@ -101,6 +102,9 @@ const flow = computed(() => {
 const GROUPS = [{ k: 'rfp', t: 'RFP' }, { k: 'proposal', t: '제안서' }, { k: 'ref', t: '참고자료' }]
 const list = computed(() => [...(store.fieldData || [])].sort((a, b) => b.at - a.at))
 const openId = ref(null)
+// 알림에서 들어오면(?item=…) 그 데이터를 바로 펼침
+const route = useRoute()
+watch(() => route.query.item, (v) => { if (v) openId.value = v }, { immediate: true })
 const cur = computed(() => list.value.find((d) => d.id === openId.value) || list.value[0])
 const editing = ref(null)
 const removing = ref(null)

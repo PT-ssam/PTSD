@@ -12,5 +12,7 @@ export function portraitHtml(id, ex) {
   const has = AVAIL[id]
   if (!has?.length) return null
   const e = has.includes(ex) ? ex : has.includes('neutral') ? 'neutral' : has[0]
-  return `<img src="${import.meta.env?.BASE_URL ?? "/"}avatars/${id}-${e}.jpg" alt="" style="width:100%;height:100%;object-fit:cover;display:block" draggable="false">`
+  // 한 파일 html(build:single)은 사진을 파일 안에 넣어 둠(window.__PTSD_AVATARS). 그 밖에는 public/avatars
+  const src = globalThis.__PTSD_AVATARS?.[`${id}-${e}`] || `${import.meta.env?.BASE_URL ?? '/'}avatars/${id}-${e}.jpg`
+  return `<img src="${src}" alt="" style="width:100%;height:100%;object-fit:cover;display:block" draggable="false">`
 }

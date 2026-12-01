@@ -5,6 +5,7 @@ import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
 import { LIVE } from './mode.js'
 import { documentProgress } from './projectProgress.js'
+import { prepView } from './prepProgress.js'
 import { loadLivePrep } from './livePanel.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 import { seedFieldData } from './fieldData.js'
@@ -12,7 +13,7 @@ import { seedFieldData } from './fieldData.js'
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 43 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 45 // 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
@@ -89,7 +90,7 @@ const seedCats = () => [
 function seedEvents() {
   return [
     { id: 'e1', pid: 'p1', title: '발표자료 최종 검토', start: plusDays(1), end: plusDays(1), allDay: false, t1: '14:00', t2: '16:00' },
-    { id: 'e2', pid: 'p1', title: '보안 파트 리허설', start: plusDays(0), end: plusDays(0), allDay: false, t1: '16:00', t2: '17:30' },
+    { id: 'e2', pid: 'p1', title: '수행 파트 리허설', start: plusDays(0), end: plusDays(0), allDay: false, t1: '16:00', t2: '17:30' },
     { id: 'e3', pid: 'p2', title: '통합관제 데모 점검', start: plusDays(5), end: plusDays(7), allDay: true, t1: '', t2: '' },
     { id: 'e4', pid: 'p3', title: '클라우드 전환 착수 회의', start: plusDays(12), end: plusDays(12), allDay: true, t1: '', t2: '' },
     { id: 'e5', pid: 'p1', title: '제안서 2차 검토', start: plusDays(-4), end: plusDays(-2), allDay: true, t1: '', t2: '' },
@@ -113,20 +114,20 @@ function seed() {
   // 연습 12회 · 실전 3회를 3주 동안 쌓은 기록 (회차가 지날수록 점수가 오름)
   const p1s = mk('A', [
     ['practice', ago(20, 15, 10), 1668],
-    ['practice', ago(19, 9, 30), 1210, ['보안', '재무'], { 보안: '공격' }],
+    ['practice', ago(19, 9, 30), 1210, ['수행', '재무'], { 수행: '공격' }],
     ['practice', ago(18, 16, 40), 1745, [], { 기술: '우호' }],
     ['practice', ago(16, 14, 0), 1520],
-    ['real', ago(15, 10, 5), 1840, [], { 보안: '공격', 기술: '우호', 운영: '우호' }],
+    ['real', ago(15, 10, 5), 1840, [], { 수행: '공격', 기술: '우호', 운영: '우호' }],
     ['practice', ago(14, 11, 20), 1630, [], { 재무: '공격' }],
     ['practice', ago(12, 16, 10), 1702],
-    ['practice', ago(11, 9, 40), 1588, [], { 보안: '공격', 기술: '우호' }],
+    ['practice', ago(11, 9, 40), 1588, [], { 수행: '공격', 기술: '우호' }],
     ['practice', ago(9, 14, 30), 1690],
-    ['real', ago(8, 10, 0), 1810, [], { 보안: '공격', 재무: '공격', 기술: '우호' }],
-    ['practice', ago(7, 15, 0), 1655, [], { 도메인: '우호' }],
+    ['real', ago(8, 10, 0), 1810, [], { 수행: '공격', 재무: '공격', 기술: '우호' }],
+    ['practice', ago(7, 15, 0), 1655, [], { 사업: '우호' }],
     ['practice', ago(5, 10, 30), 1720],
-    ['practice', ago(4, 14, 20), 1610, [], { 보안: '공격' }],
+    ['practice', ago(4, 14, 20), 1610, [], { 수행: '공격' }],
     ['practice', ago(2, 16, 0), 1580],
-    ['real', ago(1, 10, 0), 1790, [], { 보안: '공격', 재무: '공격', 기술: '우호', 도메인: '우호' }],
+    ['real', ago(1, 10, 0), 1790, [], { 수행: '공격', 재무: '공격', 기술: '우호', 사업: '우호' }],
   ])
   const p2s = mk('B', [['practice', ago(3, 14, 0), 1790]])
   return {
@@ -183,6 +184,15 @@ function seed() {
           deck: [{ name: '민원AI상담_발표자료_v3.pptx', meta: 'PPTX · 24장' }],
         },
         sessions: [], panels: [], run: null, createdAt: ago(0, 9, 0),
+      },
+      {
+        id: 'p5', name: '☆☆도 교통 빅데이터', date: null, template: null, status: 'failed', progress: 0, failCode: 'DOCUMENT_PARSE_FAILED',
+        files: {
+          rfp: [{ name: '교통빅데이터_제안요청서.pdf', meta: 'PDF · 74쪽' }],
+          proposal: [{ name: '교통빅데이터_제안서_스캔본.pdf', meta: 'PDF · 140쪽' }],
+          qa: [], deck: [],
+        },
+        sessions: [], panels: [], run: null, createdAt: ago(1, 15, 0),
       },
     ],
   }
@@ -326,9 +336,15 @@ export function toggleSkin() {
   store.skin = store.skin === 'sheet' ? 'basic' : 'sheet'
   applyTheme()
 }
+// 테마 전환: 바꾸는 순간에는 모든 전환 효과를 끔 → 칸마다 색이 따로 바뀌며 버벅여 보이지 않게 (빠르게 여러 번 눌러도 한 번에 바뀜)
+let thmT = 0
 export function toggleTheme() {
+  const root = document.documentElement
+  root.classList.add('thm-switch')
   store.theme = store.theme === 'dark' ? 'light' : 'dark'
   applyTheme()
+  clearTimeout(thmT)
+  thmT = setTimeout(() => root.classList.remove('thm-switch'), 120)
 }
 
 // ───────── 알림: 모든 알림은 같은 시간(3.5초) 동안 보입니다
@@ -788,15 +804,15 @@ function seedLibrary() {
   const day = (n) => Date.now() - n * DAY
   return [
     { id: 'L1', name: '조달청 표준 평가위원 5인', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'admin1@ptsd.demo', ownerName: '김한솔', at: day(20),
-      panel: [seat('재무', '사업비 산정', '임원', '중립', 'm2'), seat('기술', '아키텍처', '대학교수', '중립', 'm1'), seat('보안', '정보보호 관리', '팀장', '공격', 'f1'), seat('도메인', '정책 · 제도', '대학교수', '중립', 'f2'), seat('운영', '유지보수', '실무진', '우호', 'm4')] },
+      panel: [seat('재무', '사업비 산정', '임원', '중립', 'm2'), seat('기술', '아키텍처', '대학교수', '중립', 'm1'), seat('수행', '정보보호 관리', '팀장', '공격', 'f1'), seat('사업', '정책 · 제도', '대학교수', '중립', 'f2'), seat('운영', '유지보수', '실무진', '우호', 'm4')] },
     { id: 'L2', name: '금융권 보안 깐깐 구성', projectName: '◎◎은행 차세대 뱅킹', ownerEmail: 'user2@ptsd.demo', ownerName: '박준형', at: day(9),
-      panel: [seat('보안', '개인정보', '임원', '공격', 'f3'), seat('보안', '인증 · 접근통제', '팀장', '공격', 'm5'), seat('기술', '데이터', '실무진', '중립', 'm3'), seat('재무', '원가 · 예산', '팀장', '중립', 'f4'), seat('운영', '장애 대응', '실무진', '중립', 'm6')] },
+      panel: [seat('수행', '개인정보', '임원', '공격', 'f3'), seat('수행', '인증 · 접근통제', '팀장', '공격', 'm5'), seat('기술', '데이터', '실무진', '중립', 'm3'), seat('재무', '원가 · 예산', '팀장', '중립', 'f4'), seat('운영', '장애 대응', '실무진', '중립', 'm6')] },
     { id: 'L3', name: '공공 SI 기술 중심', projectName: '△△시 스마트시티 통합관제', ownerEmail: 'user1@ptsd.demo', ownerName: '이성환', at: day(5),
-      panel: [seat('기술', '아키텍처', '실무진', '공격', 'm7'), seat('기술', '소프트웨어 개발', '팀장', '중립', 'f5'), seat('보안', '네트워크 보안', '실무진', '중립', 'm8'), seat('도메인', '업무 프로세스', '대학교수', '우호', 'f6'), seat('운영', '교육 · 이관', '팀장', '중립', 'f7')] },
+      panel: [seat('기술', '아키텍처', '실무진', '공격', 'm7'), seat('기술', '소프트웨어 개발', '팀장', '중립', 'f5'), seat('수행', '네트워크 보안', '실무진', '중립', 'm8'), seat('사업', '업무 프로세스', '대학교수', '우호', 'f6'), seat('운영', '교육 · 이관', '팀장', '중립', 'f7')] },
     { id: 'L4', name: '공공 예산 심사 대비', projectName: '◇◇원 클라우드 전환', ownerEmail: 'admin1@ptsd.demo', ownerName: '김한솔', at: day(3),
-      panel: [seat('재무', '사업비 산정', '임원', '공격', 'm2'), seat('재무', '투자 효과', '팀장', '중립', 'f8'), seat('도메인', '현장 적용', '실무진', '우호', 'f2'), seat('기술', 'AI · 분석', '대학교수', '중립', 'm1'), seat('운영', '서비스 운영', '실무진', '중립', 'm4')] },
+      panel: [seat('재무', '사업비 산정', '임원', '공격', 'm2'), seat('재무', '투자 효과', '팀장', '중립', 'f8'), seat('사업', '현장 적용', '실무진', '우호', 'f2'), seat('기술', 'AI · 분석', '대학교수', '중립', 'm1'), seat('운영', '서비스 운영', '실무진', '중립', 'm4')] },
     { id: 'L5', name: '내 리허설용 (공격 위주)', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'user1@ptsd.demo', ownerName: '이성환', at: day(1),
-      panel: [seat('기술', '품질 · 테스트', '팀장', '공격', 'm3'), seat('보안', '개인정보', '실무진', '공격', 'f1'), seat('재무', '원가 · 예산', '임원', '공격', 'm6'), seat('도메인', '정책 · 제도', '대학교수', '공격', 'f4'), seat('운영', '장애 대응', '팀장', '공격', 'm8')] },
+      panel: [seat('기술', '품질 · 테스트', '팀장', '공격', 'm3'), seat('수행', '개인정보', '실무진', '공격', 'f1'), seat('재무', '원가 · 예산', '임원', '공격', 'm6'), seat('사업', '정책 · 제도', '대학교수', '공격', 'f4'), seat('운영', '장애 대응', '팀장', '공격', 'm8')] },
   ]
 }
 // 내 구성(내가 저장한 것) · 공유 구성(회사 다른 사람이 저장한 것)
@@ -836,7 +852,7 @@ export async function openStart(p, mode, cats) {
   if (!p.prep && p.template) autoPrep(p)
   if (!p.prep) return toast('심사위원 구성을 불러오지 못했습니다.')
   if (p.prep.failed) toast('질문을 만들지 못했습니다. 심사위원 설정에서 다시 저장해 주세요.')
-  if (prepStep(p) === 'gen') return toast(p.live ? '질문을 만드는 중입니다.' : `질문을 만드는 중입니다. (${p.prep.progress}%)`)
+  if (prepStep(p) === 'gen' || (p.live && p.personaQuestionsGenerating)) return toast(prepView(p)?.hint || '질문을 만드는 중입니다.')
   ui.start = { id: p.id, step: 'start', mode, cats }
 }
 export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
@@ -844,7 +860,7 @@ export function startLabel(p) {
   return prepStep(p) === 'gen' ? genLabel(p) : '심사 시작'
 }
 // 질문 생성 중 글자: 백엔드 연결 모드는 진행률이 없어 '질문 생성 중'만
-export const genLabel = (p) => (p.live ? '질문 생성 중' : `질문 생성 중 ${p.prep.progress}%`)
+export const genLabel = (p) => prepView(p)?.label || '질문 생성 중'
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
 // 질의응답이 끝나면 회차를 기록하고 보고서를 만들기 시작합니다.
@@ -869,12 +885,12 @@ export function finishSession(id, { dur, counts, setup }) {
 if (!LIVE) setInterval(() => {
   for (const p of store.proposals) {
     if (p.status === 'analyzing') {
-      p.progress = Math.min(100, p.progress + 10)
+      p.progress = Math.min(100, p.progress + 3) // 전체 3단계(자료 분석 → 심사위원 → 질문)를 한 값으로: 0~60 · 60~80 · 80~100
       if (p.progress >= 100) {
         p.status = 'ready'
         p.template = 'B'
         autoPrep(p)
-        toast(`${p.name} 자료 분석이 끝났습니다.`)
+        toast(`${p.name} 심사 준비가 끝났습니다.`)
         pushNoti({ type: 'PROJECT_ANALYSIS_DONE', pid: p.id, pname: p.name })
       }
     }
@@ -883,8 +899,8 @@ if (!LIVE) setInterval(() => {
       if (s.report >= 100) pushNoti({ type: 'SESSION_REPORT_READY', pid: p.id, pname: p.name, sno: s.no, slabel: `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차` })
     }
     if (p.prep && p.prep.progress < 100) {
-      p.prep.progress = Math.min(100, p.prep.progress + 10)
-      if (p.prep.progress >= 100) { toast(`${p.name} 질문을 다 만들었습니다.`); pushNoti({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name }) }
+      p.prep.progress = Math.min(100, p.prep.progress + 5)
+      if (p.prep.progress >= 100) { toast(`${p.name} 질문을 다시 만들었습니다.`); pushNoti({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name, regen: true }) }
     }
   }
   // 현장데이터: 등록하면 질문 · 답변을 뽑아 정리 (시안: 몇 초 뒤 끝남)
@@ -902,7 +918,7 @@ if (!LIVE) setInterval(() => {
 export const SORTS = [['recent', '최근 연습순'], ['date', '발표일 가까운 순'], ['created', '등록순']]
 export function sorted(list = store.proposals) {
   const xs = [...list]
-  if (store.sort === 'date') xs.sort((a, b) => a.date.localeCompare(b.date))
+  if (store.sort === 'date') xs.sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999')) // 발표일이 없으면(미정) 맨 뒤
   else if (store.sort === 'created') xs.sort((a, b) => a.createdAt - b.createdAt)
   else xs.sort((a, b) => (lastAt(b) || b.createdAt) - (lastAt(a) || a.createdAt))
   return xs
@@ -910,7 +926,7 @@ export function sorted(list = store.proposals) {
 export function analysisLabel(p, label = '자료 분석 중') {
   if (!p.live) return `${label} ${p.progress}%`
   const { percent, complete } = documentProgress(p)
-  if (complete) return '심사위원·질문 생성 중'
+  if (complete) return prepView(p)?.label || '질문 생성 중'
   return percent === null ? label : `${label} ${percent}%`
 }
 export function statusLine(p) {
@@ -918,7 +934,7 @@ export function statusLine(p) {
   if (p.status === 'analyzing') return { t: analysisLabel(p), hl: true }
   if (p.status === 'nofiles') return { t: '자료 없음', hl: true }
   if (p.status === 'failed') return { t: '자료 분석 실패', hl: true }
-  if (p.personaQuestionsGenerating) return { t: '질문 생성 중', hl: true }
+  if (p.personaQuestionsGenerating) return { t: prepView(p)?.label || '질문 생성 중', hl: true }
   if (p.run) return { t: `${p.run.label || p.run.no + '회차'} 진행 중 · 질문 ${p.run.q + 1}에서 멈춤`, hl: true }
   if (g) return { t: `보고서 생성 중 · ${g.report}%`, hl: true }
   if (p.sessions.length) return { t: `${countText(p)} · 최근 ${fmtMD(lastAt(p))}`, hl: false }
@@ -927,6 +943,7 @@ export function statusLine(p) {
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
 export async function retryProposalAnalysis(p) {
+  if (p && !p.live) { p.status = 'analyzing'; p.progress = 0; p.failCode = null; toast('자료 분석을 다시 시작했습니다.'); return true } // 목업
   if (!p?.live) return false
   try {
     const res = await projectApi.retry(p.id, p.analysisAttempt || 1)

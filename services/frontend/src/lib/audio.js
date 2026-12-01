@@ -4,7 +4,7 @@ export const device = { micId: '', spkId: '' }
 // 브라우저 장치 요청은 취소할 수 없으므로 대기자만 즉시 분리한다.
 const pendingInputs = new Map()
 export async function captureMic(id = device.micId, signal) {
-  signal?.throwIfAborted()
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError') // throwIfAborted 는 옛 Safari(15.3 이하)에 없음
   const key = id || 'default'
   let waiters = pendingInputs.get(key)
   if (!waiters) {
@@ -76,7 +76,17 @@ export async function openMic(id = device.micId, onStream = () => {}, signal) {
     return {
       stream, ctx,
       disconnectMeter() { src.disconnect(); an.disconnect() },
-      resume: () => ctx.resume(),
+      resume: () => {
+        // Safari: 클릭 없이 만든 소리 처리는 멈춰 있음 → 다음 클릭 · 키 입력 때 한 번 더 깨움
+        const wake = () => {
+          window.removeEventListener('pointerdown', wake, true)
+          window.removeEventListener('keydown', wake, true)
+          if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+        }
+        window.addEventListener('pointerdown', wake, true)
+        window.addEventListener('keydown', wake, true)
+        return ctx.resume()
+      },
       async testSpeaker(id) {
         speaker = new Context()
         const output = speaker
@@ -130,7 +140,7 @@ function playTest(ctx) {
 }
 
 // 심사위원 음성. 실제 서비스에서는 서버가 만든 음성을 재생합니다.
-const PITCH = { 재무: 0.8, 기술: 0.95, 보안: 1.15, 도메인: 1.1, 운영: 0.9, 인프라: 0.85, 사업관리: 1.0 }
+const PITCH = { 재무: 0.8, 기술: 0.95, 수행: 1.15, 사업: 1.1, 보안: 1.15, 도메인: 1.1, 운영: 0.9, 인프라: 0.85, 사업관리: 1.0 }
 export function speak(text, judge) {
   if (!('speechSynthesis' in window)) return
   speechSynthesis.cancel()

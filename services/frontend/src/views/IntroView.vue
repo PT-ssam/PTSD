@@ -37,7 +37,7 @@
             </div>
             <!-- 3. 질의응답 -->
             <div v-else-if="step === 2" class="mk qa">
-              <div class="qb"><span class="face" v-html="faceSvg({ avatarId: 'f1', affinityCode: 'CHALLENGING' })" /><p><b>보안 위원</b>망분리 환경에서 클라우드 LLM을 어떤 경로로 호출합니까?</p></div>
+              <div class="qb"><span class="face" v-html="faceSvg({ avatarId: 'f1', affinityCode: 'CHALLENGING' })" /><p><b>수행 위원</b>망분리 환경에서 클라우드 LLM을 어떤 경로로 호출합니까?</p></div>
               <div class="ab"><p>전용 회선과 API 게이트웨이를 거쳐 호출하며, 개인정보는 비식별 처리 후 전송합니다.</p></div>
               <div class="qb tail"><span class="face" v-html="faceSvg({ avatarId: 'f1', affinityCode: 'CHALLENGING' })" /><p><b>꼬리질문</b>비식별 처리는 어느 단계에서 검증합니까?</p></div>
               <div class="rec"><i />녹음 중 · 12:40</div>
@@ -49,8 +49,8 @@
             </div>
             <!-- 5. 대시보드 -->
             <div v-else class="mk dash">
-              <RadarChart :axes="['재무', '기술', '보안', '도메인', '운영']" :series="RADAR_DEMO" draw-key="intro" :selected="2" />
-              <div class="dside"><b>보안 <em>4.0</em></b><small>반복해서 낮은 주제 3개</small><span class="chip">클라우드 LLM 호출 경로</span><span class="chip">반출 데이터 검증 절차</span></div>
+              <RadarChart :axes="['사업', '기술', '수행', '재무', '운영']" :series="RADAR_DEMO" draw-key="intro" :selected="2" />
+              <div class="dside"><b>수행 <em>4.0</em></b><small>반복해서 낮은 주제 3개</small><span class="chip">클라우드 LLM 호출 경로</span><span class="chip">반출 데이터 검증 절차</span></div>
             </div>
           </div>
         </Transition>
@@ -78,7 +78,7 @@
     </section>
 
     <section class="it-cta">
-      <h2>다음 발표, 오늘 한 번 미리 서 보세요</h2>
+      <h2>다음 발표, 오늘 한 번 미리 서 보세요.</h2>
       <button class="btn pri lg" type="button" @click="router.push('/login')">시작하기<Icon n="right" :s="15" /></button>
     </section>
   </div>
@@ -95,13 +95,13 @@ import Icon from '../components/Icon.vue'
 const router = useRouter()
 const route = useRoute()
 const TITLE = '제안 발표 질의응답, 심사장처럼 미리'
-const CHIPS = ['RFP 평가 항목', '재무 위원', '기술 위원', '보안 위원', '도메인 위원', '운영 위원', '꼬리질문', '끼어들기', '모범 답안', '판단 근거', '배점 환산', '반복 약점', '실전 모드', '연습 모드']
+const CHIPS = ['RFP 평가 항목', '사업 위원', '기술 위원', '수행 위원', '재무 위원', '운영 위원', '꼬리질문', '끼어들기', '모범 답안', '판단 근거', '배점 환산', '반복 약점', '실전 모드', '연습 모드']
 const STEPS = [
-  { short: '자료 올리기', tag: '자료 올리기', title: 'RFP와 제안서를 올려 주세요' },
-  { short: '위원 구성', tag: '심사위원 구성', title: 'RFP 평가 항목에 맞춰 위원을 꾸립니다' },
+  { short: '자료 올리기', tag: '자료 올리기', title: 'RFP와 제안서를 올려 주세요.' },
+  { short: '위원 구성', tag: '심사위원 구성', title: 'RFP 평가 항목에 맞춰 위원을 꾸립니다.' },
   { short: '질의응답', tag: '질의응답', title: '실제 심사처럼 묻고, 꼬리질문까지' },
-  { short: '채점', tag: '채점 · 보고서', title: '평가표 기준으로 지표별 점수를 매깁니다' },
-  { short: '대시보드', tag: '대시보드', title: '약한 분야와 반복되는 약점을 모아 봅니다' },
+  { short: '채점', tag: '채점 · 보고서', title: '평가표 기준으로 지표별 점수를 매깁니다.' },
+  { short: '대시보드', tag: '대시보드', title: '약한 분야와 반복되는 약점을 모아 봅니다.' },
 ]
 const FILES = [
   { t: 'pdf', n: '데이터플랫폼_제안요청서.pdf', m: 'RFP · 평가 항목 5개' },
@@ -111,15 +111,15 @@ const FILES = [
 const JUDGES = [
   { k: '재무', r: '사업비 산정 · 임원', a: 'm2', c: 'NEUTRAL', s: 'neutral', sl: '중립' },
   { k: '기술', r: '아키텍처 · 실무진', a: 'm3', c: 'FRIENDLY', s: 'friendly', sl: '우호' },
-  { k: '보안', r: '정보보호 · 팀장', a: 'f1', c: 'CHALLENGING', s: 'hostile', sl: '공격' },
-  { k: '도메인', r: '정책 · 대학교수', a: 'f2', c: 'NEUTRAL', s: 'neutral', sl: '중립' },
+  { k: '수행', r: '정보보호 · 팀장', a: 'f1', c: 'CHALLENGING', s: 'hostile', sl: '공격' },
+  { k: '사업', r: '정책 · 대학교수', a: 'f2', c: 'NEUTRAL', s: 'neutral', sl: '중립' },
   { k: '운영', r: '유지보수 · 실무진', a: 'm4', c: 'NEUTRAL', s: 'neutral', sl: '중립' },
 ]
 const METRIC_DEMO = [{ k: '정확성', v: '5.8' }, { k: '논리성', v: '7.4' }, { k: '설득력', v: '6.9' }, { k: '대응태도', v: '8.1' }]
 const ITEMS_DEMO = [{ n: '데이터 아키텍처', p: 30, g: 25 }, { n: '정보보호·망분리', p: 20, g: 12 }, { n: '사업 관리·예산', p: 15, g: 11 }]
 const RADAR_DEMO = [
-  { label: '처음 회차', color: '#9b94b8', dashed: true, values: [4.1, 4.8, 2.8, 4.2, 5.0] },
-  { label: '누적 평균', color: '#5b2ee6', fill: true, values: [5.3, 7.1, 4.0, 6.5, 7.3] },
+  { label: '처음 회차', color: '#9b94b8', dashed: true, values: [4.2, 4.8, 2.8, 4.1, 5.0] },
+  { label: '누적 평균', color: '#5b2ee6', fill: true, values: [6.5, 7.1, 4.0, 5.3, 7.3] },
 ]
 const FEATURES = [
   { i: 'file', t: 'RFP 평가표 기준 채점', d: '정확성 · 논리성 · 설득력 · 대응태도를 평가 항목별 배점으로 환산합니다.' },

@@ -47,7 +47,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import be_chunk_search, be_contract, be_registry, lab_store
+from . import be_chunk_search, be_contract, be_evidence, be_registry, lab_store
 from .agent_loop import flag_on
 from .ai_records import Table, key, now_seq
 
@@ -297,6 +297,29 @@ def recover_persona_jobs() -> None:
         _submit(run_persona_job, row['job_id'], row['attempt_no'])
 
 
+def persona_profiles(persona_ids) -> dict[str, dict]:
+    """BE personaId → {gender, position, affinity, avatarId?, ageGroup?, voicePackId?} (가장 최근 위원 작업 본문).
+    목소리 배정(voice_casting)이 쓴다. 아바타 나이대·보이스팩은 BE 가 보내기 시작하면 함께 들어온다."""
+    wanted = {str(pid) for pid in persona_ids or []}
+    found: dict[str, dict] = {}
+    if not wanted:
+        return found
+    for row in sorted(PERSONA_JOBS.list(), key=lambda r: r.get('seq') or 0, reverse=True):
+        try:
+            personas = json.loads(row['body_json']).get('personas') or []
+        except (TypeError, ValueError, AttributeError):
+            continue
+        for persona in personas:
+            pid = str(persona.get('personaId'))
+            if pid in wanted and pid not in found:
+                found[pid] = {key: persona.get(key) for key in
+                              ('gender', 'position', 'affinity', 'avatarId', 'ageGroup', 'voicePackId')
+                              if persona.get(key) not in (None, '')}
+        if len(found) == len(wanted):
+            break
+    return found
+
+
 def persona_affinities(persona_ids) -> dict[str, str]:
     """BE personaId → 우호도 코드(FRIENDLY · NEUTRAL · CHALLENGING).
 
@@ -437,20 +460,34 @@ def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
     return verified if len(verified) <= 3 else []
 
 
-def _project_search(project_id: str, analysis: dict):
-    """(query, source_type, limit) → 근거 메타데이터. 분석 때 만든 문서 벡터(analysis.doc_namespace)를 그대로 쓴다."""
-    from . import proposals                      # 분석과 같은 임베딩 공급자(모델·차원이 같아야 함)
-    from .mariadb_vector_store import open_document_store
-    provider = proposals.configured_embedding_provider()
-    store = open_document_store(analysis.get('doc_namespace'), model_id=provider.model_id,
-                                dimensions=provider.dimensions)
+# 지금 처리 중인 위원 작업 본문(BE 원문 검색 범위용). _generate_all 이 contextvars 를 복사해 스레드에도 전달된다.
+_PERSONA_REQUEST: contextvars.ContextVar[dict | None] = contextvars.ContextVar('persona_request', default=None)
 
-    def search(query: str, source_type: str, limit: int) -> list[dict]:
-        vector = provider.embed([query[:2000]])[0].vector
-        return [dict(m['metadata']) for m in store.query(vector=vector, filters={'source_type': source_type}
-                                                          if source_type else {}, limit=limit)
+
+def _project_search(project_id: str, analysis: dict):
+    """(query, source_type, limit) → 근거 메타데이터.
+
+    스위치(PTSSAM_BE_CHUNK_SEARCH_ENABLED)가 켜져 있으면 이 위원 작업 범위로 BE 원문 청크를 검색한다(be_evidence).
+    그 근거는 BE 파일 위치를 그대로 가져서 결과를 보낼 때 다시 찾지 않는다. 아니면 분석 때 만든 문서 벡터."""
+    from . import be_evidence, proposals         # 분석과 같은 임베딩 공급자(모델·차원이 같아야 함)
+    from .mariadb_vector_store import open_document_store
+    state: dict = {}
+
+    def local(query: str, source_type: str, limit: int) -> list[dict]:
+        if 'store' not in state:
+            provider = proposals.configured_embedding_provider()
+            state['provider'] = provider
+            state['store'] = open_document_store(analysis.get('doc_namespace'), model_id=provider.model_id,
+                                                 dimensions=provider.dimensions)
+        vector = state['provider'].embed([query[:2000]])[0].vector
+        return [dict(m['metadata']) for m in state['store'].query(vector=vector, filters={'source_type': source_type}
+                                                                   if source_type else {}, limit=limit)
                 if isinstance(m.get('metadata'), dict)]
-    return search
+
+    request = _PERSONA_REQUEST.get()
+    scope = be_evidence.scope_from_request(request, attempt_no=int(request['attemptNo'])) \
+        if request and be_evidence.enabled() else None
+    return be_evidence.make_search(scope, fallback=local) if scope else local
 
 
 def _custom_judge(judge: dict, persona: dict) -> dict:
@@ -587,8 +624,12 @@ def build_persona_result(request: dict) -> dict:
     if not objects_enabled():
         raise JobFailed('QUESTION_VALIDATION_FAILED', 'BE evidence requires question objects')
     # 한 시도에서 반복하는 BE 검색은 같은 HTTP 연결을 재사용한다.
-    with httpx.Client(trust_env=False) as client:
-        return _build_persona_result(request, client)
+    token = _PERSONA_REQUEST.set(request)
+    try:
+        with httpx.Client(trust_env=False) as client:
+            return _build_persona_result(request, client)
+    finally:
+        _PERSONA_REQUEST.reset(token)
 
 
 def _build_persona_result(request: dict, search_client: httpx.Client | None = None) -> dict:
@@ -620,7 +661,12 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
         for item in source:
             # 기본·커스텀 모두 실제 반환할 질문의 인용을 원본 파일에서 확인한다.
             if search_client is not None:
-                refs = _resolve_be_evidence(request, item['evidence_refs'], runs_by_type, evidence_cache, search_client)
+                native = [ref for ref in item.get('evidence_refs') or [] if be_evidence.is_native(ref)][:3]
+                if native and len(native) == len((item.get('evidence_refs') or [])[:3]):
+                    refs = native            # BE 원문에서 가져온 근거: 위치가 이미 BE 기준이라 다시 찾지 않는다
+                else:
+                    refs = _resolve_be_evidence(request, item['evidence_refs'], runs_by_type, evidence_cache,
+                                                search_client)
                 if not refs:
                     continue
                 question = be_contract.generated_question(_boundary_item({**item, 'evidence_refs': refs}), field)

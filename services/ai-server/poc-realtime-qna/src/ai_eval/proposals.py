@@ -439,15 +439,16 @@ def _validate_date(value: str | None) -> str | None:
 
 
 def create_proposal(owner_id: str | None, title: str, presentation_date: str | None,
-                    sources: dict[str, tuple[str, str, BinaryIO]]) -> str:
-    """Create a proposal from already-validated sources (kind -> (field, filename, fileobj)) and start analysis."""
+                    sources: dict[str, tuple[str, str, BinaryIO]], be_scope: dict | None = None) -> str:
+    """Create a proposal from already-validated sources (kind -> (field, filename, fileobj)) and start analysis.
+    be_scope: BE 초안 작업이면 BE 원문 검색 범위 — 위원 에이전트가 근거를 BE 청크에서 가져온다(be_evidence)."""
     title = _validate_title(title)
     presentation_date = _validate_date(presentation_date)
     missing = [kind for kind in REQUIRED_KINDS if kind not in sources]
     if missing:
         raise ValueError(f'필수 파일이 없습니다: {", ".join(KIND_LABEL[kind] for kind in missing)}')
     token = _now()
-    project_id = lab_store.create_proposal(title, presentation_date, owner_id, token)
+    project_id = lab_store.create_proposal(title, presentation_date, owner_id, token, be_scope=be_scope)
     try:
         _save_all(project_id, sources)
     except BaseException:
@@ -888,14 +889,22 @@ def parse_file(file_row: dict, images: bool | None = None) -> tuple[ParsedDocume
     return parsed, False
 
 
+def doc_units_enabled() -> bool:
+    """PTSSAM_DOC_UNITS: on(기본) | off. 원문 조각(lab_document_units)은 실험용 화면의 원문 보기만 읽는다.
+    운영(BE 연동)은 원문을 BE project_file_chunks 에서 쓰므로 끈다(파드 SQLite 를 줄이는 단계)."""
+    return os.environ.get('PTSSAM_DOC_UNITS', 'on').strip().lower() not in ('off', '0', 'false', 'no')
+
+
 def store_raw_units(project_id: str, file_row: dict) -> int:
-    """원문 DB 저장: the file's text units (page / slide / paragraph) into lab_document_units. Never raises."""
+    """원문 DB 저장: the file's text units (page / slide / paragraph) into lab_document_units. Never raises.
+    PTSSAM_DOC_UNITS=off 이면 저장하지 않고 조각 수만 돌려준다."""
     from .interfaces import open_doc_store
-    doc_store = open_doc_store()
     try:
         path = Path(file_row['stored_path'])
         units, _ = _units_cached(str(path), path.stat().st_mtime_ns, path.stat().st_size)
-        return doc_store.replace_units(project_id, file_row['id'], file_row['kind'], units)
+        if not doc_units_enabled():
+            return sum(1 for unit in units if (unit.text or '').strip())
+        return open_doc_store().replace_units(project_id, file_row['id'], file_row['kind'], units)
     except Exception:
         logger.exception('raw text storage failed for %s', file_row.get('filename'))
         return 0
@@ -986,6 +995,7 @@ class _AnalysisRun:
         self.model_id = ''
         self.alignment: list = []
         self.alignment_status = 'SKIPPED'
+        self.be_scope: dict | None = None      # BE 초안 작업 검색 범위(lab_store be_scope)
         self.alignment_timings: dict[str, float] = {}
         self.requirements: list = []
         self._generator_lock = threading.Lock()
@@ -1548,12 +1558,18 @@ def _build_term_dictionary(run: '_AnalysisRun') -> None:
 #     → question_index → finalize
 
 def _search_fn(run: '_AnalysisRun'):
-    def search(query: str, source_type: str, limit: int) -> list[dict]:
+    """위원 구성 · 위원 에이전트 · 이미 답한 질문 확인이 쓰는 근거 검색. BE 초안 작업이고 스위치가 켜져 있으면 BE 원문 청크,
+    아니면(또는 BE 검색 실패 시) 분석 때 만든 로컬 벡터."""
+    def local(query: str, source_type: str, limit: int) -> list[dict]:
         vector = run.provider.embed([query[:2000]])[0].vector
         return [dict(match['metadata']) for match in run.store.query(
             vector=vector, filters={'source_type': source_type} if source_type else {}, limit=limit)
             if isinstance(match.get('metadata'), dict)]
-    return search
+    from . import be_evidence
+    scope = getattr(run, 'be_scope', None)
+    if scope and be_evidence.enabled():
+        return be_evidence.make_search(scope, fallback=local)
+    return local
 
 
 def _node_doc_summaries(state: AnalysisState) -> dict:
@@ -1848,6 +1864,10 @@ def analysis_graph_mermaid() -> str:
 
 def _analyze(project_id: str, token: str, progress: _Progress) -> None:
     run = _AnalysisRun(project_id, token, progress)
+    try:
+        run.be_scope = (lab_store.get_proposal(project_id, None) or {}).get('be_scope')
+    except Exception:
+        run.be_scope = None
     key = (project_id, token)
     with _RUNS_LOCK:
         _RUNS[key] = run
@@ -2034,9 +2054,11 @@ def purge_proposal(project_id: str) -> bool:
     _purge_round_question_sets(project_id)
     lab_store.delete_project_files(project_id)
     shutil.rmtree(_files_dir(project_id), ignore_errors=True)
+    from . import turn_audio
     for session_id in session_ids:
         if re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session_id):
             shutil.rmtree(lab_store.data_root() / 'audio' / session_id, ignore_errors=True)
+            turn_audio.delete_round(session_id)          # 음성 회차 턴 음성(S3, never raises)
     _cleanup_deleted_vectors(project_id, session_ids)
     try:
         from .interfaces import open_doc_store

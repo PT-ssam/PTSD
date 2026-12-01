@@ -18,7 +18,8 @@ through ``bind(fn)`` (or ``contextvars.copy_context().run``) so worker calls kee
 Application logs: ``install_log_handler()`` (called once at app startup) stores WARNING+ from every
 logger and INFO+ from ``ptssam.*`` loggers in ``lab_app_logs``.
 
-Storage: tables (lab_ai_logs, lab_app_logs, lab_flow_steps) live in the lab SQLite DB. Full request/response JSON is kept (admin-only data);
+Sink (PTSSAM_LOG_SINK): sqlite(기본, 관리자 화면용) | stdout(운영: 한 줄 JSON 로그 → Loki, 프롬프트·응답 본문은 넣지 않음) | off.
+Storage (sqlite): tables (lab_ai_logs, lab_app_logs, lab_flow_steps) live in the lab SQLite DB. Full request/response JSON is kept (admin-only data);
 any single text field over ~200KB is truncated. Rows older than 30 days or beyond the newest 50,000
 per table are pruned periodically. Logging never raises into the caller.
 """
@@ -112,6 +113,18 @@ def _writes_allowed() -> bool:
     return not ('unittest' in runner or 'pytest' in runner or 'pytest' in sys.modules)
 
 
+def sink() -> str:
+    import os
+    value = os.environ.get('PTSSAM_LOG_SINK', 'sqlite').strip().lower()
+    return value if value in ('sqlite', 'stdout', 'off') else 'sqlite'
+
+
+def emit_json(logger_name: str, record: dict) -> None:
+    """stdout 싱크: 값이 있는 칸만 한 줄 JSON 으로."""
+    logging.getLogger(logger_name).info(json.dumps({k: v for k, v in record.items() if v not in (None, '')},
+                                                   ensure_ascii=False, default=str))
+
+
 def connect():
     """lab DB connection with the log tables present (idempotent, checked once per DB path)."""
     db = lab_store._connect()
@@ -193,6 +206,20 @@ def record_ai_call(*, task: str | None, model: str | None, status: str, latency_
                    request: Any = None, response: Any = None, prompt_version: str | None = None,
                    **context: Any) -> None:
     """Insert one lab_ai_logs row. Context tags come from log_context() unless passed explicitly."""
+    mode = sink()
+    if mode == 'off':
+        return
+    if mode == 'stdout':
+        try:
+            tags = {**current_log_context(), **{k: v for k, v in context.items() if v is not None}}
+            emit_json('ptssam.ai_call', {
+                'task': task, 'model': model, 'schema': schema_name, 'status': 'OK' if status == 'OK' else 'ERROR',
+                'latency_ms': latency_ms, 'retries': retry_count, 'input_tokens': input_tokens,
+                'output_tokens': output_tokens, 'effort': reasoning_effort, 'error': (error or '')[:500] or None,
+                **{name: tags.get(name) for name in CONTEXT_FIELDS}})
+        except Exception:
+            _report_failure('AI log')
+        return
     if getattr(_guard, 'busy', False) or not _writes_allowed():
         return
     _guard.busy = True
