@@ -3,7 +3,45 @@
      칸은 내용만큼만: 좁은 그래프는 고정 폭, 넓게 늘이지 않음 -->
 <template>
   <div class="ov-box">
-  <div class="ov">
+  <div v-if="liveSummary" class="ov">
+    <section class="ov-card ov-hero">
+      <div class="hero-l">
+        <div class="ov-ch"><b>종합 점수 요약</b><span class="vol-t">총 {{ liveSummary.all.count }}회</span></div>
+        <div class="fd-h" style="margin: 8px 0 14px">
+          <b>최근 평균</b>
+          <span class="fd-avg" :class="{ lo: liveSummary.all.latest?.average != null && liveSummary.all.latest.average < LOW }">{{ formatMetric(liveSummary.all.latest?.average) }}</span>
+          <span v-if="liveSummary.all.delta != null" class="fd-from" :class="liveSummary.all.delta >= 0 ? 'up' : 'dn'">{{ liveSummary.all.delta >= 0 ? '▲' : '▼' }} {{ Math.abs(liveSummary.all.delta).toFixed(1) }}</span>
+        </div>
+        <dl class="fd-pn" style="margin-bottom: 16px">
+          <dt>실전</dt><dd><span>{{ liveSummary.real.count }}회 · 최근 {{ formatMetric(liveSummary.real.latest?.average) }}<template v-if="liveSummary.real.delta != null"> ({{ liveSummary.real.delta >= 0 ? '+' : '' }}{{ liveSummary.real.delta.toFixed(1) }})</template></span></dd>
+          <dt>연습</dt><dd><span>{{ liveSummary.practice.count }}회 · 최근 {{ formatMetric(liveSummary.practice.latest?.average) }}<template v-if="liveSummary.practice.delta != null"> ({{ liveSummary.practice.delta >= 0 ? '+' : '' }}{{ liveSummary.practice.delta.toFixed(1) }})</template></span></dd>
+        </dl>
+        <div class="fd-sec"><b>최근 회차 지표</b></div>
+        <ul class="fd-m" style="margin-top: 12px">
+          <li v-for="(label, i) in METRICS" :key="label">
+            <span>{{ label }}</span>
+            <b>{{ formatMetric(liveSummary.all.latest?.metrics[i]) }}</b>
+            <p v-if="liveSummary.all.metricDeltas[i] != null">직전 대비 {{ liveSummary.all.metricDeltas[i] >= 0 ? '+' : '' }}{{ liveSummary.all.metricDeltas[i].toFixed(1) }}</p>
+            <p v-else>{{ liveSummary.all.latest?.metrics[i] == null ? '해당 없음' : '첫 회차 기준' }}</p>
+          </li>
+        </ul>
+      </div>
+      <div class="hero-r">
+        <div class="fd-sec"><b>전체 회차 기록</b></div>
+        <ul class="fd-w" style="margin-top: 8px">
+          <li v-for="r in [...liveSummary.all.list].reverse()" :key="r.sessionId">
+            <button type="button" class="rw" @click="router.push({ name: 'server-report', params: { sessionId: r.sessionId } })">
+              <span>{{ MODES[r.mode].label }} {{ r.roundNumber }}회차</span>
+              <em class="cnt">{{ r.questionCount != null ? `질문 ${r.questionCount}개` : '평가 완료' }}</em>
+              <b :class="{ lo: r.average != null && r.average < LOW }">{{ formatMetric(r.average) }}</b>
+              <Icon n="right" :s="14" class="dn" />
+            </button>
+          </li>
+        </ul>
+      </div>
+    </section>
+  </div>
+  <div v-else class="ov">
     <!-- 종합 = 카드 하나 (다른 화면처럼 아래 여백 32px까지).
          왼쪽: 분야별 점수(오각형 · 꼭짓점을 누르면 그 분야) + 분야별 연습량(세로 막대) / 오른쪽: 고른 분야 정보. 처음엔 가장 약한 분야 -->
     <section class="ov-card ov-hero">
@@ -72,13 +110,17 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
-import { SUBS, affinityOf, stanceCount } from '../lib/panel'
+import { MODES, SUBS, affinityOf, stanceCount } from '../lib/panel'
+import { formatMetric, summarizeScores } from '../lib/dashboardData'
 import RadarChart from './RadarChart.vue'
 import Icon from './Icon.vue'
 
-const props = defineProps({ p: Object })
+const router = useRouter()
+const props = defineProps({ p: Object, serverScores: { type: Array, default: null } })
+const liveSummary = computed(() => (Array.isArray(props.serverScores) ? summarizeScores(props.serverScores) : null))
 const FIELD_KEYS = Object.keys(SUBS)
 const tpl = computed(() => TEMPLATES[props.p.template])
 const res = computed(() => props.p.sessions.filter((s) => s.report >= 100).map((s) => ({ ...s, ...sessionResult(props.p, s.no) })))

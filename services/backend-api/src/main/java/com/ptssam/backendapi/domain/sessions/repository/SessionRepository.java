@@ -299,6 +299,47 @@ public class SessionRepository {
                 """).bind("sessionId", sessionId).mapValue(String.class).one();
     }
 
+    // 회차 중 AI가 생성한 동적 꼬리질문을 questions 테이블에 멱등 저장한다.
+    public Mono<Long> addSessionQuestion(long sessionId, long personaId, String questionText, int priority,
+                                         String metadataJson, String questionRef) {
+        return databaseClient.sql("""
+                WITH valid_participant AS (
+                    SELECT sp.persona_id
+                    FROM sessions s
+                    JOIN projects p ON p.id = s.project_id AND p.user_id = s.user_id AND p.deleted_at IS NULL
+                    JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
+                    JOIN session_personas sp ON sp.session_id = s.id AND sp.persona_id = :personaId
+                    WHERE s.id = :sessionId AND s.status IN ('IN_PROGRESS', 'PAUSED', 'EVALUATING')
+                ),
+                existing AS (
+                    SELECT q.id
+                    FROM questions q
+                    JOIN valid_participant vp ON vp.persona_id = q.persona_id
+                    WHERE :questionRef IS NOT NULL AND q.metadata->>'questionRef' = :questionRef
+                    ORDER BY q.id
+                    LIMIT 1
+                ),
+                inserted AS (
+                    INSERT INTO questions (persona_id, question_text, priority, metadata)
+                    SELECT vp.persona_id, :questionText, :priority, CAST(:metadata AS jsonb)
+                    FROM valid_participant vp
+                    WHERE NOT EXISTS (SELECT 1 FROM existing)
+                    RETURNING id
+                )
+                SELECT id FROM existing
+                UNION ALL
+                SELECT id FROM inserted
+                LIMIT 1
+                """)
+                .bind("sessionId", sessionId)
+                .bind("personaId", personaId)
+                .bind("questionText", questionText)
+                .bind("priority", priority)
+                .bind("metadata", metadataJson)
+                .bind("questionRef", questionRef != null ? questionRef : io.r2dbc.spi.Parameters.in(io.r2dbc.spi.R2dbcType.VARCHAR))
+                .mapValue(Long.class).one();
+    }
+
     // 정상 종료를 반영한 회차만 평가 큐에 넣는다. 상태 전환과 작업 등록은 같은 SQL에서 끝낸다.
     public Mono<Void> endAndQueueEvaluation(long sessionId) {
         return databaseClient.sql("""

@@ -3,9 +3,15 @@
   <AppShell :side="false" nav="">
     <div class="admw">
       <div class="mh">
-        <div><h1>계정 관리</h1><p class="sub">회원가입 없이 관리자가 계정을 발급합니다 · 전체 {{ store.users.length }}명 (관리자 {{ admins }}명)</p></div>
-        <button class="btn pri" @click="openNew"><Icon n="plus" :s="15" />계정 추가</button>
+        <div><h1>계정 관리</h1><p class="sub">관리자가 계정을 발급·관리합니다 · 전체 {{ rows.length }}명 (관리자 {{ admins }}명)</p></div>
+        <div class="actw">
+          <RouterLink to="/admin/dashboard" class="btn">운영자 대시보드</RouterLink>
+          <button class="btn pri" @click="openNew"><Icon n="plus" :s="15" />계정 추가</button>
+        </div>
       </div>
+
+      <p v-if="LIVE && loadErr" class="ferr" role="alert">{{ loadErr }} <button class="btn sm" @click="loadLiveUsers">다시 시도</button></p>
+      <p v-else-if="LIVE && loading" class="note" role="status">계정 목록을 불러오는 중입니다.</p>
 
       <div class="card tblc">
         <table class="ut">
@@ -23,14 +29,14 @@
               </td>
               <td class="dt">{{ u.createdAt ? fmtMD(u.createdAt) : '-' }}</td>
               <td class="act"><div class="actw">
-                <button class="btn sm" @click="resetTarget = u">비밀번호 초기화</button>
-                <button class="btn sm red" :disabled="u.email === store.user.email" @click="delTarget = u"><Icon n="x" :s="15" /></button></div>
+                <button v-if="!LIVE" class="btn sm" :disabled="busy" @click="resetTarget = u">비밀번호 초기화</button>
+                <button class="btn sm red" :disabled="busy || u.email === store.user.email" @click="delTarget = u"><Icon n="x" :s="15" /></button></div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="note">데모 환경: 계정은 이 브라우저에만 저장됩니다. 실제 서비스에서는 사내 인증(SSO)이나 서버 API로 바꿉니다.</p>
+      <p v-if="!LIVE" class="note">데모 환경: 계정은 이 브라우저에만 저장됩니다. 실제 서비스에서는 서버 API로 연동됩니다.</p>
     </div>
 
     <template #overlay>
@@ -40,11 +46,11 @@
           <div><span class="lab">권한</span><label class="fld"><select v-model="f.role"><option value="user">사용자</option><option value="admin">관리자</option></select><span class="r"><Icon n="down" :s="15" /></span></label></div>
         </div>
         <div class="row" style="margin-bottom:14px"><span class="lab">이메일<em>*</em></span><label class="fld"><input v-model="f.email" type="email" placeholder="회사 이메일" /></label></div>
-        <div class="row two" style="margin-bottom:14px">
+        <div v-if="!LIVE" class="row two" style="margin-bottom:14px">
           <div><span class="lab">부서</span><label class="fld"><input v-model="f.dept" placeholder="부서 입력" /></label></div>
           <div><span class="lab">직책</span><label class="fld"><select v-model="f.title"><option value="">선택</option><option v-for="t in TITLES" :key="t">{{ t }}</option></select><span class="r"><Icon n="down" :s="15" /></span></label></div>
         </div>
-        <div class="row"><span class="lab">초기 비밀번호<em>*</em><i>8자 이상, 영문 · 숫자 · 특수문자</i></span><label class="fld"><input v-model="f.password" /></label></div>
+        <div class="row"><span class="lab">초기 비밀번호<em>*</em><i>8자 이상, 영문 · 숫자 · 특수문자</i></span><label class="fld"><input v-model="f.password" :type="LIVE ? 'password' : 'text'" placeholder="초기 비밀번호 입력" /></label></div>
         <p v-if="err" class="ferr">{{ err }}</p>
         <template #foot><span class="h" /><button class="btn" @click="adding = false">취소</button><button class="btn pri" @click="create">추가</button></template>
       </Modal>
@@ -60,53 +66,133 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { store, adminCreateUser, adminUpdateUser, adminDeleteUser, toast, fmtMD, PW_RULE } from '../lib/store'
+import { LIVE } from '../lib/mode'
+import { admin as adminApi } from '../lib/api'
 import { TITLES } from '../lib/titles'
 import AppShell from '../components/AppShell.vue'
 import Modal from '../components/Modal.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 
-const INIT_PW = 'Test1234!' // 데모용 초기 비밀번호 (데모 계정과 같음)
-const rows = computed(() => [...store.users].sort((a, b) => (a.role === b.role ? 0 : a.role === 'admin' ? -1 : 1)))
-const admins = computed(() => store.users.filter((u) => u.role === 'admin').length)
+const INIT_PW = 'Test1234!'
+const liveUsers = ref([])
+const loading = ref(false)
+const loadErr = ref('')
+
+function mapLiveUser(u) {
+  return {
+    id: u.id,
+    email: u.email,
+    name: u.name,
+    role: String(u.role || 'USER').toLowerCase(),
+    dept: u.department || '',
+    title: u.position || '',
+    createdAt: u.createdAt,
+  }
+}
+
+async function loadLiveUsers() {
+  if (!LIVE) return
+  loading.value = true
+  loadErr.value = ''
+  try {
+    const list = await adminApi.listUsers()
+    liveUsers.value = (list || []).map(mapLiveUser)
+  } catch (e) {
+    loadErr.value = e.message || '계정 목록을 불러오지 못했습니다.'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => { if (LIVE) loadLiveUsers() })
+
+const sourceUsers = computed(() => (LIVE ? liveUsers.value : store.users))
+const rows = computed(() => [...sourceUsers.value].sort((a, b) => (a.role === b.role ? 0 : a.role === 'admin' ? -1 : 1)))
+const admins = computed(() => sourceUsers.value.filter((u) => u.role === 'admin').length)
 
 const adding = ref(false)
+const busy = ref(false)
 const err = ref('')
 const f = reactive({})
 function openNew() {
-  Object.assign(f, { name: '', email: '', dept: '', title: '', role: 'user', password: INIT_PW })
+  Object.assign(f, { name: '', email: '', dept: '', title: '', role: 'user', password: LIVE ? '' : INIT_PW })
   err.value = ''
   adding.value = true
 }
-function create() {
+async function create() {
   if (!f.name.trim()) return (err.value = '이름을 입력해 주세요.')
   if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) return (err.value = '이메일 형식이 맞지 않습니다.')
   if (!PW_RULE.test(f.password)) return (err.value = '초기 비밀번호는 8자 이상, 영문 · 숫자 · 특수문자를 모두 넣어 주세요.')
+  if (LIVE) {
+    try {
+      const created = await adminApi.createUser({
+        email: f.email.trim(),
+        name: f.name.trim(),
+        password: f.password,
+        role: f.role === 'admin' ? 'ADMIN' : 'USER',
+      })
+      liveUsers.value = [mapLiveUser(created), ...liveUsers.value]
+      adding.value = false
+      toast(`${f.name.trim()} 계정을 만들었습니다.`)
+    } catch (e) {
+      err.value = e.message || '계정 생성에 실패했습니다.'
+    }
+    return
+  }
   const msg = adminCreateUser({ ...f })
   if (msg) return (err.value = msg)
   adding.value = false
   toast(`${f.name.trim()} 계정을 만들었습니다.`)
 }
 
-function setRole(u, role) {
+async function setRole(u, role) {
   if (role === 'user' && admins.value <= 1 && u.role === 'admin') return toast('관리자는 최소 한 명 있어야 합니다.')
+  if (LIVE) {
+    try {
+      const updated = await adminApi.updateRole(u.id, role === 'admin' ? 'ADMIN' : 'USER')
+      liveUsers.value = liveUsers.value.map((x) => (x.id === u.id ? mapLiveUser(updated) : x))
+      toast(`${u.name} 권한을 ${role === 'admin' ? '관리자' : '사용자'}로 바꿨습니다.`)
+    } catch (e) {
+      toast(e.message || '권한 변경에 실패했습니다.')
+    }
+    return
+  }
   adminUpdateUser(u.email, { role })
   toast(`${u.name} 권한을 ${role === 'admin' ? '관리자' : '사용자'}로 바꿨습니다.`)
 }
 
 const resetTarget = ref(null)
-function doReset() {
-  adminUpdateUser(resetTarget.value.email, { password: INIT_PW })
-  toast(`${resetTarget.value.name} 비밀번호를 초기화했습니다.`)
+async function doReset() {
+  const target = resetTarget.value
+  if (!target || busy.value) return
   resetTarget.value = null
+  if (LIVE) return
+  adminUpdateUser(target.email, { password: INIT_PW })
+  toast(`${target.name} 비밀번호를 초기화했습니다.`)
 }
 const delTarget = ref(null)
-function doDelete() {
-  adminDeleteUser(delTarget.value.email)
-  toast(`${delTarget.value.name} 계정을 삭제했습니다.`)
+async function doDelete() {
+  const target = delTarget.value
+  if (!target || busy.value) return
   delTarget.value = null
+  if (LIVE) {
+    busy.value = true
+    try {
+      await adminApi.deleteUser(target.id)
+      liveUsers.value = liveUsers.value.filter((x) => x.id !== target.id)
+      toast(`${target.name} 계정을 삭제했습니다.`)
+    } catch (e) {
+      toast(e.message || '계정 삭제에 실패했습니다.')
+    } finally {
+      busy.value = false
+    }
+    return
+  }
+  adminDeleteUser(target.email)
+  toast(`${target.name} 계정을 삭제했습니다.`)
 }
 </script>
 

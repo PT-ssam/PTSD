@@ -3,7 +3,9 @@
      · 준비 상태는 실전 기준(실전이 없으면 연습), 연습은 '얼마나 해 봤는지'로만
      회차 하나를 자세히 보는 건 회차 결과 화면의 '복기 보고서'. -->
 <template>
-  <div v-if="p && tpl && all.length" class="rp-wrap">
+  <div v-if="LIVE && loading" class="rp-empty">누적 보고서 데이터를 불러오는 중입니다.</div>
+  <div v-else-if="LIVE && loadError" class="rp-empty">{{ loadError }} <a @click="reloadScores">다시 시도</a></div>
+  <div v-else-if="p && (LIVE || tpl) && all.length" class="rp-wrap">
     <div class="rp-bar no-print">
       <button class="rp-btn" @click="router.back()">이전</button>
       <span class="rp-hint">발표 준비 상태 공유용 - 인쇄 창에서 '대상: PDF로 저장'</span>
@@ -101,9 +103,12 @@
 </template>
 
 <script setup>
-import { computed, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMD, fmtDur, todayYmd } from '../lib/store'
+import { LIVE } from '../lib/mode'
+import { projects as projectApi } from '../lib/api'
+import { createScoreLoader, getCachedScores, summarizeScores } from '../lib/dashboardData'
 import { MODES } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { LOW } from '../lib/scoring'
@@ -117,8 +122,63 @@ watchEffect(() => { if (!p.value) router.replace('/') })
 const tpl = computed(() => p.value?.template && TEMPLATES[p.value.template])
 const dd = computed(() => dday(p.value.date))
 
+const liveScores = ref([])
+const loading = ref(false)
+const loadError = ref('')
+const scoreLoader = createScoreLoader((id) => projectApi.sessionScores(id))
+async function reloadScores() {
+  if (!LIVE || !p.value?.id) return
+  const cached = getCachedScores(p.value.id)
+  if (cached) {
+    liveScores.value = cached
+    loading.value = false
+  } else {
+    loading.value = true
+  }
+  loadError.value = ''
+  try {
+    const res = await scoreLoader.load(p.value.id)
+    if (res.stale) return
+    liveScores.value = res.rows || []
+  } catch (e) {
+    if (!cached) {
+      loadError.value = e?.message || '누적 보고서 점수를 불러오지 못했습니다.'
+      liveScores.value = []
+    }
+  } finally {
+    loading.value = false
+  }
+}
+watch(() => p.value?.id, (id) => {
+  if (!LIVE) return
+  liveScores.value = id ? (getCachedScores(id) || []) : []
+  if (id) reloadScores()
+}, { immediate: true })
+onBeforeUnmount(() => scoreLoader.cancel())
+
 // 준비 현황 · 항목별 준비도 · 여러 번 막힌 질문 · 발표 전 할 일은 대시보드와 같은 계산(lib/prep.js)
-const plan = computed(() => (p.value ? prepPlan(p.value) : null))
+const plan = computed(() => {
+  if (!p.value) return null
+  if (!LIVE) return prepPlan(p.value)
+  const s = summarizeScores(liveScores.value)
+  const mapRow = (r) => ({ ...r, no: r.sessionId, seq: r.roundNumber, score: r.average ?? 0 })
+  const allRows = s.all.list.map(mapRow)
+  const realRows = s.real.list.map(mapRow)
+  const pracRows = s.practice.list.map(mapRow)
+  const baseList = realRows.length ? realRows : pracRows
+  const baseLabel = realRows.length ? '실전' : '연습'
+  return {
+    all: allRows,
+    real: realRows,
+    prac: pracRows,
+    base: { label: baseLabel, list: baseList },
+    last: baseList.at(-1) || allRows.at(-1) || { score: 0 },
+    items: [],
+    weakItems: [],
+    repeat: [],
+    todo: [{ h: '상세 약점·반복 질문 집계는 서버 누적 분석 API 연동 후 자동 표시됩니다.', d: '' }],
+  }
+})
 const all = computed(() => plan.value?.all || [])
 const real = computed(() => plan.value.real)
 const prac = computed(() => plan.value.prac)

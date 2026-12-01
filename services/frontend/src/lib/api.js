@@ -141,9 +141,20 @@ export const projects = {
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
   complete: (id) => request('POST', `/project/${id}/complete`),
+  retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
+  sessionScores: (id, mode) => request('GET', `/project/${id}/session-scores${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`),
+}
+
+export function sessionSocketUrl(sessionId, ticket) {
+  const url = new URL(BASE + '/ws/sessions/' + encodeURIComponent(sessionId), window.location.origin)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.searchParams.set('ticket', ticket)
+  return url.toString()
 }
 
 export const sessions = {
+  create: (body) => request('POST', '/sessions', { body }),
+  ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
   report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
 }
 
@@ -169,4 +180,14 @@ export async function notificationStream(signal) {
     throw new Error('알림 연결을 다시 시도합니다.')
   }
   return response
+}
+
+export const admin = {
+  listUsers: () => request('GET', '/admin/users'),
+  createUser: (body) => request('POST', '/admin/users', { body }),
+  updateRole: (userId, role) => request('PATCH', `/admin/users/${userId}/role`, { body: { role } }),
+  resetPassword: (userId, password) => request('POST', `/admin/users/${userId}/reset-password`, { body: { password } }),
+  deleteUser: (userId) => request('DELETE', `/admin/users/${userId}`),
+  overview: () => request('GET', '/admin/overview'),
+  projects: (limit = 50) => request('GET', `/admin/projects?limit=${limit}`),
 }

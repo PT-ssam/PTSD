@@ -21,8 +21,8 @@ TABLE_RULE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 MERGE_CHUNK_CHARS = int(os.environ.get("FILE_EMBEDDING_MERGE_CHARS", "1200"))
 # 원격 임베딩 한 번에 보낼 청크 수 · 동시 요청 수. 기본값은 기존과 같다(32개 · 순차).
 # 개인 풀스택 실측(홈서버 BGE-M3): 64개 · 동시 2개가 처리량 최대(87개/초 → 140개/초), 128개는 422.
-EMBED_BATCH_SIZE = int(os.environ.get("FILE_EMBEDDING_BATCH_SIZE", "32"))
-EMBED_WORKERS = int(os.environ.get("FILE_EMBEDDING_WORKERS", "1"))
+EMBED_BATCH_SIZE = int(os.environ.get("FILE_EMBEDDING_BATCH_SIZE", "64"))
+EMBED_WORKERS = int(os.environ.get("FILE_EMBEDDING_WORKERS", "4"))
 # 산출물 형식(FILE_EMBEDDING_ARTIFACT): v2(기본, JSON 하나) | v3(manifest + part 파일).
 # v3은 청크 수와 관계없이 BE가 part 하나씩 일정한 메모리로 읽는다. BE가 v3 적재를 지원한 뒤에 켠다.
 ARTIFACT_SCHEMA = "ptssam.embedding/v3"

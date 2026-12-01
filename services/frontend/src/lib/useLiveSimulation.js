@@ -1,0 +1,90 @@
+
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { getProposal, fmtDur, toast } from '../lib/store'
+import { MODES } from '../lib/panel'
+import { createLiveSession } from '../lib/liveSession'
+import { counts, kindOf } from '../lib/liveProtocol'
+
+export function useLiveSimulation() {
+  const route = useRoute()
+  const router = useRouter()
+  const sessionId = String(route.params.sessionId)
+  const p = computed(() => getProposal(route.params.id))
+  const setup = p.value?.pending?.sessionId === sessionId ? p.value.pending : null
+  const modeLabel = computed(() => MODES[setup?.mode || (st.mode === 'REAL' ? 'real' : 'practice')].long)
+
+  const NOTICE = { TIME_WARNING: '곧 30분이 됩니다. 지금 질문까지만 진행합니다.', QUESTIONS_EXHAUSTED: '준비한 질문을 모두 마쳤습니다.' }
+  const END_TEXT = {
+    USER: '보고서를 만들기 시작했습니다.', QUESTIONS_EXHAUSTED: '준비한 질문을 모두 마쳤습니다. 보고서를 만들기 시작했습니다.',
+    TIME_LIMIT: '30분이 지나 질의응답을 마쳤습니다. 보고서를 만들기 시작했습니다.', ERROR: '오류로 질의응답을 마쳤습니다.',
+  }
+
+  const live = createLiveSession(sessionId)
+  const st = live.state
+  const cnt = computed(() => counts(st))
+  const showText = ref(false)
+  const draft = ref('')
+  const modal = ref(null)
+  const micOn = ref(false)
+  const elapsed = ref(0)
+  const bars = ref(Array(14).fill(6))
+
+  // 심사위원 자리: 시작 창에서 고른 위원(없으면 서버 session.ready 의 personas)
+  const seats = computed(() => {
+    if (setup?.panel?.length) return setup.panel
+    return st.personas.map((x) => ({ id: String(x.personaId), personaId: String(x.personaId), key: x.fieldName || x.name || '', sub: '', rank: '', avatarId: x.avatarId ?? null }))
+  })
+  const speaker = computed(() => {
+    const pid = st.question?.personaId
+    if (pid == null || st.phase !== 'asking') return -1
+    return seats.value.findIndex((j) => String(j.personaId) === pid)
+  })
+  const PHASE = {
+    connecting: '회차에 접속하고 있습니다.', resuming: '멈춘 곳부터 다시 접속하고 있습니다.', ready: '첫 질문을 준비하고 있습니다.',
+    asking: '심사위원이 질문하고 있습니다.', listening: '답변해 주세요.', thinking: '다음 질문을 준비하고 있습니다.',
+    paused: '일시정지', ended: '질의응답이 끝났습니다.', error: '오류', closed: '연결 끊김',
+  }
+  const phaseText = computed(() => PHASE[st.phase] || '')
+  const canControl = computed(() => ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
+
+  function sendText() {
+    if (!draft.value.trim() || st.phase !== 'listening') return
+    if (live.answerText(draft.value)) draft.value = ''
+  }
+  function finish() { live.finishAnswer() }
+  function askPause() { if (!live.pause()) toast('연결이 끊겨 일시정지할 수 없습니다.') }
+  async function resume() { await live.connect() }
+  function endNow() { modal.value = null; if (!live.end()) toast('연결이 끊겨 종료 요청을 보내지 못했습니다.') }
+  function toReport() { router.replace({ name: 'server-report', params: { sessionId } }) }
+  function leave() { router.push('/') }
+
+  const answerSec = ref(0)
+  watch(() => st.question?.turnId, () => { answerSec.value = 0 })
+  let disposed = false
+  let timer = 0
+  let raf = 0
+  function meter() {
+    const t = performance.now() / 1000
+    const lv = st.phase === 'listening' ? live.level() : 0
+    bars.value = bars.value.map((_, k) => Math.max(6, Math.round(6 + lv * 34 * (0.55 + 0.45 * Math.abs(Math.sin(t * 7 + k * 1.7))))))
+    raf = requestAnimationFrame(meter)
+  }
+  onMounted(async () => {
+    micOn.value = !!(await live.openMic())
+    if (disposed) return
+    if (!micOn.value) toast('마이크를 쓸 수 없어 글로 답변합니다.')
+    await live.connect()
+    if (disposed) return
+    timer = setInterval(() => { if (['asking', 'listening', 'thinking'].includes(st.phase)) elapsed.value++; if (st.phase === "listening") answerSec.value++ }, 1000)
+    meter()
+  })
+  onBeforeUnmount(() => { disposed = true; clearInterval(timer); cancelAnimationFrame(raf); live.close() })
+  return {
+    p, seats, label: modeLabel, left: computed(() => 1800 - elapsed.value),
+    qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
+    speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
+    answerSec, bars, modal, pause: askPause, resume, leave, counts: cnt, toReport,
+    st, micOn, phaseText, canControl, showText, draft, sendText, finish, endNow, NOTICE, END_TEXT,
+  }
+}

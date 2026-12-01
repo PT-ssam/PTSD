@@ -14,15 +14,15 @@
    - 한글로 읽은 약어 · ID(에스이알 공공사 → SER-004)는 글자 단위로 정확히 풀릴 때만 바꾼다.
    - 한글 오인식(정함성 → 정합성)은 한 단어 용어와 자모 가중 편집거리가 아주 가까울 때만 바꾼다. 문서에 그대로 나오는 단어,
      동사 · 어미로 끝나는 구간, 숫자가 든 용어는 건드리지 않는다. 숫자 값은 어떤 경우에도 바꾸지 않는다.
-4. 저장: ``lab_term_dictionary``(제안별 용어, source auto|user, 지운 자동 용어는 hidden으로 남겨 재분석 때 되살아나지
-   않게 함)와 ``lab_term_vocab``(문서 어휘, 사전을 만들었다는 표시 겸용). 분석 전에 만들어진 제안은 처음 쓸 때 만든다.
+4. 저장: ai_records 문서 ``term_dictionary``(제안별 용어, source auto|user, 지운 자동 용어는 hidden으로 남겨 재분석 때
+   되살아나지 않게 함)와 ``term_vocab``(문서 어휘, 사전을 만들었다는 표시 겸용). PTSSAM_STATE_BACKEND=be 이면 BE → RDS.
+   분석 전에 만들어진 제안은 처음 쓸 때 만든다.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
-import sqlite3
 import unicodedata
 import uuid
 from collections import Counter
@@ -32,6 +32,7 @@ from functools import lru_cache
 from typing import Callable, Iterable, Sequence
 
 from . import lab_store
+from .ai_records import Table, key
 
 logger = logging.getLogger('ptssam.terms')
 
@@ -499,18 +500,12 @@ def judge_terms(dictionary: Dictionary | None) -> list[str]:
 
 
 # ---------------------------------------------------------------- 저장
+# ai_records(ai_state 문서) 두 개. 제안 하나 = 문서 하나라서 한 번의 조건부 쓰기로 사전 전체를 바꾼다.
+#   term_dictionary  key project  {'project_id', 'terms': [{id, term, kind, source, freq, score, hidden, created_at}]}
+#   term_vocab       key project  {'project_id', 'vocab': [...], 'built_at'}   (사전을 만들었다는 표시 겸용)
 
-def _db() -> sqlite3.Connection:
-    db = lab_store._connect()
-    db.execute('''CREATE TABLE IF NOT EXISTS lab_term_dictionary (
-        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, term TEXT NOT NULL, kind TEXT NOT NULL,
-        source TEXT NOT NULL CHECK (source IN ('auto','user')), freq INTEGER NOT NULL DEFAULT 0,
-        score REAL NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(project_id, term))''')
-    db.execute('CREATE INDEX IF NOT EXISTS lab_term_dictionary_project ON lab_term_dictionary(project_id, hidden, score)')
-    db.execute('''CREATE TABLE IF NOT EXISTS lab_term_vocab (
-        project_id TEXT PRIMARY KEY, vocab_json TEXT NOT NULL, built_at TEXT NOT NULL)''')
-    return db
+TERMS = Table('term_dictionary', tag_of=lambda row: None)
+VOCAB = Table('term_vocab', tag_of=lambda row: None)
 
 
 def _now() -> str:
@@ -521,18 +516,41 @@ def _public(row) -> dict:
     return {'id': row['id'], 'term': row['term'], 'kind': row['kind'], 'source': row['source'], 'freq': row['freq']}
 
 
+def _terms(project_id: str) -> list[dict]:
+    return list((TERMS.get(key(project_id)) or {}).get('terms') or [])
+
+
+def _visible(rows: list[dict]) -> list[dict]:
+    return [row for row in rows if not row.get('hidden')]
+
+
+def _update_terms(project_id: str, change: Callable[[list[dict]], list[dict] | None]) -> None:
+    def apply(doc):
+        rows = change(list((doc or {}).get('terms') or []))
+        return None if rows is None else {'project_id': project_id, 'terms': rows, 'updated_at': _now()}
+    TERMS.update(key(project_id), apply)
+
+
 def save_auto_terms(project_id: str, terms: list[dict], vocab: list[str]) -> int:
     """자동 용어를 새로 바꾼다. 사용자가 추가한 용어와 지운(hidden) 자동 용어는 그대로 둔다."""
-    with _db() as db:
-        db.execute("DELETE FROM lab_term_dictionary WHERE project_id=? AND source='auto' AND hidden=0", (project_id,))
-        kept = {row['term'] for row in db.execute('SELECT term FROM lab_term_dictionary WHERE project_id=?', (project_id,))}
-        rows = [(uuid.uuid4().hex[:16], project_id, item['term'], item['kind'], int(item['freq']), float(item['score']))
-                for item in terms[:MAX_AUTO_TERMS] if item['term'] not in kept]
-        db.executemany("INSERT OR IGNORE INTO lab_term_dictionary(id,project_id,term,kind,source,freq,score) "
-                       "VALUES(?,?,?,?,'auto',?,?)", rows)
-        db.execute('INSERT OR REPLACE INTO lab_term_vocab(project_id,vocab_json,built_at) VALUES(?,?,?)',
-                   (project_id, json.dumps(vocab[:MAX_VOCAB], ensure_ascii=False), _now()))
-    return len(rows)
+    added = []
+
+    def change(rows):
+        rows = [row for row in rows if row['source'] != 'auto' or row.get('hidden')]
+        kept = {row['term'] for row in rows}
+        now = _now()
+        new = []
+        for item in terms[:MAX_AUTO_TERMS]:
+            if item['term'] in kept:
+                continue
+            kept.add(item['term'])
+            new.append({'id': uuid.uuid4().hex[:16], 'term': item['term'], 'kind': item['kind'], 'source': 'auto',
+                        'freq': int(item['freq']), 'score': float(item['score']), 'hidden': 0, 'created_at': now})
+        added[:] = new
+        return rows + new
+    _update_terms(project_id, change)
+    VOCAB.put(key(project_id), {'project_id': project_id, 'vocab': list(vocab[:MAX_VOCAB]), 'built_at': _now()})
+    return len(added)
 
 
 def build_from_texts(project_id: str, texts: Iterable[str]) -> int:
@@ -559,9 +577,8 @@ def _project_texts(project_id: str) -> list[str]:
 def ensure_built(project_id: str) -> None:
     """이 변경 전에 분석된 제안: 처음 쓸 때 올린 문서로 사전을 만든다(한 번만; 실패해도 예외를 내지 않음)."""
     try:
-        with _db() as db:
-            if db.execute('SELECT 1 FROM lab_term_vocab WHERE project_id=?', (project_id,)).fetchone():
-                return
+        if VOCAB.get(key(project_id)) is not None:
+            return
         build_from_texts(project_id, _project_texts(project_id))
     except Exception:
         logger.exception('term dictionary lazy build failed for proposal %s', project_id)
@@ -569,10 +586,8 @@ def ensure_built(project_id: str) -> None:
 
 def list_terms(project_id: str) -> list[dict]:
     ensure_built(project_id)
-    with _db() as db:
-        rows = db.execute("SELECT * FROM lab_term_dictionary WHERE project_id=? AND hidden=0 "
-                          "ORDER BY CASE source WHEN 'user' THEN 0 ELSE 1 END, score DESC, created_at, term",
-                          (project_id,)).fetchall()
+    rows = sorted(_visible(_terms(project_id)),
+                  key=lambda r: (0 if r['source'] == 'user' else 1, -r['score'], r['created_at'], r['term']))
     return [_public(row) for row in rows]
 
 
@@ -590,35 +605,49 @@ def clean_term(raw: str) -> str:
 def add_term(project_id: str, raw: str) -> dict:
     term = clean_term(raw)
     ensure_built(project_id)
-    with _db() as db:
-        row = db.execute('SELECT * FROM lab_term_dictionary WHERE project_id=? AND term=?', (project_id, term)).fetchone()
-        if row is not None:
-            if row['hidden']:   # 지웠던 자동 용어를 다시 넣으면 사용자 용어로 되살린다
-                db.execute("UPDATE lab_term_dictionary SET hidden=0, source='user' WHERE id=?", (row['id'],))
-                row = db.execute('SELECT * FROM lab_term_dictionary WHERE id=?', (row['id'],)).fetchone()
-            return _public(row)
-        count = db.execute('SELECT COUNT(*) FROM lab_term_dictionary WHERE project_id=? AND hidden=0',
-                           (project_id,)).fetchone()[0]
-        if count >= MAX_TOTAL_TERMS:
+    result: dict = {}
+
+    def change(rows):
+        for row in rows:
+            if row['term'] == term:
+                if row.get('hidden'):   # 지웠던 자동 용어를 다시 넣으면 사용자 용어로 되살린다
+                    row.update(hidden=0, source='user')
+                    result['row'] = row
+                    return rows
+                result['row'] = row
+                return None
+        if len(_visible(rows)) >= MAX_TOTAL_TERMS:
             raise ValueError(f'용어는 제안당 {MAX_TOTAL_TERMS}개까지 둘 수 있습니다. 쓰지 않는 용어를 지운 뒤 추가해 주세요.')
-        term_id = uuid.uuid4().hex[:16]
         # 사용자 용어는 힌트 · 판정에서 자동 용어보다 앞에 오도록 점수를 높게 둔다.
-        db.execute("INSERT INTO lab_term_dictionary(id,project_id,term,kind,source,freq,score) VALUES(?,?,?,?,'user',0,1000)",
-                   (term_id, project_id, term, term_kind(term)))
-        return _public(db.execute('SELECT * FROM lab_term_dictionary WHERE id=?', (term_id,)).fetchone())
+        row = {'id': uuid.uuid4().hex[:16], 'term': term, 'kind': term_kind(term), 'source': 'user', 'freq': 0,
+               'score': 1000.0, 'hidden': 0, 'created_at': _now()}
+        result['row'] = row
+        return rows + [row]
+    _update_terms(project_id, change)
+    return _public(result['row'])
 
 
 def delete_term(project_id: str, term_id: str) -> bool:
-    with _db() as db:
-        row = db.execute('SELECT source FROM lab_term_dictionary WHERE id=? AND project_id=? AND hidden=0',
-                         (term_id, project_id)).fetchone()
-        if row is None:
-            return False
-        if row['source'] == 'auto':   # 재분석 때 되살아나지 않게 표시만 한다
-            db.execute('UPDATE lab_term_dictionary SET hidden=1 WHERE id=?', (term_id,))
-        else:
-            db.execute('DELETE FROM lab_term_dictionary WHERE id=?', (term_id,))
-    return True
+    found = {'ok': False}
+
+    def change(rows):
+        for index, row in enumerate(rows):
+            if row['id'] == term_id and not row.get('hidden'):
+                found['ok'] = True
+                if row['source'] == 'auto':   # 재분석 때 되살아나지 않게 표시만 한다
+                    row['hidden'] = 1
+                else:
+                    del rows[index]
+                return rows
+        found['ok'] = False
+        return None
+    _update_terms(project_id, change)
+    return found['ok']
+
+
+def purge_project(project_id: str) -> None:
+    TERMS.delete(key(project_id))
+    VOCAB.delete(key(project_id))
 
 
 def load_dictionary(project_id: str | None) -> Dictionary:
@@ -627,11 +656,9 @@ def load_dictionary(project_id: str | None) -> Dictionary:
         return Dictionary()
     try:
         ensure_built(project_id)
-        with _db() as db:
-            rows = db.execute("SELECT term FROM lab_term_dictionary WHERE project_id=? AND hidden=0 "
-                              "ORDER BY score DESC, created_at, term", (project_id,)).fetchall()
-            vocab_row = db.execute('SELECT vocab_json FROM lab_term_vocab WHERE project_id=?', (project_id,)).fetchone()
-        vocab = frozenset(json.loads(vocab_row['vocab_json'])) if vocab_row else frozenset()
+        rows = sorted(_visible(_terms(project_id)), key=lambda r: (-r['score'], r['created_at'], r['term']))
+        vocab_doc = VOCAB.get(key(project_id))
+        vocab = frozenset(vocab_doc.get('vocab') or []) if vocab_doc else frozenset()
         return Dictionary([row['term'] for row in rows], vocab)
     except Exception:
         logger.exception('could not load the term dictionary for proposal %s', project_id)

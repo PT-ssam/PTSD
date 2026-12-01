@@ -297,12 +297,11 @@ class TermApiTest(unittest.TestCase):
         T.build_from_texts(self.pid, [DOC])
         lab_store.soft_delete_proposal(self.pid, self.owner)
         self.assertTrue(proposals.purge_proposal(self.pid))
-        with T._db() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM lab_term_dictionary WHERE project_id=?', (self.pid,)).fetchone()[0], 0)
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM lab_term_vocab WHERE project_id=?', (self.pid,)).fetchone()[0], 0)
+        self.assertIsNone(T.TERMS.get(T.key(self.pid)))
+        self.assertIsNone(T.VOCAB.get(T.key(self.pid)))
 
     def test_load_dictionary_never_raises(self):
-        with patch.object(T, '_db', side_effect=RuntimeError('db down')):
+        with patch.object(T.TERMS, 'get', side_effect=RuntimeError('db down')):
             self.assertEqual(T.load_dictionary(self.pid).terms, [])
         self.assertEqual(T.load_dictionary(None).terms, [])
 

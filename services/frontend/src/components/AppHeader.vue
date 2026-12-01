@@ -32,7 +32,8 @@
       <div class="umh"><span class="av"><Icon n="user" :s="16" :w="2" /></span><div><b>{{ store.user?.name }}</b><small>{{ store.user?.email }}</small></div></div>
       <!-- 내 정보: 계정 정보 · 삭제 내역을 함께 보는 화면 -->
       <div class="umi" @click="go('/account')"><Icon n="user" :s="15" />내 정보</div>
-      <div v-if="!LIVE && store.user?.role === 'admin'" class="umi" @click="go('/admin/users')"><Icon n="lock" :s="15" />계정 관리</div>
+      <div v-if="store.user?.role === 'admin'" class="umi" @click="go('/admin/dashboard')"><Icon n="chart" :s="15" />운영자 대시보드</div>
+      <div v-if="store.user?.role === 'admin'" class="umi" @click="go('/admin/users')"><Icon n="lock" :s="15" />계정 관리</div>
       <div class="umi" @click="doLogout"><Icon n="out" :s="15" />로그아웃</div>
     </div>
     </Transition>
@@ -56,11 +57,12 @@ const close = () => { menu.value = false }
 onMounted(() => document.addEventListener('click', close))
 onBeforeUnmount(() => document.removeEventListener('click', close))
 
-// 대시보드: 보고 있는 제안, 없으면 최근 연습한 제안
+// 대시보드: 보고 있는 제안, 없으면 최근 연습한 제안 (LIVE 모드는 READY 프로젝트 포함)
+const hasDash = (p) => p.sessions.length || (p.live && p.server === 'READY')
 const dashTarget = computed(() => {
-  const cur = store.proposals.find((p) => p.id === route.params.id && p.sessions.length)
+  const cur = store.proposals.find((p) => p.id === route.params.id && hasDash(p))
   if (cur) return cur.id
-  const withS = store.proposals.filter((p) => p.sessions.length).sort((a, b) => lastAt(b) - lastAt(a))
+  const withS = store.proposals.filter(hasDash).sort((a, b) => lastAt(b) - lastAt(a))
   return withS[0]?.id
 })
 function goDash() { if (dashTarget.value) router.push(`/proposals/${dashTarget.value}/dashboard`) }

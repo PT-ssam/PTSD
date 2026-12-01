@@ -991,7 +991,7 @@ class _AnalysisRun:
         self._generator_lock = threading.Lock()
         # agent pipeline (sprint 11/23)
         self.pipeline = question_pipeline()
-        self.summaries: dict = {}            # kind -> summary JSON (lab_document_summaries)
+        self.summaries: dict = {}            # kind -> summary JSON (ai_records doc_summaries)
         self.crosswalk: list = []            # 조견표 rows
         self.agent_runs: dict = {}           # step -> agent summary (mode, tool calls, fallback reason)
         self.expected_ids: list = []         # composer-selected expected Q&A question ids
@@ -1557,7 +1557,7 @@ def _search_fn(run: '_AnalysisRun'):
 
 
 def _node_doc_summaries(state: AnalysisState) -> dict:
-    """RFP 요약 · 제안서 요약 (일반 API 호출 2회, 병렬) → lab_document_summaries. Never fatal."""
+    """RFP 요약 · 제안서 요약 (일반 API 호출 2회, 병렬) → doc_store.save_summary (ai_records doc_summaries). Never fatal."""
     from . import agents
     from .interfaces import open_doc_store
     doc_store = open_doc_store()

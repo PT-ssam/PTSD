@@ -2,7 +2,162 @@
      평균 점수(지표 4개, 10점 만점) → 항목별 점수 → 위원별 → 답변 습관 → 질문마다 질문 · 내 답변 · 피드백 · 모범 답안 · 근거.
      여러 회차를 묶어 '준비가 어디까지 됐는지' 공유하는 건 대시보드의 누적 보고서. -->
 <template>
-  <div v-if="p && s && res" class="rp-wrap">
+  <!-- 서버 연결 회차 보고서 (/sessions/:sessionId/report) -->
+  <div v-if="isServerRoute" class="rp-wrap">
+    <div class="rp-bar no-print">
+      <button class="rp-btn" @click="router.back()">이전</button>
+      <span class="rp-hint">인쇄 창에서 '대상: PDF로 저장'</span>
+      <button class="rp-btn pri" :disabled="!serverVm" @click="print">PDF로 저장</button>
+    </div>
+
+    <article v-if="serverError" class="rp rp-state" role="alert">
+      <p>{{ serverError }}</p>
+      <button class="rp-btn pri" @click="retry++">다시 시도</button>
+    </article>
+    <article v-else-if="!serverResult" class="rp rp-state" role="status">
+      <p>보고서를 불러오는 중입니다.</p>
+    </article>
+    <article v-else-if="serverResult.status === 'EVALUATING'" class="rp rp-state" role="status">
+      <p>회차 보고서를 분석 중입니다. 잠시만 기다려 주세요.</p>
+    </article>
+    <article v-else-if="serverResult.status === 'EVALUATION_FAILED'" class="rp rp-state" role="alert">
+      <p>평가에 실패했습니다.</p>
+      <button class="rp-btn pri" @click="retry++">다시 시도</button>
+    </article>
+    <article v-else-if="serverVm" class="rp">
+      <header class="rp-hd">
+        <div>
+          <p class="rp-kind">PTSD 회차 보고서</p>
+          <h1>{{ serverVm.projectName }}</h1>
+          <p class="rp-sub">{{ serverVm.modeLong }}<template v-if="serverVm.roundNumber"> {{ serverVm.roundNumber }}회차</template></p>
+        </div>
+        <table class="rp-meta">
+          <tr><th>소요 시간</th><td>{{ fmtDur(serverVm.durSec) }}</td></tr>
+          <tr><th>질문</th><td>{{ serverVm.counts.q }}개 · 꼬리 {{ serverVm.counts.tail }} · 끼어들기 {{ serverVm.counts.intr }}</td></tr>
+          <tr v-if="store.user?.name"><th>연습자</th><td>{{ store.user.name }}<template v-if="store.user.dept"> ({{ store.user.dept }})</template></td></tr>
+        </table>
+      </header>
+
+      <!-- 1. 종합 -->
+      <section>
+        <h2><i>1</i>이번 회차 점수</h2>
+        <div class="rp-top">
+          <div class="rp-total">
+            <span>평균 점수</span>
+            <b>{{ serverVm.total ?? '해당 없음' }}<small v-if="serverVm.total != null">/10</small></b>
+          </div>
+          <div class="rp-kpis">
+            <div v-for="(m, i) in METRICS" :key="m" class="rp-kpi" :class="{ lo: serverVm.metrics[i] != null && serverVm.metrics[i] < LOW }">
+              <span>{{ m }}</span>
+              <b v-if="serverVm.metrics[i] != null">{{ serverVm.metrics[i] }}<small>/10</small></b>
+              <b v-else class="t">해당 없음</b>
+            </div>
+          </div>
+        </div>
+        <div v-if="serverVm.good.length || serverVm.bad.length" class="rp-two gap">
+          <div class="rp-box ok">
+            <b>잘한 점</b>
+            <ol><li v-for="q in serverVm.good" :key="q.ref">{{ q.title }} <small><template v-if="q.item">· {{ q.item }} </template>· 평균 {{ q.avg }}</small></li></ol>
+          </div>
+          <div class="rp-box bad">
+            <b>고칠 점</b>
+            <ol><li v-for="q in serverVm.bad" :key="q.ref">{{ q.title }} <small>· {{ serverLowLabel(q) }}</small></li></ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. RFP 항목별 -->
+      <section v-if="serverVm.items.length">
+        <h2><i>2</i>RFP 평가 항목별 점수 <small>배점 순 · 10점 만점</small></h2>
+        <table class="rp-t ctr">
+          <thead><tr><th>평가 항목</th><th>배점</th><th>질문</th><th v-for="m in METRICS" :key="m">{{ m }}</th><th>평균</th></tr></thead>
+          <tbody>
+            <tr v-for="it in serverVm.items" :key="it.key">
+              <td class="b">{{ it.name }}</td>
+              <td class="n">{{ it.pts != null ? `${it.pts}점` : '-' }}</td>
+              <td class="n">{{ it.count }}개</td>
+              <template v-if="it.scores">
+                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '해당 없음' }}</td>
+                <td class="n b" :class="heatCls(it.avg)">{{ it.avg ?? '해당 없음' }}</td>
+              </template>
+              <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 3. 위원별 -->
+      <section v-if="serverVm.judges.length">
+        <h2><i>3</i>심사위원별 결과</h2>
+        <table class="rp-t ctr">
+          <thead><tr><th>위원</th><th>질문</th><th>받은 평균</th><th>가장 어려웠던 질문</th></tr></thead>
+          <tbody>
+            <tr v-for="j in serverVm.judges" :key="j.id">
+              <td class="b">{{ j.name }}</td>
+              <td class="n">{{ j.qs.length }}개</td>
+              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '해당 없음' }}</td>
+              <td>{{ j.hard?.title || '-' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 4. 답변 습관 -->
+      <section>
+        <h2><i>4</i>답변 습관</h2>
+        <div class="rp-kpis">
+          <div class="rp-kpi"><span>전체 시간</span><b class="t">{{ fmtDur(serverVm.durSec) }}</b></div>
+          <div class="rp-kpi"><span>질문당 평균</span><b class="t">{{ fmtDur(Math.round(serverVm.durSec / Math.max(1, serverVm.counts.q))) }}</b></div>
+          <div class="rp-kpi"><span>꼬리질문 받음</span><b class="t">{{ serverVm.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
+          <div class="rp-kpi"><span>끼어들기 받음</span><b class="t">{{ serverVm.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
+        </div>
+      </section>
+
+      <!-- 5. 질문별 기록 -->
+      <section v-if="serverVm.ordered.length" class="rp-qs">
+        <h2><i>5</i>질문별 기록 <small>이번 회차 질문 {{ serverVm.counts.q }}개 전부 · 점수 낮은 순</small></h2>
+        <div v-for="q in serverVm.ordered" :key="q.ref" class="rp-q">
+          <div class="rp-qh">
+            <span class="qn">Q{{ q.no }}</span>
+            <b>{{ q.title }}</b>
+            <span class="who">{{ q.who }}<template v-if="q.item"> · {{ q.item }}</template></span>
+            <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '해당 없음' }}</i></span>
+          </div>
+          <dl>
+            <dt>질문</dt><dd>{{ q.text }}</dd>
+            <dt>내 답변</dt><dd>{{ q.answer }}</dd>
+            <template v-for="(t, ti) in q.tails" :key="`t-${ti}`">
+              <dt>꼬리질문</dt><dd>{{ t.text }}<br><span class="mut">답변: </span>{{ t.answer }}</dd>
+            </template>
+            <template v-for="(ir, ii) in q.intrs" :key="`i-${ii}`">
+              <dt>끼어들기</dt><dd>{{ ir.text }}<template v-if="ir.why"> <span class="mut">({{ ir.why }})</span></template><br><span class="mut">답변: </span>{{ ir.answer }}</dd>
+            </template>
+            <template v-if="q.fb"><dt>피드백</dt><dd>{{ q.fb }}</dd></template>
+            <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
+            <template v-if="q.refs.length">
+              <dt>근거</dt>
+              <dd>
+                <div v-for="(r, ri) in q.refs" :key="ri" class="rp-ref">
+                  <b>{{ r.label }}</b><template v-if="r.quote"> — {{ r.quote }}</template>
+                </div>
+              </dd>
+            </template>
+          </dl>
+        </div>
+      </section>
+
+      <!-- 6. 다음 연습 -->
+      <section v-if="serverVm.todo.length">
+        <h2><i>6</i>다음 연습에서 집중할 곳</h2>
+        <ol class="rp-todo"><li v-for="t in serverVm.todo" :key="t.h"><b>{{ t.h }}</b><small v-if="t.d">{{ t.d }}</small></li></ol>
+      </section>
+
+      <footer class="rp-ft">PTSD · 제안 발표 질의응답 모의심사 - 점수는 지표 4개(정확성 · 논리성 · 설득력 · 대응태도) 평균, 10점 만점. {{ LOW }}점 미만은 붉은색.</footer>
+    </article>
+  </div>
+
+  <!-- 목업 회차 보고서 (/proposals/:id/sessions/:no/pdf) -->
+  <div v-else-if="p && s && res" class="rp-wrap">
     <div class="rp-bar no-print">
       <button class="rp-btn" @click="router.back()">이전</button>
       <span class="rp-hint">인쇄 창에서 '대상: PDF로 저장'</span>
@@ -134,21 +289,70 @@
 </template>
 
 <script setup>
-import { computed, watchEffect } from 'vue'
+import { computed, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMD, fmtMDHM, fmtDur } from '../lib/store'
 import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
+import { sessions } from '../lib/api'
+import { mapServerReport, minScoreInfo } from '../lib/sessionReportData'
 
 const route = useRoute()
 const router = useRouter()
-const p = computed(() => getProposal(route.params.id))
+
+const isServerRoute = computed(() => Boolean(route.params.sessionId))
+const serverResult = ref(null)
+const serverError = ref('')
+const retry = ref(0)
+
+watch([() => route.params.sessionId, retry], ([sessionId], _, onCleanup) => {
+  serverResult.value = null
+  serverError.value = ''
+  if (!sessionId) return
+  let active = true
+  let timer
+  onCleanup(() => {
+    active = false
+    clearTimeout(timer)
+  })
+
+  async function load() {
+    try {
+      const report = await sessions.report(sessionId)
+      if (!active) return
+      serverResult.value = report
+      if (report.status === 'EVALUATING') timer = setTimeout(load, 5000)
+    } catch (err) {
+      if (active) serverError.value = err.message
+    }
+  }
+
+  load()
+}, { immediate: true })
+
+const serverVm = computed(() => {
+  if (!isServerRoute.value || !serverResult.value?.report) return null
+  return mapServerReport(serverResult.value, {
+    projectName: route.query.projectName || '',
+    roundNumber: route.query.round ? Number(route.query.round) : null,
+  })
+})
+
+const serverLowLabel = (q) => {
+  const low = minScoreInfo(q.scores)
+  return low.label ? `${low.label} ${low.value}점` : `평균 ${q.avg}점`
+}
+
+const p = computed(() => (!isServerRoute.value ? getProposal(route.params.id) : null))
 const s = computed(() => p.value?.sessions.find((x) => x.no === +route.params.no))
-watchEffect(() => { if (!p.value || !s.value || s.value.report < 100) router.replace('/') })
-const tpl = computed(() => TEMPLATES[p.value.template])
-const dd = computed(() => dday(p.value.date))
+watchEffect(() => {
+  if (isServerRoute.value) return
+  if (!p.value || !s.value || s.value.report < 100) router.replace('/')
+})
+const tpl = computed(() => p.value && TEMPLATES[p.value.template])
+const dd = computed(() => p.value && dday(p.value.date))
 const res = computed(() => s.value && s.value.report >= 100 && sessionResult(p.value, s.value.no))
 
 const round1 = (x) => Math.round(x * 10) / 10
@@ -248,6 +452,8 @@ h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
 .rp-t .lo { color: #d92d4b; font-weight: 700; background: #fdecef }
 .rp-t .hi { color: #16924f }
 .rp-st { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: #f0eff5; color: #4a4866 }
+.rp-state { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; font-size: 14px; color: #4a4866 }
+.rp-ref + .rp-ref { margin-top: 4px }
 .rp-st.friendly { background: #eaf7ef; color: #16924f }
 .rp-st.hostile { background: #fdecef; color: #d92d4b }
 .mut { color: #a9a7bf }

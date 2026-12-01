@@ -243,6 +243,7 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
         grade, resolution = be_contract.STATUS_GRADE[status]
         feedback = (judgment or {}).get('feedback')
         questions.append({
+            'questionId': root.get('be_question_id'),
             'questionRef': be_contract.question_ref(root), 'no': q.get('no'),
             'askedByPersonaId': judge_persona.get(q.get('judge_key'), q.get('judge_key')),
             'itemKey': q.get('item_key'), 'grade': grade, 'resolution': resolution, 'updateStatus': status,

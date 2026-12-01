@@ -214,6 +214,24 @@ public class SessionService {
                         HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
     }
 
+    public Mono<Long> addSessionQuestion(long sessionId, long personaId, String text, Integer priority,
+                                         tools.jackson.databind.JsonNode metadata) {
+        String trimmed = text == null ? "" : text.trim();
+        if (trimmed.isEmpty()) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "질문 내용이 비어 있습니다."));
+        }
+        int resolvedPriority = priority == null ? 0 : priority;
+        if (metadata != null && !metadata.isNull() && !metadata.isObject()) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "metadata는 JSON 객체여야 합니다."));
+        }
+        String metadataJson = (metadata == null || metadata.isNull()) ? "{}" : metadata.toString();
+        String questionRef = (metadata != null && metadata.hasNonNull("questionRef"))
+                ? metadata.get("questionRef").asText() : null;
+        return sessionRepository.addSessionQuestion(sessionId, personaId, trimmed, resolvedPriority, metadataJson, questionRef)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "세션 또는 참여 심사위원을 찾을 수 없습니다.")));
+    }
+
     // 평가 중에는 상태만, 완료 또는 실패 시에는 해당 결과도 함께 내려준다.
     public Mono<SessionReportResponse> findReport(long sessionId, long userId, int authVersion) {
         return sessionRepository.findOwnedReport(sessionId, userId, authVersion)
