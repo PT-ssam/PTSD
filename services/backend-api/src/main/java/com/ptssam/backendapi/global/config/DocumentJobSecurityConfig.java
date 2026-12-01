@@ -48,6 +48,7 @@ public class DocumentJobSecurityConfig {
                 "/internal/file-parsing-jobs/{jobId}/result",
                 "/internal/file-embedding-jobs/{jobId}/result",
                 "/internal/persona-generation-jobs/{jobId}/result",
+                "/internal/persona-generation-jobs/{jobId}/field-data/search",
                 "/internal/evaluation-jobs/{jobId}/result");
         String questionsPath = "/internal/sessions/{sessionId}/questions";
         // AI 작업 상태 저장소(PTSD-254): 모든 메서드에 서비스 토큰을 요구한다.

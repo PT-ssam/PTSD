@@ -42,16 +42,16 @@ class FieldQuestionEmbedding {
                 .switchIfEmpty(Mono.error(unavailable()))
                 .map(response -> response.data().stream().map(item -> {
                     if (!MODEL.equals(item.modelId()) || item.dimensions() != DIMENSIONS) throw unavailable();
-                    return vector(item.vector());
+                    return normalizeVector(item.vector());
                 }).toList())
                 .onErrorMap(error -> unavailable());
     }
 
-    private static String vector(List<Float> values) {
+    static String normalizeVector(List<Float> values) {
         if (values == null || values.size() != DIMENSIONS
                 || values.stream().anyMatch(value -> value == null || !Float.isFinite(value))
                 || values.stream().allMatch(value -> value == 0f)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "올바른 1024차원 임베딩 응답이 필요합니다.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "올바른 1024차원 임베딩 벡터가 필요합니다.");
         }
         double norm = Math.sqrt(values.stream().mapToDouble(value -> (double) value * value).sum());
         return values.stream().map(value -> (float) (value / norm)).toList().toString();
