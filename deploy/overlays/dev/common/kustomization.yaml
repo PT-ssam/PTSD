@@ -13,3 +13,7 @@ labels:
 resources:
   - ../../../base/redis
   - ingress.yaml
+
+# 임시: 화면 접속 비밀번호(basic auth). 해제는 아래 두 줄을 지우고 apply (Secret frontend-basic-auth 는 미리 직접 생성)
+patches:
+  - path: basic-auth.yaml
