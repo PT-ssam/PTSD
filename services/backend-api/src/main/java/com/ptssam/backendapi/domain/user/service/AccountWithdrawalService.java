@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.user.service;
 
+import com.ptssam.backendapi.domain.admin.repository.AdminRepository;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.springframework.http.HttpStatus;
@@ -18,13 +19,16 @@ public class AccountWithdrawalService {
 
     private final UserRepository users;
     private final SessionRepository sessions;
+    private final AdminRepository adminRepository;
     private final PasswordEncoder passwordEncoder;
     private final TransactionalOperator transactions;
 
     public AccountWithdrawalService(UserRepository users, SessionRepository sessions,
+                                    AdminRepository adminRepository,
                                     PasswordEncoder passwordEncoder, ReactiveTransactionManager transactionManager) {
         this.users = users;
         this.sessions = sessions;
+        this.adminRepository = adminRepository;
         this.passwordEncoder = passwordEncoder;
         var definition = new DefaultTransactionDefinition();
         definition.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -48,16 +52,22 @@ public class AccountWithdrawalService {
     }
 
     private Mono<Void> softDelete(long userId, String verifiedHash) {
-        // 사용자 잠금을 획득한 다음 문장에서 최신 세션 상태를 확인한다.
-        return users.lockActiveUser(userId)
-                .switchIfEmpty(Mono.error(AccountWithdrawalService::inactiveAccount))
-                .flatMap(sessions::hasInProgress)
-                .flatMap(inProgress -> inProgress
-                        ? Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "진행 중인 세션을 종료한 뒤 탈퇴할 수 있습니다."))
-                        : users.softDelete(userId, verifiedHash))
-                .filter(Boolean.TRUE::equals)
-                .switchIfEmpty(Mono.error(AccountWithdrawalService::invalidPassword))
-                .then();
+        // 마지막 관리자 탈퇴를 막기 위해 활성 관리자 잠금을 먼저 확인한 뒤, 사용자 잠금과 진행 중 세션을 검사한다.
+        return adminRepository.lockActiveAdminIds().collectList()
+                .flatMap(adminIds -> {
+                    if (adminIds.contains(userId) && adminIds.size() <= 1) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "최소 1명의 관리자가 남아 있어야 합니다."));
+                    }
+                    return users.lockActiveUser(userId)
+                            .switchIfEmpty(Mono.error(AccountWithdrawalService::inactiveAccount))
+                            .flatMap(sessions::hasInProgress)
+                            .flatMap(inProgress -> inProgress
+                                    ? Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "진행 중인 세션을 종료한 뒤 탈퇴할 수 있습니다."))
+                                    : users.softDelete(userId, verifiedHash))
+                            .filter(Boolean.TRUE::equals)
+                            .switchIfEmpty(Mono.error(AccountWithdrawalService::invalidPassword))
+                            .then();
+                });
     }
 
     private static ResponseStatusException invalidPassword() {
