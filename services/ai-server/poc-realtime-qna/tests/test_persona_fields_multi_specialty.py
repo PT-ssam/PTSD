@@ -106,6 +106,65 @@ class PersonaFieldsMultiSpecialtyTest(unittest.TestCase):
             if p['fieldId'] != '2':
                 self.assertEqual(len(p['specialtyIds']), 1)
 
+    def test_resolve_be_evidence_caps_multi_element_quotes_round_robin(self):
+        from src.ai_eval import be_jobs
+        request = {
+            'projectId': '20',
+            'jobId': 'job-1',
+            'attemptNo': 1,
+            'files': [
+                {'fileId': '33', 'fileType': 'PROPOSAL'},
+                {'fileId': '34', 'fileType': 'RFP'},
+            ],
+        }
+        refs = [
+            {'source_type': 'PROPOSAL', 'quote': 'prop-q'},
+            {'source_type': 'RFP', 'quote': 'rfp-q'},
+        ]
+        runs_by_type = {'PROPOSAL': [], 'RFP': []}
+        matches = {
+            ('PROPOSAL', 'prop-q'): [
+                {'file_id': '33', 'element_id': 'e1', 'quote': 'p1'},
+                {'file_id': '33', 'element_id': 'e2', 'quote': 'p2'},
+                {'file_id': '33', 'element_id': 'e3', 'quote': 'p3'},
+            ],
+            ('RFP', 'rfp-q'): [
+                {'file_id': '34', 'element_id': 'e10', 'quote': 'r1'},
+                {'file_id': '34', 'element_id': 'e11', 'quote': 'r2'},
+            ],
+        }
+        resolved = be_jobs._resolve_be_evidence(request, refs, runs_by_type, matches, client=None)
+        self.assertEqual(len(resolved), 3)
+        self.assertEqual([(r['file_id'], r['element_id']) for r in resolved], [('33', 'e1'), ('34', 'e10'), ('33', 'e2')])
+
+    def test_extract_technology_specialties_uses_llm_short_labels_and_falls_back(self):
+        class StubGateway:
+            def __init__(self, payload=None, fail=False):
+                self.payload = payload
+                self.fail = fail
+                self.calls = []
+
+            def generate_json(self, **kwargs):
+                self.calls.append(kwargs)
+                if self.fail:
+                    raise RuntimeError('boom')
+                return type('Resp', (), {'data': self.payload})()
+
+        analysis = self._analysis(with_tech=True)
+        gw = StubGateway({'specialties': ['AI·SW 교육과정', '스마트 팩토리 AI', '범용 교구 활용', 'AI·SW 교육과정']})
+        result = be_initial_drafts.extract_technology_specialties(analysis, gateway=gw)
+        self.assertEqual([r['name'] for r in result], ['AI·SW 교육과정', '스마트 팩토리 AI', '범용 교구 활용'])
+        self.assertEqual(gw.calls[0]['task'], 'session_updates')
+
+        empty_gw = StubGateway({'specialties': []})
+        empty_res = be_initial_drafts.extract_technology_specialties(analysis, gateway=empty_gw)
+        self.assertEqual(empty_res, [{'ref': 'tech-1', 'name': '기술 요구 검토'}])
+
+        fail_gw = StubGateway(fail=True)
+        fallback_res = be_initial_drafts.extract_technology_specialties(analysis, gateway=fail_gw)
+        self.assertTrue(len(fallback_res) >= 1)
+        self.assertTrue(all(len(r['name']) <= 24 for r in fallback_res))
+
 
 if __name__ == '__main__':
     unittest.main()

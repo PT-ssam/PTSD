@@ -245,14 +245,103 @@ _TECH_ITEM_KEYWORDS = (
     '성능', '보안', '인증', '권한', '인프라', '클라우드', '연동', 'API', '인터페이스', '테스트', '검증', '품질', '이관',
 )
 
+_TECH_SPECIALTY_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['specialties'],
+    'properties': {
+        'specialties': {
+            'type': 'array',
+            'minItems': 0,
+            'maxItems': 6,
+            'items': {'type': 'string', 'minLength': 2, 'maxLength': 24},
+        }
+    },
+}
 
-def _clean_specialty_name(raw: Any) -> str:
-    text = re.sub(r'\s+', ' ', str(raw or '')).strip(' -·:,./')
-    return text[:60]
+_TECH_SPECIALTY_SYSTEM_PROMPT = (
+    '너는 제안서 발표 평가의 기술(TECHNOLOGY) 대분야 심사위원이 선택할 프로젝트 특화 세부분야 라벨 추출기다.\n'
+    '규칙:\n'
+    '1. 다른 고정 대분야 세부분야(예: 사업비 산정, 인력·자원, 인수·전환, 목표·성과)와 같은 톤과 길이(4~16자 짧은 명사구, 최대 20자)로 작성한다.\n'
+    '2. 문장형 표현이나 불필요한 조사·서술어(~의, ~을/를, ~적절성, ~근거, ~여부, ~확인)를 금지한다.\n'
+    '3. 입력된 RFP 평가항목·요구사항·기술 분석 내용에 근거해 이 프로젝트에 특화된 핵심 기술·구현·도구·설계 주제 3~6개를 중복 없이 추출한다.\n'
+    '4. 입력에 기술·구현·시스템·도구·설계 관련 요구가 전혀 없으면 빈 배열([])을 반환한다.'
+)
 
 
-def extract_technology_specialties(analysis: dict) -> list[dict]:
-    """RFP 평가 항목·기술 심사위원 분석 결과에서 프로젝트별 기술 세부분야 후보를 추출한다.
+def _clean_specialty_name(raw: Any, *, max_len: int = 24) -> str:
+    text = re.sub(r'\s+', ' ', str(raw or '')).strip(' -·:,./•')
+    return text[:max_len].strip()
+
+
+def _has_tech_context(analysis: dict) -> bool:
+    for item in analysis.get('evaluation_items') or []:
+        name = str(item.get('name') or item.get('item_name') or item.get('title') or '')
+        desc = str(item.get('description') or item.get('criteria') or '')
+        if any(kw in name or kw in desc for kw in _TECH_ITEM_KEYWORDS):
+            return True
+    for judge in analysis.get('judges') or []:
+        if judge.get('base_role') != 'TEC':
+            continue
+        if any(str(t or '').strip() for t in judge.get('focus_topics') or []):
+            return True
+        if str(judge.get('specialty') or '').strip():
+            return True
+    return False
+
+
+def _extract_tech_specialties_llm(analysis: dict, gateway: Any) -> list[str] | None:
+    eval_items = [
+        {
+            'name': str(item.get('name') or item.get('item_name') or item.get('title') or '').strip()[:80],
+            'description': str(item.get('description') or item.get('criteria') or '').strip()[:160],
+        }
+        for item in (analysis.get('evaluation_items') or [])[:15]
+        if item.get('name') or item.get('item_name') or item.get('title')
+    ]
+    requirements = [
+        str(item.get('requirement') or '').strip()[:160]
+        for item in (analysis.get('crosswalk') or [])[:15]
+        if str(item.get('requirement') or '').strip()
+    ]
+    tec_judges = [
+        {
+            'specialty': str(j.get('specialty') or '').strip()[:120],
+            'focus': str(j.get('focus') or '').strip()[:160],
+            'focus_topics': [str(t or '').strip()[:120] for t in (j.get('focus_topics') or [])[:8] if str(t or '').strip()],
+        }
+        for j in (analysis.get('judges') or [])
+        if j.get('base_role') == 'TEC'
+    ]
+    payload = {
+        'evaluation_items': eval_items,
+        'rfp_requirements': requirements,
+        'tech_judge': tec_judges,
+    }
+    try:
+        gw = gateway
+        if gw is None:
+            from .bedrock_gateway import configured_gateway
+            gw = configured_gateway()
+        result = gw.generate_json(
+            task='session_updates',
+            schema_name='ptssam_tech_specialties',
+            schema=_TECH_SPECIALTY_SCHEMA,
+            system_prompt=_TECH_SPECIALTY_SYSTEM_PROMPT,
+            payload=payload,
+            temperature=0.0,
+        )
+        raw_list = (result.data or {}).get('specialties') if hasattr(result, 'data') else (result or {}).get('specialties')
+        if not isinstance(raw_list, list):
+            return None
+        return [str(item) for item in raw_list]
+    except Exception as exc:
+        logger.warning('LLM technology specialty extraction failed; falling back to rule-based: %s', exc)
+        return None
+
+
+def extract_technology_specialties(analysis: dict, *, gateway: Any = None, use_llm: bool = True) -> list[dict]:
+    """RFP 평가 항목·요구사항·기술 심사위원 분석 결과에서 프로젝트별 짧은 기술 세부분야 후보를 추출한다.
     기술 요구가 전혀 없으면 fallback 1건('기술 요구 검토')을 반환한다."""
     candidates: list[str] = []
     seen: set[str] = set()
@@ -265,14 +354,24 @@ def extract_technology_specialties(analysis: dict) -> list[dict]:
         seen.add(key_norm)
         candidates.append(name)
 
-    # 1. RFP 평가 항목 중 기술/구현/검증 관련 항목
+    if not _has_tech_context(analysis):
+        return [{'ref': 'tech-1', 'name': DEFAULT_TECH_SPECIALTY}]
+
+    llm_names = _extract_tech_specialties_llm(analysis, gateway) if use_llm else None
+    if llm_names is not None:
+        for name in llm_names:
+            add(name)
+        if not candidates:
+            candidates = [DEFAULT_TECH_SPECIALTY]
+        return [{'ref': f'tech-{idx}', 'name': name} for idx, name in enumerate(candidates[:6], start=1)]
+
+    # Fallback: 규칙 기반 추출 (LLM 미설정·장애 시)
     for item in analysis.get('evaluation_items') or []:
         name = _clean_specialty_name(item.get('name') or item.get('item_name') or item.get('title'))
         desc = str(item.get('description') or item.get('criteria') or '')
         if any(kw in name or kw in desc for kw in _TECH_ITEM_KEYWORDS):
             add(name)
 
-    # 2. TEC 심사위원의 focus_topics / specialty
     for judge in analysis.get('judges') or []:
         if judge.get('base_role') != 'TEC':
             continue

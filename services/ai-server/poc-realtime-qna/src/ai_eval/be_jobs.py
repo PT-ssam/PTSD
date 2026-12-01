@@ -409,7 +409,7 @@ def _boundary_item(item: dict) -> dict:
 
 def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
                          matches: dict, client: httpx.Client) -> list[dict]:
-    verified = []
+    groups: list[list[dict]] = []
     for ref in refs[:3]:
         file_type = be_contract.FILE_TYPE.get(str(ref.get('source_type') or '').upper())
         quote = str(ref.get('quote') or '').strip()
@@ -430,11 +430,25 @@ def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
             matches[key] = be_chunk_search.find_cited_sources(runs_by_type[file_type], quote, file_type)
         if not matches[key]:
             return []
-        for source in matches[key]:
+        groups.append(matches[key])
+
+    verified: list[dict] = []
+    for group in groups:
+        for source in group:
             if source not in verified:
                 verified.append(source)
-    # 계약의 세 출처 한도를 넘어가면 일부 근거만 있는 질문을 저장하지 않는다.
-    return verified if len(verified) <= 3 else []
+    if len(verified) <= 3:
+        return verified
+    # 한 인용구가 여러 문서 요소에 걸쳐 3개를 초과하면 인용별 대표 출처를 균형 있게 최대 3개까지 보존한다.
+    capped: list[dict] = []
+    max_depth = max((len(group) for group in groups), default=0)
+    for depth in range(max_depth):
+        for group in groups:
+            if depth < len(group) and group[depth] not in capped:
+                capped.append(group[depth])
+                if len(capped) == 3:
+                    return capped
+    return capped
 
 
 def _project_search(project_id: str, analysis: dict):
