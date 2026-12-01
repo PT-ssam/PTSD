@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS project_file_chunks;
 DROP TABLE IF EXISTS project_file_embedding_jobs;
 DROP TABLE IF EXISTS project_file_parsing_jobs;
 DROP TABLE IF EXISTS project_files;
+DROP TABLE IF EXISTS session_question_bookmarks;
 DROP TABLE IF EXISTS session_reports;
 DROP TABLE IF EXISTS evaluation_jobs;
 DROP TABLE IF EXISTS session_checkpoints;
@@ -427,6 +428,13 @@ CREATE TABLE session_reports (
     report_version VARCHAR(32) NOT NULL CHECK (report_version ~ '[^[:space:]]'),
     report JSONB NOT NULL CHECK (jsonb_typeof(report) = 'object'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS session_question_bookmarks (
+    session_id BIGINT NOT NULL REFERENCES session_reports (session_id) ON DELETE CASCADE,
+    question_ref TEXT NOT NULL CHECK (question_ref ~ '[^[:space:]]'),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (session_id, question_ref)
 );
 
 CREATE TABLE project_files (
