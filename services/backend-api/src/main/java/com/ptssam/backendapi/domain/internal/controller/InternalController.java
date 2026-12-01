@@ -55,6 +55,15 @@ public class InternalController {
                         .body(ApiResponse.of(HttpStatus.OK, "세션 질문을 조회했습니다.", questions)));
     }
 
+    // AI가 회차 시작·재개 때 참여 위원에게 직접 지정된 현장 Q&A를 가져간다.
+    @GetMapping("/sessions/{sessionId}/field-data")
+    public Mono<ResponseEntity<ApiResponse<JsonNode>>> sessionFieldData(@PathVariable("sessionId") long sessionId) {
+        return sessionService.findFieldData(sessionId)
+                .map(objectMapper::readTree)
+                .map(data -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .body(ApiResponse.of(HttpStatus.OK, "회차 현장데이터를 조회했습니다.", data)));
+    }
+
     // 회차 중 AI가 생성한 동적 꼬리질문·끼어들기 질문을 questions 테이블에 저장한다.
     @PostMapping("/sessions/{sessionId}/questions")
     public Mono<ResponseEntity<ApiResponse<SessionQuestionIdResponse>>> addSessionQuestion(

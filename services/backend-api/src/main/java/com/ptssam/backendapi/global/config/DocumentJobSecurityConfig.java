@@ -51,12 +51,13 @@ public class DocumentJobSecurityConfig {
                 "/internal/persona-generation-jobs/{jobId}/field-data/search",
                 "/internal/evaluation-jobs/{jobId}/result");
         String questionsPath = "/internal/sessions/{sessionId}/questions";
+        String fieldDataPath = "/internal/sessions/{sessionId}/field-data";
         // AI 작업 상태 저장소(PTSD-254): 모든 메서드에 서비스 토큰을 요구한다.
         String aiStatesPath = "/internal/ai-states/**";
         var matcher = ServerWebExchangeMatchers.matchers(
                 resultMatcher,
-                ServerWebExchangeMatchers.pathMatchers(HttpMethod.GET, questionsPath),
-                ServerWebExchangeMatchers.pathMatchers(HttpMethod.HEAD, questionsPath),
+                ServerWebExchangeMatchers.pathMatchers(HttpMethod.GET, questionsPath, fieldDataPath),
+                ServerWebExchangeMatchers.pathMatchers(HttpMethod.HEAD, questionsPath, fieldDataPath),
                 ServerWebExchangeMatchers.pathMatchers(aiStatesPath));
         var noSession = NoOpServerSecurityContextRepository.getInstance();
         byte[] expected = token.getBytes(StandardCharsets.UTF_8);

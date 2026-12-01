@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS project_files;
 DROP TABLE IF EXISTS session_reports;
 DROP TABLE IF EXISTS evaluation_jobs;
 DROP TABLE IF EXISTS session_checkpoints;
+DROP TABLE IF EXISTS session_persona_field_data_links;
 DROP TABLE IF EXISTS session_personas;
 DROP TABLE IF EXISTS sessions;
 -- projects와 persona_sets가 서로 참조하므로 최초 구성 FK부터 해제한다.
@@ -371,6 +372,18 @@ CREATE TABLE session_personas (
     persona_id BIGINT NOT NULL REFERENCES personas (persona_id),
     PRIMARY KEY (session_id, persona_id)
 );
+
+-- 자료를 고른 경우에만 위원당 한 행을 저장한다.
+CREATE TABLE IF NOT EXISTS session_persona_field_data_links (
+    session_id BIGINT NOT NULL,
+    persona_id BIGINT NOT NULL,
+    field_data_id BIGINT NOT NULL REFERENCES field_data (id),
+    PRIMARY KEY (session_id, persona_id),
+    FOREIGN KEY (session_id, persona_id) REFERENCES session_personas (session_id, persona_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS session_persona_field_data_links_data_idx
+    ON session_persona_field_data_links (field_data_id);
 
 CREATE TABLE session_checkpoints (
     session_id BIGINT PRIMARY KEY REFERENCES sessions (id),

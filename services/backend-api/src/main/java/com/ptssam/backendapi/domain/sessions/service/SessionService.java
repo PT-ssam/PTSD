@@ -2,12 +2,14 @@ package com.ptssam.backendapi.domain.sessions.service;
 
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest.FieldDataSelection;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionReportResponse;
 import com.ptssam.backendapi.domain.sessions.dto.SessionReportRow;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.entity.SessionStatus;
+import com.ptssam.backendapi.domain.sessions.repository.SessionFieldDataRepository;
 import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import io.r2dbc.spi.R2dbcException;
@@ -29,8 +31,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -40,6 +44,7 @@ public class SessionService {
     private static final Duration TICKET_TTL = Duration.ofSeconds(30);
 
     private final SessionRepository sessionRepository;
+    private final SessionFieldDataRepository fieldDataRepository;
     private final UserRepository userRepository;
     private final ReactiveStringRedisTemplate redis;
     private final ObjectMapper objectMapper;
@@ -50,12 +55,12 @@ public class SessionService {
     /** 최초 구성의 전원이 참여하는 세션을 생성한다. */
     @Transactional
     public Mono<Long> create(long projectId, long userId, SessionMode mode) {
-        return create(projectId, userId, mode, null, null, null);
+        return create(projectId, userId, mode, null, null, null, null);
     }
 
     /**
      * 로그인한 사용자가 소유한 READY 프로젝트에 세션을 생성한다.
-     * 프로젝트와 활성 회원의 공유 잠금을 유지하면서 세션과 실제 참여자를 한 트랜잭션에 저장한다.
+     * 프로젝트와 활성 회원의 공유 잠금을 유지하면서 세션, 참여자, 선택한 현장데이터를 한 트랜잭션에 저장한다.
      * 프로젝트가 없거나 삭제됐거나 다른 사용자 소유이면 404, 준비되지 않았으면 409를 반환한다.
      * 명시한 구성이 해당 프로젝트에 없으면 404, 기본으로 사용할 최초 구성이 없으면 409를 반환한다.
      *
@@ -65,11 +70,12 @@ public class SessionService {
      * @param personaSetId 직접 선택한 구성 ID. 이전 회차 ID와 함께 지정할 수 없다.
      * @param sourceSessionId 구성을 가져올 같은 프로젝트의 회차 ID. 둘 다 생략하면 최초 구성을 사용한다.
      * @param participantPersonaIds 실제 참여자 ID 목록. 생략하면 구성원 전원이 참여한다.
+     * @param fieldDataSelections 참여 위원별 현장데이터 선택. 자료 ID가 없으면 연결 없이 진행한다.
      * @return READY 상태로 저장된 세션 ID
      */
     @Transactional
     public Mono<Long> create(long projectId, long userId, SessionMode mode, Long personaSetId, Long sourceSessionId,
-                             List<Long> participantPersonaIds) {
+                             List<Long> participantPersonaIds, List<FieldDataSelection> fieldDataSelections) {
         if (personaSetId != null && sourceSessionId != null) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "구성 ID와 이전 회차 ID 중 하나만 지정하세요."));
         }
@@ -93,7 +99,32 @@ public class SessionService {
                         .flatMap(ready -> sessionRepository.findMembers(projectId, setId))
                         .map(members -> selectParticipants(members, participantPersonaIds, mode))
                         .flatMap(ids -> sessionRepository.insert(projectId, userId, mode, setId)
-                                .flatMap(id -> sessionRepository.insertParticipants(id, ids).thenReturn(id))));
+                                .flatMap(id -> sessionRepository.insertParticipants(id, ids)
+                                        .then(Mono.defer(() -> saveFieldDataLinks(id, userId, ids, fieldDataSelections)))
+                                        .thenReturn(id))));
+    }
+
+    // 요청한 위원 모두가 실제 참여자여야 하며, 한 위원에 대한 선택은 한 번만 받는다.
+    private Mono<Void> saveFieldDataLinks(long sessionId, long userId, List<Long> participants,
+                                          List<FieldDataSelection> selections) {
+        if (selections == null || selections.isEmpty()) return Mono.empty();
+
+        var links = new HashMap<Long, Long>();
+        for (var selection : selections) {
+            if (!participants.contains(selection.personaId()) || links.containsKey(selection.personaId())) {
+                return Mono.error(new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "현장데이터는 참여 위원별로 한 번만 선택할 수 있습니다."));
+            }
+            links.put(selection.personaId(), selection.fieldDataId());
+        }
+        links.values().removeIf(Objects::isNull);
+        if (links.isEmpty()) return Mono.empty();
+
+        return fieldDataRepository.insertLinks(sessionId, userId, links)
+                .filter(inserted -> inserted == links.size())
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "선택한 현장데이터를 사용할 수 없거나 위원 분야의 Q&A가 없습니다.")))
+                .then();
     }
 
     // 이전 회차에서는 구성 ID만 읽는다. 참여자와 진행 상태는 새 회차 요청으로 결정한다.
@@ -210,6 +241,13 @@ public class SessionService {
 
     public Mono<String> findStartQuestions(long sessionId) {
         return sessionRepository.findStartQuestions(sessionId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
+    }
+
+    // 진행 중인 회차에서 위원에게 직접 지정한 현장 Q&A를 조회한다.
+    public Mono<String> findFieldData(long sessionId) {
+        return fieldDataRepository.findForActiveSession(sessionId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "진행 중인 세션을 찾을 수 없습니다.")));
     }
