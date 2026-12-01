@@ -33,15 +33,11 @@
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/user/controller/UserController.java",
-          "symbol": "signupEnabled / POST /user/signup"
-        },
-        {
-          "path": "services/backend-api/src/main/resources/application.properties",
-          "symbol": "app.auth.signup-enabled"
+          "symbol": "signUp"
         }
       ],
-      "notes": "가입 API·화면은 존재합니다. app.auth.signup-enabled 기본값이 false여서 APP_AUTH_SIGNUP_ENABLED=true로 설정하기 전에는 가입 요청이 403으로 거절됩니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "",
+      "source_commit": "55a142651632e10fa1432cb09480c3367ae0a03d",
       "history": [
         {
           "action": "update",
@@ -52,6 +48,23 @@
               {
                 "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/user/controller/UserController.java",
                 "symbol": "signUp"
+              }
+            ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "55a142651632e10fa1432cb09480c3367ae0a03d",
+          "previous": {
+            "notes": "가입 API·화면은 존재합니다. app.auth.signup-enabled 기본값이 false여서 APP_AUTH_SIGNUP_ENABLED=true로 설정하기 전에는 가입 요청이 403으로 거절됩니다.",
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/user/controller/UserController.java",
+                "symbol": "signupEnabled / POST /user/signup"
+              },
+              {
+                "path": "services/backend-api/src/main/resources/application.properties",
+                "symbol": "app.auth.signup-enabled"
               }
             ]
           }
