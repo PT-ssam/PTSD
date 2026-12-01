@@ -69,6 +69,8 @@ class PersonaMultiSpecialtyIntegrationTest {
             database.sql("DELETE FROM projects WHERE id = :p").bind("p", projectId).then().block(TIMEOUT);
         }
         if (userId != null) {
+            database.sql("DELETE FROM field_data_qa_items WHERE field_data_id IN (SELECT id FROM field_data WHERE user_id = :u)").bind("u", userId).then().block(TIMEOUT);
+            database.sql("DELETE FROM field_data WHERE user_id = :u").bind("u", userId).then().block(TIMEOUT);
             database.sql("DELETE FROM users WHERE id = :u").bind("u", userId).then().block(TIMEOUT);
         }
     }
@@ -153,6 +155,61 @@ class PersonaMultiSpecialtyIntegrationTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        // 7. 다중 세부분야 + 현장데이터(fieldDataId) 동시 저장 -> dispatch payload에 둘 다 포함 + 조회 확인
+        long techId = Long.parseLong(techMember.field().id());
+        long fieldDataId = database.sql("""
+                INSERT INTO field_data (user_id, title) VALUES (:u, '기술 현장 Q&A') RETURNING id
+                """).bind("u", userId).mapValue(Long.class).one().block(TIMEOUT);
+        database.sql("""
+                INSERT INTO field_data_qa_items (field_data_id, persona_field_id, question_text, answer_text, source_type, embedding_model, embedding)
+                VALUES (:fd, :f, '현장 질문', '현장 답변', 'REVIEW', 'BAAI/bge-m3', array_fill(0.01::real, ARRAY[1024])::vector)
+                """).bind("fd", fieldDataId).bind("f", techId).then().block(TIMEOUT);
+
+        List<SavePersonaSetRequest.Member> withFieldDataMembers = initialSet.personas().stream().map(m -> {
+            long pid = Long.parseLong(m.personaId());
+            if ("TECHNOLOGY".equals(m.field().code())) {
+                var sameDraft = new PersonaDraft(m.name(), Long.parseLong(m.position().id()),
+                        Long.parseLong(m.field().id()), null, List.of(techIds.get(0), techIds.get(1)), null,
+                        Long.parseLong(m.gender().id()), Long.parseLong(m.affinity().id()));
+                return new SavePersonaSetRequest.Member(pid, sameDraft, m.avatarId(),
+                        new SavePersonaSetRequest.FieldDataSelection(fieldDataId));
+            }
+            return new SavePersonaSetRequest.Member(pid, null, m.avatarId());
+        }).toList();
+        var fdRev = personaService.saveSet(projectId, userId, new SavePersonaSetRequest(setId, withFieldDataMembers)).block(TIMEOUT);
+        assertThat(fdRev.created()).isTrue();
+
+        var fdClaims = dispatchRepository.claimDue(10, 3, Duration.ofSeconds(30), Duration.ofSeconds(30))
+                .collectList().block(TIMEOUT);
+        assertThat(fdClaims).anySatisfy(c -> {
+            assertThat(c.body()).contains("인증·권한 설계, 데이터 이관 검증");
+            assertThat(c.body()).contains("\"fieldDataId\": \"" + fieldDataId + "\"");
+        });
+
+        // 8. 다중 세부분야 + 현장데이터 조합의 준비 상태(questionReadiness / findPreparedPersona) 교차 검증
+        database.sql("""
+                UPDATE personas SET prompt = '현장 반영 프롬프트'
+                WHERE project_id = :p AND field_data_id = :fd
+                """).bind("p", projectId).bind("fd", fieldDataId).then().block(TIMEOUT);
+        database.sql("""
+                INSERT INTO questions (persona_id, question_text, priority)
+                SELECT persona_id, '현장 질문', 1 FROM personas WHERE project_id = :p AND field_data_id = :fd
+                """).bind("p", projectId).bind("fd", fieldDataId).then().block(TIMEOUT);
+
+        var reorderedTechDraft = new PersonaDraft(techMember.name(), Long.parseLong(techMember.position().id()),
+                techId, null, List.of(techIds.get(1), techIds.get(0)), null,
+                Long.parseLong(techMember.gender().id()), Long.parseLong(techMember.affinity().id()));
+        var subsetTechDraft = new PersonaDraft(techMember.name(), Long.parseLong(techMember.position().id()),
+                techId, null, List.of(techIds.get(0)), null,
+                Long.parseLong(techMember.gender().id()), Long.parseLong(techMember.affinity().id()));
+
+        // 순서만 다른 {B, A} + 동일 현장데이터 -> true (재사용 가능)
+        assertThat(personaService.questionReadiness(projectId, userId, reorderedTechDraft, fieldDataId).block(TIMEOUT)).isTrue();
+        // 축소된 {A} + 동일 현장데이터 -> false (대표 specialty_id가 같아도 {A, B}를 오인 재사용하면 안 됨)
+        assertThat(personaService.questionReadiness(projectId, userId, subsetTechDraft, fieldDataId).block(TIMEOUT)).isFalse();
+        // 동일 {A, B} + 현장데이터 해제(null) -> true (최초 위원 재사용 가능)
+        assertThat(personaService.questionReadiness(projectId, userId, reorderedTechDraft, null).block(TIMEOUT)).isTrue();
     }
 
     private long idOf(String sql) {
