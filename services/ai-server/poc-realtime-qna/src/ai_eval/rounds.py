@@ -587,8 +587,18 @@ def _record_answer(state: dict, turn: dict, transcript: str, duration_sec: float
 
 # ---------------------------------------------------------------- final transcription (background)
 
+def _final_stt_model() -> str:
+    """답변 최종 STT 모델. 기본값은 faster-whisper 가 설치돼 있을 때만 faster-whisper-turbo 이고, 아니면 off 다.
+    운영 이미지는 faster-whisper 를 넣지 않는다(음성 회차 STT 는 Deepgram). 실험할 때는 `--extra stt-lab` 으로 설치한다."""
+    raw = os.environ.get('PTSSAM_FINAL_STT_MODEL')
+    if raw is not None:
+        return raw.strip()
+    import importlib.util
+    return 'faster-whisper-turbo' if importlib.util.find_spec('faster_whisper') else 'off'
+
+
 def _final_stt_enabled() -> bool:
-    return os.environ.get('PTSSAM_FINAL_STT_MODEL', 'faster-whisper-turbo').strip() not in ('', 'off')
+    return _final_stt_model() not in ('', 'off')
 
 
 def _apply_final_transcript(turn: dict, seq: int, text: str, raw: str | None = None,
@@ -1764,7 +1774,7 @@ def _final_transcript(audio_bytes: bytes, hotwords: list[str] | None = None) -> 
     is kept as `live_transcript`). Returns '' on failure (live transcript kept). PTSSAM_FINAL_STT_MODEL=off disables.
     `hotwords`: 제안 용어 사전 상위 용어(faster-whisper 힌트). 교정은 호출한 쪽(_dictionary_transcript)이 한다.
     """
-    model = os.environ.get('PTSSAM_FINAL_STT_MODEL', 'faster-whisper-turbo').strip()
+    model = _final_stt_model()
     if not audio_bytes or model in ('', 'off'):
         return ''
     try:
