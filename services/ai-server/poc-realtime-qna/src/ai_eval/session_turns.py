@@ -110,6 +110,7 @@ class TurnLogic:
         self.round_id = started['round_id']
         be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
         voices = be_registry.personas_for(self.project_id)
+        tts = self._tts_voices([self.persona_by_judge.get(judge['key'], judge['key']) for judge in judges])
         personas = []
         for judge in judges:
             pid = self.persona_by_judge.get(judge['key'], judge['key'])
@@ -118,6 +119,8 @@ class TurnLogic:
                              'fieldCode': mapped.get('field_code') or be_contract.ROLE_FIELD.get(judge.get('base_role'),
                                                                                                  'DOMAIN'),
                              'voice': mapped.get('voice')})
+            if tts.get(str(pid)):
+                personas[-1]['ttsVoice'] = tts[str(pid)]     # 오디오 계층만 쓴다(session.ready 로는 안 나감)
         ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
                  'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
         self._spawn(self._load_stt_keyterms())
@@ -299,6 +302,17 @@ class TurnLogic:
         sat = [j for j in judges if not seated or j['key'] in seated]
         total = sum(1 for q in state['questions'] if q.get('origin') != 'DYNAMIC')
         return started, sat, total
+
+    def _tts_voices(self, persona_ids: list) -> dict[str, str]:
+        """위원별 한국어 TTS 목소리(성별 × 나이대 × 우호도, voice_casting). 실패하면 빈 값(기존 목소리)."""
+        from . import be_jobs
+        from ..voice_casting import cast
+        try:
+            profiles = be_jobs.persona_profiles([pid for pid in persona_ids if pid is not None])
+            return cast({str(pid): profiles.get(str(pid), {}) for pid in persona_ids if pid is not None})
+        except Exception:
+            logger.warning('voice casting failed; using default voices', exc_info=True)
+            return {}
 
     def _attitudes(self, seated: list[str]) -> dict[str, dict[str, str]]:
         """회차 위원 키 → {'attitude': friendly|neutral|hostile}. BE 우호도 코드를 회차 설정 값으로 바꾼다."""
