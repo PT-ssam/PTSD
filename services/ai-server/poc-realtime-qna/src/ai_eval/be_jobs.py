@@ -47,7 +47,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import be_chunk_search, be_contract, be_evidence, be_registry, lab_store
+from . import be_chunk_search, be_contract, be_evidence, be_registry, field_data, lab_store
 from .agent_loop import flag_on
 from .ai_records import Table, key, now_seq
 
@@ -531,11 +531,15 @@ def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona:
     except Exception:
         summaries = {}
     avoid = [{'question': item.get('question_text', ''), 'answer': ''} for item in pool][:20]
+    field_questions = field_data.references(job_id, attempt_no, persona, custom)
+    if field_questions:
+        logger.info('persona %s: %s field questions (%s selected)', pid, len(field_questions),
+                    sum(1 for item in field_questions if item['origin'] == 'SELECTED'))
     try:
         generated, _ = agents.run_judge_agent(
             configured_gateway(), judge=custom, items=analysis.get('evaluation_items') or [],
             crosswalk=analysis.get('crosswalk') or [], summaries=summaries, search=_project_search(project_id, analysis),
-            presenter_qas=avoid, flow=f'persona:{project_id}')
+            presenter_qas=avoid, field_questions=field_questions, flow=f'persona:{project_id}')
     except Exception as exc:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'persona {pid}: {type(exc).__name__}: {exc}') from exc
     known = {_norm(item.get('question_text', '')) for item in pool}
@@ -581,7 +585,9 @@ def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, atte
         pool.append(item)
     if not pool:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
-    own = _needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+    # 현장 자료를 연결한 위원은 그 자료를 반영한 질문을 새로 만든다(BE 는 fieldDataId 가 같은 결과만 받는다).
+    own = (_needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+           or bool(field_data.field_data_id(persona)))
     return persona, judge, pid, pool, own
 
 
@@ -690,6 +696,8 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
                            'focusTopics': list(judge.get('focus_topics') or []), 'voice': voice,
                            'questionAttitude': attitude},
             'questions': questions})
+        if field_data.field_data_id(persona):
+            members[-1]['fieldDataId'] = field_data.field_data_id(persona)   # 요청 값 그대로(BE 가 대조한다)
         persona_links.append((pid, key, field, voice))
     result = {'attemptNo': attempt_no, 'status': 'SUCCEEDED', 'basePromptVersion': be_contract.BASE_PROMPT_VERSION,
               'errorCode': None, 'personas': members}
