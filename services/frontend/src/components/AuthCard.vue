@@ -24,7 +24,11 @@
         </div>
       </div>
       <i class="au-div" aria-hidden="true" />
-      <form class="au-r lgb" novalidate @submit.prevent="emit('submit')"><slot /></form>
+      <form class="au-r lgb" novalidate @submit.prevent="emit('submit')">
+        <!-- 브라우저 안내: 맨 위 한 줄 (마이크 · 음성이 Chrome에서 가장 잘 동작). 어느 브라우저든 같은 문구 -->
+        <p class="au-br"><Icon n="info" :s="12" :w="2.2" /><span>Chrome 사용을 권장합니다.</span></p>
+        <slot />
+      </form>
     </div>
   </div>
 </template>
@@ -91,6 +95,9 @@ const BUBBLES = [
 .au-r .btn.lg { height: 48px; margin-top: 6px; border-radius: 24px; font-size: 15px; font-weight: 800 }
 .au-r .lgft { padding: 16px 0 0; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center }
 .au-r .lgft p { margin: 0; font-size: 12.5px; color: var(--ink2) } .au-r .lgft b { color: var(--pri); cursor: pointer }
+/* 브라우저 안내: 폼 맨 위 한 줄. 바탕 없이 보라 아이콘 + 옅은 글자 (Chrome이 아니면 주황 글자) */
+.au-r .au-br { margin: 0 0 12px; display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; line-height: 1.4; color: var(--ink3); word-break: keep-all }
+.au-r .au-br svg { flex: none; color: var(--pri) }
 .au-lg { display: flex; align-items: center; gap: clamp(14px, 2vw, 22px); min-width: 0 }
 .au-bot .mascot { width: clamp(76px, 8.4vw, 86px); height: auto } /* 로고도 화면 폭에 맞춰 */
 /* 중간 폭(861~1100px): 로고와 글자를 위아래로 쌓아 왼쪽 칸 안에 들어오게 */

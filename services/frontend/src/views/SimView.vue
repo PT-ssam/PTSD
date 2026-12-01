@@ -12,55 +12,48 @@
       </div>
     </header>
 
-    <div class="simb2" :class="{ ans: answering }">
-      <div v-if="speaker >= 0" class="spot3" :class="{ o: cur.t === 'intr' }" :style="spotStyle" />
-      <!-- 같은 분야 위원은 한 자리로 묶고(명패 하나), 얼굴 아래에 세부 분야 · 직책. 분야는 최대 5개라 10명이어도 5묶음 -->
-      <div ref="juryEl" class="jury2">
-        <div v-for="(g, gi) in groups" :key="g.key" class="grp" :class="{ on: g.members.some((m) => m.i === speaker), intr: g.members.some((m) => m.i === speaker) && cur.t === 'intr' }" :style="{ transform: `translateY(${DY(gi)}px)`, '--pav': pav + 'px' }">
-          <div class="gm">
-            <div v-for="m in g.members" :key="m.j.id || m.i" :ref="(el) => (seatEls[m.i] = el)" class="seat" :class="seatCls(m.i)">
-              <div class="tag">
-                <template v-if="speaker === m.i">
-                  <span class="wv2 live" :class="{ o: cur.t === 'intr' }"><i v-for="(h, k) in WAVE" :key="k" :style="{ height: h + 'px' }" /></span>
-                  <span class="stb2" :class="{ o: cur.t === 'intr' }">{{ cur.t === 'intr' ? '끼어들기' : cur.tail ? '꼬리질문' : '질문 중' }}</span>
-                </template>
-                <span v-else-if="cur.done && askerIndex(seats, cur.done) === m.i" class="stb2 g"><Icon n="check" :s="12" :w="2.6" />확인함</span>
-              </div>
-              <div class="pav"><template v-if="speaker === m.i"><span class="r1" /><span class="r2" /></template><div class="pph" v-html="faceSvg(m.j)" /></div>
-              <div class="cap"><b>{{ m.j.sub }}</b><small>{{ m.j.rank }}</small></div>
-            </div>
+    <!-- 갤러리 보기(줌의 '갤러리'처럼): 위원 모두 같은 크기의 정사각형 칸 (4명까지 한 줄, 5명부터 두 줄). 화면에 맞춰 크기를 정하고 최대 300px.
+         말하는 위원은 크게 키우지 않고 테두리 · '질문 중' 표시로만 구분. 말하지 않는 위원은 부드러운 보통 표정 -->
+    <div class="simb2 vc" :class="{ ans: answering }">
+      <div ref="galEl" class="vc-gal">
+        <div class="vc-grid" :style="{ '--w': tileW + 'px', width: gridW + 'px' }">
+          <div v-for="(j, i) in seatList" :key="j.id || i" class="vc-tile" :class="{ talk: speaker === i, intr: speaker === i && cur.t === 'intr' }">
+            <div class="vc-tph" v-html="tileFace(j, i)" />
+            <span v-if="speaker === i" class="vc-chip" :class="{ o: cur.t === 'intr' }"><span class="wv2 live" :class="{ o: cur.t === 'intr' }"><i v-for="(h, k) in WAVE.slice(0, 6)" :key="k" :style="{ height: h * 0.5 + 'px' }" /></span>{{ cur.t === 'intr' ? '끼어들기' : cur.tail ? '꼬리질문' : '질문 중' }}</span>
+            <span v-else-if="cur.done && askerIndex(seatList, cur.done) === i" class="vc-chip g"><Icon n="check" :s="11" :w="2.8" />확인함</span>
+            <div class="vc-name"><b>{{ j.key }} 위원</b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small></div>
           </div>
-          <div class="plate"><b>{{ g.key }} 위원</b><small v-if="g.members.length > 1">{{ g.members.length }}명</small></div>
         </div>
       </div>
-      <svg class="desk2" viewBox="0 0 1440 180" width="1440" height="180"><path d="M150 140 Q720 0 1290 140 L1290 170 Q720 30 150 170 Z" fill="#5b2ee60d" /><path d="M150 140 Q720 0 1290 140" fill="none" stroke="#5b2ee640" stroke-width="2" /></svg>
       <div v-if="left < 0" class="ovw"><div class="ovb"><Icon n="clock" :s="16" />30분이 지났습니다. 지금 질문까지만 진행합니다.</div></div>
-      <div class="ctl2">
-        <template v-if="answering">
-          <div class="me">
-            <div class="lv2"><i v-for="(h, k) in bars.slice(0, 7)" :key="k" :style="{ height: h + 'px' }" /></div>
-            <div class="mic2 on"><span class="m1" /><span class="m2" /><Icon n="mic" :s="38" /></div>
-            <div class="lv2"><i v-for="(h, k) in bars.slice(7)" :key="k" :style="{ height: h + 'px' }" /></div>
-          </div>
-          <div class="atm2"><span v-if="cur.cont" class="cont">이어서 답변</span><span><em />{{ fmtDur(Math.floor(answerSec)) }}</span></div>
-        </template>
-        <div v-else class="me"><div class="mic2"><Icon n="mic" :s="28" /></div></div>
+      <!-- 백엔드 연결 모드: 자막 · 알림 · 오류는 조작 줄 위에 -->
+      <div v-if="isLive && (st.notice || (st.error && !st.error.fatal) || (st.question && (!st.question.audio || showText)))" class="vc-live">
+        <span v-if="st.notice" class="vc-note">{{ NOTICE[st.notice.code] || st.notice.code }}</span>
+        <span v-if="st.error && !st.error.fatal" class="vc-note bad" role="alert">{{ st.error.message }}</span>
+        <span v-if="st.question && (!st.question.audio || showText)" class="vc-sub" data-testid="question-text">{{ st.question.text }}</span>
+      </div>
+      <!-- 아래 조작 줄: 마이크 · 상태 · (백엔드 연결) 자막 · 글로 답변 · 일시정지 (답변 완료 버튼은 두지 않음: 말이 끝나면 자동으로 넘어감) -->
+      <div class="vc-bar">
+        <div class="vc-me" :class="{ on: answering }">
+          <span class="vc-mic"><Icon n="mic" :s="20" /></span>
+          <span class="lv2"><i v-for="(h, k) in bars.slice(0, 10)" :key="k" :style="{ height: Math.max(4, h * 0.6) + 'px' }" /></span>
+          <span class="vc-st" role="status"><template v-if="answering"><em />{{ cur.cont ? '이어서 답변' : '답변 중' }} {{ fmtDur(Math.floor(answerSec)) }}</template><template v-else>{{ isLive ? phaseText : '질문을 듣는 중' }}</template></span>
+        </div>
         <template v-if="isLive">
-          <span role="status">{{ phaseText }}</span>
-          <span v-if="st.notice">{{ NOTICE[st.notice.code] || st.notice.code }}</span>
-          <span v-if="st.error && !st.error.fatal" role="alert">{{ st.error.message }}</span>
-          <button v-if="st.question?.audio" class="btn" @click="showText = !showText">{{ showText ? '자막 숨기기' : '자막 보기' }}</button>
-          <span v-if="st.question && (!st.question.audio || showText)" data-testid="question-text">{{ st.question.text }}</span>
-          <button v-if="answering && micOn" class="btn" @click="finish">답변 완료</button>
-          <details v-if="answering" :open="!micOn"><summary>글로 답변하기</summary>
-            <form @submit.prevent="sendText"><input v-model="draft" aria-label="글 답변"><button :disabled="!draft.trim()">보내기</button></form>
+          <button v-if="st.question?.audio" type="button" class="vc-btn" @click="showText = !showText">{{ showText ? '자막 숨기기' : '자막 보기' }}</button>
+          <details v-if="answering" class="vc-text" :open="!micOn"><summary>글로 답변하기</summary>
+            <form @submit.prevent="sendText"><input v-model="draft" aria-label="글 답변" placeholder="답변을 입력해 주세요."><button class="vc-btn pri" :disabled="!draft.trim()">보내기</button></form>
           </details>
         </template>
+        <button type="button" class="vc-pz" aria-label="일시정지" title="일시정지" :disabled="isLive && !canControl" @click="pause('pause')"><Icon n="pause" :s="18" /></button>
       </div>
       <button v-if="isLive" class="btn sim-end" :disabled="!canControl" @click="modal = 'confirm-end'">종료</button>
-      <button :disabled="isLive && !canControl" class="pz2" @click="pause('pause')"><Icon n="pause" :s="15" />일시정지</button>
     </div>
 
+    <Confirm v-if="modal === 'leave'" title="질의응답을 나갈까요?" icon="out" ok="계속 진행" cancel="나가기" :dismissable="false" @ok="stay" @cancel="leaveNow">
+      <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
+      <p class="note2">{{ isLive ? '나가면 질의응답이 멈춥니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
+    </Confirm>
     <Confirm v-if="modal === 'confirm-end'" title="질의응답을 끝낼까요?" ok="종료" cancel="계속" @ok="endNow" @cancel="modal = null"><p>지금까지 답한 내용으로 보고서를 만듭니다.</p></Confirm>
     <Confirm v-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
     <Confirm v-if="modal === 'pause' || st?.phase === 'paused'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave">
@@ -88,7 +81,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, unref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, unref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMockSimulation } from '../lib/useMockSimulation'
 import { useLiveSimulation } from '../lib/useLiveSimulation'
@@ -101,70 +94,72 @@ import Icon from '../components/Icon.vue'
 const isLive = Boolean(useRoute().params.sessionId)
 const { ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
   pause, resume, leave, recheckMic, counts, endCount, toReport, st, micOn, phaseText,
-  canControl, showText, draft, sendText, finish, endNow, NOTICE, END_TEXT,
+  canControl, showText, draft, sendText, endNow, NOTICE, END_TEXT, stay, leaveNow,
 } = isLive ? useLiveSimulation() : useMockSimulation()
 const WAVE = [8, 16, 26, 14, 30, 20, 10, 24, 12, 6]
-// 자리가 몇 개든 가운데가 앞으로 나온 반원 배치
-// 같은 분야끼리 묶음(처음 나온 순서). 묶음이 몇 개든 가운데가 앞으로 나온 반원 배치
-const groups = computed(() => {
-  const out = []
-  unref(seats).forEach((j, i) => {
-    let g = out.find((x) => x.key === j.key)
-    if (!g) out.push((g = { key: j.key, members: [] }))
-    g.members.push({ j, i })
-  })
-  return out
+const seatList = computed(() => unref(seats) || [])
+// 갤러리 줄 나누기: 4명까지 한 줄, 5명부터 두 줄(5 → 3 · 2, 10 → 5 · 5). 칸은 정사각형, 최대 300px
+const galEl = ref(null)
+const gal = ref({ w: 1000, h: 500 })
+const GAP = 18, MAXW = 300
+const layout = computed(() => {
+  const n = seatList.value.length || 1
+  const c = n <= 4 ? n : Math.ceil(n / 2)
+  const r = Math.ceil(n / c)
+  const w = Math.min((gal.value.w - (c - 1) * GAP) / c, (gal.value.h - (r - 1) * GAP) / r)
+  return { c, w: Math.floor(Math.max(80, Math.min(MAXW, w))) }
 })
-const DY = (gi) => { const c = (groups.value.length - 1) / 2; return c ? Math.round(64 * ((gi - c) / c) ** 2) : 0 }
-// 얼굴 크기
-const pav = 140
-// 말하는 사람 위 조명: 그 사람 자리의 가운데에 맞춤
-const juryEl = ref(null)
-const seatEls = []
-const spotX = ref(null)
-function measureSpot() {
-  const el = seatEls[speaker.value]
-  const box = juryEl.value?.parentElement
-  if (!el || !box) return
-  const r = el.querySelector('.pav').getBoundingClientRect(), b = box.getBoundingClientRect()
-  spotX.value = r.left + r.width / 2 - b.left
-}
-const spotStyle = computed(() => (spotX.value == null ? {} : { left: spotX.value + 'px' }))
-watch(speaker, () => nextTick(measureSpot), { immediate: true })
-function seatCls(i) {
-  if (speaker.value === i) return ['on', cur.value.t === 'intr' && 'intr']
-  return answering.value ? 'listen' : 'idle'
-}
-
-onMounted(() => window.addEventListener('resize', measureSpot))
-onBeforeUnmount(() => window.removeEventListener('resize', measureSpot))
+const tileW = computed(() => layout.value.w)
+const gridW = computed(() => layout.value.c * layout.value.w + (layout.value.c - 1) * GAP)
+let ro = null
+onMounted(() => { ro = new ResizeObserver(([e]) => { gal.value = { w: e.contentRect.width, h: e.contentRect.height } }); if (galEl.value) ro.observe(galEl.value) })
+onBeforeUnmount(() => ro?.disconnect())
+// 말하는 위원만 우호도 표정, 나머지는 보통 표정 (공격적인 얼굴이 계속 보이면 부담스럽다는 의견)
+const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCode: 'NEUTRAL', stance: '중립' })
 </script>
 
 <style scoped>
 .sim-end { position: absolute; right: 24px; top: 16px; z-index: 2 }
-.sbrand { font-size: 17px; font-weight: 800; letter-spacing: .06em }
-.spot3 { transform: translateX(-50%); transition: left .5s cubic-bezier(.4, 0, .2, 1) }
 /* 흐른 시간: 상단 가운데 */
 .shd { position: relative }
 .tmr.c { position: absolute; left: 50%; transform: translateX(-50%) }
-/* 분야 묶음: 얼굴들 + 명패 하나 */
-.jury2 { top: 70px; gap: 28px; align-items: flex-start }
-.grp { display: flex; flex-direction: column; align-items: center; transition: transform .3s }
-.gm { display: flex; gap: 14px }
-.seat { width: calc(var(--pav) + 16px) }
-.pav { width: var(--pav); height: var(--pav) }
-.tag { height: 58px; padding-top: 0; justify-content: flex-end; padding-bottom: 12px }
-.cap { position: relative; z-index: 1; margin-top: 30px; text-align: center; line-height: 1.3 }
-/* 말하는 사람 둘레 물결: 얼굴 크기에 맞춰 작게(아래 세부 분야 · 직책 글자를 덮지 않게) */
-.pav .r1 { inset: -8px }
-.pav .r2 { inset: -15px }
-.cap b { display: block; font-size: 15px; font-weight: 700; color: var(--ink); white-space: nowrap }
-.cap small { display: block; margin-top: 1px; font-size: 13px; color: var(--ink3) }
-.seat.idle .cap { opacity: .55 }
-.plate { margin-top: 12px; display: flex; align-items: baseline; gap: 6px; justify-content: center }
-.plate small { display: inline }
-.grp.on .plate { background: var(--pri2) }
-.grp.on.intr .plate { background: #c2410c }
-:global([data-theme=dark] .grp.on .plate) { background: var(--pri) }
-:global([data-theme=dark] .grp.on.intr .plate) { background: #e8590c }
+/* ───── 갤러리 보기 */
+.vc { display: flex; flex-direction: column; gap: 14px; padding: 28px 40px 20px; min-height: 0; position: relative }
+.vc-gal { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center }
+.vc-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px }
+.vc-tile { position: relative; width: var(--w); height: var(--w); border-radius: 16px; overflow: hidden; background: var(--soft); border: 2px solid transparent; box-shadow: 0 14px 32px -22px rgba(30, 15, 90, .45); transition: border-color .3s, box-shadow .3s }
+.vc-tile.talk { border-color: var(--pri); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pri) 18%, transparent), 0 14px 32px -18px rgba(91, 46, 230, .5) }
+.vc-tile.intr { border-color: #e8590c; box-shadow: 0 0 0 4px rgba(232, 89, 12, .16), 0 14px 32px -18px rgba(232, 89, 12, .45) }
+.vc-tph { position: absolute; inset: 0 }
+.vc-tph :deep(img) { object-position: center 30% }
+.vc-tph :deep(svg) { width: 100%; height: 100% }
+.vc-chip { position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(255, 255, 255, .94); color: var(--chipT); font-size: 12px; font-weight: 800 }
+.vc-chip .wv2 { height: 14px; gap: 2px } .vc-chip .wv2 i { width: 3px }
+.vc-chip.o { color: #c2410c } .vc-chip.g { color: var(--ok); background: color-mix(in srgb, var(--okBg) 90%, #fff) }
+.vc-name { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px; padding: 22px 12px 10px; background: linear-gradient(transparent, rgba(20, 12, 50, .72)); color: #fff }
+.vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap }
+.vc-name small { font-size: 11.5px; color: rgba(255, 255, 255, .82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* 백엔드 연결 모드: 자막 · 알림 */
+.vc-live { position: relative; z-index: 1; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(760px, 100%) }
+.vc-sub { padding: 10px 16px; border-radius: 12px; background: rgba(20, 12, 50, .78); color: #fff; font-size: 14px; line-height: 1.55; text-align: center }
+.vc-note { padding: 6px 12px; border-radius: 14px; background: var(--chip); color: var(--chipT); font-size: 12.5px; font-weight: 700 } .vc-note.bad { background: var(--badBg); color: var(--bad) }
+/* 아래 조작 줄: 가운데 알약 모양 */
+.vc-bar { position: relative; z-index: 1; flex: none; align-self: center; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 30px; background: color-mix(in srgb, var(--card) 88%, transparent); border: 1px solid var(--line); box-shadow: 0 14px 34px -20px rgba(30, 15, 90, .45); backdrop-filter: blur(10px) }
+.vc-me { display: flex; align-items: center; gap: 12px; padding-right: 8px }
+.vc-mic { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--seg); color: var(--ink3); transition: background .3s, color .3s }
+.vc-me.on .vc-mic { background: linear-gradient(160deg, #22b573, #128a55); color: #fff; box-shadow: 0 0 0 5px rgba(22, 146, 79, .14) }
+.vc-me .lv2 { height: 26px; gap: 3px } .vc-me .lv2 i { width: 3px; background: var(--line2) } .vc-me.on .lv2 i { background: #22b573 }
+.vc-st { min-width: 128px; display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap }
+.vc-me.on .vc-st { color: var(--ok) }
+.vc-st em { width: 8px; height: 8px; border-radius: 50%; background: #22b573; animation: vc-rec 1.2s ease-in-out infinite }
+@keyframes vc-rec { 50% { opacity: .3 } }
+.vc-btn { height: 36px; padding: 0 14px; border: 1px solid var(--line2); border-radius: 18px; background: var(--card); font: inherit; font-size: 13px; font-weight: 700; color: var(--ink2); cursor: pointer; white-space: nowrap }
+.vc-btn.pri { background: var(--pri); border-color: var(--pri); color: #fff } .vc-btn:disabled { opacity: .5; cursor: default }
+.vc-text { position: relative }
+.vc-text summary { list-style: none; height: 36px; padding: 0 14px; border: 1px solid var(--line2); border-radius: 18px; display: flex; align-items: center; font-size: 13px; font-weight: 700; color: var(--ink2); cursor: pointer; white-space: nowrap }
+.vc-text summary::-webkit-details-marker { display: none }
+.vc-text form { position: absolute; bottom: calc(100% + 10px); right: 0; width: 360px; display: flex; gap: 6px; padding: 8px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 14px 34px -18px rgba(30, 15, 90, .45) }
+.vc-text input { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); font: inherit; font-size: 13px; color: var(--ink); outline: 0 }
+.vc-pz { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #ef4f5f; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer }
+.vc-pz:hover:not(:disabled) { background: #d93a4b } .vc-pz:disabled { opacity: .5; cursor: default }
 </style>

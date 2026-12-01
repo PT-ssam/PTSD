@@ -3,6 +3,7 @@
 //   - 세부 분야: 제안마다 다름 (GET /project/{id}/persona-specialties)
 //   - 저장: '확인' 한 번에 전체 명단을 보냄 (POST /project/{id}/persona-sets) → 새 구성 ID
 //   - 바뀐 위원이 있으면 서버가 질문을 다시 만들고, 상태(GET …/persona-sets/{id}/status)가 끝날 때까지 '질문 생성 중'
+import { markRegen } from './prepProgress.js'
 import { reactive } from 'vue'
 import { request } from './api.js'
 import { affinityCodeOf } from './panel.js'
@@ -93,7 +94,7 @@ export async function saveLivePanel(p, panel, options) {
     } catch (e) { if (e?.status === 409) regen = false }
   }
   p.prep = { ...p.prep, panel: panel.map((s) => ({ ...s, added: false })), progress: regen ? 0 : 100, personaSetId: setId, failed: null }
-  if (regen) watchGeneration(p)
+  if (regen) { markRegen(p.id); watchGeneration(p) } // '질문 다시 생성 중'으로 보이게 (처음 준비와 구분)
   return regen
 }
 

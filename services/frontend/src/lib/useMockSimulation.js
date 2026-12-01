@@ -52,7 +52,8 @@ export function useMockSimulation() {
     intr: asked.value.filter((q) => q.intr && (!setup.cats.length || setup.cats.includes(q.intr.judge)) && seats.some((j) => j.key === q.intr.judge)).length,
   }))
   // ───────── 진행
-  let mic = null, raf = 0, timer = 0
+  let mic = null, raf = 0, timer = 0, lastVoice = 0
+  const micOn = ref(false)
   const running = () => !modal.value && !finished.value
   function enter() {
     phase.value = 0
@@ -71,7 +72,14 @@ export function useMockSimulation() {
     if (!running()) return
     left.value--
     phase.value++
-    if (phase.value >= cur.value.dur) next()
+    if (phase.value < cur.value.dur) return
+    // 답변: 정해진 시간이 지나도 아직 말하고 있으면 기다림 (조용해진 지 2.5초, 마지막 답변은 4초 뒤에 넘어감).
+    //   주변 소음이 커서 계속 말하는 것처럼 들려도 정해진 시간 + 20초가 지나면 넘어감 (멈추지 않게)
+    if (cur.value.t === 'answer' && micOn.value && phase.value < cur.value.dur + 20) {
+      const need = idx.value >= script.length - 1 ? 4 : 2.5
+      if ((performance.now() - lastVoice) / 1000 < need) return
+    }
+    next()
   }
   function end() {
     finished.value = true
@@ -99,17 +107,30 @@ export function useMockSimulation() {
     p.value.run = { no, label, setup, q: cur.value.qi, left: left.value, at: Date.now() }
   }
   function leave() {
+    leaving = true
     saveRun()
     router.push('/')
   }
-  onBeforeRouteLeave(() => { hush(); saveRun() })
+  // 뒤로 가기 등으로 화면을 벗어나려 하면 먼저 '나갈까요?' 확인 (나가도 멈춘 곳은 저장됨). 로그인 만료 이동은 막지 않음
+  let leaving = false, nextTo = null
+  onBeforeRouteLeave((to) => {
+    if (leaving || finished.value || to.name === 'login') { hush(); saveRun(); return true }
+    nextTo = to.fullPath
+    pause('leave')
+    return false
+  })
+  function stay() { resume() }
+  function leaveNow() { leaving = true; saveRun(); router.push(nextTo || '/') }
+  // 새로고침 · 탭 닫기: 브라우저 기본 경고
+  const warnUnload = (e) => { saveRun(); if (!finished.value) { e.preventDefault(); e.returnValue = '' } }
 
   // ───────── 마이크
   async function startMic() {
     try {
       mic = await openMic()
       mic.stream.getAudioTracks()[0].addEventListener('ended', () => pause('mic'))
-    } catch { mic = null }
+      micOn.value = true
+    } catch { mic = null; micOn.value = false }
   }
   async function recheckMic() {
     mic?.close()
@@ -118,6 +139,7 @@ export function useMockSimulation() {
   function meter() {
     const t = performance.now() / 1000
     const lv = answering.value && running() ? (mic ? mic.level() : 0.45 + 0.35 * Math.sin(t * 5.3) * Math.sin(t * 2.1)) : 0
+    if (mic && lv > 0.06) lastVoice = performance.now() // 말하는 중
     bars.value = bars.value.map((_, k) => Math.max(6, Math.round(6 + lv * 34 * (0.55 + 0.45 * Math.abs(Math.sin(t * 7 + k * 1.7))))))
     raf = requestAnimationFrame(meter)
   }
@@ -145,12 +167,12 @@ export function useMockSimulation() {
     addEventListener('offline', offline)
     addEventListener('online', online)
     addEventListener('keydown', keys)
-    addEventListener('beforeunload', saveRun)
+    addEventListener('beforeunload', warnUnload)
   })
   onBeforeUnmount(() => {
     clearInterval(timer); clearInterval(endTimer); cancelAnimationFrame(raf); hush(); mic?.close()
     removeEventListener('offline', offline); removeEventListener('online', online); removeEventListener('keydown', keys)
-    removeEventListener('beforeunload', saveRun)
+    removeEventListener('beforeunload', warnUnload)
   })
-  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport }
+  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn }
 }

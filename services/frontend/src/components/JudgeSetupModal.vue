@@ -45,9 +45,8 @@
               <AvatarPicker v-if="facePick === j.id" :up="pickUp" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
             </div>
             <SelectBox v-model="j.key" :options="fieldOpts" :invalid="miss(j) && !j.key" @change="j.sub = ''" />
-            <!-- 세부 분야는 고르지 않아도 됨: 고른 항목을 다시 누르면 해제. 분야를 고르기 전엔 세부 분야 목록 없음 (직책은 서버가 필수) -->
-            <!-- 세부 분야를 비우면 '전체' (아래 바 왼쪽에 몇 초 동안 안내) -->
-            <SelectBox v-model="j.sub" :options="subs(j.key)" clearable :placeholder="j.key ? '전체' : '선택'" />
+            <!-- 세부 분야: 맨 위 '분야 전체'(그 분야 전체에서 질문) 또는 하나. 분야를 고르기 전엔 목록 없음 -->
+            <SelectBox v-model="j.sub" :options="subOpts(j.key)" />
             <!-- 직책: 비워 두면 확인할 때 분야에 맞는 직책으로 자동으로 채움 (따로 알리지 않음) -->
             <SelectBox v-model="j.rank" :options="ranks" clearable placeholder="자동" />
             <div class="js-st" :class="{ miss: miss(j) && !affinityCodeOf(j) }" role="radiogroup" aria-label="우호도">
@@ -62,7 +61,7 @@
       </template>
       <div v-if="!panel.length" class="js-empty">
         <Icon n="users" :s="28" />
-        <b>심사위원이 없습니다</b>
+        <b>심사위원이 없습니다.</b>
         <p>아래 '심사위원 추가'로 원하는 위원을 직접 구성해 주세요.<br>'기본값'을 누르면 자동 구성으로 돌아갑니다.</p>
       </div>
     </div>
@@ -70,7 +69,6 @@
 
     <template #foot>
       <p v-if="warn" class="js-req" role="alert"><Icon n="alert" :s="13" />{{ warn }}</p>
-      <Transition name="js-nt"><p v-if="!warn && subNote" class="js-note" role="status"><Icon n="info" :s="13" />{{ subNote }}</p></Transition>
       <button class="btn" style="margin-left:auto" @click="emit('back')">이전</button>
       <button class="btn pri" :class="{ off: blocked }" :disabled="!!blocked" @click="ok">확인</button>
     </template>
@@ -81,13 +79,13 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { prepare, toast, MAX_JUDGES, saveToLibrary, libraryFor } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
-import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge } from '../lib/panel'
+import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge, SUB_ALL } from '../lib/panel'
 import { FACE_META } from '../lib/faces'
 import { usePersonaOptions, refreshPersonaOptions, personaOptionsData } from '../lib/personaOptions'
 import { loadSpecialties, liveSubs, saveLivePanel } from '../lib/livePanel'
@@ -169,6 +167,8 @@ onMounted(async () => {
 })
 // 세부 분야 선택지: 목업은 고정 목록, 백엔드 연결 모드는 이 제안의 목록
 const subs = (key) => (!key ? [] : LIVE ? liveSubs(props.p, key) : subsOf(key))
+// 고르는 목록: 맨 위에 '분야 전체'(값은 빈 칸 = 세부 분야를 정하지 않음)
+const subOpts = (key) => (!key ? [] : [{ v: '', t: SUB_ALL }, ...subs(key).map((s) => ({ v: s, t: s }))])
 onBeforeUnmount(() => document.removeEventListener('click', closePick))
 
 // 얼굴 → 성별 (목업은 얼굴 정보, 백엔드 연결 모드는 서버 아바타 목록)
@@ -185,23 +185,12 @@ const copyPanel = (list) => {
   return list.slice(0, MAX_JUDGES).map((j) => {
     const avatarId = j.avatarId ?? randomFace(used)
     used.push(avatarId)
-    return { ...j, id: newSeatId(), avatarId, added: false, sub: LIVE ? j.sub : subs(j.key).includes(j.sub) ? j.sub : subs(j.key)[0] } // 백엔드 연결 모드: 서버 값 그대로(세부 분야가 없는 위원도 있음)
+    return { ...j, id: newSeatId(), avatarId, added: false, sub: LIVE || !j.sub || subs(j.key).includes(j.sub) ? j.sub || '' : '' } // 백엔드 연결 모드: 서버 값 그대로(세부 분야가 없는 위원도 있음)
   })
 }
 // 처음 여는 구성(= 기본 구성): 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
 const start = props.p.prep?.panel
 const panel = reactive(start ? copyPanel(start) : defaultPanel(tpl).map((j) => ({ ...j, added: false })))
-// 세부 분야를 비우면 아래 바 왼쪽에 5초 동안 안내 (계속 떠 있지 않게)
-const subNote = ref('')
-let subT = 0
-watch(() => panel.filter((j) => j.key && !j.sub).map((j) => j.id), (now, before) => {
-  const fresh = panel.find((j) => now.includes(j.id) && !before.includes(j.id))
-  if (!fresh) return
-  subNote.value = '세부 분야를 비운 위원은 그 분야 전체에서 질문합니다.'
-  clearTimeout(subT)
-  subT = setTimeout(() => (subNote.value = ''), 5000)
-})
-onBeforeUnmount(() => clearTimeout(subT))
 const origin = clone(panel) // 처음 기본 구성 (지운 기본 위원과 똑같이 다시 넣으면 그 위원의 서버 정보를 이어 붙일 때 씀)
 // 화면: [기본 구성] 구분선 [추가한 위원]
 const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) => j.added)])

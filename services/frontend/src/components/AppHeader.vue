@@ -24,7 +24,7 @@
       </span>
       <!-- 테마 전환: 다크일 때 해(라이트로), 라이트일 때 달(다크로) -->
       <button class="thm" :aria-label="store.theme === 'dark' ? '라이트 모드로' : '다크 모드로'" @click.stop="toggleTheme()"><!-- stop: 테마만 바꾸고 열려 있는 알림 · 메뉴는 그대로 -->
-        <Icon :n="store.theme === 'dark' ? 'sun' : 'moon'" :s="15" />
+        <Icon :n="store.theme === 'dark' ? 'sun' : 'moon'" :s="13" />
       </button>
     </div>
     <Transition name="um">
@@ -85,7 +85,7 @@ async function doLogout() { menu.value = false; await logout(); router.push('/lo
 /* 로고 + 한글 이름 */
 .hbrand { color: #fff; font-size: 19px; font-weight: 800; letter-spacing: .06em; margin-right: 28px; white-space: nowrap }
 
-.thm { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+.thm { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer }
 .thm:hover { background: rgba(255, 255, 255, .22) }
 .admb { font-style: normal; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, .22); margin-left: 2px }

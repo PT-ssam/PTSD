@@ -1,6 +1,6 @@
 /* 다크 모드 */
 /* 바탕은 검정, 상자는 한 단계 밝게(#1c1c1f) - 라이트 모드의 연보라 바탕 + 흰 상자처럼 면으로 구분 */
-:root[data-theme=dark]{--canvas:#000;--app:#000;--panel:#161618;--card:#1c1c1f;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.16);--ink:#eeedf8;--ink2:#c3c1dc;--ink3:#a6a6b0;--ink4:#7c7c86;
+:root[data-theme=dark]{--canvas:#000;--app:#000;--panel:#161618;--card:#1c1c1f;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.16);--ink:#eeedf8;--ink2:#cfcde6;--ink3:#b9b8c6;--ink4:#9493a0;
 --pri:#7c5cff;--pri2:#4a22cf;--chip:rgba(124,92,255,.18);--chipT:#c9bcff;--ok:#4fd39a;--okBg:rgba(79,211,154,.12);--okLn:rgba(79,211,154,.3);--bad:#ff6f86;--badBg:rgba(255,111,134,.12);--badLn:rgba(255,111,134,.35);
 --field:#26262a;--seg:rgba(255,255,255,.07);--sh:0 1px 0 rgba(255,255,255,.02);--dim:rgba(0,0,0,.7);--soft:#232327;--lab:#c3c1dc}
 [data-theme=dark] .hnav .on{color:#4a22cf}

@@ -127,18 +127,20 @@
             <dt>질문</dt><dd>{{ q.text }}</dd>
             <dt>내 답변</dt><dd>{{ q.answer }}</dd>
             <template v-for="(t, ti) in q.tails" :key="`t-${ti}`">
-              <dt>꼬리질문</dt><dd>{{ t.text }}<br><span class="mut">답변: </span>{{ t.answer }}</dd>
+              <dt class="tl">꼬리질문</dt><dd class="tl"><b>{{ t.text }}</b></dd>
+              <dt class="tla">꼬리 답변</dt><dd class="tla">{{ t.answer }}</dd>
             </template>
             <template v-for="(ir, ii) in q.intrs" :key="`i-${ii}`">
               <dt>끼어들기</dt><dd>{{ ir.text }}<template v-if="ir.why"> <span class="mut">({{ ir.why }})</span></template><br><span class="mut">답변: </span>{{ ir.answer }}</dd>
             </template>
-            <template v-if="q.fb"><dt>피드백</dt><dd>{{ q.fb }}</dd></template>
+            <template v-if="q.fb"><dt class="fb">피드백</dt><dd class="fb">{{ q.fb }}</dd></template>
             <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
             <template v-if="q.refs.length">
               <dt>근거</dt>
               <dd>
                 <div v-for="(r, ri) in q.refs" :key="ri" class="rp-ref">
-                  <b>{{ r.label }}</b><template v-if="r.quote"> — {{ r.quote }}</template>
+                  <!-- 원문을 그대로 붙이지 않음: 문서 · 쪽 · 절 + 어디를 보면 되는지 한 줄 -->
+                  <b>{{ r.label }}</b><template v-if="r.hint"> — {{ r.hint }}</template>
                 </div>
               </dd>
             </template>
@@ -235,7 +237,7 @@
             <tr v-for="j in judges" :key="j.id">
               <td class="b">{{ j.name }}</td>
               <td><span class="rp-st" :class="j.stKey">{{ affinityOf(j).k }}</span></td>
-              <td>{{ [j.sub, j.rank].filter(Boolean).join(' · ') }}</td>
+              <td>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</td>
               <td class="n">{{ j.qs.length }}개</td>
               <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '-' }}</td>
               <td>{{ j.hard?.title || '-' }}</td>
@@ -268,9 +270,9 @@
             <dl>
               <dt>질문</dt><dd>{{ q.text }}</dd>
               <dt>내 답변</dt><dd>{{ q.answer }}</dd>
-              <template v-if="q.tail"><dt>꼬리질문</dt><dd>{{ q.tail.text }}<br><span class="mut">답변: </span>{{ q.tail.answer }}</dd></template>
+              <template v-if="q.tail"><dt class="tl">꼬리질문</dt><dd class="tl"><b>{{ q.tail.text }}</b></dd><dt class="tla">꼬리 답변</dt><dd class="tla">{{ q.tail.answer }}</dd></template>
               <template v-if="q.intr"><dt>끼어들기</dt><dd>{{ q.intr.text }} <span class="mut">({{ q.intr.why }})</span><br><span class="mut">답변: </span>{{ q.intr.answer }}</dd></template>
-              <dt>피드백</dt><dd>{{ q.fb }}</dd>
+              <dt class="fb">피드백</dt><dd class="fb">{{ q.fb }}</dd>
               <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
               <template v-if="q.refs?.length"><dt>근거</dt><dd>{{ q.refs.map((r) => `${r.file} ${r.page}쪽`).join(' · ') }}</dd></template>
             </dl>
@@ -478,11 +480,28 @@ h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
 .rp-q dd { margin: 0 }
 .rp-q .hl { color: #5b2ee6 }
 .rp-q dd.hl { background: #f4f0ff; border-radius: 4px; padding: 2px 6px; color: #1c1a33 }
+/* 피드백 = 초록, 꼬리질문 = 남색 (한눈에 구분) */
+.rp-q dt.fb { color: #16924f }
+.rp-q dd.fb { color: #11703c }
+.rp-q dt.tl { color: #2741a8 }
+.rp-q dd.tl b { color: #2741a8; font-weight: 700 }
+/* 꼬리 답변: 피드백처럼 굵지 않은 파란 글자만 */
+.rp-q dt.tla { color: #2741a8 }
+.rp-q dd.tla { color: #2741a8 }
 .rp-ft { margin-top: 18px; padding-top: 8px; border-top: 1px solid #e6e4ef; font-size: 9.5px; color: #a9a7bf }
 @media print {
+  /* 종이 여백 0: 브라우저가 위아래에 찍는 주소 · 날짜 · 제목 줄이 생기지 않게.
+     대신 보고서 상자 안 여백을 쪽마다 다시 넣음(clone) → 둘째 쪽부터도 위아래 여백이 있어 글이 잘려 보이지 않음 */
   @page { size: A4; margin: 0 }
   .no-print { display: none !important }
-  .rp-wrap { background: #fff; padding: 0 }
-  .rp { margin: 0; box-shadow: none }
+  .rp-wrap { background: #fff; padding: 0; min-height: 0 }
+  .rp { width: auto; min-height: 0; margin: 0; padding: 14mm 15mm; box-shadow: none; box-decoration-break: clone; -webkit-box-decoration-break: clone }
+  .rp, .rp * { -webkit-print-color-adjust: exact; print-color-adjust: exact }
+  /* 긴 구역은 쪽을 넘어가도 되고, 표 줄 · 질문 카드 · 상자 · 제목은 중간에서 끊기지 않게 */
+  section { break-inside: auto }
+  h2 { break-after: avoid }
+  tr, .rp-q, .rp-kpi, .rp-box, .rp-top, .rp-todo li { break-inside: avoid }
+  thead { display: table-header-group }
+  .rp-q dl > * { break-inside: avoid }
 }
 </style>

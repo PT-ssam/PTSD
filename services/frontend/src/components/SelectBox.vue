@@ -2,7 +2,7 @@
      목록은 body로 옮겨 띄워서(Teleport) 모달 · 스크롤 상자에 잘리지 않습니다. -->
 <template>
   <button ref="btn" type="button" class="sb-btn" :class="{ on: open, off: !opts.length, miss: invalid }" :disabled="!opts.length" @click.stop="toggle">
-    <span :class="{ ph: !modelValue }">{{ modelValue ? label(modelValue) : placeholder }}</span>
+    <span :class="{ ph: !picked }">{{ picked ? label(modelValue || '') : placeholder }}</span>
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6" /></svg>
   </button>
   <Teleport to="body">
@@ -25,6 +25,8 @@ const listEl = ref(null)
 const pos = ref({})
 const opts = computed(() => props.options.map((o) => (typeof o === 'string' ? { v: o, t: o } : o)))
 const label = (v) => opts.value.find((o) => o.v === v)?.t ?? v
+// 고른 값이 있나: 빈 값('')도 목록에 있는 선택지면 고른 것 (예: 세부 분야 '분야 전체')
+const picked = computed(() => !!props.modelValue || opts.value.some((o) => o.v === ''))
 
 function toggle() {
   if (open.value) return (open.value = false)
