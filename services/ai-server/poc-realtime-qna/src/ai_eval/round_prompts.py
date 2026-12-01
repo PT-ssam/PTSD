@@ -1,7 +1,7 @@
 """Korean system prompts for v11 practice rounds (interruption, 4-indicator report)."""
 from __future__ import annotations
 
-ROUND_PROMPT_VERSION = "ptssam-round-v1.4"  # 11.24 v6 채점 기준(10단계 조건) · 정확성 N/A
+ROUND_PROMPT_VERSION = "ptssam-round-v1.5"  # 11.24 v6 채점 기준 · 정확성 N/A · 12/1 질문과 무관한 주장은 정확성 대상 아님
 
 INDICATOR_LABELS = {
     "accuracy": "정확성",
@@ -30,6 +30,9 @@ def _rubric_text(rubric: dict) -> str:
     lines.extend(f'- {rule}' for rule in rubric['rules'])
     lines.append('- 정확성 해당 없음(N/A): 답변에 사실 주장이 전혀 없을 때만 accuracy.applicable=false로 두고 score는 1, '
                  'reason에는 "사실 주장이 없어 채점하지 않음"과 그 판단 근거를 씁니다. 사실 주장이 하나라도 있으면 applicable=true입니다.')
+    lines.append('- 정확성은 질문과 관련된 사실 주장만 대상으로 합니다. 질문과 무관한 잡담·혼잣말·다른 주제의 주장만 있으면 '
+                 '"사실 주장이 없음"과 같이 accuracy.applicable=false로 둡니다. 관련 주장이 없는데 '
+                 '"중요 사실에 모순이 없다"는 이유로 7점 이상을 주지 않습니다.')
     return '\n'.join(lines)
 
 
