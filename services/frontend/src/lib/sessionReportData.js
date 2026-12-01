@@ -53,8 +53,25 @@ export function formatEvidenceRef(ref) {
     page: page ?? null,
     section: ref.section || '',
     quote: ref.quote || '',
+    hint: evidenceHint(ref.quote),
     label: parts.join(' · '),
   }
+}
+
+// 근거 원문을 그대로 붙이지 않고 '어디를 보면 되는지'만 짧게.
+//   표(| 칸 | 칸 |)면 첫 줄 머리글로 '표: 항목 · 배점'처럼, 글이면 첫 문장을 40자 안으로
+export function evidenceHint(quote) {
+  const text = String(quote || '').trim()
+  if (!text) return ''
+  const rows = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  const tableRows = rows.filter((l) => (l.match(/\|/g) || []).length >= 2)
+  if (tableRows.length && tableRows.length >= rows.length / 2) {
+    const cells = tableRows[0].split('|').map((c) => c.trim()).filter((c) => c && !/^[-:\s]+$/.test(c))
+    return cells.length ? `표: ${cells.slice(0, 4).join(' · ')}${cells.length > 4 ? ' 외' : ''}` : '표'
+  }
+  const flat = text.replace(/[|#*>]/g, ' ').replace(/\s+/g, ' ').trim()
+  const first = (flat.match(/^.*?[.!?다](?=\s|$)/) || [flat])[0]
+  return first.length > 40 ? first.slice(0, 40).trim() + '…' : first
 }
 
 function shortTitle(text, fallback) {
