@@ -32,7 +32,8 @@
       <div class="umh"><span class="av"><Icon n="user" :s="16" :w="2" /></span><div><b>{{ store.user?.name }}</b><small>{{ store.user?.email }}</small></div></div>
       <!-- 내 정보: 계정 정보 · 삭제 내역을 함께 보는 화면 -->
       <div class="umi" @click="go('/account')"><Icon n="user" :s="15" />내 정보</div>
-      <div v-if="!LIVE && store.user?.role === 'admin'" class="umi" @click="go('/admin/users')"><Icon n="lock" :s="15" />계정 관리</div>
+      <div v-if="store.user?.role === 'admin'" class="umi" @click="go('/admin/dashboard')"><Icon n="chart" :s="15" />운영자 대시보드</div>
+      <div v-if="store.user?.role === 'admin'" class="umi" @click="go('/admin/users')"><Icon n="lock" :s="15" />계정 관리</div>
       <div class="umi" @click="doLogout"><Icon n="out" :s="15" />로그아웃</div>
     </div>
     </Transition>

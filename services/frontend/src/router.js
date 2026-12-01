@@ -11,6 +11,7 @@ const routes = [
   { path: '/login', name: 'login', meta: { t: '로그인', public: true }, component: () => import('./views/LoginView.vue') }, // 로그인 · 회원가입 모두 AuthCard(반으로 나눈 카드)
   // 계정 발급은 회원가입부터 (가입하면 일반 사용자, 권한 변경 · 비밀번호 초기화는 관리자)
   { path: '/signup', name: 'signup', meta: { t: '회원가입', public: true }, component: () => import('./views/SignupView.vue') },
+  { path: '/admin/dashboard', name: 'admin-dashboard', meta: { t: '운영자 대시보드', admin: true }, component: () => import('./views/AdminDashboardView.vue') },
   { path: '/admin/users', name: 'admin-users', meta: { t: '계정 관리', admin: true }, component: () => import('./views/AdminUsersView.vue') },
   { path: '/', name: 'home', meta: { t: '내 제안' }, component: () => import('./views/HomeView.vue') },
   { path: '/calendar', name: 'calendar', meta: { t: '일정' }, component: () => import('./views/CalendarView.vue') },
@@ -43,8 +44,8 @@ router.beforeEach(async (to) => {
     if (!store.user && (!to.meta.public || ['login', 'signup'].includes(to.name))) ui.intro = true
   }
   if (!to.meta.public && !store.user) return { name: 'login' }
-  // 관리자 계정 관리는 아직 API가 없어 백엔드 연결 모드에서는 막음 (목업 모드에서만 보임)
-  if (to.meta.admin && (LIVE || store.user?.role !== 'admin')) return { name: 'home' }
+  // 관리자 전용 화면은 admin 권한만 접근 가능
+  if (to.meta.admin && store.user?.role !== 'admin') return { name: 'home' }
   if (to.meta.mock && LIVE) return { name: 'home' }
 })
 // 로그인이 풀리면(리프레시 실패) 로그인 화면으로
