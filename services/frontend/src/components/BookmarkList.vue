@@ -2,7 +2,43 @@
      질문마다 북마크한 회차의 질문 · 내 답변 · 모범 답안 을 보여 주고, 그 회차 결과로 갈 수 있습니다. -->
 <template>
   <section class="db-card bmk">
-    <div v-if="items.length" class="bmk-l">
+    <template v-if="LIVE">
+      <p v-if="loading" role="status">북마크를 불러오는 중입니다.</p>
+      <p v-else-if="error" role="alert">{{ error }} <button class="bmk-go" @click="emit('retry')">다시 시도</button></p>
+      <template v-else-if="serverItems.length">
+        <p v-if="deleteError" role="alert">{{ deleteError }}</p>
+        <div class="bmk-l">
+          <article v-for="it in serverItems" :key="bookmarkKey(it)" class="bmk-i">
+            <header>
+              <button type="button" class="bmk-question" :aria-expanded="expanded?.key === bookmarkKey(it)"
+                @click="toggleDetail(it)">{{ it.question || '질문' }}</button>
+              <button type="button" class="bmk-x" aria-label="북마크 해제" :disabled="removing.has(bookmarkKey(it))"
+                @click="removeLive(it)"><Icon n="x" :s="15" /></button>
+            </header>
+            <template v-if="expanded?.key === bookmarkKey(it)">
+              <p v-if="expanded.loading" role="status">답변을 불러오는 중입니다.</p>
+              <p v-else-if="expanded.error" role="alert">
+                {{ expanded.error }} <button class="bmk-go" @click="loadDetail(it)">다시 시도</button>
+              </p>
+              <dl v-else-if="expanded.question">
+                <template v-for="turn in expanded.question.turns" :key="turn.turnId">
+                  <dt>{{ turnLabels[turn.kind] || '질문' }}</dt><dd>{{ turn.question }}</dd>
+                  <dt>내 답변</dt><dd>{{ turn.transcript || '답변 없음' }}</dd>
+                </template>
+                <template v-if="expanded.question.fb"><dt class="fb">피드백</dt><dd class="fb">{{ expanded.question.fb }}</dd></template>
+                <template v-if="expanded.question.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ expanded.question.better }}</dd></template>
+              </dl>
+            </template>
+            <footer>
+              <span>{{ sessionLabel(it.sessionId) }} · {{ fmtMD(Date.parse(it.createdAt)) }}에 북마크</span>
+              <button type="button" class="bmk-go" @click="goLive(it.sessionId)">이 회차 결과 보기<Icon n="right" :s="13" /></button>
+            </footer>
+          </article>
+        </div>
+      </template>
+      <div v-else class="bmk-none"><EmptyArt />북마크한 질문이 없습니다.<br>회차 결과에서 북마크한 질문이 이곳에 모입니다.</div>
+    </template>
+    <div v-else-if="items.length" class="bmk-l">
       <article v-for="it in items" :key="it.title" class="bmk-i">
         <header>
           <b>{{ it.title }}</b>
@@ -26,19 +62,93 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fmtMD, sessLabel, toggleMark } from '../lib/store'
 import { TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult } from '../lib/scoring'
+import { LIVE } from '../lib/mode'
+import { MODES } from '../lib/panel'
+import { bookmarks, sessions } from '../lib/api'
+import { mapServerReport } from '../lib/sessionReportData'
 import Icon from './Icon.vue'
 import EmptyArt from './EmptyArt.vue'
 
-const props = defineProps({ p: Object })
+const props = defineProps({
+  p: Object,
+  serverItems: { type: Array, default: () => [] },
+  sessionScores: { type: Array, default: () => [] },
+  loading: Boolean, error: String,
+})
+const emit = defineEmits(['retry', 'removed'])
 const router = useRouter()
 const tpl = computed(() => TEMPLATES[props.p.template])
+const expanded = ref(null)
+const removing = reactive(new Set())
+const deleteError = ref('')
+const reports = new Map()
+const turnLabels = { MAIN: '질문', FOLLOWUP: '꼬리질문', INTERRUPT: '끼어들기', INTERRUPTION: '끼어들기' }
+const bookmarkKey = ({ sessionId, questionRef }) => `${sessionId}:${questionRef}`
 
-const items = computed(() => props.p.marks.map((m) => {
+function sessionLabel(sessionId) {
+  const score = props.sessionScores.find(row => row.sessionId === sessionId)
+  return score?.roundNumber != null ? `${MODES[score.mode]?.label || ''} ${score.roundNumber}회차`.trim() : `회차 #${sessionId}`
+}
+
+function toggleDetail(item) {
+  if (expanded.value?.key === bookmarkKey(item)) expanded.value = null
+  else loadDetail(item)
+}
+
+async function loadDetail(item) {
+  const detail = reactive({ key: bookmarkKey(item), loading: true, question: null, error: '' })
+  expanded.value = detail
+  try {
+    if (!reports.has(item.sessionId)) {
+      reports.set(item.sessionId, sessions.report(item.sessionId).then(payload => {
+        const report = mapServerReport(payload)
+        if (!report) throw new Error('평가 보고서를 불러오지 못했습니다.')
+        return report
+      }).catch(error => {
+        reports.delete(item.sessionId)
+        throw error
+      }))
+    }
+    const report = await reports.get(item.sessionId)
+    detail.question = report.ordered.find(question => question.questionRef === item.questionRef && question.canBookmark)
+    if (!detail.question) detail.error = '해당 회차에서 질문을 찾을 수 없습니다.'
+  } catch (error) {
+    detail.error = error.message || '답변을 불러오지 못했습니다.'
+  } finally {
+    detail.loading = false
+  }
+}
+
+async function removeLive(item) {
+  const key = bookmarkKey(item)
+  if (removing.has(key)) return
+  removing.add(key)
+  deleteError.value = ''
+  try {
+    await bookmarks.remove(item.sessionId, item.questionRef)
+    if (expanded.value?.key === key) expanded.value = null
+    emit('removed', item)
+  } catch (error) {
+    deleteError.value = error.message || '북마크 해제에 실패했습니다.'
+  } finally {
+    removing.delete(key)
+  }
+}
+
+function goLive(sessionId) {
+  const score = props.sessionScores.find(row => row.sessionId === sessionId)
+  router.push({
+    name: 'server-report', params: { sessionId },
+    query: { projectName: props.p.name, round: score?.roundNumber },
+  })
+}
+
+const items = computed(() => (props.p.marks || []).map((m) => {
   // 북마크한 회차가 지워졌으면 그 질문이 나온 가장 최근 회차로
   const sess = props.p.sessions.find((s) => s.no === m.no && s.report >= 100)
     || [...props.p.sessions].reverse().find((s) => s.report >= 100 && sessionResult(props.p, s.no).questions.some((q) => q.title === m.title))
@@ -54,6 +164,9 @@ function go(no) { router.push(`/proposals/${props.p.id}/sessions/${no}`) }
 </script>
 
 <style scoped>
+.bmk-question { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 700; text-align: left; cursor: pointer }
+.bmk-question:hover { color: var(--pri) }
+.bmk-x:disabled { opacity: .55; cursor: default }
 /* 홈 목록처럼 한 줄에 하나씩 길게 */
 .bmk-l { display: flex; flex-direction: column; gap: 12px }
 .bmk-i { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--card) }

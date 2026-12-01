@@ -197,6 +197,24 @@ export const sessions = {
   report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
 }
 
+const bookmarkChangeHandlers = new Set()
+
+async function changeBookmark(method, sessionId, questionRef) {
+  const result = await request(method, `/sessions/${encodeURIComponent(sessionId)}/bookmarks/${encodeURIComponent(questionRef)}`)
+  bookmarkChangeHandlers.forEach(handler => handler())
+  return result
+}
+
+export const bookmarks = {
+  list: (projectId) => request('GET', `/project/${encodeURIComponent(projectId)}/bookmarks`),
+  save: (sessionId, questionRef) => changeBookmark('PUT', sessionId, questionRef),
+  remove: (sessionId, questionRef) => changeBookmark('DELETE', sessionId, questionRef),
+  onChange(handler) {
+    bookmarkChangeHandlers.add(handler)
+    return () => bookmarkChangeHandlers.delete(handler)
+  },
+}
+
 // A stream keeps its response body open, so it cannot use the JSON request helper.
 export async function notificationStream(signal) {
   const connect = () => fetch(BASE + '/notifications/stream', {

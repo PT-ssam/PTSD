@@ -25,13 +25,16 @@
           <Icon :n="m === 'real' ? 'flag' : 'target'" :s="15" />{{ MODES[m].long }}<em>{{ modeDone(m).length }}</em>
         </button>
         <!-- 북마크: 회차 결과에서 북마크한 질문을 이 제안 기준으로 모아 봄 -->
-        <button role="tab" :aria-selected="marksTab" :class="{ on: !none && marksTab }" :disabled="none || (!p.marks?.length && !marksTab)" @click="setMode('marks')">
-          <Icon n="bookmark" :s="15" />북마크<em>{{ p.marks?.length || 0 }}</em>
+        <button role="tab" :aria-selected="marksTab" :class="{ on: marksTab }" :disabled="!LIVE && (none || (!bookmarkCount && !marksTab))" @click="setMode('marks')">
+          <Icon n="bookmark" :s="15" />북마크<em>{{ bookmarkCount }}</em>
         </button>
       </div>
 
+      <BookmarkList v-if="marksTab && (LIVE || !none)" :key="p.id" :p="p"
+        :server-items="liveBookmarks" :session-scores="liveScores" :loading="bookmarksLoading" :error="bookmarksError"
+        @retry="bookmarkRetry++" @removed="removeBookmarkFromList" />
       <!-- 서버 조회 중 / 실패 상태 -->
-      <div v-if="LIVE && scoresLoading" class="db-empty">
+      <div v-else-if="LIVE && scoresLoading" class="db-empty">
         <i class="spin" />
         <b>회차 점수를 불러오는 중입니다.</b>
       </div>
@@ -47,7 +50,6 @@
         <p>심사를 시작하면 회차별 점수와 추이가 이곳에 쌓입니다.</p>
       </div>
 
-      <BookmarkList v-else-if="marksTab" :p="p" />
       <DashboardOverview v-else-if="allTab" :p="p" :server-scores="LIVE ? liveScores : null" />
 
       <div v-else-if="!allRes.length" class="db-empty">
@@ -104,7 +106,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, genLabel, openStart } from '../lib/store'
 import { LIVE } from '../lib/mode'
-import { projects as projectApi } from '../lib/api'
+import { bookmarks, projects as projectApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
 import { METRICS, TEMPLATES } from '../lib/templates'
 import { sessionResult, LOW, meanOf, nn } from '../lib/scoring'
@@ -164,6 +166,34 @@ watch(() => p.value?.id, (id) => {
 }, { immediate: true })
 onBeforeUnmount(() => scoreLoader.cancel())
 
+const liveBookmarks = ref([])
+const bookmarksLoading = ref(false)
+const bookmarksError = ref('')
+const bookmarkRetry = ref(0)
+const bookmarkCount = computed(() => LIVE ? liveBookmarks.value.length : p.value?.marks?.length || 0)
+// 보고서 화면을 떠난 뒤 성공한 저장도 현재 대시보드의 목록에 반영한다.
+if (LIVE) onBeforeUnmount(bookmarks.onChange(() => { bookmarkRetry.value++ }))
+watch([() => p.value?.id, bookmarkRetry], async ([id], [previousId], onCleanup) => {
+  if (!LIVE || !id) return
+  let active = true
+  onCleanup(() => { active = false })
+  if (id !== previousId) liveBookmarks.value = []
+  bookmarksLoading.value = liveBookmarks.value.length === 0
+  bookmarksError.value = ''
+  try {
+    const items = await bookmarks.list(id)
+    if (active) liveBookmarks.value = items
+  } catch (error) {
+    if (active) bookmarksError.value = error.message || '북마크를 불러오지 못했습니다.'
+  } finally {
+    if (active) bookmarksLoading.value = false
+  }
+}, { immediate: true })
+
+function removeBookmarkFromList({ sessionId, questionRef }) {
+  liveBookmarks.value = liveBookmarks.value.filter(item => item.sessionId !== sessionId || item.questionRef !== questionRef)
+}
+
 // 모드: 주소의 ?mode= 를 따르고, 없으면 기록이 있는 쪽(최근 기록 모드)
 const modeDone = (m) => (LIVE
   ? liveScores.value.filter((s) => s.mode === m)
@@ -172,7 +202,7 @@ const marksTab = computed(() => route.query.mode === 'marks')
 const allTab = computed(() => route.query.mode === 'all' || !route.query.mode)
 const sideTab = computed(() => marksTab.value || allTab.value)
 // 끝난 회차도 북마크도 하나도 없는 제안
-const none = computed(() => !modeDone('practice').length && !modeDone('real').length && !p.value.marks?.length) // 연습 · 실전이 아닌 탭 (질문 평가 탭은 없앰 2026-11-20)
+const none = computed(() => !modeDone('practice').length && !modeDone('real').length && !bookmarkCount.value)
 const mode = computed(() => (['practice', 'real'].includes(route.query.mode) ? route.query.mode : (LIVE ? liveScores.value.at(-1)?.mode : p.value?.sessions.filter((s) => s.report >= 100).at(-1)?.mode) || 'practice'))
 // 대시보드를 그냥 열면(?mode 없음) 종합 탭
 const setMode = (m) => router.replace({ query: { mode: m } })
