@@ -20,7 +20,7 @@
       <div class="sm-js" :class="{ ro: mode !== 'practice' }">
         <button v-for="j in panel" :key="j.id" :class="{ on: mode !== 'practice' || picked.includes(j.id) }" :tabindex="mode === 'practice' ? 0 : -1" @click="mode === 'practice' && toggle(j.id)">
           <span class="sm-f" v-html="faceSvg(j)" /><span class="sm-ck"><Icon n="check" :s="8" :w="3.4" /></span>
-          <div><b>{{ seatName(panel, j) }}<i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ [j.sub, j.rank].filter(Boolean).join(' · ') }}</small></div>
+          <div><b>{{ seatName(panel, j) }}<i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small></div>
         </button>
       </div>
     </div>
