@@ -519,11 +519,21 @@ def _custom_judge(judge: dict, persona: dict) -> dict:
     return custom
 
 
-def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict]) -> bool:
-    """기본 질문 풀을 그대로 줄 수 있는가? 세부 분야가 바뀌었거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
+def _specialty_tokens(raw: str | None) -> frozenset[str]:
+    return frozenset(_norm(part) for part in str(raw or '').split(',') if _norm(part))
+
+
+def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict],
+                         initial_specialties: frozenset[str] | None = None) -> bool:
+    """기본 질문 풀을 그대로 줄 수 있는가?
+    - 초기 초안의 세부분야 집합과 동일하면 1단계 기본 질문 풀을 재사용한다(불필요한 5인 2중 생성 방지).
+    - 사용자가 세부분야를 변경했거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
     specialty = _norm(persona.get('specialty') or '')
     if specialty and specialty != _norm(judge.get('specialty') or ''):
-        return True
+        tokens = _specialty_tokens(persona.get('specialty'))
+        expected = frozenset(_norm(t) for t in (initial_specialties or ()) if _norm(t))
+        if not (expected and tokens == expected):
+            return True
     for item in pool:
         linked = be_registry.question_for(be_contract.question_ref(item))
         if linked and linked.get('be_persona_id') not in (None, str(pid)):
@@ -581,7 +591,8 @@ def persona_concurrency() -> int:
     return max(1, min(value, 10))
 
 
-def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int) -> tuple:
+def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int,
+                  initial_specialties: dict[str, frozenset[str]] | None = None) -> tuple:
     """(persona, judge, personaId, 기본 질문 풀, 새로 만들어야 하는가). LLM 호출 없이 정한다."""
     field = persona['field']
     judge = judges.get(FIELD_ROLE.get(field, ''))
@@ -601,7 +612,9 @@ def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, atte
     if not pool:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
     # 현장 자료를 연결한 위원은 그 자료를 반영한 질문을 새로 만든다(BE 는 fieldDataId 가 같은 결과만 받는다).
-    own = (_needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+    expected_initial = (initial_specialties or {}).get(field)
+    own = (_needs_own_questions(judge, persona, pid, pool, expected_initial)
+           or bool(be_registry.persona_questions(job_id, pid, attempt_no))
            or bool(field_data.field_data_id(persona)))
     return persona, judge, pid, pool, own
 
@@ -671,7 +684,9 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
     targets = [p for p in request['personas'] if p.get('regenerate', True) is not False]
     if not targets:
         raise JobFailed('QUESTION_VALIDATION_FAILED', 'no persona to generate')
-    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no) for persona in targets]
+    from . import be_initial_drafts
+    initial_specs = be_initial_drafts.initial_specialty_names(str(request['projectId']))
+    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no, initial_specs) for persona in targets]
     generated = _generate_all(project_id, analysis, job_id, attempt_no, plans)
     for index, (persona, judge, pid, pool, own) in enumerate(plans):
         field = persona['field']

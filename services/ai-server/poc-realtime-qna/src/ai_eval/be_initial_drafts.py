@@ -470,6 +470,68 @@ def build_drafts(analysis: dict, options: dict) -> list[dict]:
     return build_drafts_bundle(analysis, options)['personas']
 
 
+def initial_specialty_names(be_project_id: str) -> dict[str, frozenset[str]]:
+    """최초 초안 작업이 BE에 등록한 대분야별 세부분야 이름 집합을 반환한다(순서 무관 비교용)."""
+    target = str(be_project_id or '').strip()
+    if not target:
+        return {}
+    rows = [
+        row for row in DRAFT_JOBS.list(tag='SUCCEEDED')
+        if str(row.get('be_project_id') or '') == target and row.get('personas_json')
+    ]
+    if not rows:
+        return {}
+    latest = max(rows, key=lambda r: int(r.get('seq') or 0))
+    try:
+        body = json.loads(latest.get('body_json') or '{}')
+        personas = json.loads(latest.get('personas_json') or '[]')
+        tech_specs = json.loads(latest.get('tech_specialties_json') or '[]')
+    except (TypeError, ValueError):
+        return {}
+
+    options = body.get('options') or {}
+    field_code_by_id = {
+        str(f.get('id')): FIELD_NAMES.get(str(f.get('name') or '').strip())
+        for f in options.get('requiredFields') or []
+        if f.get('id') is not None
+    }
+    spec_name_by_id = {
+        str(s.get('id')): str(s.get('name') or '').strip()
+        for s in options.get('specialties') or []
+        if s.get('id') is not None
+    }
+    tech_name_by_ref = {
+        str(t.get('ref')): str(t.get('name') or '').strip()
+        for t in tech_specs
+        if isinstance(t, dict) and t.get('ref')
+    }
+
+    def norm(text: str) -> str:
+        return ' '.join(str(text or '').split()).lower()
+
+    result: dict[str, frozenset[str]] = {}
+    for draft in personas:
+        code = field_code_by_id.get(str(draft.get('fieldId')))
+        if not code:
+            continue
+        names: list[str] = []
+        for ref in draft.get('technologySpecialtyRefs') or []:
+            name = tech_name_by_ref.get(str(ref))
+            if name:
+                names.append(norm(name))
+        if not names:
+            ids = list(draft.get('specialtyIds') or [])
+            if not ids and draft.get('specialtyId') is not None:
+                ids = [draft['specialtyId']]
+            for sid in ids:
+                name = spec_name_by_id.get(str(sid))
+                if name:
+                    names.append(norm(name))
+        if names:
+            result[code] = frozenset(names)
+    return result
+
+
 def recover_draft_jobs() -> None:
     # 실행 중에 끊긴 작업은 실패로 둔다(BE 가 다시 보낸다). 아직 시작 전인 작업은 다시 큐에 넣는다.
     for row in DRAFT_JOBS.list(tag='RUNNING'):

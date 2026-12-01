@@ -165,6 +165,19 @@ class PersonaFieldsMultiSpecialtyTest(unittest.TestCase):
         self.assertTrue(len(fallback_res) >= 1)
         self.assertTrue(all(len(r['name']) <= 24 for r in fallback_res))
 
+    def test_needs_own_questions_reuses_pool_for_initial_draft_specialties_and_regenerates_on_edit(self):
+        from src.ai_eval import be_jobs
+        judge = {'key': 'J1', 'base_role': 'BIZ', 'specialty': '교육사업 성과관리 및 예산·단가 검토'}
+        initial_tokens = frozenset({'사업비 산정', '비용누락·변동'})
+        # 1. 초기 초안과 같은 세부분야(순서 무관) -> 기본 질문 풀 재사용(False)
+        persona_initial = {'personaId': '58', 'field': 'FINANCE', 'specialty': '비용누락·변동, 사업비 산정'}
+        self.assertFalse(be_jobs._needs_own_questions(judge, persona_initial, '58', [], initial_tokens))
+        # 2. 사용자가 세부분야를 변경({A, B} -> {A, C} 또는 {A}) -> 커스텀 질문 생성(True)
+        persona_edited = {'personaId': '58', 'field': 'FINANCE', 'specialty': '사업비 산정, 경제성·효과'}
+        self.assertTrue(be_jobs._needs_own_questions(judge, persona_edited, '58', [], initial_tokens))
+        persona_narrowed = {'personaId': '58', 'field': 'FINANCE', 'specialty': '사업비 산정'}
+        self.assertTrue(be_jobs._needs_own_questions(judge, persona_narrowed, '58', [], initial_tokens))
+
 
 if __name__ == '__main__':
     unittest.main()
