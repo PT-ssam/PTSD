@@ -67,7 +67,7 @@ public class PersonaQueryRepository {
     }
 
     private static final String MEMBER_COLUMNS = """
-                m.display_order, m.avatar_id, p.persona_id, p.name,
+                m.display_order, m.avatar_id, p.persona_id, p.name, p.field_data_id::text, fd.title AS field_data_title,
                        pos.persona_position_id, pos.code AS position_code, pos.name AS position_name,
                        f.persona_field_id, f.code AS field_code, f.name AS field_name,
                        sp.project_persona_specialty_id, sp.name AS specialty_name,
@@ -76,6 +76,7 @@ public class PersonaQueryRepository {
                 """;
 
     private static final String CHOICE_JOINS = """
+                LEFT JOIN field_data fd ON fd.id = p.field_data_id
                 LEFT JOIN persona_positions pos ON pos.persona_position_id = p.persona_position_id
                 LEFT JOIN persona_fields f ON f.persona_field_id = p.persona_field_id
                 LEFT JOIN project_persona_specialties sp ON sp.project_persona_specialty_id = p.project_persona_specialty_id
@@ -119,6 +120,22 @@ public class PersonaQueryRepository {
                 .bind("userId", userId)
                 .map((row, metadata) -> new SetRow(row.get("persona_set_id", Long.class), member(row)))
                 .all();
+    }
+
+    // 확인으로 저장한 구성의 실제 위원 ID와 자료 연결을 조회한다.
+    public Flux<SetRow> findOwnedSetMembers(long projectId, long userId, long setId) {
+        return database.sql("""
+                SELECT ps.persona_set_id, """ + MEMBER_COLUMNS + """
+                FROM persona_sets ps
+                JOIN projects pr ON pr.id = ps.project_id AND pr.user_id = :userId AND pr.deleted_at IS NULL
+                JOIN users u ON u.id = pr.user_id AND u.deleted_at IS NULL
+                LEFT JOIN persona_set_members m ON m.persona_set_id = ps.persona_set_id
+                LEFT JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = pr.id
+                """ + CHOICE_JOINS + """
+                WHERE pr.id = :projectId AND ps.persona_set_id = :setId
+                ORDER BY m.display_order
+                """).bind("projectId", projectId).bind("userId", userId).bind("setId", setId)
+                .map((row, metadata) -> new SetRow(row.get("persona_set_id", Long.class), member(row))).all();
     }
 
     // 회차를 한 건 먼저 선택한 뒤 그 회차의 구성원 전체에 참여 여부를 붙인다.
@@ -166,7 +183,8 @@ public class PersonaQueryRepository {
                 : new Specialty(specialtyId.toString(), row.get("specialty_name", String.class));
         return new Member(id.toString(), row.get("name", String.class), row.get("display_order", Integer.class),
                 choice(row, "position"), choice(row, "field"), specialty, choice(row, "gender"), choice(row, "affinity"),
-                row.get("avatar_id", String.class));
+                row.get("avatar_id", String.class), row.get("field_data_id", String.class),
+                row.get("field_data_title", String.class));
     }
 
     private static Choice choice(Row row, String kind) {

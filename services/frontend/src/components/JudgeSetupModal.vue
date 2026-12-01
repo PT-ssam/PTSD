@@ -33,27 +33,35 @@
       <button ref="commonBtn" type="button" class="btn sm" :class="{ on: dataPick === 'common' }" @click.stop="openData('common', $event)"><Icon n="link" :s="13" />연결</button>
     </div>
     <p v-if="failed" role="status">심사위원 선택지를 불러오지 못했습니다. <button type="button" @click="reload">다시 시도</button></p>
-    <div v-if="panel.length" class="js-line js-headl"><div class="js-head" :class="{ dat: !LIVE }"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span><span v-if="!LIVE" class="c">현장데이터</span></div><span /></div>
+    <div v-if="panel.length" class="js-line js-headl"><div class="js-head dat" :class="{ 'live-data': LIVE }"><span /><span>분야</span><span>세부 분야</span><span>직책</span><span>우호도</span><span class="c">현장데이터</span></div><span /></div>
     <div class="js-list">
       <template v-for="(group, gi) in groups" :key="gi">
         <div v-if="gi === 1 && group.length" class="js-div"><span>추가한 심사위원 {{ group.length }}명</span></div>
         <div v-for="j in group" :key="j.id" class="js-line" :class="{ pick: facePick === j.id }">
-          <div class="js-row" :class="{ dup: dupIds.has(j.id), dat: !LIVE }">
+          <div class="js-row dat" :class="{ dup: dupIds.has(j.id), 'live-data': LIVE }">
             <div class="js-fw">
               <button class="js-face" :class="{ on: facePick === j.id, empty: !j.avatarId && !j.face, miss: miss(j) && !j.avatarId && !j.face }" aria-label="심사위원 프로필 고르기" @click.stop="togglePick(j, $event)"><span v-if="j.avatarId || j.face" v-html="faceSvg(j)" /><template v-else><svg class="js-ring" viewBox="0 0 44 44" aria-hidden="true"><rect x="1" y="1" width="42" height="42" rx="11" /></svg><Icon n="user" :s="20" /></template></button>
               <i class="js-fe" aria-hidden="true"><Icon n="edit" :s="10" :w="2.4" /></i>
               <AvatarPicker v-if="facePick === j.id" :up="pickUp" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
             </div>
-            <SelectBox v-model="j.key" :options="fieldOpts" :invalid="miss(j) && !j.key" @change="j.sub = ''" />
-            <!-- 세부 분야: 맨 위 '분야 전체'(그 분야 전체에서 질문) 또는 하나. 분야를 고르기 전엔 목록 없음 -->
+            <SelectBox v-model="j.key" :options="fieldOpts" :invalid="miss(j) && !j.key" @change="changeField(j)" />
             <SelectBox v-model="j.sub" :options="subOpts(j.key)" />
             <!-- 직책: 비워 두면 확인할 때 분야에 맞는 직책으로 자동으로 채움 (따로 알리지 않음) -->
             <SelectBox v-model="j.rank" :options="ranks" clearable placeholder="자동" />
             <div class="js-st" :class="{ miss: miss(j) && !affinityCodeOf(j) }" role="radiogroup" aria-label="우호도">
               <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
             </div>
-            <!-- 이 위원에게만 쓸 현장데이터 (공통 데이터와 함께 씀) -->
-            <button v-if="!LIVE" type="button" class="js-db" :class="{ on: j.data?.length, open: dataPick === j.id }" :aria-label="`현장데이터 연결 (${j.data?.length || 0}개)`" :title="dataTitle(j)" @click.stop="openData(j.id, $event)"><Icon n="db" :s="15" /><em v-if="j.data?.length">{{ j.data.length }}</em></button>
+            <div class="js-data-cell">
+              <button type="button" class="js-db" :class="{ on: LIVE ? j.fieldDataId : j.data?.length, open: dataPick === j.id }"
+                :disabled="LIVE && !j.key" :aria-label="`${j.key || '심사위원'} 현장데이터 연결`"
+                :aria-expanded="dataPick === j.id" :title="dataTitle(j)" @click.stop="openData(j.id, $event)">
+                <Icon n="db" :s="15" /><em v-if="!LIVE && j.data?.length">{{ j.data.length }}</em>
+              </button>
+              <span v-if="LIVE && readiness(j) === 'ready'" class="js-q-status ready">준비됨 ✓</span>
+              <span v-else-if="LIVE && readiness(j) === 'new'" class="js-q-status">확인하면 생성</span>
+              <button v-else-if="LIVE && readiness(j) === 'error'" type="button" class="js-q-retry"
+                @click="checkReadiness(previews[j.id])">준비 상태 다시 확인</button>
+            </div>
             <p v-if="dupIds.has(j.id)" class="js-dupm"><Icon n="alert" :s="13" />같은 심사위원이 이미 있습니다.</p>
           </div>
           <button class="js-x" aria-label="이 위원 빼기" @click="removeSeat(j)"><Icon n="x" :s="16" /></button>
@@ -74,12 +82,14 @@
     </template>
   </Modal>
   <!-- 불러오기 창은 설정 창을 숨긴 채 위에 띄움 (설정 창을 지웠다 다시 그리지 않아 버벅임 · 깜빡임이 없음) -->
- <DataPicker v-if="dataPick" :key="dataPick" :anchor="dataAnchor" :model-value="dataPick === 'common' ? common : (panel.find((j) => j.id === dataPick)?.data || [])" @update:model-value="setData" @close="dataPick = null" @manage="manage" />
+  <DataPicker v-if="dataPick" :key="dataPick" :anchor="dataAnchor" :model-value="pickerValue"
+    :options="LIVE ? fieldOptions : undefined" :single="LIVE" :loading="fieldLoading" :failed="fieldFailed"
+    @update:model-value="setData" @retry="loadFieldData(true)" @close="dataPick = null" @manage="manage" />
   <PanelLibrary v-if="hist" :p="p" @close="hist = false" @close-all="hist = false; emit('close')" @load="load" />
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { prepare, toast, MAX_JUDGES, saveToLibrary, libraryFor } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
@@ -88,11 +98,13 @@ import { TEMPLATES } from '../lib/templates'
 import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge, SUB_ALL } from '../lib/panel'
 import { FACE_META } from '../lib/faces'
 import { usePersonaOptions, refreshPersonaOptions, personaOptionsData } from '../lib/personaOptions'
-import { loadSpecialties, liveSubs, saveLivePanel } from '../lib/livePanel'
+import { loadSpecialties, liveSubs, questionReadiness, saveLivePanel } from '../lib/livePanel'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelLibrary from './PanelLibrary.vue'
 import DataPicker from './DataPicker.vue'
+import { fieldData, request } from '../lib/api'
+import { fieldDataRow, matchingFieldData } from '../lib/fieldData'
 import { useRouter } from 'vue-router'
 import { store } from '../lib/store'
 import { RANK_OF } from '../lib/panel'
@@ -106,26 +118,71 @@ const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name
 const hist = ref(false)
 const facePick = ref(null)
 const closePick = () => { facePick.value = null; saveOpen.value = false }
-// ───── 현장데이터 연결 (목업): 공통(store.dataCommon)은 확인할 때 저장, 위원별은 위원 정보(j.data)에 붙어 구성과 함께 저장
+// 공통 자료와 복수 선택은 목업에서 사용한다.
 const router = useRouter()
 const common = ref([...(store.dataCommon || [])].filter((id) => (store.fieldData || []).some((d) => d.id === id)))
 const commonItems = computed(() => common.value.map((id) => (store.fieldData || []).find((d) => d.id === id)).filter(Boolean))
 const dataPick = ref(null) // 'common' 또는 위원 id
 const dataAnchor = ref(null)
+const fieldRows = ref([])
+const fieldLoading = ref(false)
+const fieldFailed = ref(false)
+const dataJudge = computed(() => panel.find(j => j.id === dataPick.value))
+const pickerValue = computed(() => {
+  if (dataPick.value === 'common') return common.value
+  if (!LIVE) return dataJudge.value?.data || []
+  return dataJudge.value?.fieldDataId ? [dataJudge.value.fieldDataId] : []
+})
+const fieldOptions = computed(() => {
+  const fieldId = personaOptionsData()?.fields.find(row => row.name === dataJudge.value?.key)?.id
+  return fieldFailed.value ? [] : matchingFieldData(fieldRows.value, fieldId)
+})
+
+async function loadFieldData(refresh = false) {
+  if (fieldLoading.value) return
+  fieldLoading.value = true
+  fieldFailed.value = false
+  try {
+    fieldRows.value = (await fieldData.list({ refresh })).map(fieldDataRow)
+  } catch {
+    fieldFailed.value = true
+  } finally {
+    fieldLoading.value = false
+  }
+}
 function openData(id, e) {
   const was = dataPick.value === id
   document.dispatchEvent(new Event('click'))
   dataPick.value = was ? null : id
   dataAnchor.value = e.currentTarget
+  if (LIVE && dataPick.value) loadFieldData()
 }
 function setData(v) {
-  if (dataPick.value === 'common') common.value = v
-  else { const j = panel.find((x) => x.id === dataPick.value); if (j) j.data = v }
+  const j = dataJudge.value
+  if (dataPick.value === 'common') {
+    common.value = v
+  } else if (j && LIVE) {
+    const selected = fieldOptions.value.find(row => row.id === v[0])
+    j.fieldDataId = selected?.id ?? null
+    j.fieldDataTitle = selected?.name ?? null
+  } else if (j) {
+    j.data = v
+  }
 }
-const dataTitle = (j) => j.data?.length ? (store.fieldData || []).filter((d) => j.data.includes(d.id)).map((d) => d.name).join(', ') : '이 위원에게 현장데이터 연결'
+function changeField(j) {
+  j.sub = ''
+  if (LIVE) {
+    j.fieldDataId = null
+    j.fieldDataTitle = null
+  }
+}
+function dataTitle(j) {
+  if (LIVE) return j.fieldDataTitle || '현장데이터 연결 안 함'
+  return (store.fieldData || []).filter(d => j.data?.includes(d.id)).map(d => d.name).join(', ') || '이 위원에게 현장데이터 연결'
+}
 function manage() { dataPick.value = null; emit('close'); router.push('/data') }
 // 직책을 비워 두면 분야에 맞는 직책으로 (서버 직책 목록에 없으면 첫 번째)
-const autoRank = (j) => { if (!j.rank) j.rank = ranks.value.includes(RANK_OF[j.key]) ? RANK_OF[j.key] : ranks.value[0] || '' }
+const rankFor = j => j.rank || (ranks.value.includes(RANK_OF[j.key]) ? RANK_OF[j.key] : ranks.value[0] || '')
 // 프로필 고르기: 열려 있는 다른 목록(분야 · 세부 분야 …)을 먼저 닫고 엶 (한 번에 하나만)
 const pickUp = ref(false) // 목록 아래쪽 줄이면 프로필 창을 위로 (목록 상자에 잘리지 않게)
 function togglePick(j, e) {
@@ -235,12 +292,50 @@ function load(k) {
   hist.value = false
   toast(`'${k.mode ? k.from : k.name}' 구성을 불러왔습니다.`)
 }
+// 이미 본 조합의 응답을 공유하고, 설정이 바뀐 위원만 서버에서 다시 확인한다.
+const previewStates = reactive(new Map())
+const previews = computed(() => {
+  const options = personaOptionsData()
+  if (!LIVE || !options) return {}
+  return Object.fromEntries(panel.filter(complete).flatMap(j => {
+    const check = questionReadiness(props.p, { ...j, rank: rankFor(j) }, options)
+    if (!check) return []
+    const { draft, fieldDataId, unchanged } = check
+    const body = { draft, fieldDataId }
+    return [[j.id, { body, unchanged, key: JSON.stringify(body) }]]
+  }))
+})
+const readiness = (j) => {
+  const preview = previews.value[j.id]
+  return preview?.unchanged ? 'ready' : previewStates.get(preview?.key)
+}
+async function checkReadiness(preview) {
+  const { key, body } = preview
+  previewStates.set(key, 'loading')
+  try {
+    const result = await request('POST', `/project/${props.p.id}/persona-sets/question-readiness`, { body })
+    previewStates.set(key, result.ready ? 'ready' : 'new')
+  } catch {
+    previewStates.set(key, 'error')
+  }
+}
+let previewTimer
+watch(previews, (checks) => {
+  clearTimeout(previewTimer)
+  previewTimer = setTimeout(() => {
+    for (const check of Object.values(checks)) {
+      if (!check.unchanged && !previewStates.has(check.key)) checkReadiness(check)
+    }
+  }, 180)
+}, { immediate: true })
+onBeforeUnmount(() => clearTimeout(previewTimer))
+
 const saving = ref(false)
 async function ok() {
   if (saving.value || blocked.value) return
   const empty = panel.filter((j) => !complete(j))
   if (empty.length) { marked.value = new Set(empty.map((j) => j.id)); return }
-  panel.forEach(autoRank)
+  panel.forEach(j => { j.rank = rankFor(j) })
   if (LIVE) return okLive()
   // 현장데이터 연결이 바뀌면 질문을 다시 만듦
   const sig = (xs) => JSON.stringify([...(xs || [])].sort())
@@ -296,6 +391,12 @@ async function okLive() {
 .js-head, .js-row { display: grid; grid-template-columns: 44px repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr); align-items: center; gap: 10px }
 .js-head.dat, .js-row.dat { grid-template-columns: 44px repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr) 40px } /* 우호도는 넓게, 현장데이터는 버튼 하나 폭만 */
 
+.js-head.live-data, .js-row.live-data { grid-template-columns: 44px repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr) 80px }
+.js-data-cell { display: grid; justify-items: center; gap: 3px }
+.js-q-status, .js-q-retry { font-size: 11px; color: var(--ink3); white-space: nowrap }
+.js-q-status.ready { color: var(--pri); font-weight: 700 }
+.js-q-retry { padding: 0; border: 0; background: none; cursor: pointer; text-decoration: underline }
+.js-db:disabled { opacity: .5; cursor: default }
 .js-head > span.c { padding-left: 0; justify-self: center; white-space: nowrap } /* 칸(40px)보다 글자가 길어 가운데 기준으로 양옆에 걸침 */
 /* 현장데이터: 공통 줄 + 위원별 버튼 */
 .js-data { display: flex; align-items: center; gap: 12px; margin: -4px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--chip) 45%, var(--card)) }

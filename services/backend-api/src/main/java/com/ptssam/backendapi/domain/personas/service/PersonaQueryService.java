@@ -69,6 +69,18 @@ public class PersonaQueryService {
                 });
     }
 
+    public Mono<PersonaSetResponse> getSet(long projectId, long userId, long setId) {
+        return repository.findOwnedSetMembers(projectId, userId, setId).collectList().map(rows -> {
+            if (rows.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "심사위원 구성을 찾을 수 없습니다.");
+            }
+            if (rows.stream().anyMatch(row -> row.member() == null)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "심사위원 구성 기록이 일치하지 않습니다.");
+            }
+            return new PersonaSetResponse(Long.toString(setId), rows.stream().map(SetRow::member).toList());
+        });
+    }
+
     // 현재 프로젝트의 최초 구성으로 대체하지 않고 해당 회차에 기록된 위원만 반환한다.
     public Mono<SessionPersonaSetResponse> getSessionSet(long projectId, long userId, Long sessionId) {
         return repository.findSessionMembers(projectId, userId, sessionId).collectList().map(rows -> {

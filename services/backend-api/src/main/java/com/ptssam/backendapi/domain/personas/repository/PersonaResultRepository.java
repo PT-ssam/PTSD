@@ -51,15 +51,16 @@ public class PersonaResultRepository {
                 row.get("dispatch_attempts", Integer.class), row.get("status", String.class), row.get("error_code", String.class));
     }
 
-    public record Target(long id, long projectId, String prompt) {}
+    public record Target(long id, long projectId, String prompt, Long fieldDataId) {}
 
     public Flux<Target> lockTargets(long setId) {
         return db.sql("""
-                SELECT p.persona_id, p.project_id, p.prompt FROM persona_set_members m
+                SELECT p.persona_id, p.project_id, p.prompt, p.field_data_id FROM persona_set_members m
                 JOIN personas p USING (persona_id)
                 WHERE m.persona_set_id=:set ORDER BY p.persona_id FOR UPDATE OF p
                 """).bind("set", setId).map((row, meta) -> new Target(row.get("persona_id", Long.class),
-                        row.get("project_id", Long.class), row.get("prompt", String.class))).all();
+                        row.get("project_id", Long.class), row.get("prompt", String.class),
+                        row.get("field_data_id", Long.class))).all();
     }
 
     public Mono<Void> savePrompt(long persona, String prompt) {

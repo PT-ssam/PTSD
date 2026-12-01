@@ -9,6 +9,14 @@ spec:
     spec:
       containers:
         - name: backend-api
+          env:
+            # 현장 Q&A는 기존 원격 임베딩 서비스의 주소와 토큰만 주입한다.
+            - name: FILE_EMBEDDING_URL
+              valueFrom:
+                secretKeyRef: { name: ai-api-secrets, key: FILE_EMBEDDING_URL, optional: true }
+            - name: FILE_EMBEDDING_TOKEN
+              valueFrom:
+                secretKeyRef: { name: ai-api-secrets, key: FILE_EMBEDDING_TOKEN, optional: true }
           resources:
             requests: { cpu: 200m, memory: 512Mi }
             limits: { cpu: 650m, memory: 1Gi }

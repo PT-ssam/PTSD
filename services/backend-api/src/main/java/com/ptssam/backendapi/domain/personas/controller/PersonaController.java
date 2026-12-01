@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.personas.controller;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
+import com.ptssam.backendapi.domain.personas.dto.PersonaQuestionReadinessRequest;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.dto.ChangePersonaAvatarRequest;
@@ -113,6 +114,27 @@ public class PersonaController {
         return ApiResponse.respond(revision.created() ? HttpStatus.CREATED : HttpStatus.OK,
                 revision.created() ? "심사위원 구성을 새로 저장했습니다." : "기존 심사위원 구성을 사용합니다.",
                 new PersonaSetIdResponse(Long.toString(revision.setId())));
+    }
+
+    // 이 위원과 자료로 만든 준비 질문을 재사용할 수 있는지 확인한다.
+    @PostMapping("/project/{projectId}/persona-sets/question-readiness")
+    public Mono<ResponseEntity<ApiResponse<QuestionReadinessResponse>>> questionReadiness(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @RequestBody PersonaQuestionReadinessRequest request) {
+        return personaService.questionReadiness(projectId, userId, request.draft(), request.fieldDataId())
+                .map(ready -> ApiResponse.respond(HttpStatus.OK, "위원의 질문 준비 여부를 조회했습니다.",
+                        new QuestionReadinessResponse(ready)));
+    }
+
+    public record QuestionReadinessResponse(boolean ready) {}
+
+    // 저장한 구성의 위원 ID와 현장데이터 연결을 조회한다.
+    @GetMapping("/project/{projectId}/persona-sets/{personaSetId}")
+    public Mono<ResponseEntity<ApiResponse<PersonaSetResponse>>> getSet(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @PathVariable("personaSetId") long personaSetId) {
+        return personaQueryService.getSet(projectId, userId, personaSetId)
+                .map(set -> ApiResponse.respond(HttpStatus.OK, "심사위원 구성을 조회했습니다.", set));
     }
 
     // FE가 수정 저장 후 받은 구성 ID로 질문 생성 상태를 조회한다.

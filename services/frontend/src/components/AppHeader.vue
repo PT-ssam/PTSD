@@ -9,8 +9,7 @@
     <nav class="hnav">
       <span :class="{ on: nav === '홈' }" @click="router.push('/')"><Icon n="home" :s="15" />홈</span>
       <span :class="{ on: nav === '대시보드', dis: !dashTarget }" @click="goDash"><Icon n="chart" :s="15" />대시보드</span>
-      <!-- 현장데이터(도입 전 보유 데이터): 질문을 만드는 재료라 홈 · 대시보드와 한 묶음. 백엔드 API가 없어 목업에서만 -->
-      <span v-if="!LIVE" :class="{ on: nav === '현장데이터' }" @click="router.push('/data')"><Icon n="db" :s="15" />현장데이터</span>
+      <span :class="{ on: nav === '현장데이터' }" @click="router.push('/data')"><Icon n="db" :s="15" />현장데이터</span>
       <!-- 일정은 따로 쓰는 기능이라 얇은 세로선으로 구분 -->
       <i class="hnav-sep" aria-hidden="true" />
       <span :class="{ on: nav === '일정' }" @click="router.push('/calendar')"><Icon n="cal" :s="15" />일정</span>
@@ -44,7 +43,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, ui, logout, toggleTheme, lastAt } from '../lib/store'
-import { LIVE } from '../lib/mode'
 import Icon from './Icon.vue'
 import MascotMark from './MascotMark.vue'
 import NotiBell from './NotiBell.vue'

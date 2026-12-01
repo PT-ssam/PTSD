@@ -100,7 +100,7 @@ function seedEvents() {
 const fixEvent = (e) => (e.start ? e : { id: e.id, pid: e.pid || '', title: e.title, start: e.date, end: e.date, allDay: !e.time, t1: e.time || '', t2: '' })
 
 // 현장데이터(도입 전 보유 데이터) · 공통 연결 · 알림 예시 (목업만, 11/30). 처음 여는 브라우저(seed)와 예전 저장분(migrate) 모두에 넣음
-//   백엔드 연결 모드는 넣지 않음: 알림은 서버 알림함(lib/notifications), 현장데이터는 아직 API가 없음
+//   백엔드 연결 모드는 알림·현장데이터를 서버에서 조회하므로 예시를 넣지 않음
 function addMockExtras(st) {
   if (LIVE) return st
   if (!st.fieldSeeded) { st.fieldData = [...seedFieldData(), ...(st.fieldData || [])]; st.fieldSeeded = true }
@@ -851,7 +851,11 @@ export async function openStart(p, mode, cats) {
   }
   if (!p.prep && p.template) autoPrep(p)
   if (!p.prep) return toast('심사위원 구성을 불러오지 못했습니다.')
-  if (p.prep.failed) toast('질문을 만들지 못했습니다. 심사위원 설정에서 다시 저장해 주세요.')
+  if (p.prep.failed) {
+    toast('질문을 만들지 못했습니다. 심사위원 설정에서 다시 저장해 주세요.')
+    ui.start = { id: p.id, step: 'setup', mode, cats }
+    return
+  }
   if (prepStep(p) === 'gen' || (p.live && p.personaQuestionsGenerating)) return toast(prepView(p)?.hint || '질문을 만드는 중입니다.')
   ui.start = { id: p.id, step: 'start', mode, cats }
 }
