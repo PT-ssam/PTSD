@@ -11,10 +11,19 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
   answer.finish  {turnId}               → turn.end{reason: MANUAL} 후 그때까지의 음성을 전사해 넘긴다
   answer.text    {turnId, transcript, reason?}  개발용: 음성 대신 글로 답한다(STT 없이 on_turn_end)
   session.pause / session.resume        턴 로직에 체크포인트 저장·복원이 생기기 전까지 지원하지 않는다(error)
+  calibration.skip {}                   마이크 보정 중 발화 단계를 건너뛴다(그때까지 잰 값으로 맞춤)
 보내는 메시지
   session.ready → question.ask(+TTS 바이너리, 24 kHz PCM s16le) → turn.end → (턴 로직) judgment.update ·
   followup.added · session.notice · session.ended / error {code, fatal, message, turnId?}
   봉투는 {v:1, type, ts, seq, data}. 첫 question.ask는 session.ready 뒤에 나간다.
+
+마이크 보정(PTSSAM_MIC_CALIBRATION=on 또는 session.start {calibration: true}, mic_calibration.py)
+  session.start 처리 뒤, session.ready 전에:
+  calibration.prompt {stage: ambient, durationMs, message}  → 2초 소음 측정
+  calibration.prompt {stage: speech, timeoutMs, message}    → "말해 보세요"(말 1.5초 또는 8초 제한)
+  calibration.result {noiseDb, speechDb, snrDb, gateDb, pitchHz, pitchRangeHz, speechMs, quality, message}
+  그 뒤 회차 동안 말 판정 = VAD ∧ 크기 ≥ gateDb (+ SNR 낮으면 말 시작 때 피치 범위 확인).
+  FE 가 보정 화면을 그리지 않아도 시간 제한으로 끝나므로 회차는 멈추지 않는다.
 
 턴 하나의 흐름
   question.ask 송출(+TTS) → 듣기 시작 → Silero VAD로 말 시작·끝 감지 → 무음이 PTSSAM_VAD_SILENCE_MS 이어지면
@@ -27,6 +36,7 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
   DOCUMENT_JOB_DISPATCH_TOKEN  WS 핸드셰이크 Bearer(없으면 PTSSAM_INTERNAL_TOKEN). 둘 다 없으면
                                PTSSAM_WS_ALLOW_NO_TOKEN=on(로컬)일 때만 접속을 받는다
   PTSSAM_VAD_SILENCE_MS      Smart Turn 판단을 부르는 무음 길이(기본 600)
+  PTSSAM_MIC_CALIBRATION     on 이면 모든 세션 시작 때 마이크 보정(기본 off; session.start calibration:true 로도 켬)
   PTSSAM_MAX_ANSWER_SEC      답변 최대 길이(기본 120)
   PTSSAM_NO_SPEECH_SEC       무응답 제한 덮어쓰기(초, 기본은 session.start limits.noSpeechTimeoutSec)
   PTSSAM_SMART_TURN_THRESHOLD  Smart Turn p(complete) 기준(기본 0.5)
@@ -34,6 +44,8 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
                                실패하면 턴 전체를 REST → SenseVoice 순으로 다시 전사한다(설정은 deepgram_stt.py)
   PTSSAM_INTERRUPTIONS       on(기본)|off. 답변 중 다른 위원 끼어들기(PTSSAM_INTERRUPT_CHECK_SEC마다 턴 로직에 묻는다)
   PTSSAM_TTS                 off면 TTS 없이 글자만(audio=null)
+  PTSSAM_TTS_PROVIDER        elevenlabs 면 감정 태그 TTS 먼저(ELEVENLABS_EMOTION_MODEL=eleven_v3), 실패하거나 키가 없으면
+                               OpenAI TTS 에 같은 감정을 말투 지시(instructions)로 넣는다(master_director.tts_instructions)
   PTSSAM_TTS_MODEL / PTSSAM_TTS_VOICE   OpenAI TTS 모델·기본 목소리(기본 gpt-4o-mini-tts / marin)
   PTSSAM_VOICE_MODELS_DIR    음성 모델 폴더(기본 poc-realtime-qna/models/voice, 클러스터는 EFS voice-models)
 """
@@ -56,7 +68,7 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import be_contract
+from . import be_contract, mic_calibration
 from .interfaces import OutgoingQuestion, SessionContext
 
 logger = logging.getLogger('ptssam.session_audio')
@@ -87,6 +99,7 @@ class AudioSettings:
     no_speech_sec: float | None = None          # None → SessionContext.no_speech_timeout_sec
     smart_turn_threshold: float = 0.5
     watchdog_sec: float = 0.1
+    calibration: bool = False                   # 모든 세션 시작 때 마이크 보정
 
     @classmethod
     def from_env(cls) -> 'AudioSettings':
@@ -94,7 +107,8 @@ class AudioSettings:
         return cls(silence_ms=int(_env_float('PTSSAM_VAD_SILENCE_MS', 600)),
                    max_answer_sec=_env_float('PTSSAM_MAX_ANSWER_SEC', 120.0),
                    no_speech_sec=float(raw) if raw else None,
-                   smart_turn_threshold=_env_float('PTSSAM_SMART_TURN_THRESHOLD', 0.5))
+                   smart_turn_threshold=_env_float('PTSSAM_SMART_TURN_THRESHOLD', 0.5),
+                   calibration=os.environ.get('PTSSAM_MIC_CALIBRATION', '').strip().lower() in ('1', 'on', 'true', 'yes'))
 
 
 # ---------------------------------------------------------------- 음성 엔진 (테스트에서 가짜로 바꿔 끼운다)
@@ -188,13 +202,41 @@ def smart_turn_probability(pcm: bytes) -> float:
     return float(json.loads(proc.stdout.decode('utf-8'))['probability'])
 
 
-def openai_tts(text: str, voice: str | None) -> bytes | None:
-    """OpenAI TTS → 24 kHz PCM s16le(response_format=pcm). 실제 API 호출(비용 발생)."""
+def openai_tts(text: str, voice: str | None, instructions: str | None = None) -> bytes | None:
+    """OpenAI TTS → 24 kHz PCM s16le(response_format=pcm). 실제 API 호출(비용 발생).
+    instructions: 말투 지시(gpt-4o-mini-tts 만 받는다. tts-1 계열이면 보내지 않는다)."""
     from openai import OpenAI
+    model = os.environ.get('PTSSAM_TTS_MODEL', 'gpt-4o-mini-tts')
+    extra = {'instructions': instructions} if instructions and 'gpt-4o' in model else {}
     response = OpenAI().audio.speech.create(
-        model=os.environ.get('PTSSAM_TTS_MODEL', 'gpt-4o-mini-tts'),
-        voice=voice or os.environ.get('PTSSAM_TTS_VOICE', 'marin'), input=text, response_format='pcm')
+        model=model, voice=voice or os.environ.get('PTSSAM_TTS_VOICE', 'marin'), input=text, response_format='pcm',
+        **extra)
     return response.read()
+
+
+def openai_tts_directed(text: str, voice: str | None, delivery: dict | None) -> bytes | None:
+    """마스터 오케스트레이터 연출(mood · speed)을 OpenAI TTS 말투 지시로 바꿔 합성한다."""
+    from .master_director import tts_instructions
+    return openai_tts(text, voice, tts_instructions(delivery))
+
+
+def chain_directed(*engines):
+    """연출 TTS 를 순서대로 시도한다(ElevenLabs → OpenAI 말투 지시). 하나가 실패하면 다음 것을 쓴다."""
+    def synthesize(text: str, voice: str | None, delivery: dict | None) -> bytes | None:
+        last: Exception | None = None
+        for engine in engines:
+            try:
+                pcm = engine(text, voice, delivery)
+                if pcm:
+                    return pcm
+            except Exception as exc:
+                last = exc
+                logger.warning('directed TTS %s failed (%s); trying next', getattr(engine, '__name__', engine),
+                               type(exc).__name__)
+        if last is not None:
+            raise last
+        return None
+    return synthesize
 
 
 def interruptions_enabled() -> bool:
@@ -248,11 +290,17 @@ def default_engines() -> AudioEngines:
         transcribe = deepgram_transcribe
         stream_factory = deepgram_stt.open_stream if deepgram_stt.streaming_enabled() else None
     directed = None
-    if tts_on and os.environ.get('PTSSAM_TTS_PROVIDER', 'openai').strip().lower() == 'elevenlabs':
-        from .. import elevenlabs_tts as el
-        directed = elevenlabs_tts if el.configured() else None
-        if directed is None:
-            logger.warning('PTSSAM_TTS_PROVIDER=elevenlabs but no ElevenLabs key; using OpenAI TTS')
+    if tts_on:
+        # 우호도 · 압박 단계에 따른 감정 연출. ElevenLabs(감정 태그)를 먼저, 실패하거나 없으면 OpenAI 말투 지시로 낸다.
+        engines = []
+        if os.environ.get('PTSSAM_TTS_PROVIDER', 'openai').strip().lower() == 'elevenlabs':
+            from .. import elevenlabs_tts as el
+            if el.configured():
+                engines.append(elevenlabs_tts)
+            else:
+                logger.warning('PTSSAM_TTS_PROVIDER=elevenlabs but no ElevenLabs key; using OpenAI TTS')
+        engines.append(openai_tts_directed)
+        directed = chain_directed(*engines)
     return AudioEngines(vad_factory=silero_vad_factory(), transcribe=transcribe,
                         turn_probability=smart_turn_probability, synthesize=openai_tts if tts_on else None,
                         synthesize_directed=directed, stream_factory=stream_factory)
@@ -361,6 +409,10 @@ class AudioSession:
         self._seq = 0
         self._send_lock = asyncio.Lock()
         self._vad = None
+        self._calibrator: mic_calibration.Calibrator | None = None   # 보정 중
+        self._calibrated = asyncio.Event()
+        self._gate: mic_calibration.SpeechGate | None = None          # 보정 결과(없으면 VAD 그대로)
+        self.calibration: mic_calibration.CalibrationResult | None = None
         self._collector = TurnCollector(self.settings.silence_ms, int(self.settings.max_answer_sec * 1000))
         self._listening: str | None = None         # 지금 듣는 turn_id
         self._listen_since = 0.0
@@ -502,6 +554,9 @@ class AudioSession:
                 await self.send_error('INVALID_EVENT', '현재 답변 중인 질문이 아닙니다.', fatal=False, turn_id=turn_id)
         elif type_ == 'answer.text':
             await self._on_answer_text(data)
+        elif type_ == 'calibration.skip':
+            if self._calibrator is not None:
+                self._calibrated.set()
         elif type_ == 'session.pause':
             await self.send_error('UNSUPPORTED_EVENT', '일시정지(session.pause)는 아직 지원하지 않습니다.', fatal=False)
         else:
@@ -514,12 +569,21 @@ class AudioSession:
                 logger.warning('dropped audio frame of %d bytes (expected %d); %d so far',
                                len(frame), FRAME_BYTES, self.invalid_frames)
             return
+        if self._calibrator is not None and self._vad is not None:
+            step = self._calibrator.feed(frame, bool(self._vad(frame)))
+            if step == 'speech':
+                self._spawn(self.send_json('calibration.prompt', {
+                    'stage': 'speech', 'timeoutMs': self._calibrator.speech_timeout_ms,
+                    'message': mic_calibration.PROMPTS['speech']}))
+            elif step == 'done':
+                self._calibrated.set()
+            return
         turn_id = self._listening
         if turn_id is None or self._vad is None:
             return
         if self._stream is not None and self._stream_turn == turn_id:
             self._stream.send(frame)
-        event = self._collector.feed(frame, bool(self._vad(frame)))
+        event = self._collector.feed(frame, self._is_speech(frame))
         if event == 'MAX_ANSWER':
             self._end_turn(turn_id, 'MAX_ANSWER')
         elif event == 'CHECK':
@@ -572,7 +636,36 @@ class AudioSession:
             self.voices[str(persona.get('personaId'))] = persona.get('voice')
         self.started = True
         self._watchdog = asyncio.create_task(self._watch())
-        await self._release(ready or {})
+        if self.settings.calibration or bool(data.get('calibration')):
+            # 수신 루프가 음성 프레임을 계속 받아야 하므로 보정은 태스크에서 하고, 끝난 뒤 session.ready 를 보낸다.
+            self._spawn(self._calibrate_then_release(ready or {}))
+        else:
+            await self._release(ready or {})
+
+    def _is_speech(self, frame: bytes) -> bool:
+        speech = bool(self._vad(frame))
+        return self._gate(frame, speech) if self._gate is not None else speech
+
+    async def _calibrate_then_release(self, ready: dict) -> None:
+        calibrator = mic_calibration.Calibrator()
+        limit = (calibrator.ambient_ms + calibrator.speech_timeout_ms) / 1000 + 2
+        await self.send_json('calibration.prompt', {'stage': 'ambient', 'durationMs': calibrator.ambient_ms,
+                                                    'message': mic_calibration.PROMPTS['ambient']})
+        self._calibrator = calibrator
+        try:
+            await asyncio.wait_for(self._calibrated.wait(), timeout=limit)
+        except asyncio.TimeoutError:
+            logger.info('session %s: mic calibration timed out (no audio frames?)', self.ctx.session_id if self.ctx else '-')
+        self._calibrator = None
+        result = calibrator.finish()
+        if calibrator.noise:            # 음성 프레임을 하나도 못 받았으면 기준을 바꾸지 않는다
+            self.calibration = result
+            self._gate = mic_calibration.SpeechGate(result)
+        metrics_logger.info(json.dumps({'event': 'mic_calibration', 'sessionId': self.ctx.session_id if self.ctx else None,
+                                        **result.data()}, ensure_ascii=False))
+        await self.send_json('calibration.result', {**result.data(), 'applied': self._gate is not None})
+        if not self.ended and not self.closed:
+            await self._release(ready)
 
     async def _call_session_end(self, reason: str) -> None:
         end = getattr(self.handler, 'on_session_end', None)
