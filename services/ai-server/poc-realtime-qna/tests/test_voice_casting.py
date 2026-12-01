@@ -29,7 +29,7 @@ class CastTest(unittest.TestCase):
             self.assertEqual(voices[key]['gender'], profiles[pid]['gender'])
             self.assertIn(V.age_of(profiles[pid]) if V.age_of(profiles[pid]) != '장년' else '장년',
                           voices[key]['ages'] + (('장년',) if '중년' in voices[key]['ages'] else ()))
-        self.assertEqual(out['29'], 'yohan')                               # 장년 · 공격형 남성 → native hostile
+        self.assertEqual(out['29'], 'dembo')                               # 장년 · 공격형 남성 → native hostile 장년
         self.assertIn(voices[out['28']]['attitudes'][0], ('friendly',))   # 청년 우호 여성 → 다정한 목소리
         self.assertEqual(voices[out['27']]['ages'], ('청년',))
 
@@ -41,12 +41,16 @@ class CastTest(unittest.TestCase):
         profiles = {str(i): {'gender': 'MALE', 'position': 'TEAM_LEAD'} for i in range(8)}
         out = V.cast(profiles)
         self.assertTrue(all(V.catalog()[k]['gender'] == 'MALE' for k in out.values()))
-        self.assertEqual(len(set(out.values())), 6)                        # 남성 6개를 다 쓰고 겹침 허용
+        self.assertEqual(len(set(out.values())), 8)                        # 남성 목소리가 8개보다 많아 모두 다르다
+        many = V.cast({str(i): {'gender': 'MALE', 'position': 'TEAM_LEAD'} for i in range(20)})
+        males = sum(1 for v in V.catalog().values() if v['gender'] == 'MALE')
+        self.assertEqual(len(set(many.values())), males)                   # 남성을 다 쓰고 나서 겹침 허용
 
     def test_extra_voices_from_env(self):
         extra = {'grandpa': {'id': 'VOICE123', 'gender': 'male', 'ages': ['장년'], 'attitudes': ['neutral']}}
         with patch.dict(os.environ, {'ELEVENLABS_KOREAN_VOICES': json.dumps(extra)}):
-            self.assertEqual(V.cast({'1': {'gender': 'MALE', 'position': 'C_LEVEL', 'affinity': 'NEUTRAL'}})['1'],
+            self.assertIn('grandpa', V.catalog())                          # 환경변수 목소리가 목록에 더해진다
+            self.assertEqual(V.cast({'1': {'gender': 'MALE', 'position': 'C_LEVEL', 'voicePackId': 'grandpa'}})['1'],
                              'grandpa')
             self.assertEqual(V.voice_id('grandpa'), 'VOICE123')
 
