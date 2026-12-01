@@ -889,14 +889,22 @@ def parse_file(file_row: dict, images: bool | None = None) -> tuple[ParsedDocume
     return parsed, False
 
 
+def doc_units_enabled() -> bool:
+    """PTSSAM_DOC_UNITS: on(기본) | off. 원문 조각(lab_document_units)은 실험용 화면의 원문 보기만 읽는다.
+    운영(BE 연동)은 원문을 BE project_file_chunks 에서 쓰므로 끈다(파드 SQLite 를 줄이는 단계)."""
+    return os.environ.get('PTSSAM_DOC_UNITS', 'on').strip().lower() not in ('off', '0', 'false', 'no')
+
+
 def store_raw_units(project_id: str, file_row: dict) -> int:
-    """원문 DB 저장: the file's text units (page / slide / paragraph) into lab_document_units. Never raises."""
+    """원문 DB 저장: the file's text units (page / slide / paragraph) into lab_document_units. Never raises.
+    PTSSAM_DOC_UNITS=off 이면 저장하지 않고 조각 수만 돌려준다."""
     from .interfaces import open_doc_store
-    doc_store = open_doc_store()
     try:
         path = Path(file_row['stored_path'])
         units, _ = _units_cached(str(path), path.stat().st_mtime_ns, path.stat().st_size)
-        return doc_store.replace_units(project_id, file_row['id'], file_row['kind'], units)
+        if not doc_units_enabled():
+            return sum(1 for unit in units if (unit.text or '').strip())
+        return open_doc_store().replace_units(project_id, file_row['id'], file_row['kind'], units)
     except Exception:
         logger.exception('raw text storage failed for %s', file_row.get('filename'))
         return 0
