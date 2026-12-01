@@ -32,6 +32,12 @@ router = APIRouter()
 INDICATORS = ('accuracy', 'logic', 'persuasion', 'attitude')
 PARTIAL_CLAIM_REASON = '일부 제출 문서를 검색하지 못해 근거 확인을 보류했습니다.'
 NA_REASON = '사실 주장이 없어 채점하지 않았습니다.'   # v6 rubric na_text
+OFF_TOPIC_REASON = '질문과 관련된 사실 주장이 없어 정확성을 채점하지 않았습니다.'
+# 설득력 2점 이하 = 질문의 판단 기준에 쓸 정보가 없음(v6: 1 관련 정보 없음, 2 주제 소개·의지·홍보만).
+# 이런 답변에서 정확성을 매기면 '중요 사실이 모두 맞다'가 공짜로 성립해 잡담 한 마디가 7점이 된다(12/1 dev 세션 4).
+OFF_TOPIC_PERSUASION = 2
+# 세션 요약 정확성은 채점된 문항이 이 비율 이상일 때만 낸다(한두 문항 점수가 세션 대표값이 되지 않게).
+ACCURACY_MIN_COVERAGE = 0.5
 SCALE = 10
 SCORE_MIN, SCORE_MAX = 1, 10
 LOW_THRESHOLD = 6          # an indicator value below this (integer, 1–10) is low
@@ -488,7 +494,7 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
 
     with ThreadPoolExecutor(max_workers=len(judges), thread_name_prefix='round-judge') as pool:
         raw = dict(pool.map(bind(one), judges))
-    scored = {key: value for key, value in raw.items() if value is not None}
+    scored = {key: _off_topic_guard(value) for key, value in raw.items() if value is not None}
     if len(scored) < 3:
         raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(심사위원 {len(scored)}명만 응답).")
     experts = [key for key in root.get('expert_roles') or [] if key in scored]
@@ -498,7 +504,8 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
         voters = {key: value for key, value in sorted(scored.items()) if value[ind].get('applicable', True) is not False}
         if ind == 'accuracy' and (all_deferred or len(voters) * 2 <= len(scored)):
             # 모든 사실 확인이 보류되면 심사위원 점수와 관계없이 정확성을 평균에서 제외한다.
-            reason = PARTIAL_CLAIM_REASON if all_deferred else NA_REASON
+            off_topic = sum(1 for value_ in scored.values() if value_[ind].get('off_topic')) * 2 > len(scored)
+            reason = PARTIAL_CLAIM_REASON if all_deferred else OFF_TOPIC_REASON if off_topic else NA_REASON
             reasons = {key: reason if all_deferred else value_[ind]['reason'] for key, value_ in sorted(scored.items())}
             scores[ind] = {'by_judge': {key: None for key in scored}, 'excluded': [], 'protected': [], 'avg': None,
                            'not_applicable': True, 'reason': reason, 'reasons': reasons}
@@ -522,6 +529,16 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
         avg[ind] = value
         exact[ind] = agg.avg
     return {'scores': scores, 'avg': avg, 'exact_avg': exact, 'missing_judges': sorted(set(judge_map) - set(scored))}
+
+
+def _off_topic_guard(scores: dict) -> dict:
+    """한 위원의 설득력이 OFF_TOPIC_PERSUASION 이하면 그 위원의 정확성은 해당 없음(질문과 무관한 답변)."""
+    persuasion = (scores.get('persuasion') or {}).get('score')
+    accuracy = scores.get('accuracy') or {}
+    if not isinstance(persuasion, int) or persuasion > OFF_TOPIC_PERSUASION or accuracy.get('applicable') is False:
+        return scores
+    return {**scores, 'accuracy': {**accuracy, 'applicable': False, 'off_topic': True,
+                                   'reason': f"{OFF_TOPIC_REASON} (설득력 {persuasion}점) {accuracy.get('reason') or ''}".strip()}}
 
 
 def _ground_refs(refs: list[dict], evidence: list[dict]) -> list[dict]:
@@ -764,7 +781,10 @@ def compose_indicators(questions: list[dict], previous: dict | None) -> tuple[di
     """Round indicators: integer mean of the question integers; delta = difference of the two rounded integers."""
     indicators = {}
     for ind in INDICATORS:
-        value = _int_mean([q['avg'][ind] for q in questions])
+        values = [q['avg'][ind] for q in questions]
+        value = _int_mean(values)
+        if ind == 'accuracy' and len([v for v in values if v is not None]) < len(values) * ACCURACY_MIN_COVERAGE:
+            value = None   # 채점된 문항이 절반 미만: 판단할 사실 주장이 부족해 세션 정확성을 내지 않는다
         before = ((previous or {}).get('indicators') or {}).get(ind, {}).get('avg')
         indicators[ind] = {'avg': value, 'delta': value - before if value is not None and before is not None else None}
     return indicators, lowest_indicator(indicators)
