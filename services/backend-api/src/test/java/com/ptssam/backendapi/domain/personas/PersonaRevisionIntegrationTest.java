@@ -2,6 +2,8 @@ package com.ptssam.backendapi.domain.personas;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest;
+import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest.FieldDataSelection;
+import com.ptssam.backendapi.domain.personas.repository.PersonaDispatchRepository;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import io.r2dbc.spi.ConnectionFactory;
@@ -52,7 +54,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @TestPropertySource(locations = "classpath:application-test.properties", properties = {
         "spring.sql.init.mode=never", "spring.r2dbc.pool.enabled=false", "aws.s3.enabled=false", "app.dev-seed.enabled=false",
         "app.document-jobs.dispatch.enabled=false", "app.persona-jobs.dispatch.enabled=false",
-        "app.file-parsing.dispatch.enabled=false"
+        "app.file-parsing.dispatch.enabled=false", "app.document-jobs.callback-token=persona-field-data-test"
 })
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("[API] 프로젝트 위원 구성 수정 및 상태 조회")
@@ -62,7 +64,10 @@ class PersonaRevisionIntegrationTest {
     private static final String PATH = "/api/project/{project}/persona-sets/{set}/members/{persona}/revisions";
     private static final long PROJECT = 1;
 
+    private static final String SERVICE_TOKEN = "persona-field-data-test";
+    private static final String JOB_PATH = "/api/internal/persona-generation-jobs/";
     @Autowired DatabaseClient db;
+    @Autowired PersonaDispatchRepository dispatcher;
     @Autowired ConnectionFactory factory;
     @Autowired ReactiveTransactionManager transactions;
     @Autowired JwtService jwt;
@@ -924,6 +929,249 @@ class PersonaRevisionIntegrationTest {
             save(source, requests).expectStatus().isBadRequest();
             assertThat(snapshot()).isEqualTo(before);
             assertThat(members(responseSet(save(source, requests.subList(0, 10)), 201))).hasSize(10);
+        }
+
+        @Test
+        @DisplayName("자료가 바뀐 위원 한 명만 생성하며 준비된 자료 A와 연결 없는 기존 위원을 다시 쓴다")
+        void reusesQuestionVariants() {
+            long original = members(source).getFirst().id();
+            PersonaDraft settings = draft(original);
+            long dataA = fieldData("자료 A", settings.fieldId(), "분야가 같은 질문 A", true);
+            long dataB = fieldData("자료 B", settings.fieldId(), "분야가 같은 질문 B", true);
+            long otherField = id("SELECT persona_field_id FROM persona_fields WHERE persona_field_id <> " + settings.fieldId() + " LIMIT 1");
+            addFieldQuestion(dataA, otherField, "다른 분야 질문");
+            assertReadiness(settings, dataA, false);
+            assertReadiness(settings, null, true);
+
+            long setA = responseSet(save(source, withData(source, dataA)), 201);
+            long variantA = members(setA).getFirst().id();
+            assertThat(variantA).isNotEqualTo(original);
+            assertThat(members(setA).subList(1, 5)).isEqualTo(members(source).subList(1, 5));
+            send(http.post().uri("/api/sessions"), ownerToken, true,
+                    Map.of("projectId", PROJECT, "personaSetId", setA)).expectStatus().isEqualTo(409);
+            assertReadiness(settings, dataA, false);
+
+            exec("INSERT INTO project_document_jobs(project_id,status,files) VALUES (1,'SUCCEEDED','[]')");
+            finishGeneration(setA, variantA, dataA, "분야가 같은 질문 A");
+            assertReadiness(settings, dataA, true);
+            long answerA = id("SELECT id FROM questions WHERE persona_id=" + variantA);
+            http.get().uri("/api/project/1/persona-sets/" + setA).headers(h -> h.setBearerAuth(ownerToken))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.personas[0].personaId").isEqualTo(Long.toString(variantA))
+                    .jsonPath("$.data.personas[0].fieldDataId").isEqualTo(Long.toString(dataA))
+                    .jsonPath("$.data.personas[0].fieldDataTitle").isEqualTo("자료 A");
+
+            long setB = responseSet(save(setA, withData(setA, dataB)), 201);
+            long variantB = members(setB).getFirst().id();
+            assertThat(variantB).isNotIn(original, variantA);
+            finishGeneration(setB, variantB, dataB, "분야가 같은 질문 B");
+            long jobCount = id("SELECT count(*) FROM persona_generation_jobs");
+
+            long restoredA = responseSet(save(setB, withData(setB, dataA)), 201);
+            assertThat(members(restoredA).getFirst().id()).isEqualTo(variantA);
+            assertThat(id("SELECT id FROM questions WHERE persona_id=" + variantA)).isEqualTo(answerA);
+            long detached = responseSet(save(restoredA, withData(restoredA, null)), 201);
+            assertThat(members(detached).getFirst().id()).isEqualTo(original);
+            assertThat(id("SELECT count(*) FROM persona_generation_jobs")).isEqualTo(jobCount);
+
+            byte[] session = send(http.post().uri("/api/sessions"), ownerToken, true, Map.of(
+                            "projectId", PROJECT, "personaSetId", restoredA, "mode", "PRACTICE",
+                            "participantPersonaIds", List.of(variantA)))
+                    .expectStatus().isCreated().expectBody().returnResult().getResponseBody();
+            long sessionId = mapper.readTree(session).path("data").path("sessionId").asLong();
+            assertThat(id("SELECT field_data_id FROM session_persona_field_data_links WHERE session_id=" + sessionId))
+                    .isEqualTo(dataA);
+            // 회차 중 priority가 0보다 큰 질문도 다음 회차 준비 질문에 섞이지 않는다.
+            exec("UPDATE sessions SET status='IN_PROGRESS', started_at=now() WHERE id=" + sessionId);
+            String questionsPath = "/api/internal/sessions/" + sessionId + "/questions";
+            http.post().uri(questionsPath).headers(h -> h.setBearerAuth(SERVICE_TOKEN))
+                    .bodyValue(Map.of("personaId", variantA, "text", "회차 중 질문", "priority", 1))
+                    .exchange().expectStatus().isOk();
+            http.get().uri(questionsPath).headers(h -> h.setBearerAuth(SERVICE_TOKEN))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].questionId").isEqualTo(Long.toString(answerA));
+            http.get().uri("/api/project/1/sessions/" + sessionId + "/personas").headers(h -> h.setBearerAuth(ownerToken))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.personas[0].fieldDataId").isEqualTo(Long.toString(dataA));
+        }
+
+        @Test
+        @DisplayName("타인의 자료와 다른 분야 자료를 미리보기와 저장에서 거절한다")
+        void rejectsIneligibleFieldData() {
+            var settings = draft(members(source).getFirst().id());
+            long otherField = id("SELECT persona_field_id FROM persona_fields WHERE persona_field_id <> " + settings.fieldId() + " LIMIT 1");
+            long wrongField = fieldData("분야 불일치", otherField, "다른 분야", true);
+            long foreign = fieldData("다른 소유자 자료", settings.fieldId(), "타인 Q&A", false);
+            var before = snapshot();
+            for (long dataId : List.of(wrongField, foreign)) {
+                readiness(settings, dataId).expectStatus().isBadRequest();
+                save(source, withData(source, dataId)).expectStatus().isBadRequest();
+            }
+            assertThat(snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("V009 적용 전후 구버전이 저장한 회차 질문은 시작 질문과 준비 여부에서 제외한다")
+        void excludesLegacyDynamicQuestionsAcrossMigration() {
+            long previousSession = id("SELECT id FROM sessions WHERE persona_set_id=" + source);
+            long withPrepared = target;
+            long onlyDynamic = members(source).getLast().id();
+            exec("DROP VIEW prepared_questions");
+            exec("ALTER TABLE questions DROP COLUMN session_id");
+            exec("ALTER TABLE personas DROP COLUMN field_data_id");
+            exec("DELETE FROM questions WHERE persona_id=" + onlyDynamic);
+            exec("UPDATE questions SET metadata=jsonb_build_object('kind','MAIN') WHERE persona_id=" + withPrepared);
+            var preparedIds = db.sql("SELECT id FROM questions WHERE persona_id=:persona ORDER BY id")
+                    .bind("persona", withPrepared).mapValue(Long.class).all().map(String::valueOf).collectList().block(WAIT);
+            assertThat(preparedIds).hasSize(2);
+
+            long followup = legacyQuestion(withPrepared, 4,
+                    Map.of("kind", "FOLLOWUP", "sessionId", Long.toString(previousSession)));
+            long interruption = legacyQuestion(onlyDynamic, 3, Map.of("kind", "INTERRUPTION"));
+            long zeroPriority = legacyQuestion(onlyDynamic, 0, Map.of());
+            long invalidSession = legacyQuestion(onlyDynamic, 2,
+                    Map.of("kind", "FOLLOWUP", "sessionId", "999999999999999999999999"));
+            long nonParticipant = legacyQuestion(members(source).getFirst().id(), 1,
+                    Map.of("sessionId", previousSession));
+            var migration = new ClassPathResource("db/migration/V009__configure_persona_field_data.sql");
+            for (int i = 0; i < 2; i++) {
+                new ResourceDatabasePopulator(migration).populate(factory).block(WAIT);
+            }
+
+            assertThat(id("SELECT count(*) FROM questions WHERE session_id IS NULL AND id IN (%d,%d,%d,%d,%d)"
+                    .formatted(followup, interruption, zeroPriority, invalidSession, nonParticipant))).isEqualTo(5);
+            assertThat(id("SELECT count(*) FROM prepared_questions WHERE id IN (%d,%d,%d,%d,%d)"
+                    .formatted(followup, interruption, zeroPriority, invalidSession, nonParticipant))).isZero();
+
+            byte[] created = send(http.post().uri("/api/sessions"), ownerToken, true, Map.of(
+                            "projectId", PROJECT, "personaSetId", source, "mode", "PRACTICE",
+                            "participantPersonaIds", List.of(withPrepared)))
+                    .expectStatus().isCreated().expectBody().returnResult().getResponseBody();
+            long sessionId = mapper.readTree(created).path("data").path("sessionId").asLong();
+            exec("UPDATE sessions SET status='IN_PROGRESS', started_at=now() WHERE id=" + sessionId);
+
+            var legacyMetadata = Map.of("sessionId", Long.toString(sessionId), "kind", "INTERRUPTION",
+                    "questionRef", "legacy-dynamic-ref");
+            long writtenAfterMigration = legacyQuestion(withPrepared, 2, legacyMetadata);
+            legacyQuestion(onlyDynamic, 5, Map.of("origin", "DYNAMIC"));
+            assertThat(id("SELECT count(*) FROM questions WHERE id=" + writtenAfterMigration + " AND session_id IS NULL"))
+                    .isOne();
+
+            String path = "/api/internal/sessions/" + sessionId + "/questions";
+            http.get().uri(path).headers(h -> h.setBearerAuth(SERVICE_TOKEN)).exchange()
+                    .expectStatus().isOk().expectBody().jsonPath("$.data[*].questionId").isEqualTo(preparedIds);
+            http.post().uri(path).headers(h -> h.setBearerAuth(SERVICE_TOKEN))
+                    .bodyValue(Map.of("personaId", withPrepared, "text", "동적 질문 재전송", "metadata", legacyMetadata))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.questionId").isEqualTo(Long.toString(writtenAfterMigration));
+            assertThat(id("SELECT count(*) FROM questions WHERE metadata->>'questionRef'='legacy-dynamic-ref'"))
+                    .isOne();
+            assertReadiness(draft(withPrepared), null, true);
+            assertReadiness(draft(onlyDynamic), null, false);
+
+            var backfill = new ClassPathResource("db/maintenance/backfill-session-question-ids.sql");
+            for (int i = 0; i < 2; i++) {
+                new ResourceDatabasePopulator(backfill).populate(factory).block(WAIT);
+            }
+            assertThat(id("SELECT session_id FROM questions WHERE id=" + followup)).isEqualTo(previousSession);
+            assertThat(id("SELECT session_id FROM questions WHERE id=" + writtenAfterMigration)).isEqualTo(sessionId);
+            assertThat(id("SELECT count(*) FROM questions WHERE session_id IS NULL AND id IN (%d,%d,%d,%d)"
+                    .formatted(interruption, zeroPriority, invalidSession, nonParticipant))).isEqualTo(4);
+            http.get().uri(path).headers(h -> h.setBearerAuth(SERVICE_TOKEN)).exchange()
+                    .expectStatus().isOk().expectBody().jsonPath("$.data[*].questionId").isEqualTo(preparedIds);
+        }
+
+        @Test
+        @DisplayName("회차 질문 백필을 실행할 때마다 최대 1,000건을 연결한다")
+        void backfillsSessionQuestionsInBatches() {
+            long sessionId = id("SELECT id FROM sessions WHERE persona_set_id=" + source);
+            exec("""
+                    INSERT INTO questions(persona_id, question_text, metadata)
+                    SELECT %d, '기존 동적 질문 ' || n, jsonb_build_object('sessionId', '%d')
+                    FROM generate_series(1, 1001) n
+                    """.formatted(target, sessionId));
+
+            var backfill = new ResourceDatabasePopulator(
+                    new ClassPathResource("db/maintenance/backfill-session-question-ids.sql"));
+            backfill.populate(factory).block(WAIT);
+            assertThat(id("SELECT count(*) FROM questions WHERE session_id=" + sessionId)).isEqualTo(1000);
+            backfill.populate(factory).block(WAIT);
+            assertThat(id("SELECT count(*) FROM questions WHERE session_id=" + sessionId)).isEqualTo(1001);
+        }
+
+        private long legacyQuestion(long personaId, int priority, Map<String, ?> metadata) {
+            return db.sql("""
+                    INSERT INTO questions(persona_id, question_text, priority, metadata)
+                    VALUES (:persona, '기존 동적 질문', :priority, CAST(:metadata AS jsonb))
+                    RETURNING id
+                    """).bind("persona", personaId).bind("priority", priority)
+                    .bind("metadata", mapper.writeValueAsString(metadata)).mapValue(Long.class).one().block(WAIT);
+        }
+
+        private void assertReadiness(PersonaDraft draft, Long fieldDataId, boolean ready) {
+            readiness(draft, fieldDataId).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.ready").isEqualTo(ready);
+        }
+
+        private WebTestClient.ResponseSpec readiness(PersonaDraft draft, Long fieldDataId) {
+            ObjectNode body = mapper.createObjectNode();
+            body.set("draft", mapper.valueToTree(draft));
+            if (fieldDataId != null) body.put("fieldDataId", Long.toString(fieldDataId));
+            return send(http.post().uri("/api/project/1/persona-sets/question-readiness"), ownerToken, true, body);
+        }
+
+        private List<SavePersonaSetRequest.Member> withData(long setId, Long fieldDataId) {
+            var rows = new ArrayList<>(members(setId).stream().map(m -> retain(m.id())).toList());
+            rows.set(0, new SavePersonaSetRequest.Member(rows.getFirst().personaId(), null, null,
+                    new FieldDataSelection(fieldDataId)));
+            return rows;
+        }
+
+        private long fieldData(String title, long fieldId, String question, boolean owned) {
+            long dataId = db.sql("""
+                    INSERT INTO field_data(user_id,title) SELECT user_id, :title FROM projects WHERE id=:project RETURNING id
+                    """).bind("title", title).bind("project", owned ? 1L : 2L).mapValue(Long.class).one().block(WAIT);
+            addFieldQuestion(dataId, fieldId, question);
+            return dataId;
+        }
+
+        private void addFieldQuestion(long dataId, long fieldId, String question) {
+            db.sql("""
+                    INSERT INTO field_data_qa_items(field_data_id,persona_field_id,question_text,answer_text,
+                        source_type,embedding_model,embedding)
+                    VALUES (:data,:field,:question,'현장 답변','REVIEW','BAAI/bge-m3',
+                        CAST(array_fill(1::real, ARRAY[1024]) AS public.vector))
+                    """).bind("data", dataId).bind("field", fieldId).bind("question", question).then().block(WAIT);
+        }
+
+        private void finishGeneration(long setId, long personaId, long fieldDataId, String question) {
+            var claim = dispatcher.claimDue(1, 4, Duration.ofSeconds(30), Duration.ofMinutes(2)).single().block(WAIT);
+            var payload = mapper.readTree(claim.body());
+            assertThat(payload.path("personaSetId").asLong()).isEqualTo(setId);
+            assertThat(payload.path("personas").size()).isOne();
+            assertThat(payload.path("personas").get(0).path("fieldDataId").asString()).isEqualTo(Long.toString(fieldDataId));
+            String selectedPath = JOB_PATH + claim.jobId() + "/field-data?attemptNo=";
+            http.get().uri(selectedPath + claim.attemptNo() + "&personaId=" + personaId)
+                    .exchange().expectStatus().isUnauthorized();
+            http.get().uri(selectedPath + (claim.attemptNo() + 1) + "&personaId=" + personaId)
+                    .headers(h -> h.setBearerAuth(SERVICE_TOKEN)).exchange().expectStatus().isNotFound();
+            http.get().uri(selectedPath + claim.attemptNo() + "&personaId=" + personaId)
+                    .headers(h -> h.setBearerAuth(SERVICE_TOKEN)).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.fieldDataId").isEqualTo(Long.toString(fieldDataId))
+                    .jsonPath("$.data.items.length()").isEqualTo(1)
+                    .jsonPath("$.data.items[0].question").isEqualTo(question);
+            var person = mapper.createObjectNode().put("personaId", personaId).put("prompt", "현장 Q&A를 참고한 프롬프트");
+            person.putArray("questions").add("현장 Q&A를 참고한 준비 질문");
+            var result = mapper.createObjectNode().put("attemptNo", claim.attemptNo())
+                    .put("status", "SUCCEEDED").put("basePromptVersion", "field-data-test");
+            result.putArray("personas").add(person);
+            String resultPath = JOB_PATH + claim.jobId() + "/result";
+            http.post().uri(resultPath).headers(h -> h.setBearerAuth(SERVICE_TOKEN)).bodyValue(result)
+                    .exchange().expectStatus().isEqualTo(409);
+            person.put("fieldDataId", Long.toString(fieldDataId));
+            http.post().uri(resultPath).headers(h -> h.setBearerAuth(SERVICE_TOKEN)).bodyValue(result)
+                    .exchange().expectStatus().isNoContent();
         }
 
         private ArrayList<SavePersonaSetRequest.Member> retained() {

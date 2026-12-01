@@ -5,10 +5,11 @@ import java.util.List;
 public record PersonaSetResponse(String personaSetId, List<Member> personas) {
 
     public record Member(String personaId, String name, int displayOrder, Choice position, Choice field,
-                         Specialty specialty, Choice gender, Choice affinity, String avatarId) {
+                         Specialty specialty, Choice gender, Choice affinity, String avatarId,
+                         String fieldDataId, String fieldDataTitle) {
         public Member(String personaId, String name, int displayOrder, Choice position, Choice field,
                       Specialty specialty, Choice gender, Choice affinity) {
-            this(personaId, name, displayOrder, position, field, specialty, gender, affinity, null);
+            this(personaId, name, displayOrder, position, field, specialty, gender, affinity, null, null, null);
         }
     }
 

@@ -2,15 +2,20 @@
 <template>
   <Teleport to="body">
     <div class="dp" :style="pos" @click.stop>
-      <ul v-if="items.length">
+      <ul v-if="single || items.length" :role="single ? 'radiogroup' : undefined" :aria-label="single ? '현장데이터 연결' : undefined">
+        <li v-if="single">
+          <label><input type="radio" name="session-field-data" :checked="!modelValue.length" @change="toggle(null)" /><span><b>연결 안 함</b></span></label>
+        </li>
         <li v-for="d in items" :key="d.id">
           <label :class="{ off: d.status !== 'ready' }">
-            <input type="checkbox" :checked="modelValue.includes(d.id)" :disabled="d.status !== 'ready'" @change="toggle(d.id)" />
+            <input :type="single ? 'radio' : 'checkbox'" :name="single ? 'session-field-data' : undefined" :checked="modelValue.includes(d.id)" :disabled="d.status !== 'ready'" @change="toggle(d.id)" />
             <span><b>{{ d.name }}</b><small>{{ d.status === 'ready' ? `${fmtMD(d.at)} · 질문 ${d.extracted}개` : `정리 중 ${d.progress}%` }}</small></span>
           </label>
         </li>
       </ul>
-      <p v-else class="dp-none">등록한 현장데이터가 없습니다.</p>
+      <p v-if="loading" class="dp-none" role="status">현장데이터를 불러오는 중입니다.</p>
+      <p v-else-if="failed" class="dp-none" role="status">현장데이터를 불러오지 못했습니다. <button type="button" @click="emit('retry')">다시 시도</button></p>
+      <p v-else-if="!items.length" class="dp-none">{{ single ? '같은 분야에 등록한 현장데이터가 없습니다.' : '등록한 현장데이터가 없습니다.' }}</p>
       <button type="button" class="dp-go" @click="emit('manage')">현장데이터 관리<Icon n="right" :s="13" /></button>
     </div>
   </Teleport>
@@ -22,9 +27,9 @@ import { store, fmtMD } from '../lib/store'
 import Icon from './Icon.vue'
 
 
-const props = defineProps({ modelValue: Array, anchor: Object })
-const emit = defineEmits(['update:modelValue', 'close', 'manage'])
-const items = computed(() => [...(store.fieldData || [])].sort((a, b) => b.at - a.at))
+const props = defineProps({ modelValue: Array, anchor: Object, options: Array, single: Boolean, loading: Boolean, failed: Boolean })
+const emit = defineEmits(['update:modelValue', 'close', 'manage', 'retry'])
+const items = computed(() => props.options ?? [...(store.fieldData || [])].sort((a, b) => b.at - a.at))
 const pos = ref({})
 function place() {
   const r = props.anchor?.getBoundingClientRect()
@@ -35,6 +40,11 @@ function place() {
   pos.value = below ? { left: left + 'px', top: r.bottom + 6 + 'px' } : { left: left + 'px', bottom: window.innerHeight - r.top + 6 + 'px' }
 }
 function toggle(id) {
+  if (props.single) {
+    emit('update:modelValue', id == null ? [] : [id])
+    emit('close')
+    return
+  }
   const has = props.modelValue.includes(id)
   emit('update:modelValue', has ? props.modelValue.filter((x) => x !== id) : [...props.modelValue, id])
 }

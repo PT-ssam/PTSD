@@ -69,3 +69,10 @@ test('formatEvidenceRef handles missing page and unknown fileType gracefully', (
   assert.equal(ref.quote, '배점 기준')
   assert.equal(formatEvidenceRef(null), null)
 })
+
+test('evidence hint summarizes tables and long quotes instead of pasting them', async () => {
+  const { evidenceHint } = await import('../src/lib/sessionReportData.js')
+  assert.equal(evidenceHint('| 평가 항목 | 배점 | 내용 |\n|---|---|---|\n| 보안 | 20 | 망분리 |'), '표: 평가 항목 · 배점 · 내용')
+  assert.equal(evidenceHint('내부망과 클라우드 구간은 망연계 솔루션을 거칩니다. 그 밖의 설명'), '내부망과 클라우드 구간은 망연계 솔루션을 거칩니다.')
+  assert.equal(evidenceHint(''), '')
+})

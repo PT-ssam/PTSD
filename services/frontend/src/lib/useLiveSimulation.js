@@ -1,6 +1,6 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { getProposal, fmtDur, toast } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { createLiveSession } from '../lib/liveSession'
@@ -56,8 +56,21 @@ export function useLiveSimulation() {
   function askPause() { if (!live.pause()) toast('연결이 끊겨 일시정지할 수 없습니다.') }
   async function resume() { await live.connect() }
   function endNow() { modal.value = null; if (!live.end()) toast('연결이 끊겨 종료 요청을 보내지 못했습니다.') }
-  function toReport() { router.replace({ name: 'server-report', params: { sessionId } }) }
-  function leave() { router.push('/') }
+  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId } }) }
+  function leave() { leaving = true; router.push('/') }
+  // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
+  let leaving = false, nextTo = null
+  onBeforeRouteLeave((to) => {
+    if (leaving || ['ended', 'error', 'closed'].includes(st.phase) || to.name === 'login' || to.name === 'server-report') return true
+    nextTo = to.fullPath
+    modal.value = 'leave'
+    return false
+  })
+  function stay() { modal.value = null }
+  function leaveNow() { leaving = true; modal.value = null; router.push(nextTo || '/') }
+  const warnUnload = (e) => { if (canControl.value) { e.preventDefault(); e.returnValue = '' } }
+  window.addEventListener('beforeunload', warnUnload)
+  onBeforeUnmount(() => window.removeEventListener('beforeunload', warnUnload))
 
   const answerSec = ref(0)
   watch(() => st.question?.turnId, () => { answerSec.value = 0 })
@@ -85,6 +98,6 @@ export function useLiveSimulation() {
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, finish, endNow, NOTICE, END_TEXT,
+    st, micOn, phaseText, canControl, showText, draft, sendText, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
   }
 }

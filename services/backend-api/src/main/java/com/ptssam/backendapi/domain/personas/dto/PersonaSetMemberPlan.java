@@ -1,3 +1,6 @@
 package com.ptssam.backendapi.domain.personas.dto;
 
-public record PersonaSetMemberPlan(Long reusedPersonaId, PersonaDraft newDraft, String avatarId) {}
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+public record PersonaSetMemberPlan(Long reusedPersonaId, PersonaDraft newDraft, String avatarId,
+                                   @JsonInclude(JsonInclude.Include.NON_NULL) Long fieldDataId) {}

@@ -4,11 +4,13 @@
 // - 액세스 토큰은 메모리에만 보관. 리프레시 토큰은 백엔드가 주는 HttpOnly 쿠키
 // - POST · PUT · PATCH · DELETE에는 /user/csrf 로 받은 CSRF 헤더를 붙임
 const BASE = '/api'
+const FIELD_DATA_LIST_TTL_MS = 60_000
 
 let accessToken = null
 let csrf = null // { headerName, token }
 let refreshing = null // 동시에 여러 요청이 만료돼도 refresh는 한 번만
 const expireHandlers = new Set()
+let fieldDataCache = {}
 
 export class ApiError extends Error {
   constructor(status, message, data) {
@@ -22,6 +24,7 @@ export class ApiError extends Error {
 export function onExpire(fn) { expireHandlers.add(fn) }
 function expire() {
   accessToken = null
+  fieldDataCache = {}
   expireHandlers.forEach((fn) => fn())
 }
 
@@ -91,6 +94,7 @@ export const auth = {
   async login(email, password) {
     const d = await request('POST', '/user/login', { auth: false, body: { email, password } })
     accessToken = d.accessToken
+    fieldDataCache = {}
   },
   signup: (body) => request('POST', '/user/signup', { auth: false, body }),
   // 새로고침 뒤: CSRF 발급 → refresh(쿠키) → 내 정보
@@ -118,6 +122,7 @@ export const auth = {
 export function clearAuth() {
   accessToken = null
   csrf = null
+  fieldDataCache = {}
 }
 
 // ───────── 프로젝트 · 파일
@@ -143,6 +148,40 @@ export const projects = {
   complete: (id) => request('POST', `/project/${id}/complete`),
   retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
   sessionScores: (id, mode) => request('GET', `/project/${id}/session-scores${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`),
+}
+
+export const fieldData = {
+  list({ refresh = false } = {}) {
+    const cache = fieldDataCache
+    if (!refresh && cache.list?.expiresAt > Date.now()) return cache.list.request
+
+    // 아직 응답이 없는 일반 조회도 공유한다. 강제 조회나 계정 변경 뒤에는 이전 응답을 캐시에 쓰지 않는다.
+    const entry = { expiresAt: Infinity }
+    cache.list = entry
+    entry.request = request('GET', '/field-data').then(rows => {
+      if (cache !== fieldDataCache) throw new ApiError(401, '로그인 상태가 바뀌었습니다.', null)
+      if (!Array.isArray(rows)) throw new ApiError(0, '현장데이터 목록을 불러오지 못했습니다.', null)
+      entry.expiresAt = Date.now() + FIELD_DATA_LIST_TTL_MS
+      return rows
+    }).catch(error => {
+      if (cache.list === entry) cache.list = null
+      throw error
+    })
+    return entry.request
+  },
+  detail: (id) => request('GET', `/field-data/${encodeURIComponent(id)}`),
+  async create(body) {
+    const cache = fieldDataCache
+    const result = await request('POST', '/field-data', { body })
+    cache.list = null
+    return result
+  },
+  async remove(id) {
+    const cache = fieldDataCache
+    const result = await request('DELETE', `/field-data/${encodeURIComponent(id)}`)
+    cache.list = null
+    return result
+  },
 }
 
 export function sessionSocketUrl(sessionId, ticket) {

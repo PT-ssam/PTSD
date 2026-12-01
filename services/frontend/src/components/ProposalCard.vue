@@ -32,8 +32,7 @@
     <!-- 분석 중 -->
     <template v-else-if="p.status === 'analyzing'">
       <div class="pcw mute"><Icon n="file" :s="14" />올린 자료 · {{ fileKinds }}</div>
-      <div class="pcb"><button class="btn ldb" :style="{ '--pg': (analysisPercent ?? 0) + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')">
-        <i class="spin" /><span>{{ analysisLabel(p) }}</span></button></div>
+      <div class="pcb"><PrepButton :p="p" /></div>
     </template>
 
     <!-- 보고서 생성 중 -->
@@ -52,12 +51,12 @@
     <!-- 백엔드: 심사위원 · 질문 생성 중 -->
     <template v-else-if="p.live && !hasRecord && (p.personaQuestionsGenerating || p.server !== 'READY')">
       <div class="pcw mute"><Icon n="users" :s="14" />심사위원과 질문을 준비하고 있습니다.</div>
-      <div class="pcb"><button class="btn off" disabled>질문 생성 중</button></div>
+      <div class="pcb"><PrepButton v-if="p.personaQuestionsGenerating" :p="p" /><button v-else class="btn off" disabled>준비 중</button></div>
     </template>
 
     <!-- 연습 전 -->
     <template v-else-if="!hasRecord">
-      <div class="pcw mute"><Icon n="chart" :s="14" />연습 기록이 없습니다. 1회차를 시작해 지표를 확인해 보세요</div>
+      <div class="pcw mute"><Icon n="chart" :s="14" />연습 기록이 없습니다. 1회차를 시작해 지표를 확인해 보세요.</div>
       <div class="pcb"><button class="btn pri" @click="start">1회차 시작</button></div>
     </template>
 
@@ -72,8 +71,8 @@
       </div>
       <div v-if="scoring" class="pcw"><i class="spin" />{{ scoring.sessionNo }}회차 결과를 분석하고 있습니다.</div>
       <div v-else-if="p.sessions.length > 1 && weak" class="pcw"><Icon n="alert" :s="14" />{{ weak.item }} 항목 질문의 {{ iga(METRICS[weak.m]) }} 가장 낮습니다.</div>
-      <div v-else class="pcw mute"><Icon n="chart" :s="14" />{{ nextNo(p) }}회차를 시작해서 지표 추이를 확인해 보세요</div>
-      <div class="pcb"><button class="btn" @click="dash">기록 보기</button><button v-if="p.live && p.personaQuestionsGenerating" class="btn off" disabled>질문 생성 중</button><button v-else class="btn pri" @click="start">{{ nextNo(p) }}회차 시작</button></div>
+      <div v-else class="pcw mute"><Icon n="chart" :s="14" />{{ nextNo(p) }}회차를 시작해서 지표 추이를 확인해 보세요.</div>
+      <div class="pcb"><button class="btn" @click="dash">기록 보기</button><PrepButton v-if="p.live && p.personaQuestionsGenerating" :p="p" /><button v-else class="btn pri" @click="start">{{ nextNo(p) }}회차 시작</button></div>
     </template>
 
     <div v-if="menu" class="kmenu" @click.stop>
@@ -86,12 +85,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { analysisLabel, dday, fmtDate, fmtMD, fmtMDHM, fmtDur, generating, nextNo, openAdd, toast, lastAt } from '../lib/store'
-import { documentProgress } from '../lib/projectProgress'
+import { dday, fmtDate, fmtMD, fmtMDHM, fmtDur, generating, nextNo, openAdd, lastAt } from '../lib/store'
 import { reportLocation } from '../lib/homeReports'
 import { sessionResult, weakest, iga, LOW } from '../lib/scoring'
 import { METRICS } from '../lib/templates'
 import Icon from './Icon.vue'
+import PrepButton from './PrepButton.vue'
 
 const props = defineProps({ p: Object })
 const emit = defineEmits(['edit', 'remove', 'resume'])
@@ -103,7 +102,6 @@ onBeforeUnmount(() => document.removeEventListener('click', close))
 
 const dd = computed(() => dday(props.p.date))
 const gen = computed(() => generating(props.p))
-const analysisPercent = computed(() => props.p.live ? documentProgress(props.p).percent : props.p.progress)
 const done = computed(() => props.p.sessions.filter((s) => s.report >= 100))
 const last = computed(() => done.value.at(-1))
 // 백엔드 연결: 홈 목록 응답의 최근 · 직전 점수(채점이 끝난 회차)를 그대로 씀

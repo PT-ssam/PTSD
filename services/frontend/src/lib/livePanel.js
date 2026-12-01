@@ -3,6 +3,7 @@
 //   - 세부 분야: 제안마다 다름 (GET /project/{id}/persona-specialties)
 //   - 저장: '확인' 한 번에 전체 명단을 보냄 (POST /project/{id}/persona-sets) → 새 구성 ID
 //   - 바뀐 위원이 있으면 서버가 질문을 다시 만들고, 상태(GET …/persona-sets/{id}/status)가 끝날 때까지 '질문 생성 중'
+import { markRegen } from './prepProgress.js'
 import { reactive } from 'vue'
 import { request } from './api.js'
 import { affinityCodeOf } from './panel.js'
@@ -11,8 +12,14 @@ import { affinityCodeOf } from './panel.js'
 export function seatFromServer(m) {
   return {
     id: 'sv' + m.personaId, personaId: m.personaId, name: m.name || '',
-    key: m.field?.name || '', sub: m.specialty?.name || '', rank: m.position?.name || '',
+    key: m.field?.name || '', personaFieldId: m.field?.id ?? null, sub: m.specialty?.name || '', rank: m.position?.name || '',
     stance: m.affinity?.name || '', affinityCode: m.affinity?.code ?? null, avatarId: m.avatarId ?? null, added: false,
+    fieldDataId: m.fieldDataId ?? null, fieldDataTitle: m.fieldDataTitle ?? null,
+    svDraft: {
+      name: m.name, positionId: m.position?.id, fieldId: m.field?.id, specialtyId: m.specialty?.id ?? null,
+      genderId: m.gender?.id, affinityId: m.affinity?.id,
+    },
+    svSpecialtyName: m.specialty?.name || '', svFieldDataId: m.fieldDataId ?? null,
     svGenderId: m.gender?.id ?? null, svGenderCode: m.gender?.code ?? null, svAvatarId: m.avatarId ?? null,
   }
 }
@@ -31,7 +38,7 @@ export function fillAvatars(panel, options) {
 }
 
 // 심사 시작 전에 구성 받아 두기: p.base = 최초 구성(기본값 버튼), p.prep = 지금 쓸 구성
-//   knownSetId: 위원 ID를 모두 아는 구성(저장 기준). 저장으로 새로 만든 위원은 ID를 아직 모르므로 다음 저장도 이 구성을 기준으로 보냄
+// knownSetId는 생성 실패 뒤에도 다시 편집할 수 있는 마지막 준비 구성이다.
 export async function loadLivePrep(p) {
   const initial = await request('GET', `/project/${p.id}/personas/initial`)
   let latest = null
@@ -42,7 +49,27 @@ export async function loadLivePrep(p) {
   try { options = await request('GET', '/persona-options') } catch { /* 얼굴은 설정 창에서 다시 채움 */ }
   const seats = (list) => fillAvatars(order(list).map(seatFromServer), options)
   p.base = seats(initial.personas)
-  p.prep = { panel: seats(src.personas), progress: 100, personaSetId: src.personaSetId, knownSetId: src.personaSetId, knownPanel: seats(src.personas) }
+  const panel = seats(src.personas)
+  p.prep = { panel, progress: 100, personaSetId: src.personaSetId, knownSetId: src.personaSetId, knownPanel: panel }
+  const savedId = rememberedSetId(p)
+  if (!savedId || savedId === String(src.personaSetId)) return
+  try {
+    const status = await request('GET', `${setPath(p, savedId)}/status`)
+    const panel = await readSavedPanel(p, savedId, options)
+    if (status.generationStatus === 'SUCCEEDED') {
+      Object.assign(p.prep, { panel, personaSetId: savedId, knownSetId: savedId, knownPanel: panel })
+    } else if (status.generationStatus === 'FAILED') {
+      Object.assign(p.prep, { panel, personaSetId: savedId, failed: status.errorCode || 'FAILED' })
+    } else {
+      Object.assign(p.prep, { panel, personaSetId: savedId, progress: 0 })
+      watchGeneration(p, options)
+    }
+  } catch (error) {
+    if ([404, 409].includes(error?.status)) return
+    // 재접속 뒤에도 상태 확인 전에는 저장한 구성을 시작하지 않는다.
+    Object.assign(p.prep, { personaSetId: savedId, progress: 0 })
+    watchGeneration(p, options)
+  }
 }
 
 // 세부 분야: 제안별로 받아 둠. specialties[제안 id][분야 이름] = [{ specialtyId, name }]
@@ -58,63 +85,113 @@ export const liveSubs = (p, key) => (specialties[p.id]?.[key] || []).map((s) => 
 
 // 화면 자리 → 서버 위원 설정(draft). 이름이 없으면(새로 추가한 위원) '분야 위원'
 //   성별: 얼굴을 바꾸지 않았으면 서버가 정한 성별, 바꿨으면 고른 얼굴의 성별
-function draftOf(p, seat, options) {
+export function draftOf(p, seat, options) {
   const pick = (list, ok) => list.find(ok)?.id
   const avatar = options.avatars.find((a) => a.avatarId === seat.avatarId)
   const keepGender = seat.svGenderId != null && (seat.avatarId === seat.svAvatarId || !avatar || avatar.genderCode === seat.svGenderCode)
+  const fieldId = pick(options.fields, (x) => x.name === seat.key)
+  const specialtyId = (specialties[p.id]?.[seat.key] || []).find((s) => s.name === seat.sub)?.specialtyId
+    ?? (fieldId === seat.svDraft?.fieldId && seat.sub === seat.svSpecialtyName ? seat.svDraft?.specialtyId : null)
   return {
     name: seat.name || `${seat.key} 위원`,
     positionId: pick(options.positions, (x) => x.name === seat.rank),
-    fieldId: pick(options.fields, (x) => x.name === seat.key),
-    specialtyId: (specialties[p.id]?.[seat.key] || []).find((s) => s.name === seat.sub)?.specialtyId ?? null,
+    fieldId,
+    specialtyId,
     genderId: keepGender ? seat.svGenderId : pick(options.genders, (x) => x.code === avatar?.genderCode),
     affinityId: pick(options.affinities, (x) => x.code === affinityCodeOf(seat)),
   }
 }
 
-// '확인': 전체 명단을 한 번에 저장. 바뀐 위원이 없으면 서버가 기존 구성 ID를 그대로 돌려줌
-//   기준 구성은 위원 ID를 모두 아는 구성(knownSetId). ID를 모르는 위원은 새 위원으로 보냄 → 같은 명단이면 서버가 같은 구성을 돌려줌
-export async function saveLivePanel(p, panel, options) {
-  if (!options) throw new Error('심사위원 선택지를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.')
-  const known = new Set((p.prep.knownPanel || []).map((s) => String(s.personaId)))
-  const members = panel.map((seat) => {
-    const id = seat.personaId != null && known.has(String(seat.personaId)) ? seat.personaId : null
-    return { personaId: id, draft: draftOf(p, seat, options), avatarId: seat.avatarId === seat.svAvatarId && id ? null : seat.avatarId }
-  })
-  const res = await request('POST', `/project/${p.id}/persona-sets`, { body: { sourcePersonaSetId: p.prep.knownSetId ?? p.prep.personaSetId, members } })
-  const setId = res?.personaSetId
-  if (!setId) throw new Error('새 심사위원 구성 ID를 확인할 수 없습니다.')
-  // 새 구성이어도 얼굴만 바뀐 경우는 질문을 다시 만들지 않음 → 서버 상태로 판단 (끝남 · 작업 기록 없음 = 바로 사용)
-  let regen = String(setId) !== String(p.prep.personaSetId)
-  if (regen) {
-    try {
-      const st = await request('GET', `/project/${p.id}/persona-sets/${setId}/status`)
-      regen = !!st?.generationStatus && st.generationStatus !== 'SUCCEEDED'
-    } catch (e) { if (e?.status === 409) regen = false }
-  }
-  p.prep = { ...p.prep, panel: panel.map((s) => ({ ...s, added: false })), progress: regen ? 0 : 100, personaSetId: setId, failed: null }
-  if (regen) watchGeneration(p)
-  return regen
+export function questionReadiness(p, seat, options) {
+  const draft = draftOf(p, seat, options)
+  if (!draft.positionId || !draft.fieldId || !draft.genderId || !draft.affinityId) return null
+  const fieldDataId = seat.fieldDataId ?? null
+  const unchanged = seat.svDraft && fieldDataId === seat.svFieldDataId
+    && Object.keys(draft).every(key => draft[key] === seat.svDraft[key])
+  return { draft, fieldDataId, unchanged }
 }
 
-// 질문 생성 상태: 끝날 때까지 3초마다(최대 10분). 진행률이 없어서 '질문 생성 중'만 (끝나면 100)
-//   409(작업 기록 없음) = 얼굴만 바꾼 구성이라 바로 사용 / 404 · 401 = 멈춤 / FAILED = 실패 표시
-export function watchGeneration(p) {
-  const setId = p.prep?.personaSetId
-  let tries = 0
-  const stop = (failed) => { p.prep.progress = 100; p.prep.failed = failed || null }
-  const tick = async () => {
-    if (p.prep?.personaSetId !== setId) return // 그사이 다시 저장함
-    try {
-      const st = await request('GET', `/project/${p.id}/persona-sets/${setId}/status`)
-      if (st?.generationStatus === 'SUCCEEDED' || !st?.generationStatus) return stop()
-      if (st.generationStatus === 'FAILED') return stop(st.errorCode || 'FAILED')
-    } catch (e) {
-      if (e?.status === 409) return stop()
-      if (e?.status === 404 || e?.status === 401 || e?.status === 403) return stop('UNAVAILABLE')
+const selectedSetKey = p => `ptsd:persona-set:${p.id}`
+function rememberedSetId(p) {
+  try { return globalThis.sessionStorage?.getItem(selectedSetKey(p)) } catch { return null }
+}
+function rememberSet(p, setId) {
+  try { globalThis.sessionStorage?.setItem(selectedSetKey(p), setId) } catch { /* 현재 탭의 상태는 유지한다. */ }
+}
+
+const setPath = (p, setId) => `/project/${p.id}/persona-sets/${setId}`
+async function readSavedPanel(p, setId, options) {
+  const saved = await request('GET', setPath(p, setId))
+  return fillAvatars(order(saved.personas).map(seatFromServer), options)
+}
+
+// 확인을 누르면 명단과 자료 연결을 함께 저장한다.
+export async function saveLivePanel(p, panel, options) {
+  if (!options) throw new Error('심사위원 선택지를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.')
+  const prep = p.prep
+  const known = new Map((prep.knownPanel || []).map(seat => [String(seat.personaId), seat]))
+  const members = panel.map(seat => {
+    const previous = known.get(String(seat.personaId))
+    const member = {
+      personaId: previous?.personaId ?? null,
+      draft: draftOf(p, seat, options),
+      avatarId: previous && seat.avatarId === seat.svAvatarId ? null : seat.avatarId,
     }
-    if (++tries > 200) return stop('TIMEOUT')
-    setTimeout(tick, 3000)
+    const fieldDataId = seat.fieldDataId ?? null
+    if (fieldDataId !== (previous?.fieldDataId ?? null)) member.fieldData = { fieldDataId }
+    return member
+  })
+  const { personaSetId } = await request('POST', `/project/${p.id}/persona-sets`, {
+    body: { sourcePersonaSetId: prep.knownSetId ?? prep.personaSetId, members },
+  })
+  if (!personaSetId) throw new Error('새 심사위원 구성 ID를 확인할 수 없습니다.')
+  rememberSet(p, personaSetId)
+  const status = await request('GET', `${setPath(p, personaSetId)}/status`)
+  if (status.generationStatus === 'SUCCEEDED') {
+    const savedPanel = await readSavedPanel(p, personaSetId, options)
+    Object.assign(prep, {
+      panel: savedPanel, progress: 100, personaSetId, knownSetId: personaSetId, knownPanel: savedPanel, failed: null,
+    })
+    return false
+  }
+  if (status.generationStatus === 'FAILED') {
+    throw new Error('질문을 만들지 못한 구성입니다. 심사위원 설정을 확인해 주세요.')
+  }
+  Object.assign(prep, { panel, progress: 0, personaSetId, failed: null })
+  markRegen(p.id)
+  watchGeneration(p, options)
+  return true
+}
+
+// 생성 완료 후 실제 위원 ID를 가져온 뒤 시작 버튼을 열어 준다.
+export function watchGeneration(p, options) {
+  const prep = p.prep
+  const setId = prep.personaSetId
+  const current = () => p.prep === prep && prep.personaSetId === setId
+  let tries = 0
+  const tick = async () => {
+    if (!current()) return
+    try {
+      const status = await request('GET', `${setPath(p, setId)}/status`)
+      if (!current()) return
+      if (status.generationStatus === 'SUCCEEDED') {
+        const savedPanel = await readSavedPanel(p, setId, options)
+        if (current()) Object.assign(prep, { panel: savedPanel, progress: 100, knownSetId: setId, knownPanel: savedPanel })
+        return
+      }
+      if (status.generationStatus === 'FAILED') {
+        Object.assign(prep, { progress: 100, failed: status.errorCode || 'FAILED' })
+        return
+      }
+    } catch (e) {
+      if (!current()) return
+      if ([401, 403, 404].includes(e?.status)) {
+        Object.assign(prep, { progress: 100, failed: 'UNAVAILABLE' })
+        return
+      }
+    }
+    if (++tries > 200) Object.assign(prep, { progress: 100, failed: 'TIMEOUT' })
+    else setTimeout(tick, 3000)
   }
   tick()
 }

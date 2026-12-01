@@ -1,17 +1,16 @@
-<!-- 현장데이터 (도입 전 보유 데이터): 서비스를 쓰기 전부터 가진 심사 질문 · 답변 · 자료를 먼저 등록해 두는 곳.
-     등록할 때는 심사위원과 연결하지 않고, 심사위원 설정에서 골라 연결함 (목업 · 브라우저 저장) -->
+<!-- 등록한 현장 질문과 답변을 목록에서 확인하고 삭제한다. -->
 <template>
   <AppShell :side="false" nav="현장데이터">
     <div class="mh">
       <div>
         <h1>현장데이터</h1>
-        <p>가지고 있던 현장데이터(RFP, 제안서, 질의응답 자료 등)를 등록해 두면, AI 심사위원이 질문을 만들 때 참고합니다.</p>
+        <p>{{ LIVE ? '현장에서 받은 질문과 답변을 분야별로 등록해 두세요.' : '가지고 있던 현장데이터(RFP, 제안서, 질의응답 자료 등)를 등록해 두면, AI 심사위원이 질문을 만들 때 참고합니다.' }}</p>
       </div>
-      <div class="mhr"><button class="btn pri" @click="editing = 'new'"><Icon n="plus" :s="15" />데이터 등록</button></div>
+      <div class="mhr"><button class="btn pri" :disabled="listLoading" @click="editing = 'new'"><Icon n="plus" :s="15" />데이터 등록</button></div>
     </div>
 
     <!-- 쓰는 순서: 실제 진행에 따라 색이 채워짐 (등록함 → 정리 끝남 → 심사위원에 연결함) -->
-    <div class="fd-flow" :style="{ '--p': Math.max(0, Math.min(flow, STEPS.length) - 1) / (STEPS.length - 1) }" aria-label="쓰는 순서">
+    <div v-if="!LIVE" class="fd-flow" :style="{ '--p': Math.max(0, Math.min(flow, STEPS.length) - 1) / (STEPS.length - 1) }" aria-label="쓰는 순서">
       <span class="fd-track"><i /></span>
       <ol>
         <li v-for="(t, k) in STEPS" :key="t.t" :class="{ done: flow > k, now: flow === k }">
@@ -22,7 +21,11 @@
     </div>
 
     <!-- 왼쪽 목록(고정 폭) · 오른쪽 고른 데이터 자세히 -->
-    <div v-if="list.length" class="fd-wrap">
+    <div v-if="listLoading || listError" class="card fd-empty" role="status">
+      <p>{{ listLoading ? '현장데이터를 불러오는 중입니다.' : listError }}</p>
+      <button v-if="listError && !listLoading" type="button" class="btn" @click="loadList">다시 시도</button>
+    </div>
+    <div v-else-if="list.length" class="fd-wrap">
       <ul class="card fd-list">
         <li v-for="d in list" :key="d.id" :class="{ on: cur?.id === d.id }" @click="openId = d.id">
           <span class="fd-ic"><Icon n="db" :s="17" /></span>
@@ -31,48 +34,50 @@
             <small v-if="d.status === 'analyzing'" class="run"><i class="spin" />정리 중 {{ d.progress }}%</small>
             <small v-else>{{ fmtMD(d.at) }} · 질문 {{ d.extracted }}개</small>
           </div>
-          <span class="bdg" :class="{ ok: d.result === 'win', bad: d.result === 'lose' }">{{ resultText(d.result) }}</span>
+          <span v-if="!LIVE" class="bdg" :class="{ ok: d.result === 'win', bad: d.result === 'lose' }">{{ resultText(d.result) }}</span>
         </li>
       </ul>
       <section v-if="cur" class="card fd-det">
         <div class="fd-dh">
           <div>
-            <h2>{{ cur.name }}<span class="bdg" :class="{ ok: cur.result === 'win', bad: cur.result === 'lose' }">{{ resultText(cur.result) }}</span></h2>
-            <p>{{ [cur.org, cur.year && cur.year + '년 제안', fmtMD(cur.at) + ' 등록', cur.from && '내 기록에서 가져왔습니다'].filter(Boolean).join(' · ') }}</p>
+            <h2>{{ cur.name }}<span v-if="!LIVE" class="bdg" :class="{ ok: cur.result === 'win', bad: cur.result === 'lose' }">{{ resultText(cur.result) }}</span></h2>
+            <p>{{ [sourceProjectTitle, cur.org, cur.year && cur.year + '년 제안', fmtMD(cur.at) + ' 등록', cur.from && '내 기록에서 가져온 자료'].filter(Boolean).join(' · ') }}</p>
           </div>
           <div class="fd-act">
-            <button class="btn sm" @click="editing = cur"><Icon n="edit" :s="14" />수정</button>
+            <button v-if="!LIVE" class="btn sm" @click="editing = cur"><Icon n="edit" :s="14" />수정</button>
             <button class="btn sm red" @click="removing = cur"><Icon n="trash" :s="14" />삭제</button>
           </div>
         </div>
-        <div class="fd-sum">
+        <div class="fd-sum" :class="{ live: LIVE }">
           <div><span>정리한 질문</span><b>{{ cur.status === 'analyzing' ? `정리 중 ${cur.progress}%` : `${cur.extracted}개` }}</b></div>
-          <div><span>연결</span><b :class="{ mut: !linkText(cur) }">{{ linkText(cur) || '연결 전' }}</b></div>
-          <div><span>자료</span><b>{{ fileText(cur) }}</b></div>
+          <div v-if="!LIVE"><span>연결</span><b :class="{ mut: !linkText(cur) }">{{ linkText(cur) || '연결 전' }}</b></div>
+          <div v-if="!LIVE"><span>자료</span><b>{{ fileText(cur) }}</b></div>
         </div>
-        <div class="fd-files">
+        <div v-if="!LIVE" class="fd-files">
           <div v-for="g in GROUPS" :key="g.k"><span class="fd-cap">{{ g.t }}</span><p v-for="f in cur.files[g.k]" :key="f.name" :title="f.name"><Icon n="file" :s="14" /><em>{{ f.name }}</em><small>{{ f.meta }}</small></p><p v-if="!cur.files[g.k].length" class="none">없음</p></div>
         </div>
         <div class="fd-qa">
           <span class="fd-cap">현장 Q&amp;A</span>
           <p v-for="f in cur.qaFiles" :key="f.name" class="fd-qfile"><Icon n="file" :s="14" />{{ f.name }}<small>{{ f.meta }}</small></p>
-          <ol v-if="cur.qa.length">
-            <li v-for="(x, i) in cur.qa" :key="i"><b>Q{{ i + 1 }}</b><div><p>{{ x.q }}</p><small v-if="x.bg"><i>배경</i>{{ x.bg }}</small><small v-if="x.a"><i>답변</i>{{ x.a }}</small></div></li>
+          <p v-if="detailLoading" class="none" role="status">질문을 불러오는 중입니다.</p>
+          <div v-else-if="detailError" role="status"><p>{{ detailError }}</p><button class="btn sm" @click="detailRetry++">다시 시도</button></div>
+          <ol v-else-if="qa.length">
+            <li v-for="(x, i) in qa" :key="x.id ?? i"><b>Q{{ i + 1 }}</b><div><p>{{ x.q }}</p><small v-if="x.field"><i>분야</i>{{ x.field }}</small><small v-if="x.bg"><i>배경</i>{{ x.bg }}</small><small v-if="x.a"><i>답변</i>{{ x.a }}</small></div></li>
           </ol>
-          <p v-if="!cur.qa.length && !cur.qaFiles.length" class="none">등록한 현장 Q&A가 없습니다. RFP · 제안서에서만 정리합니다.</p>
+          <p v-else-if="!cur.qaFiles?.length" class="none">등록한 현장 Q&A가 없습니다.</p>
         </div>
       </section>
     </div>
     <div v-else class="card fd-empty">
       <span class="empi"><Icon n="db" :s="40" /></span>
       <b>등록한 현장데이터가 없습니다.</b>
-      <p>예전 제안의 RFP · 제안서와 그때 받은 질문을 등록해 보세요.</p>
+      <p>{{ LIVE ? '현장에서 받은 질문을 등록해 보세요.' : '예전 제안의 RFP · 제안서와 그때 받은 질문을 등록해 보세요.' }}</p>
       <button class="btn pri" @click="editing = 'new'"><Icon n="plus" :s="15" />데이터 등록</button>
     </div>
 
     <template #overlay>
-      <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing" @close="editing = null" @save="save" />
-      <Confirm v-if="removing" title="현장데이터를 지울까요?" icon="trash" tone="red" danger ok="삭제" cancel="취소" @ok="remove" @cancel="removing = null">
+      <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing" :busy="saving" @close="editing = null" @save="save" />
+      <Confirm v-if="removing" title="현장데이터를 지울까요?" icon="trash" tone="red" danger :ok="deleting ? undefined : '삭제'" :cancel="deleting ? undefined : '취소'" :dismissable="!deleting" @ok="remove" @cancel="removing = null">
         <p class="fd-cm">'{{ removing.name }}'을(를) 지웁니다.<br>연결된 심사위원에서도 함께 빠집니다.</p>
       </Confirm>
     </template>
@@ -80,9 +85,13 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { store, toast, fmtMD } from '../lib/store'
-import { resultText } from '../lib/fieldData'
+import { fieldDataRow, resultText } from '../lib/fieldData'
+import { fieldData } from '../lib/api'
+import { LIVE } from '../lib/mode'
+import { personaOptionsData } from '../lib/personaOptions'
 import AppShell from '../components/AppShell.vue'
 import FieldDataModal from '../components/FieldDataModal.vue'
 import Confirm from '../components/Confirm.vue'
@@ -99,19 +108,86 @@ const flow = computed(() => {
   return linked.value ? 3 : 2
 })
 const GROUPS = [{ k: 'rfp', t: 'RFP' }, { k: 'proposal', t: '제안서' }, { k: 'ref', t: '참고자료' }]
-const list = computed(() => [...(store.fieldData || [])].sort((a, b) => b.at - a.at))
+const serverRows = ref([])
+const list = computed(() => LIVE ? serverRows.value : [...(store.fieldData || [])].sort((a, b) => b.at - a.at))
 const openId = ref(null)
+// 알림에서 들어오면(?item=…) 그 데이터를 바로 펼침
+const route = useRoute()
+watch(() => route.query.item, (v) => { if (v) openId.value = v }, { immediate: true })
 const cur = computed(() => list.value.find((d) => d.id === openId.value) || list.value[0])
+const sourceProjectTitle = computed(() => cur.value?.sourceProjectId == null
+  ? ''
+  : store.proposals.find(p => String(p.id) === cur.value.sourceProjectId)?.name)
 const editing = ref(null)
 const removing = ref(null)
+const saving = ref(false)
+const deleting = ref(false)
+const listLoading = ref(LIVE)
+const listError = ref('')
+const detail = ref(null)
+const detailError = ref('')
+const detailLoading = ref(false)
+const detailRetry = ref(0)
+const qa = computed(() => LIVE ? (detail.value?.qaItems || []).map(item => ({
+  id: item.fieldQuestionId, q: item.question, a: item.answer,
+  field: personaOptionsData()?.fields?.find(field => field.code === item.fieldCode)?.name ?? item.fieldCode,
+})) : cur.value?.qa || [])
 const fileText = (d) => `${GROUPS.reduce((n, g) => n + d.files[g.k].length, 0)}개`
+
+async function loadList() {
+  listLoading.value = true
+  listError.value = ''
+  try {
+    serverRows.value = (await fieldData.list()).map(fieldDataRow)
+  } catch (error) {
+    listError.value = error.message || '현장데이터를 불러오지 못했습니다.'
+  } finally {
+    listLoading.value = false
+  }
+}
+onMounted(() => { if (LIVE) loadList() })
+watch([() => cur.value?.id, detailRetry], async ([id], _, onCleanup) => {
+  if (!LIVE) return
+  detail.value = null
+  detailError.value = ''
+  detailLoading.value = !!id
+  if (!id) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const result = await fieldData.detail(id)
+    if (current) detail.value = result
+  } catch (error) {
+    if (current) detailError.value = error.message || '질문을 불러오지 못했습니다.'
+  } finally {
+    if (current) detailLoading.value = false
+  }
+})
 // 연결: 공통(회사 전체 AI 심사위원) · 개별 위원(각 제안의 지금 구성에서 이 데이터를 쓰는 위원 수)
 function linkText(d) {
   const common = (store.dataCommon || []).includes(d.id)
   const seats = store.proposals.reduce((n, p) => n + (p.prep?.panel || []).filter((j) => j.data?.includes(d.id)).length, 0)
   return [common && '공통', seats && `위원 ${seats}명`].filter(Boolean).join(' · ')
 }
-function save(out) {
+async function save(out) {
+  if (LIVE) {
+    if (saving.value) return
+    saving.value = true
+    try {
+      const { summary } = await fieldData.create(out)
+      const row = fieldDataRow(summary)
+      serverRows.value.unshift(row)
+      openId.value = row.id
+      editing.value = null
+      if (listError.value) await loadList()
+      toast('현장데이터를 등록했습니다.')
+    } catch (error) {
+      toast(error.message || '현장데이터를 등록하지 못했습니다.')
+    } finally {
+      saving.value = false
+    }
+    return
+  }
   store.fieldData ||= []
   const i = store.fieldData.findIndex((x) => x.id === out.id)
   if (i >= 0) store.fieldData.splice(i, 1, out)
@@ -120,8 +196,23 @@ function save(out) {
   openId.value = out.id
   toast(i >= 0 ? '현장데이터를 저장했습니다.' : '현장데이터를 등록했습니다. 질문 · 답변을 정리합니다.')
 }
-function remove() {
+async function remove() {
   const id = removing.value.id
+  if (LIVE) {
+    if (deleting.value) return
+    deleting.value = true
+    try {
+      await fieldData.remove(id)
+      serverRows.value = serverRows.value.filter(row => row.id !== id)
+      removing.value = null
+      toast('현장데이터를 지웠습니다.')
+    } catch (error) {
+      toast(error.message || '현장데이터를 지우지 못했습니다.')
+    } finally {
+      deleting.value = false
+    }
+    return
+  }
   store.fieldData = store.fieldData.filter((x) => x.id !== id)
   store.dataCommon = (store.dataCommon || []).filter((x) => x !== id)
   for (const p of store.proposals) for (const j of p.prep?.panel || []) if (j.data) j.data = j.data.filter((x) => x !== id)
@@ -159,6 +250,7 @@ function remove() {
 .fd-dh h2 { margin: 0; font-size: 18px; font-weight: 800; color: var(--ink); display: flex; align-items: center; gap: 8px }
 .fd-dh p { margin: 4px 0 0; font-size: 12.5px; color: var(--ink3) }
 .fd-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
+.fd-sum.live { grid-template-columns: 1fr }
 .fd-sum div { display: flex; flex-direction: column; gap: 4px; padding: 0 16px; border-left: 1px solid var(--line) }
 .fd-sum div:first-child { border-left: 0; padding-left: 0 }
 .fd-sum span { font-size: 12px; font-weight: 600; color: var(--ink3) }

@@ -108,7 +108,10 @@ class FakeGateway:
         judge = payload['judge_key']
         scores = {}
         for ind in INDICATORS:
-            value = FakeGateway.scores.get(ind, {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5})
+            # 설득력 기본값은 2점 이하를 피한다(설득력 2 이하면 그 위원의 정확성은 해당 없음 — 질문과 무관한 답변).
+            default = {'J1': 3, 'J2': 4, 'J3': 5, 'J4': 6, 'J5': 7} if ind == 'persuasion' else \
+                {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5}
+            value = FakeGateway.scores.get(ind, default)
             scores[ind] = {'score': value[judge] if isinstance(value, dict) else value, 'reason': f'{judge} {ind} 이유'}
         scores['accuracy'] = {'applicable': judge not in FakeGateway.accuracy_na, **scores['accuracy']}
         return {'judge_key': judge, 'question_id': payload['question_id'], 'scores': scores}
@@ -884,6 +887,32 @@ class RoundApiTest(unittest.TestCase):
         accuracy = report['questions'][0]['scores']['accuracy']
         self.assertNotIn('J1', accuracy['by_judge'])
         self.assertEqual(accuracy['avg'], 7)
+
+    def test_off_topic_answer_gets_no_accuracy_score(self):
+        # 12/1 dev 세션 4: 잡담 답변(설득력 1)에 무관한 한 마디가 있어 정확성 7이 나왔다 → 해당 없음이어야 한다.
+        _, report = self.run_round({'accuracy': 7, 'logic': 1, 'persuasion': 1, 'attitude': 5})
+        question = report['questions'][0]
+        accuracy = question['scores']['accuracy']
+        self.assertTrue(accuracy['not_applicable'])
+        self.assertIsNone(question['avg']['accuracy'])
+        self.assertEqual(accuracy['reason'], round_reports.OFF_TOPIC_REASON)
+        self.assertIsNone(report['indicators']['accuracy']['avg'])
+        # 설득력이 낮은 위원이 소수면 그 위원만 빠지고 나머지로 채점한다.
+        _, report = self.run_round({'accuracy': {'J1': 9, 'J2': 6, 'J3': 6, 'J4': 6, 'J5': 6},
+                                    'persuasion': {'J1': 2, 'J2': 6, 'J3': 6, 'J4': 6, 'J5': 6}})
+        accuracy = report['questions'][0]['scores']['accuracy']
+        self.assertNotIn('J1', accuracy['by_judge'])
+        self.assertEqual(accuracy['avg'], 6)
+
+    def test_session_accuracy_needs_half_of_questions_scored(self):
+        def q(acc):
+            return {'avg': {'accuracy': acc, 'logic': 1, 'persuasion': 1, 'attitude': 5}}
+        indicators, lowest = round_reports.compose_indicators([q(7)] + [q(None)] * 7, None)
+        self.assertIsNone(indicators['accuracy']['avg'])
+        self.assertEqual(indicators['logic']['avg'], 1)
+        self.assertNotEqual(lowest, 'accuracy')
+        indicators, _ = round_reports.compose_indicators([q(7), q(5), q(None), q(None)], None)
+        self.assertEqual(indicators['accuracy']['avg'], 6)
 
     def test_tied_integer_indicators_pick_the_first_in_order_everywhere(self):
         # logic and persuasion both show 3; exact means are logic 3.33 > persuasion 2.67 (the old exact

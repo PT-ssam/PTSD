@@ -20,7 +20,9 @@
       <div class="sm-js" :class="{ ro: mode !== 'practice' }">
         <button v-for="j in panel" :key="j.id" :class="{ on: mode !== 'practice' || picked.includes(j.id) }" :tabindex="mode === 'practice' ? 0 : -1" @click="mode === 'practice' && toggle(j.id)">
           <span class="sm-f" v-html="faceSvg(j)" /><span class="sm-ck"><Icon n="check" :s="8" :w="3.4" /></span>
-          <div><b>{{ seatName(panel, j) }}<i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ [j.sub, j.rank].filter(Boolean).join(' · ') }}</small></div>
+          <div><b>{{ seatName(panel, j) }}<i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small>
+            <small v-if="j.fieldDataId" class="sm-data-indicator" :title="j.fieldDataTitle"><Icon n="db" :s="12" />{{ j.fieldDataTitle }}</small>
+          </div>
         </button>
       </div>
     </div>
@@ -96,9 +98,8 @@ const useSome = computed(() => mode.value === 'practice')
 const shown = computed(() => (useSome.value ? panel.value.filter((j) => picked.value.includes(j.id)) : panel.value))
 const keys = computed(() => [...new Set(shown.value.map((j) => j.key))])
 const { isPanelValid, loading, failed, reload } = usePersonaOptions()
-// 연습은 위원을 한 명 이상 골라야, 실전은 5명 이상이어야 시작
-const canStart = computed(() => isPanelValid(panel.value) && shown.value.length > 0 && !realShort.value && (mode.value !== 'practice' || picked.value.length > 0))
 const rs = computed(() => rateSummary(props.p))
+const canStart = computed(() => isPanelValid(panel.value) && shown.value.length > 0 && !realShort.value)
 
 let input = null
 function checked(value) {
@@ -193,6 +194,7 @@ async function go() {
 .sm-js b i { font-style: normal; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: var(--seg); color: var(--ink3) }
 .sm-js b i.friendly { background: var(--okBg); color: var(--ok) }
 .sm-js b i.hostile { background: var(--badBg); color: var(--bad) }
+.sm-js .sm-data-indicator { display: flex; align-items: center; gap: 4px; color: var(--chipT) }
 .sm-js small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.4; color: var(--ink2); word-break: keep-all }
 .sm-f { width: 36px; height: 36px; border-radius: 9px; overflow: hidden; flex: none; background: var(--seg) }
 .sm-f :deep(svg) { width: 100%; height: 100% }

@@ -10,7 +10,7 @@
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="6" /></div><p>{{ q.intr.answer }}</p></div></div>
     </template>
     <template v-if="q.tail">
-      <div class="st q"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
+      <div class="st r tl"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="9" /></div><p>{{ q.tail.answer }}</p></div></div>
     </template>
     <div class="st f"><span class="stn">{{ n(base + 1) }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p>
@@ -75,6 +75,10 @@ function reason(m) {
 </script>
 
 <style scoped>
+/* 꼬리질문 = 파랑(본 질문 보라와 구분) · 피드백 글 = 초록 */
+.st.tl .stb > p { color: #2741a8; font-weight: 600 }
+:global([data-theme=dark]) .st.tl .stb > p { color: #9fb2ff }
+.st.f .stb > p { color: var(--ok) }
 .qd-ref { margin: 0 0 4px 42px }
 /* 지표별 점수 (열면 보임): 이름 · 점수 · 근거 한 줄씩, 세로 가운데 맞춤 */
 .qd-mx { margin-top: 10px; display: flex; flex-direction: column; gap: 8px }

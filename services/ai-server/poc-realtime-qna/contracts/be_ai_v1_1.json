@@ -153,6 +153,14 @@
     "regenerate": {
      "type": "boolean",
      "description": "02 5.6 부분 재생성. 없으면 true"
+    },
+    "fieldDataId": {
+     "type": [
+      "string",
+      "integer",
+      "null"
+     ],
+     "description": "PTSD-271 위원에 연결한 현장 자료. 있으면 결과 personas[].fieldDataId로 그대로 돌려준다"
     }
    },
    "required": [
@@ -764,6 +772,14 @@
      },
      "minItems": 1,
      "description": "정본은 generatedQuestion 객체. BE가 questions.meta/ai_question_ref 2컬럼을 못 받으면 폴백으로 문자열만 보낸다(02 5.4)"
+    },
+    "fieldDataId": {
+     "type": [
+      "string",
+      "integer",
+      "null"
+     ],
+     "description": "PTSD-271 요청 personas[].fieldDataId 그대로. 다르면 BE가 409로 거부"
     }
    },
    "required": [

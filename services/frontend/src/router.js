@@ -15,8 +15,7 @@ const routes = [
   { path: '/admin/users', name: 'admin-users', meta: { t: '계정 관리', admin: true }, component: () => import('./views/AdminUsersView.vue') },
   { path: '/', name: 'home', meta: { t: '내 제안' }, component: () => import('./views/HomeView.vue') },
   { path: '/calendar', name: 'calendar', meta: { t: '일정' }, component: () => import('./views/CalendarView.vue') },
-  // 현장데이터 (도입 전 보유 데이터). 백엔드 API가 없어 목업 모드에서만
-  { path: '/data', name: 'field-data', meta: { t: '현장데이터', mock: true }, component: () => import('./views/FieldDataView.vue') },
+  { path: '/data', name: 'field-data', meta: { t: '현장데이터' }, component: () => import('./views/FieldDataView.vue') },
   { path: '/account', name: 'account', meta: { t: '내 정보' }, component: () => import('./views/AccountView.vue') },
   // 시작 준비는 메인 화면의 모달(심사위원 설정 → 질문 생성 → 시작)로 옮겼습니다. (ReadyView.vue 는 남겨 둠)
   { path: '/proposals/:id/ready', redirect: '/' },
