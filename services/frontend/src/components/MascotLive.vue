@@ -2,7 +2,7 @@
      show(mood): 잠깐 다른 표정 (가이드 챗봇 이스터에그). 상단 바 로고 · 가이드 챗봇 버튼에서 씀 -->
 <template>
   <span ref="el" class="ml" :class="{ hop, wig: wiggle }" @click="react" @mouseenter="onEnter">
-    <MascotMark :size="size" :glass="glass" :d3="d3" :mood="face" :look="look" :blink="blink" />
+    <MascotMark :size="size" :glass="glass" :d3="d3" :mood="face" :look="look" :blink="blink && face !== 'sleep'" />
   </span>
 </template>
 
@@ -64,9 +64,9 @@ function react() {
   emit('react', temp.value)
 }
 // 잠깐 다른 표정 (이스터에그 등)
-function show(m, ms = 2000, hop = true) {
+function show(m, ms = 2000, withHop = true) { // withHop: 살짝 뛰기 (이름을 hop 으로 하면 위의 hop 상태를 가림)
   temp.value = m
-  if (hop) hopOnce()
+  if (withHop) hopOnce()
   clearTimeout(tt)
   tt = setTimeout(() => { temp.value = ''; hop.value = false }, ms)
 }
