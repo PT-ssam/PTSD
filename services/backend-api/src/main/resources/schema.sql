@@ -21,6 +21,7 @@ DROP TABLE IF EXISTS persona_set_members;
 DROP TABLE IF EXISTS persona_avatars;
 DROP TABLE IF EXISTS persona_sets;
 DROP TABLE IF EXISTS questions;
+DROP TABLE IF EXISTS persona_specialties;
 DROP TABLE IF EXISTS personas;
 DROP TABLE IF EXISTS project_persona_specialties;
 DROP TABLE IF EXISTS persona_affinities;

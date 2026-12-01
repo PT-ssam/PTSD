@@ -71,6 +71,14 @@ public class PersonaQueryRepository {
                        pos.persona_position_id, pos.code AS position_code, pos.name AS position_name,
                        f.persona_field_id, f.code AS field_code, f.name AS field_name,
                        sp.project_persona_specialty_id, sp.name AS specialty_name,
+                       (SELECT array_agg(sps.project_persona_specialty_id ORDER BY sps.project_persona_specialty_id)
+                        FROM persona_specialties ps
+                        JOIN project_persona_specialties sps USING (project_persona_specialty_id)
+                        WHERE ps.persona_id = p.persona_id) AS specialty_ids,
+                       (SELECT array_agg(sps.name ORDER BY sps.project_persona_specialty_id)
+                        FROM persona_specialties ps
+                        JOIN project_persona_specialties sps USING (project_persona_specialty_id)
+                        WHERE ps.persona_id = p.persona_id) AS specialty_names,
                        g.persona_gender_id, g.code AS gender_code, g.name AS gender_name,
                        a.persona_affinity_id, a.code AS affinity_code, a.name AS affinity_name
                 """;
@@ -161,12 +169,23 @@ public class PersonaQueryRepository {
     private static Member member(Row row) {
         Long id = row.get("persona_id", Long.class);
         if (id == null) return null;
+        Long[] specIds = row.get("specialty_ids", Long[].class);
+        String[] specNames = row.get("specialty_names", String[].class);
+        java.util.List<Specialty> specialties = new java.util.ArrayList<>();
+        if (specIds != null && specNames != null) {
+            for (int i = 0; i < Math.min(specIds.length, specNames.length); i++) {
+                if (specIds[i] != null) specialties.add(new Specialty(specIds[i].toString(), specNames[i]));
+            }
+        }
         Long specialtyId = row.get("project_persona_specialty_id", Long.class);
-        Specialty specialty = specialtyId == null ? null
-                : new Specialty(specialtyId.toString(), row.get("specialty_name", String.class));
+        Specialty primary = !specialties.isEmpty() ? specialties.getFirst()
+                : (specialtyId == null ? null : new Specialty(specialtyId.toString(), row.get("specialty_name", String.class)));
+        if (specialties.isEmpty() && primary != null) {
+            specialties.add(primary);
+        }
         return new Member(id.toString(), row.get("name", String.class), row.get("display_order", Integer.class),
-                choice(row, "position"), choice(row, "field"), specialty, choice(row, "gender"), choice(row, "affinity"),
-                row.get("avatar_id", String.class));
+                choice(row, "position"), choice(row, "field"), primary, java.util.List.copyOf(specialties),
+                choice(row, "gender"), choice(row, "affinity"), row.get("avatar_id", String.class));
     }
 
     private static Choice choice(Row row, String kind) {

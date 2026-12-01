@@ -31,7 +31,14 @@ public class PersonaDispatchRepository {
                     CROSS JOIN LATERAL (
                         SELECT jsonb_agg(jsonb_build_object(
                             'personaId', person.persona_id::text, 'name', person.name,
-                            'position', pos.code, 'field', f.code, 'specialty', sp.name,
+                            'position', pos.code, 'field', f.code,
+                            'specialty', COALESCE(
+                                (SELECT string_agg(sps.name, ', ' ORDER BY sps.project_persona_specialty_id)
+                                 FROM persona_specialties ps
+                                 JOIN project_persona_specialties sps USING (project_persona_specialty_id)
+                                 WHERE ps.persona_id = person.persona_id),
+                                sp.name
+                            ),
                             'gender', g.code, 'affinity', a.code) ORDER BY m.display_order)
                             FILTER (WHERE person.prompt IS NULL) AS personas
                         FROM persona_set_members m
