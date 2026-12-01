@@ -432,6 +432,65 @@ class BeJobsTest(BeJobsBase):
         self.assertEqual(len(refs), len(set(refs)))
         self.assertEqual(body['personas'][5]['attributes']['questionAttitude'], 'NEUTRAL')
 
+    def test_custom_personas_generate_questions_concurrently_in_persona_order(self):
+        """위원 5명 모두 새 질문이 필요하면 위원 에이전트를 동시에 돌리고, 결과는 요청한 위원 순서대로 붙인다."""
+        import threading
+        import uuid as _uuid
+        self.analyzed_project()
+        request = persona_request()
+        request['personas'] = [{**p, 'specialty': f'세부{n}'} for n, p in enumerate(request['personas'])]
+        barrier = threading.Barrier(len(request['personas']), timeout=5)   # 한 명씩 돌면 여기서 시간 초과
+        seen_threads = set()
+
+        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool):
+            seen_threads.add(threading.get_ident())
+            barrier.wait()
+            return [{**item, 'id': str(_uuid.uuid4()), 'origin': 'PERSONA', 'be_persona_id': str(pid)}
+                    for item in pool[:2]]
+
+        with patch.object(be_jobs, '_generate_for_persona', side_effect=fake_generate):
+            response = self.client.post('/internal/persona-generation-jobs', json=request)
+        self.assertEqual(response.status_code, 202, response.text)
+        body = self.callbacks('/result')[-1][1]
+        self.assertEqual(body['status'], 'SUCCEEDED', body)
+        self.assertEqual(len(seen_threads), 5)
+        self.assertEqual([str(m['personaId']) for m in body['personas']], [p['personaId'] for p in request['personas']])
+        for member in body['personas']:
+            refs = [q['questionRef'] for q in member['questions']]
+            self.assertTrue(refs)
+            self.assertTrue(all(be_registry.question_for(r)['be_persona_id'] == str(member['personaId']) for r in refs))
+
+    def test_persona_concurrency_one_keeps_sequential_generation(self):
+        self.analyzed_project()
+        request = persona_request()
+        request['personas'] = [{**p, 'specialty': f'세부{n}'} for n, p in enumerate(request['personas'])]
+        order = []
+
+        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool):
+            order.append(str(pid))
+            return [{**pool[0], 'id': f'q-{pid}', 'origin': 'PERSONA', 'be_persona_id': str(pid)}]
+
+        with patch.dict(os.environ, {'PTSSAM_PERSONA_CONCURRENCY': '1'}), \
+                patch.object(be_jobs, '_generate_for_persona', side_effect=fake_generate):
+            self.client.post('/internal/persona-generation-jobs', json=request)
+        self.assertEqual(self.callbacks('/result')[-1][1]['status'], 'SUCCEEDED')
+        self.assertEqual(order, [p['personaId'] for p in request['personas']])
+
+    def test_one_failing_persona_fails_the_attempt_with_its_code(self):
+        self.analyzed_project()
+        request = persona_request()
+        request['personas'] = [{**p, 'specialty': f'세부{n}'} for n, p in enumerate(request['personas'])]
+
+        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool):
+            if str(pid) == request['personas'][2]['personaId']:
+                raise be_jobs.JobFailed('QUESTION_GENERATION_FAILED', 'boom')
+            return [{**pool[0], 'id': f'q-{pid}', 'origin': 'PERSONA', 'be_persona_id': str(pid)}]
+
+        with patch.object(be_jobs, '_generate_for_persona', side_effect=fake_generate):
+            self.client.post('/internal/persona-generation-jobs', json=request)
+        body = self.callbacks('/result')[-1][1]
+        self.assertEqual((body['status'], body['errorCode']), ('FAILED', 'QUESTION_GENERATION_FAILED'))
+
     def test_custom_persona_gets_own_questions_and_refs_keep_original_owner(self):
         """PR #66 재현(원종현 11/25): 최초 구성 → 새 jobId·personaSetId 로 같은 분야 커스텀 위원 999."""
         self.analyzed_project()
