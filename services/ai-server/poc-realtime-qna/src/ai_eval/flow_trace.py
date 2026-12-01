@@ -88,7 +88,20 @@ def record_step(*, flow: str, kind: str, step: str, status: str = 'OK', latency_
                 input: Any = None, output: Any = None, error: str | None = None,
                 started_at: str | None = None, **context: Any) -> None:
     """Insert one lab_flow_steps row. Context tags come from ai_log.log_context() unless passed explicitly."""
-    if not enabled() or getattr(ai_log._guard, 'busy', False) or not ai_log._writes_allowed():
+    mode = ai_log.sink()
+    if not enabled() or mode == 'off':
+        return
+    if mode == 'stdout':
+        try:
+            tags = {**ai_log.current_log_context(), **{k: v for k, v in context.items() if v is not None}}
+            ai_log.emit_json('ptssam.flow', {
+                'flow': flow, 'kind': kind, 'step': step, 'status': 'OK' if status == 'OK' else 'ERROR',
+                'latency_ms': latency_ms, 'error': (error or '')[:500] or None,
+                **{n: tags.get(n) for n in ('user_id', 'project_id', 'round_id', 'turn_id')}})
+        except Exception:
+            ai_log._report_failure('flow step')
+        return
+    if getattr(ai_log._guard, 'busy', False) or not ai_log._writes_allowed():
         return
     ai_log._guard.busy = True
     try:
