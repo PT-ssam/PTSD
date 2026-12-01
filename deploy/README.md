@@ -27,7 +27,7 @@ deploy/
 4. `services/<서비스>` 를 `linux/amd64` 로 빌드 → ECR `teams/u1-6/app:<서비스>-<커밋 7자리>` push (태그 덮어쓰기 불가, 같은 태그가 있으면 빌드 생략)
 5. `kubectl apply -k overlays/dev/common` → `kubectl apply -k overlays/dev/<서비스>` → `rollout status` → (backend-api) 접속 확인
 
-- 서비스별 overlay 만 적용하므로 다른 서비스의 이미지를 덮지 않는다. 모든 배포는 `concurrency: deploy-u1-6` 로 한 줄로 실행된다.
+- 서비스별 overlay 만 적용하므로 다른 서비스의 이미지를 덮지 않는다. concurrency 그룹은 서비스별(`deploy-u1-6-<서비스>`)이다. 같은 서비스는 최신 커밋만 대기하고, 서로 다른 서비스는 러너 1대에서 차례로 실행된다 (그룹을 하나로 묶으면 대기 중인 다른 서비스 배포가 취소된다).
 - `deploy/manual/` 과 문서만 바꾸면 배포가 실행되지 않는다 (workflow 감시 경로 밖).
 
 ## 수정 규칙

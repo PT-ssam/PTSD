@@ -13,8 +13,10 @@ on:
       - ".github/workflows/deploy-frontend.yaml"
       - ".github/workflows/_deploy.yaml"
 
-concurrency: # 모든 서비스 배포를 한 줄로 세운다 (공통 리소스를 동시에 적용하지 않게). 진행 중인 배포는 취소하지 않는다
-  group: deploy-u1-6
+# 같은 서비스끼리만 한 줄로 세운다. 그룹 하나에 대기는 1개뿐이라, 서비스끼리 그룹을 같이 쓰면 대기 중인 다른 서비스 배포가 취소된다.
+# 다른 서비스 배포는 러너(1대)를 기다리며 차례로 실행된다(러너 대기는 취소되지 않음). 진행 중인 배포는 취소하지 않는다
+concurrency:
+  group: deploy-u1-6-frontend
   cancel-in-progress: false
 
 permissions:
