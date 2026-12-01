@@ -14,7 +14,7 @@ public class PersonaRepository {
 
     public record LockedProject(Long initialSetId) {}
     public record ExistingSet(long id, String jobStatus) {}
-    public record Member(long projectId, long personaId, int displayOrder, boolean ready, String avatarId, PersonaDraft draft) {}
+    public record Member(long projectId, long personaId, int displayOrder, boolean ready, String avatarId, PersonaDraft draft, Long fieldDataId) {}
 
     public Mono<LockedProject> lockProject(long projectId) {
         return lockProject(projectId, null);
@@ -102,9 +102,9 @@ public class PersonaRepository {
                            CASE WHEN p.project_persona_specialty_id IS NULL THEN ARRAY[]::bigint[]
                                 ELSE ARRAY[p.project_persona_specialty_id] END
                        ) AS specialty_ids,
-                       p.persona_gender_id, p.persona_affinity_id,
+                       p.persona_gender_id, p.persona_affinity_id, p.field_data_id,
                        COALESCE(p.prompt, '') ~ '[^[:space:]]' AND EXISTS (
-                           SELECT 1 FROM questions q WHERE q.persona_id = p.persona_id FOR SHARE OF q
+                           SELECT 1 FROM prepared_questions q WHERE q.persona_id = p.persona_id FOR SHARE OF q
                        ) AS ready
                 FROM persona_set_members m
                 JOIN personas p ON p.persona_id = m.persona_id
@@ -119,7 +119,8 @@ public class PersonaRepository {
                             new PersonaDraft(row.get("name", String.class), row.get("persona_position_id", Long.class),
                                     row.get("persona_field_id", Long.class), row.get("project_persona_specialty_id", Long.class),
                                     ids, null,
-                                    row.get("persona_gender_id", Long.class), row.get("persona_affinity_id", Long.class)).canonical());
+                                    row.get("persona_gender_id", Long.class), row.get("persona_affinity_id", Long.class)).canonical(),
+                            row.get("field_data_id", Long.class));
                 }).all();
     }
 
@@ -175,16 +176,62 @@ public class PersonaRepository {
                 .map(locked -> fieldId));
     }
 
+    // 자료가 본인 소유이며 위원과 같은 분야의 Q&A를 포함하는지 확인한다.
+    public Mono<Long> lockFieldData(long userId, long fieldId, long fieldDataId) {
+        return database.sql("""
+                SELECT d.id FROM field_data d
+                WHERE d.id = :data AND d.user_id = :user AND d.deleted_at IS NULL
+                  AND EXISTS (SELECT 1 FROM field_data_qa_items q
+                              WHERE q.field_data_id = d.id AND q.persona_field_id = :field)
+                FOR SHARE OF d
+                """).bind("user", userId).bind("field", fieldId).bind("data", fieldDataId)
+                .mapValue(Long.class).one();
+    }
+
+    // 질문이 끝까지 만들어진 같은 설정만 재사용한다. 현재 명단에 이미 배정한 위원은 제외한다.
+    public Mono<Long> findPreparedPersona(long projectId, PersonaDraft draft, Long fieldDataId, Long[] usedIds) {
+        PersonaDraft canonical = draft.canonical();
+        Long[] specIds = canonical.resolvedSpecialtyIds().toArray(Long[]::new);
+        var query = database.sql("""
+                SELECT p.persona_id FROM personas p
+                WHERE p.project_id = :project AND p.name = :name
+                  AND p.persona_position_id = :position AND p.persona_field_id = :field
+                  AND p.project_persona_specialty_id IS NOT DISTINCT FROM :specialty
+                  AND COALESCE(
+                      (SELECT array_agg(ps.project_persona_specialty_id ORDER BY ps.project_persona_specialty_id)
+                       FROM persona_specialties ps WHERE ps.persona_id = p.persona_id),
+                      CASE WHEN p.project_persona_specialty_id IS NULL THEN ARRAY[]::bigint[]
+                           ELSE ARRAY[p.project_persona_specialty_id] END
+                  ) = CAST(:specialties AS bigint[])
+                  AND p.persona_gender_id = :gender AND p.persona_affinity_id = :affinity
+                  AND p.field_data_id IS NOT DISTINCT FROM :data
+                  AND p.prompt ~ '[^[:space:]]'
+                  AND NOT (p.persona_id = ANY(CAST(:used AS bigint[])))
+                  AND EXISTS (SELECT 1 FROM prepared_questions q WHERE q.persona_id = p.persona_id)
+                ORDER BY p.persona_id LIMIT 1
+                """).bind("project", projectId).bind("name", canonical.name()).bind("position", canonical.positionId())
+                .bind("field", canonical.fieldId()).bind("specialties", specIds)
+                .bind("gender", canonical.genderId()).bind("affinity", canonical.affinityId())
+                .bind("used", usedIds);
+        query = fieldDataId == null ? query.bindNull("data", Long.class) : query.bind("data", fieldDataId);
+        return bindSpecialty(query, canonical.specialtyId()).mapValue(Long.class).one();
+    }
+
     public Mono<Long> insertPersona(long projectId, PersonaDraft draft) {
+        return insertPersona(projectId, draft, null);
+    }
+
+    public Mono<Long> insertPersona(long projectId, PersonaDraft draft, Long fieldDataId) {
         PersonaDraft canonical = draft.canonical();
         java.util.List<Long> specialtyIds = canonical.resolvedSpecialtyIds();
         var query = database.sql("""
                 INSERT INTO personas (project_id, name, persona_position_id, persona_field_id,
-                    project_persona_specialty_id, persona_gender_id, persona_affinity_id)
-                VALUES (:project, :name, :position, :field, :specialty, :gender, :affinity)
+                    project_persona_specialty_id, persona_gender_id, persona_affinity_id, field_data_id)
+                VALUES (:project, :name, :position, :field, :specialty, :gender, :affinity, :data)
                 RETURNING persona_id
                 """).bind("project", projectId).bind("name", canonical.name()).bind("position", canonical.positionId())
                 .bind("field", canonical.fieldId()).bind("gender", canonical.genderId()).bind("affinity", canonical.affinityId());
+        query = fieldDataId == null ? query.bindNull("data", Long.class) : query.bind("data", fieldDataId);
         return bindSpecialty(query, canonical.specialtyId()).mapValue(Long.class).one()
                 .flatMap(personaId -> {
                     if (specialtyIds.isEmpty()) return Mono.just(personaId);

@@ -1,4 +1,4 @@
-<!-- 대시보드: 연습 · 실전을 탭으로 나눠 각자의 추이를 보여 줍니다.
+<!-- 대시보드: 종합 · 연습 · 실전 · 북마크 탭. 연습 = 주제별 점수 변화(목업), 실전 = 회차 추이.
      Astryx dashboard 템플릿 참고: 그려지는 추이 그래프 + 지표 카드(작은 추이선) + 구성 막대 -->
 <template>
   <AppShell nav="대시보드" :active="p?.id" @add="openAdd()">
@@ -6,11 +6,11 @@
       <div class="mh">
         <div>
           <h1>{{ p.name }}<span v-if="p.date" class="bdg" :class="{ bad: dd.n <= 3 && dd.n >= 0 }">{{ dd.label }}</span></h1>
-          <p v-if="p.date">발표 예정일 {{ fmtDate(p.date) }}</p>
+          <p><b class="db-dl">발표 예정일</b> {{ p.date ? fmtDate(p.date) : '미정' }}</p><!-- 날짜가 없어도 줄을 남겨 제안을 바꿔 볼 때 화면 높이가 흔들리지 않게 -->
         </div>
         <div class="mhr">
           <button class="btn" :class="{ off: !anyDone }" :disabled="!anyDone" @click="print"><Icon n="pdf" :s="15" />누적 보고서</button>
-          <button v-if="prepStep(p) === 'gen'" class="btn ldb" :style="{ '--pg': p.prep.progress + '%' }" @click="startNext"><i class="spin" /><span>{{ genLabel(p) }}</span></button>
+          <PrepButton v-if="prepStep(p) === 'gen' || p.personaQuestionsGenerating" :p="p" />
           <button v-else class="btn pri" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
         </div>
       </div>
@@ -60,7 +60,9 @@
         <!-- 추이(왼쪽, 범례를 누르면 그 지표만) + 회차 기록 목록(오른쪽, 고정 폭 · 추이 높이에 맞춰 스크롤).
              분야 · 우호도 · 반복해서 낮은 주제처럼 쌓인 실력은 '종합' 탭에서 -->
         <div class="db-row">
-        <section class="db-card db-trend">
+        <!-- 연습: 위원 · 분야가 매번 달라 회차 추이 대신 '주제별 점수 변화' (같은 주제끼리 비교) · 실전: 늘 같은 기본 위원이라 회차 추이 -->
+        <PracticeTopics v-if="mode === 'practice' && !LIVE" class="db-trend" :rs="allRes" @open="openSessionReport" />
+        <section v-else class="db-card db-trend">
           <!-- 지표는 한 번에 하나만 (기본: 평균). 고르는 칩은 제목 줄 오른쪽 -->
           <div class="db-ch">
             <div><b>회차별 지표 추이</b></div>
@@ -68,7 +70,7 @@
               <button v-for="(m, i) in TREND_KEYS" :key="m" type="button" role="radio" :class="{ on: tPick === i }" :aria-checked="tPick === i" @click="tPick = i"><i :style="{ background: TREND_C[i] }" />{{ m }}</button>
             </div>
           </div>
-          <TrendChart :series="series" :xs="xs" :draw-key="mode + tPick" :max-labels="30" fit />
+          <TrendChart :series="series" :xs="xs" :draw-key="mode + tPick" :max-labels="30" />
         </section>
           <div class="db-side">
           <section class="db-card db-recs">
@@ -112,8 +114,10 @@ import TrendChart from '../components/TrendChart.vue'
 import Confirm from '../components/Confirm.vue'
 import BookmarkList from '../components/BookmarkList.vue'
 import Icon from '../components/Icon.vue'
+import PrepButton from '../components/PrepButton.vue'
 import EmptyArt from '../components/EmptyArt.vue'
 import DashboardOverview from '../components/DashboardOverview.vue'
+import PracticeTopics from '../components/PracticeTopics.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -236,6 +240,7 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 <style scoped>
 /* 화면이 좁으면(창 반 나누기 + 왼쪽 목록 열림) 칸을 위아래로 - 본문 폭 기준(container query) */
 .db-wrap { container-type: inline-size }
+.db-dl { font-weight: 650; color: var(--ink) } /* 발표 예정일: 날짜 · 미정과 구분 */
 @container (max-width: 900px) {
   .db-row { grid-template-columns: 1fr }
   .db-tw { overflow-x: auto }

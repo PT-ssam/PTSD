@@ -535,6 +535,28 @@ class BeJobsTest(BeJobsBase):
         rerun = be_jobs.run_persona_job(custom['jobId'], 1)
         self.assertEqual({q['questionRef'] for q in rerun['personas'][0]['questions']}, refs2)
 
+    def test_persona_with_field_data_echoes_field_data_id(self):
+        """PTSD-271: 위원에 연결한 현장 자료 id 를 결과에 그대로 돌려준다(다르면 BE 가 409)."""
+        self.analyzed_project()
+        request = persona_request(job='9a1b2c3d-0000-4000-8000-000000000271')
+        request['personas'][2]['fieldDataId'] = '12'
+        linked_pid = request['personas'][2]['personaId']
+        seen = []
+
+        def references(job_id, attempt_no, persona, judge):
+            seen.append(persona['personaId'])
+            return [{'question': '현장 질문', 'origin': 'SELECTED'}]
+        with patch.object(be_jobs.field_data, 'references', side_effect=references):
+            self.client.post('/internal/persona-generation-jobs', json=request)
+        body = self.callbacks('/result')[-1][1]
+        self.assertEqual(body['status'], 'SUCCEEDED', body)
+        by_pid = {str(m['personaId']): m for m in body['personas']}
+        self.assertEqual(by_pid[linked_pid].get('fieldDataId'), '12')
+        self.assertTrue(all('fieldDataId' not in m for pid, m in by_pid.items() if pid != linked_pid))
+        self.assertIn(linked_pid, seen)                          # 연결 위원은 자료를 반영해 새로 만든다
+        status = self.client.get(f"/internal/persona-generation-jobs/{request['jobId']}?attemptNo=1").json()
+        self.assertEqual({str(m['personaId']): m.get('fieldDataId') for m in status['personas']}[linked_pid], '12')
+
     def test_custom_persona_verifies_selected_questions_against_original_file(self):
         """커스텀 위원이 새로 만든 질문을 원본 청크에서 검증해 저장한다."""
         request = persona_request()
@@ -575,6 +597,33 @@ class BeJobsTest(BeJobsBase):
         self.assertEqual((ref['fileId'], ref['page'], ref['elementId'], ref['quote']), ('101', 3, 'e00001', quote))
         owner = be_registry.question_for(question['questionRef'])
         self.assertEqual((owner['be_persona_id'], owner['question_id']), ('311', 'q-custom'))
+
+    def test_be_native_evidence_is_sent_as_is_without_rematching(self):
+        """근거를 BE 원문에서 가져온 질문은 결과를 보낼 때 BE 원문에서 다시 찾지 않는다(PTSD-269)."""
+        request = persona_request()
+        custom = {**request['personas'][0], 'specialty': '원가 검증'}
+        request['personas'] = [custom]
+        be_registry.link_project('42', 'poc', {'101': 'combined-rfp'})
+        native = {'file_id': '101', 'source_type': 'RFP', 'element_id': 'e00007', 'locator': 'page:5', 'page': 5,
+                  'quote': '표에 없는 형식으로 잘려도 그대로 쓴다', 'be_chunk_id': '101:e00007#0'}
+        base_question = {'id': 'q-base', 'asker': 'J1', 'question_text': '기본 위원 질문', 'priority': 1,
+                         'evidence_refs': [native]}
+        new_question = {**base_question, 'id': 'q-custom', 'question_text': '단가 근거는 무엇입니까?'}
+        analysis = {'judges': [{'key': 'J1', 'name': '위원', 'base_role': 'BIZ', 'specialty': '재무'}],
+                    'questions': [base_question]}
+        client = httpx.Client(transport=httpx.MockTransport(lambda r: self.fail('BE 원문을 다시 찾으면 안 된다')))
+        with patch.dict(os.environ, {'PTSSAM_BE_CHUNK_SEARCH_ENABLED': 'true'}), \
+                patch.object(be_jobs, '_ready_analysis', return_value=analysis), \
+                patch.object(be_jobs.httpx, 'Client', return_value=client), \
+                patch.object(be_jobs, '_resolve_be_evidence', side_effect=AssertionError('rematched')), \
+                patch.object(be_jobs, '_generate_for_persona', return_value=[new_question]):
+            self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
+        [(_, result, _)] = self.callbacks('/result')
+        self.assertEqual(result['status'], 'SUCCEEDED', result)
+        [question] = result['personas'][0]['questions']
+        [ref] = question['meta']['evidenceRefs']
+        self.assertEqual((ref['fileId'], ref['page'], ref['elementId'], ref['quote']),
+                         ('101', 5, 'e00007', native['quote']))
 
     def test_bearer_auth(self):
         with patch.dict(os.environ, {'DOCUMENT_JOB_DISPATCH_TOKEN': 'secret-in'}):

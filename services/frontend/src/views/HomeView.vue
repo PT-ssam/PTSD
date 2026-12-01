@@ -3,6 +3,8 @@
        (예전 줄 카드 화면은 _보관/2026-11-16_모드추가전 에 있음) -->
   <AppShell :side="false" @add="openAdd()">
     <div class="hm-wrap">
+    <!-- 좌측: 내 제안(제안이 많아지면 이 상자 안만 스크롤) + 그 아래 '자주 하는 실수' -->
+    <div class="hm-left">
     <section class="hm-box">
       <header class="hm-hd">
         <div>
@@ -29,11 +31,11 @@
       <table class="hm-t">
         <colgroup><col /><col class="c-d" /><col class="c-r" /><col class="c-s" /><col class="c-a" /><col class="c-o" /></colgroup>
         <tbody>
-          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: $route.query.project === r.p.id }"  @click="openProposal(router, r.p)">
+          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: String($route.query.project) === String(r.p.id) }"  @click="openProposal(router, r.p)">
             <td>
               <div class="hm-name">
                 <span class="hm-ic" :class="r.kind"><Icon :n="r.icon" :s="16" /></span>
-                <div><b>{{ r.p.name }}</b><small v-if="r.files">{{ r.files }}</small></div>
+                <div><b :title="r.p.name">{{ r.p.name }}</b><small v-if="r.files">{{ r.files }}</small></div>
               </div>
             </td>
             <td>
@@ -58,16 +60,16 @@
             <td class="hm-act" @click.stop>
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
-              <button v-else-if="r.p.status === 'failed'" class="btn pri sm hm-wide" :disabled="retryingId === r.p.id" @click="retryFailed(r.p)">{{ retryingId === r.p.id ? '재시도 중…' : '분석 재시도' }}</button>
-              <button v-else-if="r.p.status === 'analyzing'" class="btn ldb sm hm-wide" :style="{ '--pg': (r.percent ?? 0) + '%' }" @click="toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')"><span class="hm-progress-label">{{ analysisLabel(r.p, '분석 중') }}</span></button>
+              <!-- 분석 실패: 붉은 버튼. 누르면 실패 이유를 보여 주고 거기서 다시 시도 -->
+              <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" :disabled="retryingId === r.p.id" @click="failing = r.p"><Icon n="alert" :s="13" />{{ retryingId === r.p.id ? '재시도 중…' : '분석 재시도' }}</button>
+              <PrepButton v-else-if="r.p.status === 'analyzing'" :p="r.p" sm class="hm-wide" />
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
                   {{ r.p.scoringSession?.progress == null ? '결과 분석 중' : `결과 분석 중 ${r.p.scoringSession.progress}%` }}
                 </RouterLink>
                 <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
               </template>
-              <button v-else-if="r.p.personaQuestionsGenerating" class="btn sm hm-wide off" disabled>질문 생성 중</button>
-              <button v-else-if="r.step === 'gen'" class="btn ldb sm hm-wide" :style="{ '--pg': r.p.prep.progress + '%' }" @click="toast('질문을 만드는 중입니다. 잠시만 기다려 주세요.')"><span>{{ genLabel(r.p) }}</span></button>
+              <PrepButton v-else-if="r.p.personaQuestionsGenerating || r.step === 'gen'" :p="r.p" sm class="hm-wide" />
               <button v-else-if="r.p.live ? r.p.server === 'READY' : r.p.status === 'ready'" class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
@@ -81,6 +83,19 @@
       </div>
       </template>
     </section>
+
+    <!-- 자주 하는 실수: 최근 10회차(제안 상관없이)에서 되풀이되는 약점. 많이 나온 순서로 최대 3개 -->
+    <section v-if="!LIVE" class="hm-habit">
+      <div class="hm-ch"><b>자주 하는 실수</b><small v-if="habitList.length">최근 {{ habitN }}회차 기준</small></div>
+      <ul v-if="habitList.length">
+        <li v-for="h in habitList" :key="h.k">
+          <div class="hb-top"><em>{{ Math.round(h.rate * 100) }}<small>%</small></em><small class="of">질문 {{ h.of }}개 중 {{ h.n }}개</small></div>
+          <b>{{ h.t }}</b><span>{{ h.tip }}</span>
+        </li>
+      </ul>
+      <div v-else class="hm-empty2"><b>아직 기록이 없습니다.</b><span>심사를 마치면 자주 하는 실수가 이곳에 모입니다.</span></div>
+    </section>
+    </div>
 
     <!-- 오른쪽: 다가오는 일정 · 최근 기록. 각 최대 5줄, 두 상자는 늘 같은 크기(일정 화면 달력 높이와 맞춤) -->
     <aside class="hm-side">
@@ -110,6 +125,11 @@
 
     <template #overlay>
       <EditProposalModal v-if="editing" :p="editing" @close="editing = null" />
+      <Confirm v-if="failing" title="자료 분석에 실패했습니다." icon="alert" tone="red" ok="분석 재시도" cancel="닫기" @ok="retryFailed(failing); failing = null" @cancel="failing = null">
+        <p><b>{{ failing.name }}</b></p>
+        <p class="hm-why"><b>실패 이유</b>{{ failReason(failing.failCode) }}</p>
+        <p class="hm-why-sub">파일에 문제가 있으면 제안 수정에서 파일을 바꾼 뒤 다시 시도해 주세요.</p>
+      </Confirm>
       <Confirm v-if="removing" title="제안을 삭제할까요?" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
         <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<template v-if="!LIVE"><br>계정 정보의 삭제 내역에서 되돌릴 수 있습니다.</template></p>
       </Confirm>
@@ -118,21 +138,24 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, genLabel, openStart, ymd, todayYmd } from '../lib/store'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { inbox } from '../lib/notifications'
 import { LIVE } from '../lib/mode'
-import { documentProgress, fileStageLabel } from '../lib/projectProgress'
-import { analysisLabel, loadProjects, retryProposalAnalysis } from '../lib/store'
+import { loadProjects, retryProposalAnalysis } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
+import { habits } from '../lib/habits'
+import { METRICS } from '../lib/templates'
 import { reportLocation } from '../lib/homeReports'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
 import EditProposalModal from '../components/EditProposalModal.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
+import PrepButton from '../components/PrepButton.vue'
+import { failReason } from '../lib/failReasons'
 import EmptyArt from '../components/EmptyArt.vue'
 
 const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
@@ -161,6 +184,16 @@ onBeforeUnmount(() => {
 })
 const removing = ref(null)
 const retryingId = ref(null)
+const failing = ref(null) // 실패 이유를 보고 있는 제안
+// 분석 실패 알림을 눌러 들어오면(?project=…&fail=1) 그 제안의 실패 이유 창을 바로 엶
+const route = useRoute()
+watch(() => [route.query.fail, route.query.project, store.proposals.length], () => {
+  if (route.query.fail !== '1') return
+  const p = getProposal(route.query.project)
+  if (!p) return
+  if (p.status === 'failed') failing.value = p
+  router.replace({ query: { project: route.query.project } })
+}, { immediate: true })
 async function retryFailed(p) {
   if (retryingId.value) return
   retryingId.value = p.id
@@ -191,9 +224,7 @@ const rows = computed(() => sorted().filter(hit).map((p) => {
   return {
     p, icon, kind: p.status === 'ready' ? (counts.length ? 'has' : 'new') : 'wait',
     dd: dday(p.date), counts, latest, scoringTo, // 이전 회차와의 점수 차는 홈에 표시하지 않음
-    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.'
-      : p.live && p.status === 'analyzing' ? fileStageLabel(p) : '',
-    percent: p.live ? documentProgress(p).percent : p.progress,
+    files: p.status === 'nofiles' ? '자료 등록 후 시작할 수 있습니다.' : '', // 업로드 · 파싱 · 임베딩 개수는 화면에 보이지 않음(진행률은 버튼에)
     // 시작 버튼: (심사위원을 바꿨으면) 질문 생성 중 → 시작
     step: prepStep(p),
   }
@@ -225,6 +256,13 @@ const recent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((
   .sort((a, b) => b.s.at - a.s.at).slice(0, 5)
   .map(({ p, s }) => ({ key: p.id + s.no, name: p.name, mode: s.mode, ml: MODES[s.mode].label, label: sessLabel(s), seq: s.seq || s.no, when: fmtMD(s.at), score: avgScore(sessionResult(p, s.no)).toFixed(1), to: `/proposals/${p.id}/sessions/${s.no}` })))
 
+// 자주 하는 실수: 최근 10회차
+const HABIT_N = 10
+const habitSessions = computed(() => store.proposals.flatMap((p) => (p.live ? [] : p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s }))))
+  .sort((a, b) => b.s.at - a.s.at).slice(0, HABIT_N))
+const habitN = computed(() => habitSessions.value.length)
+const habitList = computed(() => habits(habitSessions.value.map(({ p, s }) => sessionResult(p, s.no)), METRICS).slice(0, 3))
+
 async function doRemove() {
   const { id, name: n } = removing.value
   removing.value = null
@@ -239,7 +277,8 @@ async function doRemove() {
 /* 화면 높이(헤더 64 + 위아래 여백 48 제외)를 꽉 채움. 오른쪽 두 칸은 같은 크기, 칸 안 5줄도 같은 높이 */
 .hm-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
 /* 내 제안 상자: 제안 수만큼 늘어나다가 화면 높이(--fullH)에 닿으면 상자 안의 표만 스크롤 (머리줄은 고정) */
-.hm-box { max-height: var(--fullH); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); overflow: hidden }
+.hm-left { height: var(--fullH); display: flex; flex-direction: column; gap: 20px; min-width: 0 }
+.hm-box { flex: 1 1 auto; min-height: 260px; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); overflow: hidden }
 .hm-hd { flex: none }
 .hm-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable } /* 스크롤 자리를 처음부터 비워 둬서, 스크롤이 생겨도 표가 옆으로 밀리지 않음 */
 .hm-head { flex: none; overflow-y: hidden; scrollbar-gutter: stable; background: var(--soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
@@ -263,8 +302,8 @@ async function doRemove() {
 .hm-soon li, .hm-rec li { display: flex; align-items: center; gap: 14px; padding: 0; border-top: 1px solid var(--line); cursor: pointer; min-width: 0 }
 .hm-soon li:first-child, .hm-rec li:first-child { border-top: 0 }
 .hm-soon li > div, .hm-rec li > div { flex: 1; min-width: 0 }
-.hm-soon li > div b, .hm-rec li > div b { display: block; font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.hm-soon li > div small, .hm-rec li > div small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-soon li > div b, .hm-rec li > div b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 14px; line-height: 1.35; color: var(--ink); overflow: hidden; word-break: keep-all; overflow-wrap: anywhere }
+.hm-soon li > div small, .hm-rec li > div small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--ink3); word-break: keep-all; overflow-wrap: anywhere } /* 시간 · 제안 이름이 길면 줄바꿈 (잘리지 않게) */
 .hm-soon li:hover b, .hm-rec li:hover b { color: var(--pri) }
 .hm-soon li.done > div b { text-decoration: line-through; color: var(--ink3) } /* 완료한 일정 */
 .hm-day { width: 86px; flex: none; text-align: center; border-radius: 8px; padding: 5px 0; background: var(--chip); border-left: 3px solid var(--k, #3b82f6) } /* 분류 색 */
@@ -286,9 +325,9 @@ async function doRemove() {
 .hm-tools :deep(.sb-btn) { height: 36px; font-size: 13px; padding: 0 10px 0 12px }
 
 /* 칸 너비: 화면 폭에 따라 줄여서 제안 이름 칸이 항상 넉넉하게 */
-.hm-t .c-d { width: 150px } .hm-t .c-r { width: 136px } .hm-t .c-s { width: 184px } .hm-t .c-a { width: 144px } .hm-t .c-o { width: 84px }
+.hm-t .c-d { width: 132px } .hm-t .c-r { width: 124px } .hm-t .c-s { width: 112px } .hm-t .c-a { width: 150px } .hm-t .c-o { width: 76px }
 @media (max-width: 1439px) {
-  .hm-t .c-d { width: 136px } .hm-t .c-r { width: 122px } .hm-t .c-s { width: 128px } .hm-t .c-a { width: 132px } .hm-t .c-o { width: 76px }
+  .hm-t .c-d { width: 122px } .hm-t .c-r { width: 112px } .hm-t .c-s { width: 100px } .hm-t .c-a { width: 142px } .hm-t .c-o { width: 70px }
   .hm-t th, .hm-t td { padding-left: 10px; padding-right: 10px }
 }
 @media (max-width: 1360px) {
@@ -298,16 +337,31 @@ async function doRemove() {
 }
 @media (max-width: 1180px) {
   .hm-wrap { grid-template-columns: minmax(0, 1fr) 270px }
-  .hm-t .c-d { width: 122px } .hm-t .c-s { width: 112px } .hm-t .c-a { width: 124px } .hm-t .c-o { width: 72px }
-  .hm-act .btn.hm-wide { width: 100px }
+  .hm-t .c-d { width: 116px } .hm-t .c-s { width: 96px } .hm-t .c-a { width: 136px } .hm-t .c-o { width: 66px }
+
   .hm-hd { flex-wrap: wrap } .hm-q { width: 200px }
 }
 /* 좁은 창에서는 오른쪽 두 상자를 표 아래로 옮긴다. */
 @media (max-width: 1100px) {
   .hm-wrap { grid-template-columns: 1fr }
   .hm-side { position: static; display: grid; grid-template-columns: 1fr 1fr }
-  .hm-box { max-height: none }
+  .hm-left { height: auto } .hm-box { max-height: 70vh }
 }
+/* 자주 하는 실수 */
+.hm-habit { flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 18px 22px 10px; min-height: 0 }
+.hm-habit .hm-ch { justify-content: flex-start; gap: 10px; margin-bottom: 6px }
+.hm-habit .hm-ch small { font-size: 12px; color: var(--ink3) }
+/* 세 칸을 나란히 (가로로 길게 늘어지지 않게) */
+.hm-habit ul { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px }
+.hm-habit li { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line) }
+.hm-habit .hb-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.hm-habit li em { font-style: normal; font-size: 22px; font-weight: 800; color: var(--bad); font-variant-numeric: tabular-nums; line-height: 1 }
+.hm-habit li em small { font-size: 13px; font-weight: 700; margin-left: 1px }
+.hm-habit li b { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.45; word-break: keep-all }
+.hm-habit li span { font-size: 12px; line-height: 1.45; color: var(--ink3); word-break: keep-all }
+.hm-habit li .of { font-size: 11.5px; color: var(--ink3); white-space: nowrap }
+@media (max-width: 900px) { .hm-habit ul { grid-template-columns: 1fr } }
+.hm-habit .hm-empty2 { padding: 18px 0 14px }
 @media (max-width: 900px) {
   .hm-q { width: 150px }
   .hm-t .c-d { width: 0 }
@@ -338,7 +392,7 @@ async function doRemove() {
 .hm-t tbody tr:last-child td { border-bottom: 0 }
 .hm-name { display: flex; align-items: center; gap: 14px; min-width: 0 }
 .hm-name > div { min-width: 0 }
-.hm-name b { display: block; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-name b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 15px; font-weight: 700; line-height: 1.35; overflow: hidden; word-break: keep-all; overflow-wrap: anywhere } /* 이름이 길면 두 줄까지 (한 줄에서 잘리지 않게) */
 .hm-name small { display: block; margin-top: 3px; font-size: 13px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .hm-ic { width: 34px; height: 34px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; background: var(--seg); color: var(--ink3) }
 .hm-ic.has { background: var(--chip); color: var(--chipT) }
@@ -364,7 +418,10 @@ async function doRemove() {
 .hm-act .btn { min-width: 0 }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
 .hm-act .btn.sm { gap: 6px }
-.hm-act .btn.hm-wide { width: 120px; min-width: 0; padding: 0; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
+.hm-act .btn.hm-fail { color: var(--bad); border-color: var(--badLn); background: var(--badBg); gap: 4px } .hm-act .btn.hm-fail:hover { background: var(--bad); border-color: var(--bad); color: #fff }
+.hm-why { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--badBg); color: var(--ink); font-size: 13px; line-height: 1.6; text-align: left } .hm-why b { display: block; margin-bottom: 2px; color: var(--bad); font-size: 12px }
+.hm-why-sub { margin-top: 8px; font-size: 12.5px; color: var(--ink3) }
+.hm-act .btn.hm-wide { width: 100%; max-width: 132px; min-width: 0; padding: 0; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
 .hm-progress-label { white-space: normal; line-height: 1.15; text-align: center }
 .hm-question-status { display: block; margin-top: 4px; color: var(--ink3); font-size: 12px }
 .hm-gen { color: var(--chipT); background: var(--chip); border-color: transparent; gap: 7px }

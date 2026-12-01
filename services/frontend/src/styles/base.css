@@ -305,3 +305,5 @@
 .sig.bad{border-top:3px solid var(--bad)}.sig.act{border-top:3px solid var(--pri)}.sig.ok{border-top:3px solid var(--ok)}
 .ht td,.ht th{white-space:nowrap}.ht .n.lo{color:var(--bad)}.ht .lk{color:var(--pri);font-weight:600}.ht .dl{color:var(--ink3)}
 .tbl small{display:block;font-size:12px;color:var(--ink3)}.cntb{display:inline-block;font-weight:800;color:var(--bad);background:var(--badBg);border-radius:6px;padding:1px 8px}
+/* 테마를 바꾸는 순간: 색 전환 효과를 끔 (store.toggleTheme) */
+.thm-switch *, .thm-switch *::before, .thm-switch *::after { transition: none !important }

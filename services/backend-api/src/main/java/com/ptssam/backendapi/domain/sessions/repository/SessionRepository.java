@@ -293,7 +293,7 @@ public class SessionRepository {
                 JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
                 LEFT JOIN session_personas sp ON sp.session_id = s.id
                 LEFT JOIN personas person ON person.persona_id = sp.persona_id AND person.project_id = p.id
-                LEFT JOIN questions q ON q.persona_id = person.persona_id AND q.priority <> 0
+                LEFT JOIN prepared_questions q ON q.persona_id = person.persona_id
                 WHERE s.id = :sessionId AND s.status = 'IN_PROGRESS'
                 GROUP BY s.id
                 """).bind("sessionId", sessionId).mapValue(String.class).one();
@@ -316,12 +316,14 @@ public class SessionRepository {
                     FROM questions q
                     JOIN valid_participant vp ON vp.persona_id = q.persona_id
                     WHERE :questionRef IS NOT NULL AND q.metadata->>'questionRef' = :questionRef
+                      AND (q.session_id = :sessionId OR
+                           (q.session_id IS NULL AND q.metadata->>'sessionId' = CAST(:sessionId AS text)))
                     ORDER BY q.id
                     LIMIT 1
                 ),
                 inserted AS (
-                    INSERT INTO questions (persona_id, question_text, priority, metadata)
-                    SELECT vp.persona_id, :questionText, :priority, CAST(:metadata AS jsonb)
+                    INSERT INTO questions (session_id, persona_id, question_text, priority, metadata)
+                    SELECT :sessionId, vp.persona_id, :questionText, :priority, CAST(:metadata AS jsonb)
                     FROM valid_participant vp
                     WHERE NOT EXISTS (SELECT 1 FROM existing)
                     RETURNING id

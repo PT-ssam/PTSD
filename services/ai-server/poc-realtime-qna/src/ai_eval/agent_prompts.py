@@ -209,6 +209,7 @@ JUDGE_QUESTION_SET_PROMPT = """\
    - attitude: FRIENDLY · NEUTRAL · CHALLENGING 중 judge의 성향에 맞게.
 4. 제안서가 이미 구체적으로 답한 내용(PROPOSAL 근거에 계획·수치·절차가 그대로 있음)은 묻지 않습니다. 그 경우 아직 빠진 조건·범위·책임·수치만 좁혀서 묻습니다. 넓은 질문 하나가 좁은 질문을 포함하면 둘 중 하나만 만듭니다(한 질문에 한 쟁점).
 5. judge.business_elements(대표 담당 요소)를 먼저 다루되, 근거가 있으면 다른 요소도 물을 수 있습니다. 질문들이 한 요소에만 몰리지 않게 합니다. 이미 다른 위원이 물을 법한 일반 질문보다 당신 분야의 전문 질문을 우선합니다. presenter_expected_qa(발표자가 준비한 예상 질문)와 같은 질문은 피하되, 그 답변의 빈틈을 찌르는 질문은 좋습니다.
+   field_questions가 있으면 실제 심사·리허설에서 이 분야 위원이 던진 질문입니다(origin SELECTED = 사용자가 이 위원에게 연결한 자료, SIMILAR = 비슷한 현장 질문, same_project = 같은 사업). 그 관점·우려·말투·깊이를 참고해 실제 현장과 비슷한 질문을 만들되, 문장을 그대로 베끼지 말고 이번 RFP·제안서 근거(evidence_ids)로 뒷받침되는 질문만 만듭니다. 현장 질문의 수치·사실은 이번 사업의 사실로 쓰지 않습니다.
 6. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
 
 """ + _ELEMENTS_RULES

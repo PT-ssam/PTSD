@@ -138,6 +138,10 @@ def voice_map() -> dict[str, str]:
 def voice_for(openai_voice: str | None = None, judge_key: str | None = None, *, gemini_voice: str | None = None,
               gender: str | None = None) -> str:
     """위원키(J1, J1-…) → OpenAI 목소리 → Gemini 목소리 → 성별 → default 순으로 voice_id 를 찾는다."""
+    from .voice_casting import voice_id as korean_voice_id
+    korean = korean_voice_id(openai_voice)       # 위원별 한국어 목소리 배정(voice_casting.cast)
+    if korean:
+        return korean
     mapping = voice_map()
     seat = (judge_key or '').split('-')[0].lower()
     for key in (seat, openai_voice, gemini_voice, gender, 'default'):

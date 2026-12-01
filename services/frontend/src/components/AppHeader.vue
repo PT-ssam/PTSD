@@ -9,8 +9,7 @@
     <nav class="hnav">
       <span :class="{ on: nav === '홈' }" @click="router.push('/')"><Icon n="home" :s="15" />홈</span>
       <span :class="{ on: nav === '대시보드', dis: !dashTarget }" @click="goDash"><Icon n="chart" :s="15" />대시보드</span>
-      <!-- 현장데이터(도입 전 보유 데이터): 질문을 만드는 재료라 홈 · 대시보드와 한 묶음. 백엔드 API가 없어 목업에서만 -->
-      <span v-if="!LIVE" :class="{ on: nav === '현장데이터' }" @click="router.push('/data')"><Icon n="db" :s="15" />현장데이터</span>
+      <span :class="{ on: nav === '현장데이터' }" @click="router.push('/data')"><Icon n="db" :s="15" />현장데이터</span>
       <!-- 일정은 따로 쓰는 기능이라 얇은 세로선으로 구분 -->
       <i class="hnav-sep" aria-hidden="true" />
       <span :class="{ on: nav === '일정' }" @click="router.push('/calendar')"><Icon n="cal" :s="15" />일정</span>
@@ -24,7 +23,7 @@
       </span>
       <!-- 테마 전환: 다크일 때 해(라이트로), 라이트일 때 달(다크로) -->
       <button class="thm" :aria-label="store.theme === 'dark' ? '라이트 모드로' : '다크 모드로'" @click.stop="toggleTheme()"><!-- stop: 테마만 바꾸고 열려 있는 알림 · 메뉴는 그대로 -->
-        <Icon :n="store.theme === 'dark' ? 'sun' : 'moon'" :s="15" />
+        <Icon :n="store.theme === 'dark' ? 'sun' : 'moon'" :s="13" />
       </button>
     </div>
     <Transition name="um">
@@ -44,7 +43,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, ui, logout, toggleTheme, lastAt } from '../lib/store'
-import { LIVE } from '../lib/mode'
 import Icon from './Icon.vue'
 import MascotMark from './MascotMark.vue'
 import NotiBell from './NotiBell.vue'
@@ -85,7 +83,7 @@ async function doLogout() { menu.value = false; await logout(); router.push('/lo
 /* 로고 + 한글 이름 */
 .hbrand { color: #fff; font-size: 19px; font-weight: 800; letter-spacing: .06em; margin-right: 28px; white-space: nowrap }
 
-.thm { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+.thm { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer }
 .thm:hover { background: rgba(255, 255, 255, .22) }
 .admb { font-style: normal; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, .22); margin-left: 2px }

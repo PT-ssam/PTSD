@@ -17,7 +17,7 @@ export const MODES = {
 // 심사위원 직책
 export const RANKS = ['실무진', '팀장', '임원', '대학교수']
 export const RANK_OF = {
-  사업: '임원', 기술: '실무진', 수행: '팀장', 재무: '대학교수', 운영: '실무진',
+  사업: '대학교수', 기술: '실무진', 수행: '팀장', 재무: '임원', 운영: '실무진',
   보안: '팀장', 도메인: '대학교수',
 }
 // 예전 직책 이름 → 새 직책 (2026-11-23 확정: 실무진 · 팀장 · 임원 · 대학교수)
@@ -34,6 +34,7 @@ export const SUBS = {
   도메인: ['정책 · 제도', '업무 프로세스', '현장 적용'],
 }
 export const subsOf = (key) => SUBS[key] || []
+export const SUB_ALL = '분야 전체'
 
 export function normalizeSubs(seat) {
   if (Array.isArray(seat?.subs)) {

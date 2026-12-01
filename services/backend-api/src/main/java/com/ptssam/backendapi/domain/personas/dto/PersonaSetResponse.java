@@ -6,17 +6,18 @@ public record PersonaSetResponse(String personaSetId, List<Member> personas) {
 
     public record Member(String personaId, String name, int displayOrder, Choice position, Choice field,
                          Specialty specialty, List<Specialty> specialties,
-                         Choice gender, Choice affinity, String avatarId) {
+                         Choice gender, Choice affinity, String avatarId,
+                         String fieldDataId, String fieldDataTitle) {
         public Member(String personaId, String name, int displayOrder, Choice position, Choice field,
                       Specialty specialty, Choice gender, Choice affinity, String avatarId) {
             this(personaId, name, displayOrder, position, field, specialty,
-                    specialty == null ? List.of() : List.of(specialty), gender, affinity, avatarId);
+                    specialty == null ? List.of() : List.of(specialty), gender, affinity, avatarId, null, null);
         }
 
         public Member(String personaId, String name, int displayOrder, Choice position, Choice field,
                       Specialty specialty, Choice gender, Choice affinity) {
             this(personaId, name, displayOrder, position, field, specialty,
-                    specialty == null ? List.of() : List.of(specialty), gender, affinity, null);
+                    specialty == null ? List.of() : List.of(specialty), gender, affinity, null, null, null);
         }
     }
 

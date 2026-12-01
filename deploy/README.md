@@ -23,12 +23,26 @@ deploy/
 
 1. `develop` → `main` PR 병합
 2. `.github/workflows/deploy-<서비스>.yaml` 이 바뀐 경로를 보고 실행 → `_deploy.yaml` (캠퍼스 self-hosted runner `u1-6-deploy`)
+   - 먼저 `version` job(GitHub 러너)이 이번 배포 버전을 정한다 (아래 "버전 · 배포 태그")
 3. GitHub OIDC 로 AWS 역할(Secret `AWS_ROLE_ARN`)을 빌림 — 저장된 AWS 키 없음, `main` push 에서만 허용
 4. `services/<서비스>` 를 `linux/amd64` 로 빌드 → ECR `teams/u1-6/app:<서비스>-<커밋 7자리>` push (태그 덮어쓰기 불가, 같은 태그가 있으면 빌드 생략)
 5. `kubectl apply -k overlays/dev/common` → `kubectl apply -k overlays/dev/<서비스>` → `rollout status` → (backend-api) 접속 확인
+6. 배포 성공 시 `tag` job(GitHub 러너)이 git 태그 `<서비스>/v<버전>` 을 만든다
 
 - 서비스별 overlay 만 적용하므로 다른 서비스의 이미지를 덮지 않는다. concurrency 그룹은 서비스별(`deploy-u1-6-<서비스>`)이다. 같은 서비스는 최신 커밋만 대기하고, 서로 다른 서비스는 러너 1대에서 차례로 실행된다 (그룹을 하나로 묶으면 대기 중인 다른 서비스 배포가 취소된다).
 - `deploy/manual/` 과 문서만 바꾸면 배포가 실행되지 않는다 (workflow 감시 경로 밖).
+
+### 버전 · 배포 태그
+
+- 버전 형식은 `<큰 버전>.<두 자리 번호>` (예: `1.03`). **평소에는 `VERSION` 파일을 고치지 않는다.** 배포할 때마다 CI 가 자동으로 +0.01 한다.
+- 계산: 이 커밋에 이미 `<서비스>/v*` 태그가 있으면 그 버전(Re-run), 없으면 `max(마지막 태그 + 0.01, services/<서비스>/VERSION)`. `x.99` 다음은 `(x+1).00`.
+- 큰 버전을 바꿀 때만 `services/<서비스>/VERSION` 을 올린다 (예: `2.00`). 다음 배포부터 `2.00`, `2.01` … 로 이어진다.
+- 배포가 실패하면 태그를 만들지 않으므로, 다음 배포가 같은 번호를 다시 쓴다.
+- 버전은 이미지 라벨 `org.opencontainers.image.version` · Actions 실행 요약 · git 태그에 남는다. **ECR 이미지 태그는 그대로 `<서비스>-<커밋>`** 이다 (안내문 규칙).
+- 태그는 "배포한 순번"이다. 태그가 없던 예전 커밋을 다시 배포하면 새 번호가 붙으므로, 번호가 크다고 코드가 더 최신인 것은 아니다.
+- 권한: `version` job 은 `contents: read`, `tag` job 만 `contents: write` 이고 둘 다 GitHub 러너에서 API 만 호출한다(저장소 코드 실행 없음). 캠퍼스 러너의 `deploy` job 은 `contents: read` 그대로라 쓰기 토큰이 러너 PC 에 닿지 않는다. 호출 workflow 의 `contents: write` 는 상한선이므로, `_deploy.yaml` 의 job 마다 `permissions` 를 반드시 적는다(빠지면 write 를 물려받음).
+- **실패해도 배포는 막지 않는다.** `version` job 이 실패하면 예전처럼 `VERSION` 파일 값으로 배포하고 태그는 남기지 않는다(실행 화면에 경고). `tag` job 이 실패해도(권한·Rulesets 등) 경고만 남기고 workflow 는 성공으로 끝난다.
+- 확인: `git fetch --tags && git tag -l 'ai-server/*' --sort=-v:refname | head`
 
 ## 수정 규칙
 
@@ -121,7 +135,7 @@ BE RollingUpdate 중 추가 BE 파드 한 개까지 포함하면 limits 는 CPU 
 ### ai-server 처음 켤 때
 1. `ai-api-secrets` 생성(위 명령). `document-job-tokens` 는 backend-api 와 같은 것을 쓴다
 2. PVC · NetworkPolicy 적용: `kubectl apply -f deploy/manual/` (이미 있으면 건너뜀)
-3. develop → main 병합 시 `Deploy ai-server` workflow 가 빌드·배포 (`services/ai-server/VERSION`)
+3. develop → main 병합 시 `Deploy ai-server` workflow 가 빌드·배포 (버전은 자동, 위 "버전 · 배포 태그")
 4. 확인: `kubectl -n u1-6 get pod -l app=ai-server`, `kubectl -n u1-6 exec deploy/ai-server -- curl -s localhost:8000/health/ready`
 
 ### AI 작업 상태 저장 (PTSD-254)
@@ -130,7 +144,7 @@ AI 서버는 DB 에 직접 접근하지 않는다. 작업 상태(BE↔AI ID 연�
 
 ## 배포 · 롤백
 
-- **배포**: `develop` → `main` 병합 (위 "배포 흐름"). 결과는 Actions 실행 요약에 이미지·버전·커밋이 남는다.
+- **배포**: `develop` → `main` 병합 (위 "배포 흐름"). 결과는 Actions 실행 요약에 이미지·버전·커밋이 남고, git 태그 `<서비스>/v<버전>` 이 생긴다.
 - **롤백 (기본)**: 문제 된 병합 커밋을 revert 하는 PR 을 `main` 에 병합한다. 새 커밋으로 다시 빌드·배포된다.
 - **롤백 (긴급)**: `kubectl -n u1-6 rollout undo deployment/<서비스>` 로 직전 이미지로 즉시 되돌린 뒤 revert PR 을 올린다. 다음 `main` 배포가 덮어쓰므로 revert 없이 끝내지 않는다.
   - PTSD-70 수동 재시도를 활성화한 환경에서는 [수동 재시도 롤백 점검](../services/backend-api/readme.md#수동-재시도-배포-롤백)이 통과한 뒤 진행한다.

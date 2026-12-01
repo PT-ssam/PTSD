@@ -17,7 +17,7 @@ test('built-in faces follow the affinity: friendly smiles, challenging frowns', 
 
 test('accuracy is N/A for answers without factual claims and is left out of averages', async () => {
   const { sessionResult, meanOf } = await import('../src/lib/scoring.js')
-  const res = sessionResult({ id: 'na', template: 'B', sessions: [{ no: 1, setup: { cats: [], panel: [{ key: '도메인' }, { key: '기술' }] } }] }, 1)
+  const res = sessionResult({ id: 'na', template: 'B', sessions: [{ no: 1, setup: { cats: [], panel: [{ key: '사업' }, { key: '기술' }] } }] }, 1)
   const q = res.questions.find((x) => x.title === '발주기관의 핵심 문제')
   assert.equal(q.scores[0], null)
   assert.ok(q.scores.slice(1).every(Number.isFinite))

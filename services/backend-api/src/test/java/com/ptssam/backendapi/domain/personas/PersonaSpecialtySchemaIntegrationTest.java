@@ -104,7 +104,7 @@ class PersonaSpecialtySchemaIntegrationTest {
         Long specId = specialtyIds(projectA, financeFieldId).get(0);
         Long personaId = insertPersona(projectA, financeFieldId, specId);
 
-        String v007 = new ClassPathResource("db/migration/V007__persona_fields_and_multi_specialties.sql")
+        String v007 = new ClassPathResource("db/migration/V010__persona_fields_and_multi_specialties.sql")
                 .getContentAsString(StandardCharsets.UTF_8);
         database.sql("""
                 INSERT INTO persona_specialties (persona_id, project_id, persona_field_id, project_persona_specialty_id)
