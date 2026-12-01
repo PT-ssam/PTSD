@@ -139,8 +139,19 @@ class TurnHandler(Protocol):
     async def on_session_start(self, ctx: SessionContext) -> dict:
         """컨텍스트 로드 → session.ready data(personas, totalMainQuestions …) 반환. 실패 시 예외(CONTEXT_LOAD_FAILED)."""
 
-    async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None) -> None:
-        """VAD/Smart Turn/NO_SPEECH/MAX_ANSWER로 턴이 끝남. 다음 질문을 즉시 send_question 하고 판정은 백그라운드."""
+    async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None, *,
+                          audio: bytes | None = None, stt: dict | None = None) -> None:
+        """VAD/Smart Turn/NO_SPEECH/MAX_ANSWER로 턴이 끝남. 다음 질문을 즉시 send_question 하고 판정은 백그라운드.
+
+        12/01 추가(키워드, 선택): audio = 이 턴의 16 kHz 모노 PCM s16le(보고서용 최종 전사 · 턴 음성 저장),
+        stt = 실시간 전사 정보({source, stt_ms, keyterms, model_versions …}). 오디오 계층은 구현이 이 인자를 받을 때만
+        넘긴다(받지 않는 예전 구현은 그대로 동작). transcript 는 실시간 전사이고 판단은 이것만 쓴다."""
+
+    # 선택 훅(있을 때만 오디오 계층이 부른다)
+    #   async def on_turn_interrupted(self, turn_id, *, audio, stt=None) -> None
+    #       끼어들기로 끊긴 턴의 음성. 실시간 partial 로 남은 답변에 붙여 보고서용 최종 전사를 돌린다.
+    #   stt_keyterms: list[str] | None
+    #       실시간 스트리밍 STT 에 넘길 keyterm(제안 용어 사전). None 이면 오디오 계층 기본값.
 
     async def on_answer_finish(self, turn_id: str) -> None:
         """FE answer.finish(수동 종료) — 오디오 계층이 turn.end reason=MANUAL을 보낸 뒤 호출."""
