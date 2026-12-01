@@ -181,3 +181,13 @@ export async function notificationStream(signal) {
   }
   return response
 }
+
+export const admin = {
+  listUsers: () => request('GET', '/admin/users'),
+  createUser: (body) => request('POST', '/admin/users', { body }),
+  updateRole: (userId, role) => request('PATCH', `/admin/users/${userId}/role`, { body: { role } }),
+  resetPassword: (userId, password) => request('POST', `/admin/users/${userId}/reset-password`, { body: { password } }),
+  deleteUser: (userId) => request('DELETE', `/admin/users/${userId}`),
+  overview: () => request('GET', '/admin/overview'),
+  projects: (limit = 50) => request('GET', `/admin/projects?limit=${limit}`),
+}
