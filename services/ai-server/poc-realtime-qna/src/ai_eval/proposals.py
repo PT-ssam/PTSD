@@ -2034,9 +2034,11 @@ def purge_proposal(project_id: str) -> bool:
     _purge_round_question_sets(project_id)
     lab_store.delete_project_files(project_id)
     shutil.rmtree(_files_dir(project_id), ignore_errors=True)
+    from . import turn_audio
     for session_id in session_ids:
         if re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session_id):
             shutil.rmtree(lab_store.data_root() / 'audio' / session_id, ignore_errors=True)
+            turn_audio.delete_round(session_id)          # 음성 회차 턴 음성(S3, never raises)
     _cleanup_deleted_vectors(project_id, session_ids)
     try:
         from .interfaces import open_doc_store

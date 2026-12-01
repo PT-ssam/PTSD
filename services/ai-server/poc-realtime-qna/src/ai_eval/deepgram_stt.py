@@ -6,6 +6,12 @@
   - 일반 외래어까지 넣은 사전2(77개)는 용어 적중이 오히려 떨어졌고(57/91), 후처리 교정은 거의 효과가 없었다.
   → keyterm 은 제안 용어 사전의 약어 · 요구사항 ID · 고유 복합어만 넣고 숫자 용어와 일반어는 뺀다.
 
+12/01 두 갈래(PTSS_Nova16_Report, 녹음 24개 × 16조건):
+  ① 실시간(판단용) = 03번: 스트리밍 + 문서 keyterm 49개 + 후처리 OFF. 단문/2분/5분 일치율 82.71/95.95/95.71%,
+     표시 지연 중앙값 0.38/0.39/1.08초. 세션 시작 때 제안 용어 사전을 한 번 읽어 스트림마다 넘긴다.
+  ② 정확도(보고서용) = 11번: 턴이 끝난 뒤 WAV 를 REST 로 + 문서 keyterm + 후처리 OFF. 86.75/98.01/97.29%,
+     전문용어 82/91. 15번(문서+HiKE 77개, 81/91)은 PTSSAM_DEEPGRAM_FINAL_EXTRA_KEYTERMS 로 켤 수 있다.
+
 환경 변수
   DEEPGRAM_API_KEY                   키(사용자가 Secret/.env 에 직접 넣는다. 코드·로그에 남기지 않는다)
   PTSSAM_DEEPGRAM_MODEL              기본 nova-3
@@ -15,6 +21,9 @@
   PTSSAM_DEEPGRAM_KEYTERMS_MAX       keyterm 상한(기본 50. Deepgram 한도는 요청당 약 500토큰)
   PTSSAM_STT_KEYTERMS                모든 세션에 더할 keyterm(쉼표 구분)
   PTSSAM_DEEPGRAM_FINAL_TIMEOUT_SEC  턴 종료 후 최종 결과 대기 상한(기본 5초). 넘기면 REST → 대체 엔진
+  PTSSAM_DEEPGRAM_FINAL_EXTRA_KEYTERMS  ②(보고서용 REST)에만 더할 일반 용어(쉼표 구분, 기본 없음 = 11번).
+                                     HiKE 28개를 넣으면 15번 조건. 스트리밍(①)에는 들어가지 않는다
+  PTSSAM_DEEPGRAM_FINAL_EXTRA_MAX    위 추가 용어 상한(기본 30)
 """
 from __future__ import annotations
 
@@ -82,6 +91,22 @@ def select_keyterms(terms: Iterable[str] = (), *, limit: int | None = None) -> l
     return out
 
 
+def final_keyterms(terms: Iterable[str] = ()) -> list[str]:
+    """②(보고서용 REST) keyterm: 스트리밍과 같은 문서 용어(select_keyterms) 뒤에 PTSSAM_DEEPGRAM_FINAL_EXTRA_KEYTERMS 를
+    붙인다. 기본은 추가 용어가 없어 11번 조건과 같다."""
+    base = select_keyterms(terms)
+    extra = [t.strip() for t in os.environ.get('PTSSAM_DEEPGRAM_FINAL_EXTRA_KEYTERMS', '').split(',') if t.strip()]
+    seen = {t.casefold() for t in base}
+    added: list[str] = []
+    for term in extra:
+        if term.casefold() not in seen:
+            seen.add(term.casefold())
+            added.append(term)
+        if len(added) >= _int_env('PTSSAM_DEEPGRAM_FINAL_EXTRA_MAX', 30):
+            break
+    return base + added
+
+
 def params(keyterms: Sequence[str] = (), *, stream: bool) -> list[tuple[str, object]]:
     items: list[tuple[str, object]] = [
         ('model', os.environ.get('PTSSAM_DEEPGRAM_MODEL', 'nova-3').strip() or 'nova-3'),
@@ -117,9 +142,21 @@ def sniff_content_type(audio: bytes) -> str:
     return 'audio/*'
 
 
+def model_versions(metadata: dict | None) -> list[str]:
+    """응답 metadata.model_info 의 모델 빌드(예: 2026-08-04.771). 스트리밍과 REST 빌드가 다를 수 있어 전사와 함께 남긴다."""
+    info = (metadata or {}).get('model_info') or {}
+    return sorted({str(item.get('version')) for item in info.values() if isinstance(item, dict) and item.get('version')})
+
+
 def transcribe_bytes(audio: bytes, keyterms: Sequence[str] = (), *, content_type: str = 'audio/wav',
                      timeout: float = 60.0) -> str:
     """파일 전사(REST). wav·webm·mp3 등 컨테이너는 Deepgram 이 알아서 읽는다."""
+    return transcribe_bytes_detailed(audio, keyterms, content_type=content_type, timeout=timeout)['text']
+
+
+def transcribe_bytes_detailed(audio: bytes, keyterms: Sequence[str] = (), *, content_type: str = 'audio/wav',
+                              timeout: float = 60.0) -> dict:
+    """transcribe_bytes + 기록용 정보: {text, model_versions, request_id, stt_ms, keyterms}."""
     key = api_key()
     if not key:
         raise DeepgramError('DEEPGRAM_API_KEY is not set')
@@ -133,10 +170,13 @@ def transcribe_bytes(audio: bytes, keyterms: Sequence[str] = (), *, content_type
         raise DeepgramError(f'Deepgram request failed: {type(exc).__name__}') from exc
     if response.status_code != 200:
         raise DeepgramError(f'Deepgram HTTP {response.status_code}')
-    text = _transcript(response.json())
-    logger.info('deepgram rest %d bytes -> %d chars in %dms', len(audio), len(text),
-                round((time.perf_counter() - started) * 1000))
-    return text
+    payload = response.json()
+    text = _transcript(payload)
+    stt_ms = round((time.perf_counter() - started) * 1000)
+    logger.info('deepgram rest %d bytes -> %d chars in %dms', len(audio), len(text), stt_ms)
+    metadata = payload.get('metadata') if isinstance(payload, dict) else None
+    return {'text': text, 'model_versions': model_versions(metadata),
+            'request_id': (metadata or {}).get('request_id'), 'stt_ms': stt_ms, 'keyterms': len(keyterms)}
 
 
 class DeepgramStream:
@@ -171,6 +211,14 @@ class DeepgramStream:
     @property
     def text(self) -> str:
         return ' '.join(self._segments[t] for t in sorted(self._segments)).strip()
+
+    @property
+    def model_versions(self) -> list[str]:
+        """끝난 스트림의 Metadata 에 적힌 모델 빌드(없으면 빈 목록)."""
+        meta = self._metadata
+        if meta is None or not meta.done() or meta.cancelled() or meta.exception() is not None:
+            return []
+        return model_versions(meta.result())
 
     def _fail(self, message: str) -> None:
         self.failed = True

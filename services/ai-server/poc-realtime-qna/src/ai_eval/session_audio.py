@@ -32,6 +32,13 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
   · 답변이 PTSSAM_MAX_ANSWER_SEC를 넘으면 MAX_ANSWER
   · TTS 송출 중에는 듣지 않는다(끼어들기 없음)
 
+STT 두 갈래(12/01, deepgram_stt 모듈 설명)
+  ① 실시간: 턴마다 Deepgram 스트리밍(+ 턴 로직이 세션 시작 때 읽은 제안 용어 keyterm, handler.stt_keyterms) → transcript.
+     판단(luna)은 이것만 쓴다.
+  ② 보고서용: 턴이 끝나면 그 턴의 PCM 을 on_turn_end(audio=, stt=)로 넘긴다. 턴 로직(rounds 'stt' 작업)이 WAV 로 저장하고
+     Deepgram REST 로 다시 전사한다. 끼어들기로 끊긴 턴도 on_turn_interrupted(audio=)로 넘긴다(그것도 대답).
+     이 인자 · 훅을 받지 않는 예전 턴 로직에는 넘기지 않는다.
+
 환경 변수
   DOCUMENT_JOB_DISPATCH_TOKEN  WS 핸드셰이크 Bearer(없으면 PTSSAM_INTERNAL_TOKEN). 둘 다 없으면
                                PTSSAM_WS_ALLOW_NO_TOKEN=on(로컬)일 때만 접속을 받는다
@@ -53,6 +60,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import io
 import json
 import logging
@@ -239,6 +247,15 @@ def chain_directed(*engines):
     return synthesize
 
 
+def _accepts(fn: Any, name: str) -> bool:
+    """fn 이 키워드 인자 name 을 받는가(예전 구현 · 테스트 가짜에는 새 인자를 넘기지 않는다)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def interruptions_enabled() -> bool:
     """PTSSAM_INTERRUPTIONS: on(기본) | off. 켜져 있어도 판단 조건은 턴 로직이 정한다."""
     return os.environ.get('PTSSAM_INTERRUPTIONS', 'on').strip().lower() not in ('off', '0', 'false')
@@ -256,11 +273,12 @@ def session_stt() -> str:
     return 'deepgram' if deepgram_stt.configured() else 'sensevoice'
 
 
-def deepgram_transcribe(pcm: bytes) -> str:
-    """턴 전체 REST 전사(스트림 실패 · 스트리밍 꺼짐). 그것도 실패하면 SenseVoice."""
+def deepgram_transcribe(pcm: bytes, keyterms: list[str] | None = None) -> str:
+    """턴 전체 REST 전사(스트림 실패 · 스트리밍 꺼짐). 그것도 실패하면 SenseVoice.
+    keyterms: 세션의 제안 용어 keyterm(없으면 고정 용어만)."""
     from . import deepgram_stt
     try:
-        return deepgram_stt.transcribe_pcm(pcm)
+        return deepgram_stt.transcribe_pcm(pcm, deepgram_stt.select_keyterms() if keyterms is None else keyterms)
     except Exception as exc:
         logger.warning('deepgram REST failed (%s); falling back to SenseVoice', type(exc).__name__)
         return sensevoice_transcribe(pcm)
@@ -702,14 +720,35 @@ class AudioSession:
         self.partial_text = ''
         if self.engines.stream_factory is None:
             return
+        keyterms = self._keyterms()
         try:
-            self._stream = self.engines.stream_factory(self._on_partial)
+            if keyterms is not None and _accepts(self.engines.stream_factory, 'keyterms'):
+                self._stream = self.engines.stream_factory(self._on_partial, keyterms=keyterms)
+            else:
+                self._stream = self.engines.stream_factory(self._on_partial)
             self._stream_turn = turn_id
         except Exception:
             logger.warning('streaming STT unavailable for turn %s; using whole-answer STT', turn_id, exc_info=True)
 
     async def _on_partial(self, text: str) -> None:
         self.partial_text = text
+
+    def _keyterms(self) -> list[str] | None:
+        """턴 로직이 세션 시작 때 읽어 둔 제안 용어 keyterm(아직 없으면 None → 엔진 기본값)."""
+        terms = getattr(self.handler, 'stt_keyterms', None)
+        return list(terms) if isinstance(terms, (list, tuple)) else None
+
+    def _live_stt(self, metrics: dict) -> dict:
+        """on_turn_end 에 넘길 실시간 전사 정보(판단용 ①). 보고서용 ② 정보는 rounds 가 따로 남긴다."""
+        keyterms = self._keyterms()
+        return {'source': metrics.get('stt') or 'whole-answer', 'stt_ms': metrics.get('stt_ms'),
+                'keyterms': len(keyterms) if keyterms is not None else None}
+
+    async def _hand_over_interrupted(self, turn_id: str, audio: bytes, stt: dict) -> None:
+        try:
+            await self.handler.on_turn_interrupted(turn_id, audio=audio, stt=stt)
+        except Exception:
+            logger.warning('on_turn_interrupted failed for turn %s', turn_id, exc_info=True)
 
     async def _interruption_watch(self, turn_id: str) -> None:
         """답변을 듣는 동안 PTSSAM_INTERRUPT_CHECK_SEC(기본 4초)마다 턴 로직에 끼어들기를 묻는다.
@@ -740,6 +779,10 @@ class AudioSession:
         self._listening = None
         self._drop_stream()
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
+        # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
+        if hasattr(self.handler, 'on_turn_interrupted') and self._collector.speech_started:
+            self._spawn(self._hand_over_interrupted(turn_id, bytes(self._collector.audio),
+                                                    {'source': 'interrupted-partial', 'keyterms': None}))
         try:
             await self.handler.send_interruption(question)
         except Exception:
@@ -806,6 +849,7 @@ class AudioSession:
             try:
                 transcript = await stream.finish()
                 metrics['stt'] = 'stream'
+                metrics['stt_model_versions'] = getattr(stream, 'model_versions', None) or None
             except Exception as exc:
                 logger.warning('streaming STT failed for turn %s (%s); re-transcribing the whole answer',
                                turn_id, type(exc).__name__)
@@ -817,13 +861,30 @@ class AudioSession:
             transcript = ''
             if audio and reason != 'NO_SPEECH':
                 started = time.perf_counter()
+                keyterms = self._keyterms()
                 try:
-                    transcript = await asyncio.to_thread(self.engines.transcribe, audio)
+                    if keyterms is not None and _accepts(self.engines.transcribe, 'keyterms'):
+                        transcript = await asyncio.to_thread(self.engines.transcribe, audio, keyterms=keyterms)
+                    else:
+                        transcript = await asyncio.to_thread(self.engines.transcribe, audio)
+                    metrics['stt'] = 'whole-answer'
                 except Exception:
                     logger.warning('STT failed for turn %s; passing empty transcript', turn_id, exc_info=True)
                 metrics['stt_ms'] = round((time.perf_counter() - started) * 1000)
         try:
-            await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms)
+            if _accepts(self.handler.on_turn_end, 'stt'):
+                if reason == 'NO_SPEECH':
+                    stt = {'source': 'no-speech'}
+                elif not audio and metrics.get('stt') is None:
+                    stt = {'source': 'text'}            # answer.text(개발용)
+                else:
+                    stt = self._live_stt(metrics)
+                if metrics.get('stt_model_versions'):
+                    stt['model_versions'] = metrics['stt_model_versions']
+                await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms,
+                                               audio=audio if audio and reason != 'NO_SPEECH' else None, stt=stt)
+            else:
+                await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms)
         except Exception:
             logger.exception('on_turn_end failed for turn %s', turn_id)
         metrics_logger.info(json.dumps({'sessionId': self.ctx.session_id if self.ctx else None, 'turnId': turn_id,
