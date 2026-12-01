@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -2575,8 +2575,10 @@ parser = [
     { name = "psutil" },
     { name = "pymupdf" },
 ]
-voice-lab = [
+stt-lab = [
     { name = "faster-whisper" },
+]
+voice-lab = [
     { name = "laya" },
     { name = "onnxruntime" },
     { name = "sherpa-onnx" },
@@ -2597,7 +2599,7 @@ requires-dist = [
     { name = "docling", marker = "extra == 'parser'", specifier = ">=2" },
     { name = "faiss-cpu", specifier = ">=1.15.1" },
     { name = "fastapi", specifier = ">=0.162.0" },
-    { name = "faster-whisper", marker = "extra == 'voice-lab'", specifier = ">=1.2.1" },
+    { name = "faster-whisper", marker = "extra == 'stt-lab'", specifier = ">=1.2.1" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "hwp-hwpx-parser", marker = "extra == 'parser'", specifier = "==1.0.0" },
     { name = "jsonschema", specifier = ">=4.25.1" },
@@ -2627,7 +2629,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
     { name = "websockets", specifier = ">=17.4" },
 ]
-provides-extras = ["file-jobs", "parser", "bge", "voice-lab"]
+provides-extras = ["file-jobs", "parser", "bge", "voice-lab", "stt-lab"]
 
 [package.metadata.requires-dev]
 dev = [

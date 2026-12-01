@@ -190,7 +190,10 @@ class HotwordPlumbingTest(unittest.TestCase):
         self.assertLessEqual(len(' ' + _HotwordEngine.calls[-1]['hotwords']), T.HOTWORD_TOKEN_BUDGET)
 
     def test_installed_faster_whisper_supports_hotwords(self):
-        from faster_whisper import WhisperModel
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError:
+            self.skipTest('faster-whisper 는 실험용 extra(stt-lab)에만 있다')
         self.assertEqual(web_demo._transcribe_hint_parameter(WhisperModel), 'hotwords')
 
 

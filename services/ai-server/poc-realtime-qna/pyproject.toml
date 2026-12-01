@@ -34,14 +34,17 @@ dependencies = [
 file-jobs = ["celery[redis]>=5.4,<6", "openpyxl>=3.1,<4", "defusedxml>=0.7,<1"]
 # 파일 파서(src/ptssam_parser): PDF(pymupdf, AGPL) · HWP · DOCX·PPTX(docling) · 그림 처리. DOC·PPT 는 LibreOffice(이미지 apt)로 변환
 parser = ["pymupdf>=1.24", "psutil>=5.9", "pillow>=10", "hwp-hwpx-parser==1.0.0", "docling>=2"]
+# 로컬 BGE-M3. 운영 ai-server 이미지에는 넣지 않는다(원격 임베딩 FILE_EMBEDDING_URL 사용). 임베딩 서버(Dockerfile.inference)용
 bge = ["sentence-transformers>=3.0"]
+# 음성 회차 런타임: sherpa-onnx(SenseVoice 대체 STT · Silero VAD) · onnxruntime(Smart Turn)
 voice-lab = [
-    "faster-whisper>=1.2.1",
     "laya>=0.4.22",
     "onnxruntime>=1.31.1",
     "sherpa-onnx>=2.0.1",
     "tokenizers>=0.23.3",
 ]
+# 실험용 로컬 STT(faster-whisper). 운영 이미지에는 넣지 않는다 — PoC 화면(web_demo)·답변 재전사 실험에서만 쓴다
+stt-lab = ["faster-whisper>=1.2.1"]
 
 [dependency-groups]
 dev = [
