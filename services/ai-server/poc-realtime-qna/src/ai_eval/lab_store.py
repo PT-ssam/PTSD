@@ -278,8 +278,6 @@ _PROJECT_CHILD_DELETES = (
     'DELETE FROM lab_practice_quiz WHERE project_id=?',
     'DELETE FROM lab_practice_scores WHERE project_id=?',
     'UPDATE lab_schedules SET project_id=NULL WHERE project_id=?',   # 개인 일정은 남기고 제안 연결만 끊음
-    'DELETE FROM lab_term_dictionary WHERE project_id=?',            # 용어 사전
-    'DELETE FROM lab_term_vocab WHERE project_id=?',
 )
 
 
@@ -301,6 +299,8 @@ def purge_proposal_rows(project_id: str) -> bool:
             except sqlite3.OperationalError as exc:
                 if 'no such table' not in str(exc).lower():
                     raise
+    from .term_dictionary import purge_project as purge_terms   # 용어 사전(ai_records)
+    purge_terms(project_id)
     ANALYSIS.delete(key(project_id))
     PROJECTS.delete(key(project_id))
     return True

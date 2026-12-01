@@ -6,7 +6,7 @@ Columns (사용자 정의, docs/sprint-1123/10-agent-architecture.md §4):
   분류 category (심사위원) · 유형 question_type · 판정 유무 judgment_status (미판정 / 완료 / 미완료 / 보류) ·
   신뢰도 confidence · 사용자 지수 user_index
 
-Learning signals (lab_question_stats, doc_store):
+Learning signals (doc_store.question_stats → ai_records question_stats):
   신뢰도 confidence  = 1 − (1 − C0)·exp(−field_hits / K_FIELD)      C0 = 0.5 prior; a question that really came up
                        in the field (record_field_feedback) climbs toward 1.
   사용자 지수 user_index = (incomplete + hold·W_HOLD + PRIOR_FAIL) / (asked + PRIOR_N)
