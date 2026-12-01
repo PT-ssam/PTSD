@@ -1,6 +1,6 @@
 # 기능·비기능 원장 관리
 
-기존 기능 112개와 비기능 조건 11개를 `registry.json`으로 옮겼습니다. 원래 FR/NFR ID를 유지합니다.
+기능 121개와 비기능 조건 16개를 `registry.json`으로 관리합니다. 기존 FR/NFR ID는 유지하며, 최신 검토 내역은 `reviews/2026-12-01.md`에 기록했습니다.
 팀원은 기존 방식대로 개발·커밋·PR을 진행합니다. 커밋 메시지나 제품 코드에 요구사항 번호를 적을 필요가 없습니다.
 
 ## 업무 분류
@@ -130,3 +130,4 @@ python tools/feature_registry/manage.py export
 수동 workflow 목록에는 기본 브랜치에 반영된 뒤 나타납니다. 기본 브랜치가 develop인 이 저장소에서는 develop 병합 후 실행합니다.
 워크플로 timeout은 5분, 산출물 보관은 7일로 제한했습니다. 실행 사용량은 저장소 소유 계정의 Actions 제공량에 포함됩니다.
 AI API 비용과 Google API 인증은 필요하지 않습니다. GitHub 호스팅 실행기의 초과 사용 비용은 별개입니다.
+
