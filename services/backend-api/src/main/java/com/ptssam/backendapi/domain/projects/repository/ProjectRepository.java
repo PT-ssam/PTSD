@@ -301,7 +301,7 @@ public class ProjectRepository {
         // 파일과 회차를 따로 집계해 여러 파일과 회차가 있는 프로젝트도 한 행으로 반환한다.
         // 회차 번호는 모드별 시작 순서, 점수 순서는 모드와 무관하게 평가 완료 시각을 기준으로 한다.
         return databaseClient.sql("""
-            SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
+            SELECT p.id, p.title, p.status::text AS status, p.analysis_attempt, p.created_at, p.presentation_at,
                    f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed, f.embedded, f.indexed,
                    p.status = 'READY' AND EXISTS (
                        SELECT 1
@@ -456,6 +456,7 @@ public class ProjectRepository {
                 row.get("id", Long.class).toString(),
                 row.get("title", String.class),
                 ProjectStatus.valueOf(row.get("status", String.class)),
+                row.get("analysis_attempt", Long.class),
                 createdAt(row), utc(row, "presentation_at"),
                 Map.of(ProjectFileType.RFP, row.get("rfp", Long.class),
                         ProjectFileType.PROPOSAL, row.get("proposal", Long.class),
