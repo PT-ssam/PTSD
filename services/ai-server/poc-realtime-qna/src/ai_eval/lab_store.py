@@ -164,7 +164,7 @@ def get_report(session_id: str) -> dict | None:
 # 소유자 검사가 필요한 함수는 owner_id 를 명시적으로 받는다.
 
 _PROPOSAL_FIELDS = ('id', 'title', 'owner_id', 'created_at', 'updated_at', 'presentation_date', 'status', 'progress',
-                   'stage', 'error', 'analysis_started_at')
+                   'stage', 'error', 'analysis_started_at', 'be_scope')
 
 
 def _proposal(row: dict, with_analysis: bool = True) -> dict:
@@ -182,7 +182,9 @@ def data_root() -> Path:
     return Path(os.environ.get('PTSSAM_LAB_DB_PATH', '~/.local/share/ptssam/ai-lab.sqlite3')).expanduser().parent
 
 
-def create_proposal(title: str, presentation_date: str | None, owner_id: str | None, started_at: str) -> str:
+def create_proposal(title: str, presentation_date: str | None, owner_id: str | None, started_at: str,
+                    be_scope: dict | None = None) -> str:
+    """be_scope: BE 초안 작업에서 만든 제안이면 BE 원문 검색 범위(be_evidence.scope_from_request)."""
     title = title.strip()
     if not title or len(title) > 255:
         raise ValueError('제안서 이름은 1~255자여야 합니다.')
@@ -190,7 +192,7 @@ def create_proposal(title: str, presentation_date: str | None, owner_id: str | N
     PROJECTS.put(key(project_id), {'id': project_id, 'title': title, 'owner_id': owner_id, 'created_at': now,
                                    'updated_at': now, 'deleted_at': None, 'presentation_date': presentation_date,
                                    'status': 'ANALYZING', 'progress': 0, 'stage': '문서 읽기', 'error': None,
-                                   'analysis_started_at': started_at, 'seq': now_seq()})
+                                   'analysis_started_at': started_at, 'seq': now_seq(), 'be_scope': be_scope})
     return project_id
 
 
