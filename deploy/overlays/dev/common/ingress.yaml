@@ -26,7 +26,25 @@ spec:
             pathType: Prefix
             backend:
               service: { name: backend-api, port: { number: 8080 } }
-          # 화면(프론트엔드). 더 긴 경로인 /api 가 먼저 매칭되므로 API 요청은 backend-api 로 간다
+---
+# 화면(프론트엔드). /api 와 Ingress 를 나눈 이유: 화면에만 접속 비밀번호(basic auth, basic-auth.yaml)를 걸 수 있게.
+# 같은 호스트라 경로가 더 긴 /api(web)가 먼저 매칭되므로 API 요청은 backend-api 로 간다
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web-front
+  annotations:
+    # 클러스터 정책: 값 그대로 필수. 서비스는 캠퍼스 네트워크에서만 열린다
+    nginx.ingress.kubernetes.io/whitelist-source-range: "110.10.153.80/28,175.114.173.160/28"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [u1-6.skala-us.com]
+      secretName: team-tls # 강사 제공 인증서 (자동 갱신)
+  rules:
+    - host: u1-6.skala-us.com
+      http:
+        paths:
           - path: /
             pathType: Prefix
             backend:
