@@ -146,7 +146,8 @@ jobs:
           code=000
           for i in $(seq 1 12); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$URL" || echo 000)
-            [ "$code" = 200 ] && { echo "OK $URL ($code)"; exit 0; }
+            # 401 도 성공: 화면 접속 비밀번호(basic auth)가 켜져 있으면 / 는 401 을 준다. Pod 상태는 앞의 rollout 에서 확인함
+            { [ "$code" = 200 ] || [ "$code" = 401 ]; } && { echo "OK $URL ($code)"; exit 0; }
             sleep 5
           done
           echo "::error::$URL 응답 $code"; exit 1
