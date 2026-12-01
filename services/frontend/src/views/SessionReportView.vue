@@ -57,11 +57,11 @@
         <div v-if="serverVm.good.length || serverVm.bad.length" class="rp-two gap">
           <div class="rp-box ok">
             <b>잘한 점</b>
-            <ol><li v-for="q in serverVm.good" :key="q.ref">{{ q.title }} <small><template v-if="q.item">· {{ q.item }} </template>· 평균 {{ q.avg }}</small></li></ol>
+            <ol><li v-for="q in serverVm.good" :key="q.rowKey">{{ q.title }} <small><template v-if="q.item">· {{ q.item }} </template>· 평균 {{ q.avg }}</small></li></ol>
           </div>
           <div class="rp-box bad">
             <b>고칠 점</b>
-            <ol><li v-for="q in serverVm.bad" :key="q.ref">{{ q.title }} <small>· {{ serverLowLabel(q) }}</small></li></ol>
+            <ol><li v-for="q in serverVm.bad" :key="q.rowKey">{{ q.title }} <small>· {{ serverLowLabel(q) }}</small></li></ol>
           </div>
         </div>
       </section>
@@ -116,12 +116,18 @@
       <!-- 5. 질문별 기록 -->
       <section v-if="serverVm.ordered.length" class="rp-qs">
         <h2><i>5</i>질문별 기록 <small>이번 회차 질문 {{ serverVm.counts.q }}개 전부 · 점수 낮은 순</small></h2>
-        <div v-for="q in serverVm.ordered" :key="q.ref" class="rp-q">
+        <p v-if="bookmarkError" class="rp-bookmark-error" role="alert">{{ bookmarkError }}</p>
+        <div v-for="q in serverVm.ordered" :key="q.rowKey" class="rp-q">
           <div class="rp-qh">
             <span class="qn">Q{{ q.no }}</span>
             <b>{{ q.title }}</b>
             <span class="who">{{ q.who }}<template v-if="q.item"> · {{ q.item }}</template></span>
             <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '해당 없음' }}</i></span>
+            <button v-if="q.canBookmark" type="button" class="rp-bookmark"
+              :class="{ on: bookmarkedRefs.has(q.questionRef) }"
+              :aria-label="bookmarkedRefs.has(q.questionRef) ? '북마크 해제' : '북마크 등록'"
+              :aria-pressed="bookmarkedRefs.has(q.questionRef)" :disabled="pendingBookmarks.has(q.questionRef)"
+              @click="toggleBookmark(q.questionRef)"><Icon n="bookmark" :s="15" /></button>
           </div>
           <dl>
             <dt>질문</dt><dd>{{ q.text }}</dd>
@@ -298,8 +304,9 @@ import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
-import { sessions } from '../lib/api'
+import { bookmarks, sessions } from '../lib/api'
 import { mapServerReport, minScoreInfo } from '../lib/sessionReportData'
+import Icon from '../components/Icon.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -308,10 +315,15 @@ const isServerRoute = computed(() => Boolean(route.params.sessionId))
 const serverResult = ref(null)
 const serverError = ref('')
 const retry = ref(0)
+const bookmarkError = ref('')
+const pendingBookmarks = ref(new Set())
+const bookmarkedRefs = computed(() => new Set(serverResult.value?.bookmarkedQuestionRefs ?? []))
 
 watch([() => route.params.sessionId, retry], ([sessionId], _, onCleanup) => {
   serverResult.value = null
   serverError.value = ''
+  bookmarkError.value = ''
+  pendingBookmarks.value = new Set()
   if (!sessionId) return
   let active = true
   let timer
@@ -333,6 +345,28 @@ watch([() => route.params.sessionId, retry], ([sessionId], _, onCleanup) => {
 
   load()
 }, { immediate: true })
+
+async function toggleBookmark(questionRef) {
+  const report = serverResult.value
+  const pending = pendingBookmarks.value
+  if (!report || pending.has(questionRef)) return
+  const marked = bookmarkedRefs.value.has(questionRef)
+  pending.add(questionRef)
+  bookmarkError.value = ''
+  try {
+    const update = marked ? bookmarks.remove : bookmarks.save
+    await update(report.sessionId, questionRef)
+    if (report !== serverResult.value) return
+    const refs = new Set(report.bookmarkedQuestionRefs ?? [])
+    if (marked) refs.delete(questionRef)
+    else refs.add(questionRef)
+    report.bookmarkedQuestionRefs = [...refs]
+  } catch (error) {
+    if (report === serverResult.value) bookmarkError.value = error.message || '북마크 변경에 실패했습니다.'
+  } finally {
+    pending.delete(questionRef)
+  }
+}
 
 const serverVm = computed(() => {
   if (!isServerRoute.value || !serverResult.value?.report) return null
@@ -400,6 +434,11 @@ const print = () => window.print()
 </script>
 
 <style scoped>
+.rp-bookmark { display: inline-flex; align-items: center; padding: 5px; border: 0; border-radius: 5px; background: transparent; color: #77708e; cursor: pointer }
+.rp-bookmark.on { color: #5b2ee6; background: #ebe5fb }
+.rp-bookmark:disabled { opacity: .55; cursor: default }
+.rp-bookmark-error { color: #b91c1c }
+@media print { .rp-bookmark, .rp-bookmark-error { display: none } }
 .rp-wrap { min-height: 100vh; background: #e9e8ef; padding: 0 0 40px }
 .rp-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 10px 20px; background: #1c1a33; color: #fff }
 .rp-hint { margin-left: auto; font-size: 12px; color: #c3c1dc }
