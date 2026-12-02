@@ -180,13 +180,11 @@ export function mapServerReport(payload, context = {}) {
     intr: report.counts?.interrupts ?? intrCount,
   }
 
-  const ordered = [...questions].sort((a, b) => {
-    const av = a.avg ?? Infinity
-    const bv = b.avg ?? Infinity
-    return av !== bv ? av - bv : a.no - b.no
-  })
+  const ordered = [...questions].sort((a, b) => a.no - b.no)
 
-  const scoredQuestions = ordered.filter((q) => q.avg != null)
+  const scoredQuestions = [...questions]
+    .filter((q) => q.avg != null)
+    .sort((a, b) => (a.avg !== b.avg ? a.avg - b.avg : a.no - b.no))
   const good = [...scoredQuestions].reverse().slice(0, 3)
   const bad = scoredQuestions.slice(0, 3)
 
