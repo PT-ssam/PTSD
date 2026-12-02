@@ -18,7 +18,7 @@ from ..ai_eval.object_storage import S3Storage, SourceNotFoundError, SourceTooLa
 from . import store
 from .keys import DOCUMENT_SUFFIX, document_key
 from .scratch import job_directory, reclaim_abandoned
-from .parser import ParserTimeoutError, parse_file, parser_timeout_seconds
+from .parser import ParserTimeoutError, PdfTableDetectionCrash, PdfTableHelperTimeout, parse_file, parser_timeout_seconds
 
 log = logging.getLogger(__name__)
 PARSE = 'file-parsing-jobs'
@@ -177,6 +177,13 @@ def process_file(row):
         with job_directory() as (temp, lock_fd):
             artifact = process(kind, json.loads(row['request']), temp, lock_fd=lock_fd)
         return execution_result(kind, artifact=artifact)
+    except PdfTableDetectionCrash as exc:
+        error = 'PDF_TABLE_DETECTION_CRASH'
+        log.warning('PDF table detection terminated jobId=%s physicalPages=%s signal=SIGSEGV fallbackFailed=%s',
+                    row['job_id'], exc.pages, exc.fallback_failed)
+    except PdfTableHelperTimeout as exc:
+        error = 'DOCUMENT_PARSE_TIMEOUT'
+        log.warning('PDF table helper timed out jobId=%s physicalPage=%s', row['job_id'], exc.page)
     except ParserTimeoutError:
         error = 'DOCUMENT_PARSE_TIMEOUT'
         log.warning('Parsing timed out jobId=%s', row['job_id'])
