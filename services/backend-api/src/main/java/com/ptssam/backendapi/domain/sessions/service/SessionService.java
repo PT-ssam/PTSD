@@ -283,18 +283,18 @@ public class SessionService {
         switch (row.status()) {
             case EVALUATING -> {
                 if ("PENDING".equals(row.jobStatus()) || "DISPATCHED".equals(row.jobStatus())) {
-                    return new SessionReportResponse(id, row.status(), null, null, null);
+                    return new SessionReportResponse(id, row.status(), null, null, null, List.of());
                 }
             }
             case EVALUATED -> {
                 if (row.reportJson() != null && row.reportVersion() != null) {
                     return new SessionReportResponse(id, row.status(), row.reportVersion(),
-                            objectMapper.readTree(row.reportJson()), null);
+                            objectMapper.readTree(row.reportJson()), null, row.bookmarkedQuestionRefs());
                 }
             }
             case EVALUATION_FAILED -> {
                 if ("FAILED".equals(row.jobStatus()) && row.errorCode() != null) {
-                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode());
+                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode(), List.of());
                 }
             }
             default -> { }

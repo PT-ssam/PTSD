@@ -137,7 +137,9 @@ public class SessionRepository {
     public Mono<SessionReportRow> findOwnedReport(long sessionId, long userId, int authVersion) {
         return databaseClient.sql("""
                 SELECT s.status::text AS session_status, j.status::text AS job_status,
-                       r.report_version, r.report::text AS report_json, j.error_code
+                       r.report_version, r.report::text AS report_json, j.error_code,
+                       ARRAY(SELECT b.question_ref FROM session_question_bookmarks b
+                             WHERE b.session_id = r.session_id ORDER BY b.question_ref) AS bookmarked_question_refs
                 FROM sessions s
                 JOIN projects p ON p.id = s.project_id AND p.user_id = s.user_id AND p.deleted_at IS NULL
                 JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
@@ -147,7 +149,8 @@ public class SessionRepository {
                 """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
                 .map((row, metadata) -> new SessionReportRow(SessionStatus.valueOf(row.get("session_status", String.class)),
                         row.get("job_status", String.class), row.get("report_version", String.class),
-                        row.get("report_json", String.class), row.get("error_code", String.class)))
+                        row.get("report_json", String.class), row.get("error_code", String.class),
+                        List.of(row.get("bookmarked_question_refs", String[].class))))
                 .one();
     }
 

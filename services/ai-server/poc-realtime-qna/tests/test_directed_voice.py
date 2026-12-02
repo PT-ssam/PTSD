@@ -23,9 +23,12 @@ class DirectionTest(unittest.TestCase):
         self.assertEqual(M.direct(s, judge_key='J9', event='QUESTION').attitude, 'neutral')   # 설정 없음 = 중립
 
     def test_interruption_is_fast_and_heated_for_hostile_judge(self):
-        hostile = M.direct(state({'J3': 'hostile'}), judge_key='J3', event='INTERRUPTION')
+        miss = {'judge_key': 'J3', 'judgment': {'status': 'incomplete'}}
+        calm = M.direct(state({'J3': 'hostile'}), judge_key='J3', event='INTERRUPTION')
+        hostile = M.direct(state({'J3': 'hostile'}, [miss, miss]), judge_key='J3', event='INTERRUPTION')
         friendly = M.direct(state({'J1': 'friendly'}), judge_key='J1', event='INTERRUPTION')
-        self.assertEqual((hostile.mood, hostile.lead_in), ('angry', '아니, 잠깐만요! '))
+        self.assertEqual((calm.mood, calm.lead_in), ('pressing', '잠깐만요, '))          # 처음 끊을 때는 딴지 수준
+        self.assertEqual((hostile.mood, hostile.lead_in), ('angry', '아니, 잠깐만요! '))  # 불충분 2번 뒤에만 화
         self.assertGreater(hostile.speed, 1.1)
         self.assertLess(hostile.stability, friendly.stability)
         self.assertEqual(friendly.lead_in, '말씀 중에 죄송합니다만, ')
@@ -35,7 +38,7 @@ class DirectionTest(unittest.TestCase):
         ok = {'judge_key': 'J3', 'judgment': {'status': 'complete'}}
         moods = [M.direct(state({'J3': 'hostile'}, turns), judge_key='J3', event='FOLLOWUP').mood
                  for turns in ([], [miss], [miss, miss, ok])]
-        self.assertEqual(moods, ['pressing', 'frustrated', 'angry'])
+        self.assertEqual(moods, ['pressing', 'pressing', 'pressing'])            # 꼬리질문은 화내지 않는다
 
     def test_turn_kind_maps_to_event(self):
         s = state({'J2': 'hostile'})

@@ -17,12 +17,12 @@ def state(attitude, misses=0):
 class InstructionsTest(unittest.TestCase):
     def test_attitude_and_pressure_change_mood_and_instructions(self):
         friendly = MD.direct(state('friendly'), judge_key='J1', event='QUESTION')
-        hostile = MD.direct(state('hostile', misses=2), judge_key='J1', event='FOLLOWUP')
+        hostile = MD.direct(state('hostile', misses=2), judge_key='J1', event='INTERRUPTION')
         self.assertEqual((friendly.mood, hostile.mood), ('warm', 'angry'))
         self.assertIn('warm', MD.tts_instructions(friendly.as_dict()))
         text = MD.tts_instructions(hostile.as_dict())
         self.assertIn('sharp', text)
-        self.assertIn('faster', text)                     # speed 1.1
+        self.assertIn('faster', text)                     # speed 1.2
         self.assertIn('never rude', text)
         self.assertIn('neutral', MD.tts_instructions(None))
 
@@ -34,6 +34,27 @@ class InstructionsTest(unittest.TestCase):
         self.assertEqual(el.prepare_text('[angry] 왜 그렇죠?', el.DEFAULT_MODEL, 'angry'), '왜 그렇죠?')
         with mock.patch.dict(os.environ, {'ELEVENLABS_EMOTION_MODEL': ''}):
             self.assertEqual(el.model_for('angry'), el.DEFAULT_MODEL)   # 예전 dev: 태그가 지워졌다
+
+    def test_v4_models_keep_tags(self):
+        for model in ('eleven_v4_turbo', 'eleven_v4', 'eleven_v3_conversational'):
+            self.assertTrue(el.supports_tags(model), model)
+            self.assertTrue(el.prepare_text('근거가 있습니까?', model, 'skeptical').startswith('[skeptical]'))
+        for model in ('eleven_flash_v2_5', 'eleven_multilingual_v2', 'eleven_turbo_v2_5', ''):
+            self.assertFalse(el.supports_tags(model), model)
+        with mock.patch.dict(os.environ, {'ELEVENLABS_EMOTION_MODEL': 'eleven_v4_turbo',
+                                          'ELEVENLABS_MODEL': 'eleven_v4_turbo'}):
+            self.assertEqual((el.model_for('angry'), el.model_for(None)), ('eleven_v4_turbo', 'eleven_v4_turbo'))
+
+    def test_speed_is_sent_only_to_models_that_use_it(self):
+        delivery = {'mood': 'pressing', 'speed': 1.1, 'stability': 0.35}
+        for model, has_speed in (('eleven_v4_turbo', False), ('eleven_v3', True), ('eleven_flash_v2_5', True)):
+            calls = []
+            fake = lambda text, **kw: calls.append(kw) or SimpleNamespace(audio=b'pcm')
+            with mock.patch.dict(os.environ, {'ELEVENLABS_EMOTION_MODEL': model, 'ELEVENLABS_MODEL': model}), \
+                    mock.patch.object(el, 'synthesize', fake):
+                self.assertEqual(SA.elevenlabs_tts('근거가 있습니까?', None, delivery), b'pcm')
+            self.assertEqual('speed' in calls[0]['voice_settings'], has_speed, model)
+            self.assertEqual(calls[0]['voice_settings']['stability'], 0.35)
 
 
 class OpenAiInstructionsTest(unittest.TestCase):

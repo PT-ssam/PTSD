@@ -119,12 +119,23 @@ export function mapServerReport(payload, context = {}) {
   }).sort((a, b) => (b.pts ?? -1) - (a.pts ?? -1))
 
   const rawQuestions = Array.isArray(report.questions) ? report.questions : []
+  const seenRefs = new Set()
+  const duplicatedRefs = new Set()
+  for (const { questionRef } of rawQuestions) {
+    if (typeof questionRef !== 'string' || !questionRef.trim()) continue
+    if (seenRefs.has(questionRef)) duplicatedRefs.add(questionRef)
+    seenRefs.add(questionRef)
+  }
   let tailCount = 0
   let intrCount = 0
 
   const questions = rawQuestions.map((q, idx) => {
     const turns = Array.isArray(q.turns) ? q.turns : []
     const mainTurn = turns.find((t) => ['MAIN', 'QUESTION'].includes(String(t.kind || '').toUpperCase())) || turns[0] || null
+    const questionRef = typeof q.questionRef === 'string' && q.questionRef.trim() ? q.questionRef : null
+    const ambiguousRef = duplicatedRefs.has(questionRef)
+    const canBookmark = Boolean(questionRef) && !ambiguousRef && turns.some((t) => t.kind === 'MAIN'
+      && typeof t.transcript === 'string' && Boolean(t.transcript.trim()))
     const tails = turns
       .filter((t) => String(t.kind || '').toUpperCase() === 'FOLLOWUP')
       .map((t) => ({ text: t.question || '', answer: t.transcript || '답변 없음' }))
@@ -143,7 +154,9 @@ export function mapServerReport(payload, context = {}) {
 
     return {
       no: q.no ?? idx + 1,
-      ref: q.questionRef || String(q.no ?? idx + 1),
+      rowKey: idx,
+      questionRef,
+      canBookmark,
       title: shortTitle(mainTurn?.question, `질문 ${q.no ?? idx + 1}`),
       who,
       personaId: q.askedByPersonaId ? String(q.askedByPersonaId) : who,
@@ -152,6 +165,7 @@ export function mapServerReport(payload, context = {}) {
       avg,
       text: mainTurn?.question || '',
       answer: mainTurn?.transcript || '답변 없음',
+      turns,
       tails,
       intrs,
       fb: q.feedback || '',

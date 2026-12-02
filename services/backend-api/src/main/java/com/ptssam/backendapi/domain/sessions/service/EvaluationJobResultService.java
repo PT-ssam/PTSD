@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -113,8 +114,10 @@ public class EvaluationJobResultService {
         if ("SUCCEEDED".equals(status) && code == null && REPORT_VERSION.equals(version)
                 && report != null && report.isObject() && report.path("sessionId").isString()
                 && report.path("questions").isArray()) {
+            // 하나의 회차에서는 질문 참조값이 한 질문만 가리켜야 한다.
+            Set<String> questionRefs = new HashSet<>();
             for (JsonNode question : report.path("questions")) {
-                if (!validQuestion(question)) {
+                if (!validQuestion(question) || !questionRefs.add(question.get("questionRef").asString())) {
                     throw invalid();
                 }
             }
