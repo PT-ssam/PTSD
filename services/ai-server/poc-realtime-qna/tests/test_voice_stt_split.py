@@ -195,14 +195,16 @@ class VoiceTurns(TSA.FakeTurns):
 
     def __init__(self, transport, **kwargs):
         super().__init__(transport, **kwargs)
-        self.voice, self.interrupted_audio = [], []
+        self.voice, self.voice_audio, self.interrupted_audio, self.interrupted_bytes = [], [], [], []
 
     async def on_turn_end(self, turn_id, transcript, reason, speech_end_ms, *, audio=None, stt=None):
         self.voice.append((turn_id, len(audio or b''), stt))
+        self.voice_audio.append(audio or b'')
         await super().on_turn_end(turn_id, transcript, reason, speech_end_ms)
 
     async def on_turn_interrupted(self, turn_id, *, audio, stt=None):
         self.interrupted_audio.append((turn_id, len(audio), stt['source']))
+        self.interrupted_bytes.append(audio)
 
 
 class InterruptingVoiceTurns(VoiceTurns, TSA.InterruptingTurns):
@@ -243,7 +245,9 @@ class AudioHandOverTest(TSA.SessionAudioTest):
         turns = TSA.FakeTurns.instances[-1]
         self.assertEqual(turns.turns[0][1], '스트림 전사')
         turn_id, size, stt = turns.voice[0]
-        self.assertEqual((turn_id, size), ('t1', 25 * 640))                 # 판단에 쓴 것과 같은 턴 오디오
+        # ② 음성 = 듣는 동안 받은 프레임 전부(말 15 + 무음 12 중 턴이 끝나기 전에 도착한 것). VAD 판단 버퍼(25)보다 짧지 않다.
+        self.assertEqual(turn_id, 't1')
+        self.assertTrue(25 * 640 <= size <= 27 * 640 and size % 640 == 0, size)
         self.assertEqual((stt['source'], stt['keyterms']), ('stream', 2))
         self.assertEqual(engines.keyterms_seen, [['UAT', 'SER-004']])        # 제안 용어 keyterm → 스트림
 
@@ -254,6 +258,8 @@ class AudioHandOverTest(TSA.SessionAudioTest):
         with self.voice_client(engines, lambda t: InterruptingVoiceTurns(t, n=2)) as client, \
                 self.connect(client) as ws:
             self.start(ws)
+            for _ in range(15):                    # VAD 가 못 잡은 작은 소리(가짜 VAD 에서는 무음)
+                ws.send_bytes(TSA.SILENCE)
             for _ in range(20):
                 ws.send_bytes(TSA.SPEECH)
                 time.sleep(0.02)
@@ -270,8 +276,54 @@ class AudioHandOverTest(TSA.SessionAudioTest):
         self.assertEqual(len(turns.interrupted_audio), 1)
         turn_id, size, source = turns.interrupted_audio[0]
         self.assertEqual((turn_id, source), ('t1', 'interrupted-partial'))
-        self.assertGreater(size, 0)
+        # 끊긴 턴도 ② 음성은 듣기 시작부터 전부다(VAD 버퍼라면 앞 무음은 pre-roll 10프레임뿐이고 11번째부터 말이다).
+        audio = turns.interrupted_bytes[0]
+        self.assertEqual(audio[:15 * 640], TSA.SILENCE * 15)
+        self.assertEqual(audio[15 * 640:16 * 640], TSA.SPEECH)
         self.assertEqual(turns.voice, [])                                    # on_turn_end 는 부르지 않는다
+
+    def _frames(self, audio: bytes) -> list[bytes]:
+        return [audio[i:i + 640] for i in range(0, len(audio), 640)]
+
+    def test_report_audio_keeps_sound_before_vad_detects_speech(self):
+        """VAD 가 말 시작을 늦게 잡아도(앞 0.6초) ② 음성은 듣기 시작부터 전부 담는다. 실시간 스트림이 받은 것과 같다."""
+        engines = TSA.Engines(stream='ok')
+        with self.voice_client(engines, lambda t: VoiceTurns(t, n=1)) as client, self.connect(client) as ws:
+            self.start(ws)
+            for _ in range(30):
+                ws.send_bytes(TSA.SILENCE)
+            self.answer(ws)
+            self.recv_turn_end(ws)
+            self.assertEqual(ws.receive_json()['type'], 'session.ended')
+        turns = TSA.FakeTurns.instances[-1]
+        frames = self._frames(turns.voice_audio[0])
+        self.assertEqual(frames[:30], [TSA.SILENCE] * 30)                   # VAD 버퍼라면 앞 무음은 10프레임(pre-roll)뿐
+        self.assertEqual(frames.count(TSA.SPEECH), 15)
+        self.assertEqual(len(frames), engines.streams[0].frames)            # 스트림(①)이 받은 프레임 수와 같다
+
+    def test_report_audio_keeps_short_sound_vad_dropped_as_noise(self):
+        """짧은 소리(0.1초)를 VAD 가 잡음으로 지우고 다시 기다려도 ② 음성에는 남는다."""
+        engines = TSA.Engines(stream='ok')
+        with self.voice_client(engines, lambda t: VoiceTurns(t, n=1)) as client, self.connect(client) as ws:
+            self.start(ws)
+            self.answer(ws, speech_frames=5, silence_frames=12)            # 100 ms < PTSSAM_VAD_MIN_SPEECH_MS(240)
+            self.answer(ws)
+            self.recv_turn_end(ws)
+            self.assertEqual(ws.receive_json()['type'], 'session.ended')
+        turns = TSA.FakeTurns.instances[-1]
+        frames = self._frames(turns.voice_audio[0])
+        self.assertEqual(frames.count(TSA.SPEECH), 20)                      # VAD 버퍼라면 15
+        self.assertEqual(frames[:5], [TSA.SPEECH] * 5)
+
+    def test_report_audio_buffer_drops_oldest_frames_over_cap(self):
+        session = SA.AudioSession(None, None, handler_factory=lambda t: None, engines=TSA.Engines().build())
+        session._answer_audio_cap = 3 * 640
+        for frame in (b'\x01' * 640, b'\x02' * 640, b'\x03' * 640, b'\x04' * 640):
+            session._keep_answer_audio('t1', frame)
+        self.assertEqual(session._take_answer_audio('t1'), b'\x02' * 640 + b'\x03' * 640 + b'\x04' * 640)
+        self.assertEqual(session._take_answer_audio('t1'), b'')                # 꺼내면 비운다
+        session._keep_answer_audio('t1', b'\x05' * 640)
+        self.assertEqual(session._take_answer_audio('t2'), b'')                 # 다른 턴 것은 주지 않는다
 
 
 # 상속한 SessionAudioTest 의 테스트는 여기서 다시 돌리지 않는다.
