@@ -14,7 +14,8 @@ public record ProjectDetailResponse(
         String errorCode,
         InitialPersonaGeneration initialPersonaGeneration,
         long analysisAttempt,
-        boolean canRetry
+        boolean canRetry,
+        @lombok.With PreparationProgress preparationProgress
 ) {
     public record InitialPersonaGeneration(String personaSetId, String generationStatus, String errorCode) {}
 }

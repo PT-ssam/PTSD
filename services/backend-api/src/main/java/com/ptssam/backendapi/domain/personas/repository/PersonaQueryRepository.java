@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.personas.repository;
 
+import com.ptssam.backendapi.domain.projects.service.PreparationProgressReader;
+import com.ptssam.backendapi.domain.projects.dto.ProgressRead;
 import com.ptssam.backendapi.domain.personas.dto.PersonaAvatarResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Choice;
@@ -94,9 +96,9 @@ public class PersonaQueryRepository {
                 LEFT JOIN persona_affinities a ON a.persona_affinity_id = p.persona_affinity_id
                 """;
 
-    public Mono<PersonaSetStatusResponse> findOwnedSetStatus(long projectId, long userId, long personaSetId) {
+    public Mono<ProgressRead<PersonaSetStatusResponse>> findOwnedSetStatus(long projectId, long userId, long personaSetId) {
         return database.sql("""
-                SELECT s.persona_set_id, j.status::text AS generation_status,
+                SELECT s.persona_set_id, j.persona_generation_job_id, j.attempt_no, j.status::text AS generation_status,
                        CASE WHEN j.status = 'FAILED' THEN j.error_code END AS error_code
                 FROM persona_sets s
                 JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
@@ -106,8 +108,18 @@ public class PersonaQueryRepository {
                 LEFT JOIN persona_generation_jobs j ON j.persona_set_id = src.persona_set_id
                 WHERE s.persona_set_id = :set AND s.project_id = :project AND p.user_id = :owner
                 """).bind("set", personaSetId).bind("project", projectId).bind("owner", userId)
-                .map((row, metadata) -> new PersonaSetStatusResponse(row.get("persona_set_id", Long.class).toString(),
-                        row.get("generation_status", String.class), row.get("error_code", String.class)))
+                .map((row, metadata) -> {
+                    String id = row.get("persona_set_id", Long.class).toString();
+                    String status = row.get("generation_status", String.class);
+                    String error = row.get("error_code", String.class);
+                    var job = row.get("persona_generation_job_id", java.util.UUID.class);
+                    String trackingKey = job == null ? null : PreparationProgressReader.questionTrackingKey(job,
+                            row.get("attempt_no", Integer.class));
+                    String key = "PENDING".equals(status) || "DISPATCHED".equals(status)
+                            ? "ptssam:prep:" + trackingKey : null;
+                    return new ProgressRead<PersonaSetStatusResponse>(key, percent -> new PersonaSetStatusResponse(id,
+                            status, error, "SUCCEEDED".equals(status) ? Integer.valueOf(100) : percent, trackingKey));
+                })
                 .one();
     }
 

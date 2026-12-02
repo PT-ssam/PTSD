@@ -27,7 +27,8 @@ public record ProjectSearchResponse(
         Score latestScore,
         Score previousScore,
         ScoringSession scoringSession,
-        PausedSession pausedSession
+        PausedSession pausedSession,
+        @lombok.With PreparationProgress preparationProgress
 ) {
     public record Score(String sessionId, long sessionNo, SessionMode mode, Metrics metrics, BigDecimal average) {}
 

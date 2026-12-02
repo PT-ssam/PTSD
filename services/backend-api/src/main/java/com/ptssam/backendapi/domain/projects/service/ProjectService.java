@@ -12,6 +12,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectPreparationResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
@@ -53,6 +54,7 @@ public class ProjectService {
             .atStartOfDay(PRESENTATION_ZONE).toInstant();
 
     private final ProjectRepository projectRepository;
+    private final PreparationProgressReader progress;
     private final ProjectFileRepository projectFileRepository;
     private final PersonaQueryRepository personaQueryRepository;
     private final ObjectMapper objectMapper;
@@ -141,12 +143,21 @@ public class ProjectService {
 
     // 삭제되지 않은 내 프로젝트의 상태와 발표일을 함께 조회한다.
     public Mono<List<ProjectSearchResponse>> list(long userId) {
-        return projectRepository.findAllOwned(userId, fileEmbeddingIndex.enabled()).collectList();
+        return projectRepository.findAllOwned(userId, fileEmbeddingIndex.enabled()).collectList().flatMap(progress::read);
+    }
+
+    public Mono<List<ProjectPreparationResponse>> listProgress(long userId, List<Long> ids) {
+        if (ids.isEmpty() || ids.size() > 50 || ids.stream().anyMatch(id -> id == null || id < 1)) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "프로젝트 ID를 1~50개 지정해 주세요."));
+        }
+        return projectRepository.findOwnedProgress(userId, ids, fileEmbeddingIndex.enabled()).collectList()
+                .flatMap(progress::read);
     }
 
     // 내 프로젝트의 기본 정보와 문서 분석 상태를 조회한다.
     public Mono<ProjectDetailResponse> getDetail(long userId, long projectId) {
         return projectRepository.findOwnedDetail(projectId, userId, analysisRetry.enabled(), fileEmbeddingIndex.enabled())
+                .flatMap(progress::readOne)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
     }

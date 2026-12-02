@@ -11,6 +11,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectPreparationResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.dto.RetryProjectRequest;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
@@ -106,6 +107,13 @@ public class ProjectController {
         return projectService.list(userId)
                 .map(projects -> ApiResponse.respond(
                         HttpStatus.OK, "프로젝트 목록을 조회했습니다.", projects));
+    }
+
+    @GetMapping("/projects/preparation-progress")
+    public Mono<ResponseEntity<ApiResponse<List<ProjectPreparationResponse>>>> preparationProgress(
+            @AuthenticationPrincipal Long userId, @RequestParam("ids") List<Long> ids) {
+        return projectService.listProgress(userId, ids)
+                .map(rows -> ApiResponse.respond(HttpStatus.OK, "프로젝트 준비 진행률을 조회했습니다.", rows));
     }
 
     // 로그인한 사용자의 삭제 프로젝트를 최근 삭제순으로 반환한다.
