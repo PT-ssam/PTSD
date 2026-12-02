@@ -15,6 +15,8 @@ P-06 턴 로직이 session.ended 때 PTSSAM_EVAL_SELF_START=on이면 부른다(e
 """
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import json
 import logging
@@ -29,7 +31,7 @@ from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from . import be_chunk_search, be_contract, be_registry, lab_store
@@ -528,3 +530,37 @@ async def get_job(job_id: str, request: Request, attemptNo: int | None = None): 
     if row is None or (attemptNo is not None and attemptNo != row['attempt_no']):
         return JSONResponse({'error': {'code': 'JOB_NOT_FOUND'}}, status_code=404)
     return status_body(row)
+
+
+def _load_session_turn_wav(session_id: str, turn_id: str) -> bytes | None:
+    from . import rounds, turn_audio
+    rec = be_registry.session_for(session_id)
+    if not rec or not rec.get('round_id'):
+        return None
+    round_id = rec['round_id']
+    row = rounds.get_round(round_id, None)
+    if row is None:
+        return None
+    turns = (row.get('state') or {}).get('turns') or []
+    turn = next((t for t in turns if str(t.get('id') or '') == str(turn_id)), None)
+    if turn is None:
+        return None
+    parts = ((turn.get('answer') or {}).get('parts') or [])
+    for part in reversed(parts):
+        meta = part.get('audio')
+        if meta:
+            data = turn_audio.load(meta)
+            if data:
+                return data
+    path = rounds.audio_path(round_id, None, turn_id)
+    return path.read_bytes() if path and path.is_file() else None
+
+
+@router.get('/internal/sessions/{session_id}/turns/{turn_id}/audio')
+async def get_turn_audio(session_id: str, turn_id: str, request: Request):
+    if not _authorized(request):
+        return _unauthorized()
+    data = await asyncio.to_thread(_load_session_turn_wav, session_id, turn_id)
+    if not data:
+        return JSONResponse({'error': {'code': 'AUDIO_NOT_FOUND'}}, status_code=404)
+    return Response(content=data, media_type='audio/wav')
