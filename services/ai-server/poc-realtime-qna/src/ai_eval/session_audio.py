@@ -454,6 +454,9 @@ class AudioSession:
         self._stream: Any = None                   # 지금 턴의 스트리밍 전사(engines.stream_factory)
         self._stream_turn: str | None = None
         self.partial_text = ''                     # 지금 턴의 중간 전사(화면에 보내지 않는다. 끼어들기 판단 등 내부용)
+        self._pre_synthesized: dict[str, tuple[bytes | None, float]] = {}  # 끼어들기 사전 합성 PCM
+        self._base_elapsed_sec = 0.0
+        self._session_started_at: float | None = None
 
     # ------------------------------------------------------------ 보내기
 
@@ -490,9 +493,7 @@ class AudioSession:
         if fatal:
             await self._mark_ended()
 
-    async def _send_question(self, question: OutgoingQuestion) -> None:
-        self._listening = None                     # 질문을 말하는 동안은 듣지 않는다
-        started = time.perf_counter()
+    async def _synthesize_pcm(self, question: OutgoingQuestion) -> bytes | None:
         pcm = None
         voice = self.voices.get(str(question.persona_id))
         if self.engines.synthesize_directed is not None:
@@ -506,6 +507,16 @@ class AudioSession:
                 pcm = await asyncio.to_thread(self.engines.synthesize, question.text, voice)
             except Exception:
                 logger.warning('TTS failed for turn %s; sending text only', question.turn_id, exc_info=True)
+        return pcm
+
+    async def _send_question(self, question: OutgoingQuestion) -> None:
+        self._listening = None                     # 질문을 말하는 동안은 듣지 않는다
+        cached = self._pre_synthesized.pop(question.turn_id, None)
+        if cached is not None:
+            pcm, started = cached
+        else:
+            started = time.perf_counter()
+            pcm = await self._synthesize_pcm(question)
         audio = None
         if pcm:
             self._utterances += 1
@@ -530,10 +541,10 @@ class AudioSession:
                 return
         self._start_listening(question.turn_id, playback_sec=(audio['durationMs'] / 1000.0) if audio else 0.0)
 
-    async def _release(self, ready: dict) -> None:
-        """session.ready를 보내고, 그동안 모아 둔 송신(첫 question.ask 등)을 순서대로 보낸다."""
+    async def _release(self, ready: dict, *, event_type: str = 'session.ready') -> None:
+        """session.ready(또는 session.resumed)를 보내고, 그동안 모아 둔 송신(첫 question.ask 등)을 순서대로 보낸다."""
         held, self._held = self._held or [], None
-        await self.send_json('session.ready', ready)
+        await self.send_json(event_type, ready)
         for item in held:
             if item[0] == 'question':
                 await self._send_question(item[1])
@@ -570,7 +581,7 @@ class AudioSession:
         if type_ == 'session.start':
             await self._on_start(data)
         elif type_ == 'session.resume':
-            await self.send_error('UNSUPPORTED_EVENT', '회차 재개(session.resume)는 아직 지원하지 않습니다.', fatal=True)
+            await self._on_resume(data)
         elif self.handler is None:
             await self.send_error('INVALID_EVENT', 'session.start 전에는 다른 메시지를 받을 수 없습니다.', fatal=False)
         elif type_ == 'session.end':
@@ -589,7 +600,7 @@ class AudioSession:
             if self._calibrator is not None:
                 self._calibrated.set()
         elif type_ == 'session.pause':
-            await self.send_error('UNSUPPORTED_EVENT', '일시정지(session.pause)는 아직 지원하지 않습니다.', fatal=False)
+            await self._on_pause()
         else:
             await self.send_error('INVALID_EVENT', f'알 수 없는 메시지: {type_}', fatal=False)
 
@@ -669,6 +680,7 @@ class AudioSession:
             # ttsVoice(한국어 목소리 배정)는 내부용이라 session.ready 에서 뺀다
             self.voices[str(persona.get('personaId'))] = persona.pop('ttsVoice', None) or persona.get('voice')
         self.started = True
+        self._session_started_at = time.monotonic()
         self._watchdog = asyncio.create_task(self._watch())
         if self.settings.calibration or bool(data.get('calibration')):
             # 수신 루프가 음성 프레임을 계속 받아야 하므로 보정은 태스크에서 하고, 끝난 뒤 session.ready 를 보낸다.
@@ -700,6 +712,73 @@ class AudioSession:
         await self.send_json('calibration.result', {**result.data(), 'applied': self._gate is not None})
         if not self.ended and not self.closed:
             await self._release(ready)
+
+    def _elapsed_sec(self) -> int:
+        if self._session_started_at is None:
+            return int(self._base_elapsed_sec)
+        return int(self._base_elapsed_sec + max(0.0, time.monotonic() - self._session_started_at))
+
+    async def _on_pause(self) -> None:
+        pause_fn = getattr(self.handler, 'on_session_pause', None)
+        if pause_fn is None:
+            await self.send_error('UNSUPPORTED_EVENT', '일시정지(session.pause)는 아직 지원하지 않습니다.', fatal=False)
+            return
+        if self.ended:
+            return
+        self._listening = None
+        self._drop_stream()
+        if self._watchdog:
+            self._watchdog.cancel()
+            self._watchdog = None
+        try:
+            snapshot = await pause_fn(elapsed_sec=self._elapsed_sec(), voices=dict(self.voices))
+        except Exception as exc:
+            logger.warning('session %s: on_session_pause failed: %s', self.ctx.session_id if self.ctx else '-', exc)
+            await self.send_error('PAUSE_FAILED', '회차를 일시정지하지 못했습니다.', fatal=False)
+            return
+        await self.send_json('session.paused', {
+            'sessionId': self.ctx.session_id if self.ctx else '',
+            'checkpoint': {'schemaVersion': 1, 'snapshot': snapshot},
+        })
+        await self._mark_ended()
+
+    async def _on_resume(self, data: dict) -> None:
+        if self.handler is not None:
+            await self.send_error('INVALID_EVENT', '이미 시작된 세션입니다.', fatal=False)
+            return
+        handler = self.handler_factory(self.transport)
+        resume_fn = getattr(handler, 'on_session_resume', None)
+        if resume_fn is None:
+            await self.send_error('UNSUPPORTED_EVENT', '회차 재개(session.resume)는 아직 지원하지 않습니다.', fatal=True)
+            return
+        checkpoint = data.get('checkpoint')
+        snapshot = checkpoint.get('snapshot') if isinstance(checkpoint, dict) else None
+        if not isinstance(snapshot, dict) or not snapshot:
+            await self.send_error('INVALID_EVENT', 'session.resume 체크포인트가 없습니다.', fatal=True)
+            return
+        try:
+            self.ctx = SessionContext.from_message(data)
+        except (KeyError, ValueError, TypeError) as exc:
+            await self.send_error('INVALID_EVENT', f'session.resume 형식 오류: {exc}', fatal=True)
+            return
+        self._vad = self.engines.vad_factory()
+        self.handler = handler
+        try:
+            resumed = await resume_fn(self.ctx, snapshot)
+        except Exception as exc:
+            logger.warning('session %s: on_session_resume failed: %s', self.ctx.session_id, exc)
+            await self.send_error(getattr(exc, 'code', None) or 'RESUME_FAILED', str(exc) or type(exc).__name__,
+                                  fatal=True)
+            return
+        for persona in (resumed or {}).get('personas') or []:
+            self.voices[str(persona.get('personaId'))] = persona.pop('ttsVoice', None) or persona.get('voice')
+        for pid, v in (snapshot.get('voices') or {}).items():
+            self.voices.setdefault(str(pid), v)
+        self._base_elapsed_sec = float(snapshot.get('elapsedSec') or 0)
+        self._session_started_at = time.monotonic()
+        self.started = True
+        self._watchdog = asyncio.create_task(self._watch())
+        await self._release(resumed or {}, event_type='session.resumed')
 
     async def _call_session_end(self, reason: str) -> None:
         end = getattr(self.handler, 'on_session_end', None)
@@ -792,19 +871,27 @@ class AudioSession:
                 return
 
     async def _interrupt(self, turn_id: str, question: OutgoingQuestion) -> None:
-        """다른 위원이 끼어든다: 이 턴을 INTERRUPTED로 끝내고(전사는 하지 않는다) 끼어든 질문을 보낸다."""
-        if self._listening != turn_id:
+        """다른 위원이 끼어든다: TTS를 먼저 합성한 뒤, 준비된 순간 turn.end(INTERRUPTED) + question.ask를 0ms 간격으로 보낸다.
+        합성 도중 사용자가 먼저 답변을 끝냈거나 일시정지했으면 끼어들기를 취소한다."""
+        if self._listening != turn_id or self.ended or self.closed:
+            return
+        started = time.perf_counter()
+        pcm = await self._synthesize_pcm(question)
+        if self._listening != turn_id or self.ended or self.closed:
             return
         self._listening = None
         self._drop_stream()
+        captured_audio = bytes(self._collector.audio) if self._collector.speech_started else b''
+        self._pre_synthesized[question.turn_id] = (pcm, started)
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
         # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
-        if hasattr(self.handler, 'on_turn_interrupted') and self._collector.speech_started:
-            self._spawn(self._hand_over_interrupted(turn_id, bytes(self._collector.audio),
+        if hasattr(self.handler, 'on_turn_interrupted') and captured_audio:
+            self._spawn(self._hand_over_interrupted(turn_id, captured_audio,
                                                     {'source': 'interrupted-partial', 'keyterms': None}))
         try:
             await self.handler.send_interruption(question)
         except Exception:
+            self._pre_synthesized.pop(question.turn_id, None)
             logger.exception('could not send the interruption question for turn %s', turn_id)
 
     def _take_stream(self, turn_id: str):
