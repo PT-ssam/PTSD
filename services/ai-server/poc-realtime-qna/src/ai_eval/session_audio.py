@@ -102,20 +102,22 @@ def _epoch_ms() -> int:
 
 @dataclass
 class AudioSettings:
-    silence_ms: int = 600
+    silence_ms: int = 1200
+    min_speech_ms: int = 240
     max_answer_sec: float = 120.0
     no_speech_sec: float | None = None          # None → SessionContext.no_speech_timeout_sec
-    smart_turn_threshold: float = 0.5
+    smart_turn_threshold: float = 0.65
     watchdog_sec: float = 0.1
     calibration: bool = False                   # 모든 세션 시작 때 마이크 보정
 
     @classmethod
     def from_env(cls) -> 'AudioSettings':
         raw = os.environ.get('PTSSAM_NO_SPEECH_SEC', '').strip()
-        return cls(silence_ms=int(_env_float('PTSSAM_VAD_SILENCE_MS', 600)),
+        return cls(silence_ms=int(_env_float('PTSSAM_VAD_SILENCE_MS', 1200)),
+                   min_speech_ms=int(_env_float('PTSSAM_VAD_MIN_SPEECH_MS', 240)),
                    max_answer_sec=_env_float('PTSSAM_MAX_ANSWER_SEC', 120.0),
                    no_speech_sec=float(raw) if raw else None,
-                   smart_turn_threshold=_env_float('PTSSAM_SMART_TURN_THRESHOLD', 0.5),
+                   smart_turn_threshold=_env_float('PTSSAM_SMART_TURN_THRESHOLD', 0.65),
                    calibration=os.environ.get('PTSSAM_MIC_CALIBRATION', '').strip().lower() in ('1', 'on', 'true', 'yes'))
 
 
@@ -334,6 +336,7 @@ class TurnCollector:
     """한 턴의 프레임을 모으고 '판단할 때'를 알려준다. 시간은 프레임 수로 센다(20 ms씩)."""
     silence_ms: int
     max_answer_ms: int
+    min_speech_ms: int = 0
     turn_id: str | None = None
     speech_started: bool = False
     speech_ms: int = 0
@@ -367,6 +370,12 @@ class TurnCollector:
             return None
         self.silence_run_ms += FRAME_MS
         if self.silence_run_ms >= self.silence_ms and not self.checked_this_silence:
+            if self.speech_ms < self.min_speech_ms:
+                # 짧은 숨소리·클릭 잡음은 발화로 보지 않고 대기 상태로 되돌린다
+                self.speech_started, self.speech_ms, self.silence_run_ms = False, 0, 0
+                self.checked_this_silence, self.speech_end_ms = False, None
+                self.audio.clear()
+                return None
             self.checked_this_silence = True
             return 'CHECK'
         return None
@@ -434,7 +443,8 @@ class AudioSession:
         self._calibrated = asyncio.Event()
         self._gate: mic_calibration.SpeechGate | None = None          # 보정 결과(없으면 VAD 그대로)
         self.calibration: mic_calibration.CalibrationResult | None = None
-        self._collector = TurnCollector(self.settings.silence_ms, int(self.settings.max_answer_sec * 1000))
+        self._collector = TurnCollector(self.settings.silence_ms, int(self.settings.max_answer_sec * 1000),
+                                        min_speech_ms=self.settings.min_speech_ms)
         self._listening: str | None = None         # 지금 듣는 turn_id
         self._listen_since = 0.0
         self._utterances = 0
@@ -518,7 +528,7 @@ class AudioSession:
                 logger.info('send failed (question.ask); connection closed')
                 self.closed = True
                 return
-        self._start_listening(question.turn_id)
+        self._start_listening(question.turn_id, playback_sec=(audio['durationMs'] / 1000.0) if audio else 0.0)
 
     async def _release(self, ready: dict) -> None:
         """session.ready를 보내고, 그동안 모아 둔 송신(첫 question.ask 등)을 순서대로 보낸다."""
@@ -602,13 +612,15 @@ class AudioSession:
         turn_id = self._listening
         if turn_id is None or self._vad is None:
             return
+        if self._stream is None and self._stream_turn != turn_id:
+            self._open_stream(turn_id)
         if self._stream is not None and self._stream_turn == turn_id:
             self._stream.send(frame)
         event = self._collector.feed(frame, self._is_speech(frame))
         if event == 'MAX_ANSWER':
             self._end_turn(turn_id, 'MAX_ANSWER')
         elif event == 'CHECK':
-            self._spawn(self._check_turn(turn_id, bytes(self._collector.audio)))
+            self._spawn(self._check_turn(turn_id, bytes(self._collector.audio), self._collector.speech_end_ms))
 
     async def close(self) -> None:
         """연결이 끊김(사용자 종료 · BE 종료). 회차가 열려 있으면 USER로 닫는다."""
@@ -709,13 +721,16 @@ class AudioSession:
         self._spawn(self._finish_turn(turn_id, reason, b'', data.get('speechEndMs'),
                                       transcript=str(data.get('transcript') or '')))
 
-    def _start_listening(self, turn_id: str) -> None:
+    def _start_listening(self, turn_id: str, *, playback_sec: float = 0.0) -> None:
         if self.ended or self.closed:
             return
+        self._drop_stream()
+        self.partial_text = ''
         self._collector.start(turn_id)
-        self._listen_since = time.monotonic()
+        # 질문 TTS 재생이 끝난 시점부터 무응답 제한(NO_SPEECH)을 센다
+        self._listen_since = time.monotonic() + max(0.0, playback_sec)
         self._listening = turn_id
-        self._open_stream(turn_id)
+        # 스트리밍 STT는 첫 오디오 프레임이 올 때 연다(TTS 재생 중 Deepgram 10초 유휴 종료 방지)
         if hasattr(self.handler, 'maybe_interrupt') and interruptions_enabled():
             self._spawn(self._interruption_watch(turn_id))
 
@@ -816,13 +831,16 @@ class AudioSession:
                     and time.monotonic() - self._listen_since >= self._no_speech_sec()):
                 self._end_turn(turn_id, 'NO_SPEECH')
 
-    async def _check_turn(self, turn_id: str, audio: bytes) -> None:
+    async def _check_turn(self, turn_id: str, audio: bytes, speech_end_ms: int | None = None) -> None:
         try:
             probability = await asyncio.to_thread(self.engines.turn_probability, audio)
         except Exception:
             logger.warning('Smart Turn failed; treating silence as end of turn', exc_info=True)
             probability = 1.0
         if self._listening != turn_id:
+            return
+        # Smart Turn 추론 중 사용자가 다시 말하기 시작했으면 스테일 결과를 폐기한다
+        if speech_end_ms is not None and self._collector.speech_end_ms != speech_end_ms:
             return
         self._metrics.setdefault(turn_id, {})['smart_turn_ts'] = _epoch_ms()
         if probability >= self.settings.smart_turn_threshold:
@@ -852,8 +870,12 @@ class AudioSession:
             started = time.perf_counter()
             try:
                 transcript = await stream.finish()
-                metrics['stt'] = 'stream'
-                metrics['stt_model_versions'] = getattr(stream, 'model_versions', None) or None
+                if not (transcript or '').strip() and audio and reason != 'NO_SPEECH':
+                    logger.warning('streaming STT returned empty for turn %s; re-transcribing the whole answer', turn_id)
+                    transcript = None
+                else:
+                    metrics['stt'] = 'stream'
+                    metrics['stt_model_versions'] = getattr(stream, 'model_versions', None) or None
             except Exception as exc:
                 logger.warning('streaming STT failed for turn %s (%s); re-transcribing the whole answer',
                                turn_id, type(exc).__name__)
