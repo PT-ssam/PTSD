@@ -3,44 +3,9 @@
      칸은 내용만큼만: 좁은 그래프는 고정 폭, 넓게 늘이지 않음 -->
 <template>
   <div class="ov-box">
-  <div v-if="liveSummary" class="ov">
-    <section class="ov-card ov-hero">
-      <div class="hero-l">
-        <div class="ov-ch"><b>종합 점수 요약</b><span class="vol-t">총 {{ liveSummary.all.count }}회</span></div>
-        <div class="fd-h" style="margin: 8px 0 14px">
-          <b>최근 평균</b>
-          <span class="fd-avg" :class="{ lo: liveSummary.all.latest?.average != null && liveSummary.all.latest.average < LOW }">{{ formatMetric(liveSummary.all.latest?.average) }}</span>
-          <span v-if="liveSummary.all.delta != null" class="fd-from" :class="liveSummary.all.delta >= 0 ? 'up' : 'dn'">{{ liveSummary.all.delta >= 0 ? '▲' : '▼' }} {{ Math.abs(liveSummary.all.delta).toFixed(1) }}</span>
-        </div>
-        <dl class="fd-pn" style="margin-bottom: 16px">
-          <dt>실전</dt><dd><span>{{ liveSummary.real.count }}회 · 최근 {{ formatMetric(liveSummary.real.latest?.average) }}<template v-if="liveSummary.real.delta != null"> ({{ liveSummary.real.delta >= 0 ? '+' : '' }}{{ liveSummary.real.delta.toFixed(1) }})</template></span></dd>
-          <dt>연습</dt><dd><span>{{ liveSummary.practice.count }}회 · 최근 {{ formatMetric(liveSummary.practice.latest?.average) }}<template v-if="liveSummary.practice.delta != null"> ({{ liveSummary.practice.delta >= 0 ? '+' : '' }}{{ liveSummary.practice.delta.toFixed(1) }})</template></span></dd>
-        </dl>
-        <div class="fd-sec"><b>최근 회차 지표</b></div>
-        <ul class="fd-m" style="margin-top: 12px">
-          <li v-for="(label, i) in METRICS" :key="label">
-            <span>{{ label }}</span>
-            <b>{{ formatMetric(liveSummary.all.latest?.metrics[i]) }}</b>
-            <p v-if="liveSummary.all.metricDeltas[i] != null">직전 대비 {{ liveSummary.all.metricDeltas[i] >= 0 ? '+' : '' }}{{ liveSummary.all.metricDeltas[i].toFixed(1) }}</p>
-            <p v-else>{{ liveSummary.all.latest?.metrics[i] == null ? '해당 없음' : '첫 회차 기준' }}</p>
-          </li>
-        </ul>
-      </div>
-      <div class="hero-r">
-        <div class="fd-sec"><b>전체 회차 기록</b></div>
-        <ul class="fd-w" style="margin-top: 8px">
-          <li v-for="r in [...liveSummary.all.list].reverse()" :key="r.sessionId">
-            <button type="button" class="rw" @click="router.push({ name: 'server-report', params: { sessionId: r.sessionId }, query: { projectId: p.id } })">
-              <span>{{ MODES[r.mode].label }} {{ r.roundNumber }}회차</span>
-              <em class="cnt">{{ r.questionCount != null ? `질문 ${r.questionCount}개` : '평가 완료' }}</em>
-              <b :class="{ lo: r.average != null && r.average < LOW }">{{ formatMetric(r.average) }}</b>
-              <Icon n="right" :s="14" class="dn" />
-            </button>
-          </li>
-        </ul>
-      </div>
-    </section>
-  </div>
+  <!-- 백엔드 연결 모드도 단건 종합 API(/api/project/{id}/dashboard-overview)로 목업과 동일한 풀 UI(오각형 · 막대 · 낮은 점수 주제) 표시 -->
+  <div v-if="liveLoading" class="ov"><section class="ov-card ov-empty">회차 기록을 불러오는 중입니다.</section></div>
+  <div v-else-if="liveError" class="ov"><section class="ov-card ov-empty">{{ liveError }}</section></div>
   <div v-else class="ov">
     <!-- 종합 = 카드 하나 (다른 화면처럼 아래 여백 32px까지).
          왼쪽: 분야별 점수(오각형 · 꼭짓점을 누르면 그 분야) + 분야별 연습량(세로 막대) / 오른쪽: 고른 분야 정보. 처음엔 가장 약한 분야 -->
@@ -110,20 +75,76 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
+import { METRICS, TEMPLATES } from '../lib/templates'
 import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
-import { MODES, affinityOf, stanceCount } from '../lib/panel'
-import { formatMetric, summarizeScores } from '../lib/dashboardData'
+import { affinityOf, stanceCount } from '../lib/panel'
+import { mapServerReport } from '../lib/sessionReportData'
+import { seatFromServer } from '../lib/livePanel'
+import { getCachedOverview, setCachedOverview } from '../lib/dashboardData'
+import { projects as projectApi } from '../lib/api'
 import RadarChart from './RadarChart.vue'
 import Icon from './Icon.vue'
 
-const router = useRouter()
 const props = defineProps({ p: Object, serverScores: { type: Array, default: null } })
-const liveSummary = computed(() => (Array.isArray(props.serverScores) ? summarizeScores(props.serverScores) : null))
+const isLive = computed(() => Array.isArray(props.serverScores))
+const liveRes = ref([])
+const liveLoading = ref(false)
+const liveError = ref('')
+
+function toOverviewResult(s, personaFields = {}, questionTopics = {}) {
+  if (!s?.report) return null
+  const rep = mapServerReport({ status: 'EVALUATED', report: s.report, bookmarkedQuestionRefs: [] })
+  const joined = new Set((s.participantPersonaIds || []).map(String))
+  const seats = (s.personas || []).map(seatFromServer)
+  const panel = joined.size ? seats.filter((x) => joined.has(String(x.personaId))) : seats
+  const byId = new Map(seats.map((x) => [String(x.personaId), x]))
+  return {
+    questions: rep.ordered.map((q) => ({
+      judge: byId.get(String(q.personaId))?.key || personaFields[String(q.personaId)] || '',
+      title: (q.questionRef && questionTopics[q.questionRef]) || q.title,
+      scores: q.scores,
+      text: q.text,
+      answer: q.answer === '답변 없음' ? '' : q.answer,
+      fb: q.fb,
+    })),
+    setup: { panel },
+  }
+}
+
+watch(() => (isLive.value && props.p?.id ? `${props.p.id}:${props.serverScores.map((r) => r.sessionId).join(',')}` : ''), async (cacheKey, _, onCleanup) => {
+  if (!isLive.value || !props.p?.id) return
+  let active = true
+  onCleanup(() => { active = false })
+  liveError.value = ''
+  if (!props.serverScores.length) {
+    liveRes.value = []
+    return
+  }
+  const cached = getCachedOverview(cacheKey)
+  if (cached) {
+    liveRes.value = cached
+    return
+  }
+  liveLoading.value = true
+  try {
+    const data = await projectApi.dashboardOverview(props.p.id)
+    if (!active) return
+    const pFields = data?.personaFields || {}
+    const qTopics = data?.questionTopics || {}
+    const mapped = (data?.sessions || []).map((s) => toOverviewResult(s, pFields, qTopics)).filter(Boolean)
+    setCachedOverview(cacheKey, mapped)
+    liveRes.value = mapped
+  } catch (e) {
+    if (!active) return
+    liveError.value = e?.message || '회차 기록을 불러오지 못했습니다.'
+  } finally {
+    if (active) liveLoading.value = false
+  }
+}, { immediate: true })
+
 const FIELD_KEYS = ['사업', '기술', '수행', '재무', '운영'] // 5개 분야만 (SUBS 에는 예전 분야 보안 · 도메인이 호환용으로 남아 있음)
 const tpl = computed(() => TEMPLATES[props.p.template])
-const res = computed(() => props.p.sessions.filter((s) => s.report >= 100).map((s) => ({ ...s, ...sessionResult(props.p, s.no) })))
+const res = computed(() => (isLive.value ? liveRes.value : props.p.sessions.filter((s) => s.report >= 100).map((s) => ({ ...s, ...sessionResult(props.p, s.no) }))))
 const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10)
 const avg = (xs) => { xs = nn(xs); return xs.length ? r1(xs.reduce((a, b) => a + b, 0) / xs.length) : null }
 const f1 = (v) => (v == null ? '–' : v.toFixed(1)) // 점수는 늘 소수 한 자리
@@ -144,7 +165,7 @@ const sel = computed(() => {
   const vs = radar.value[1].values
   let best = null
   vs.forEach((v, i) => { if (v != null && (best == null || v < vs[best])) best = i })
-  return best
+  return best ?? 0
 })
 // 고른 분야 상세: 누적 평균 · 처음 회차 평균 · 지표 4개 · 위원 구성 · 가장 낮은 질문 3개
 const fd = computed(() => {
@@ -160,7 +181,7 @@ const fd = computed(() => {
   // 이 분야에서 받은 질문 전부: 반복해서 낮았던 질문이 먼저, 그다음 점수 낮은 순
   const reps = [...by.entries()].map(([title, v]) => {
     const r = repeatAll.value.find((x) => x.title === title)
-    return { title, asked: v.length, cnt: r ? r.cnt : v.filter((x) => x < LOW).length, avg: avg(v) ?? 0, q: tpl.value.questions.find((x) => x.title === title) }
+    return { title, asked: v.length, cnt: r ? r.cnt : v.filter((x) => x < LOW).length, avg: avg(v) ?? 0, q: questionOf(title) }
   }).sort((a, b) => (b.cnt >= 2) - (a.cnt >= 2) || a.avg - b.avg)
   return {
     k, q: list.length, avg: radar.value[1].values[sel.value], first: radar.value[0].values[sel.value], metrics,
@@ -176,10 +197,17 @@ const radar = computed(() => [
 ])
 
 
-// 반복해서 낮은 주제: 같은 질문이 나온 회차들 중 6점 미만이 2번 이상 (연습 · 실전 모두)
+// 질문 내용(펼쳤을 때): 목업은 문제 은행, 백엔드 연결 모드는 그 제목을 가장 최근에 받은 회차의 질문 · 내 답 · 피드백
+const questionOf = (title) => (isLive.value
+  ? [...res.value].reverse().flatMap((r) => r.questions).find((x) => x.title === title)
+  : tpl.value.questions.find((x) => x.title === title))
+// 반복해서 낮은 주제: 같은 질문이 나온 회차들 중 낮은 점수가 2번 이상 (연습 · 실전 모두)
+const titlesAsked = computed(() => (isLive.value
+  ? [...new Map(res.value.flatMap((r) => r.questions).map((q) => [q.title, q])).values()]
+  : tpl.value.questions))
 const repeatAll = computed(() => {
   if (res.value.length < 2) return []
-  return tpl.value.questions.map((q) => {
+  return titlesAsked.value.map((q) => {
     const asked = res.value.map((r) => r.questions.find((x) => x.title === q.title)).filter(Boolean)
     const lows = asked.map((x) => x.scores).filter((sc) => minScore(sc) < LOW)
     return { title: q.title, judge: q.judge, asked: asked.length, cnt: lows.length }
@@ -188,11 +216,12 @@ const repeatAll = computed(() => {
 // 오각형에 넣을 것: 연습량 띠 두께(가장 많이 받은 분야 = 1) · 이름 아래 문항 수 · 반복 약점 수
 const bands = computed(() => { const qn = FIELD_KEYS.map((k) => qs.value.filter((q) => q.judge === k).length); const mx = Math.max(1, ...qn); return qn.map((n) => n / mx) })
 const notes = computed(() => FIELD_KEYS.map((k) => ({ q: qs.value.filter((q) => q.judge === k).length, weak: repeatAll.value.filter((r) => r.judge === k).length })))
-// 분야를 바꾸면 맨 위 주제 하나만 펼친 상태로 (나머지는 접힘, 누르면 펼침)
-watch(() => fd.value?.k, () => { const t = fd.value?.reps[0]?.title; openRep.value = new Set(t ? [t] : []) }, { immediate: true })
+// 처음 열 때와 분야를 바꿀 때는 모두 접힌 상태로 시작 (누르면 펼침)
+watch(() => fd.value?.k, () => { openRep.value = new Set() }, { immediate: true })
 </script>
 
 <style scoped>
+.ov-empty { padding: 48px 24px; text-align: center; font-size: 14px; color: var(--ink3) }
 .ov-card.ov-hero { height: max(520px, calc(100vh - 260px)); display: grid; grid-template-columns: minmax(370px, 1fr) minmax(0, 1.45fr); gap: 36px; align-items: stretch; overflow: hidden } /* 왼쪽(오각형 · 막대)이 답답하지 않게 약 45 : 55 */ /* 다른 화면처럼 아래 여백 32px까지 */
 .ov-vol { flex: 1; min-height: 120px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px }
 .ov-vol button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 0; border: 0; border-radius: 10px; background: none; font: inherit; cursor: pointer }
@@ -231,8 +260,7 @@ watch(() => fd.value?.k, () => { const t = fd.value?.reps[0]?.title; openRep.val
 .fd-w b { font-size: 14px; font-weight: 800; line-height: 1; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums } .fd-w b.lo { color: var(--bad) }
 .fd-none { margin: 0; font-size: 13px; color: var(--ink3) }
 .hero-l { --rd-max: 330px; min-width: 0; display: flex; flex-direction: column }
-.hero-r { overflow-y: auto; scrollbar-gutter: stable } /* 스크롤바 자리를 늘 비워 둠 */
-.hero-r { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding-left: 28px; border-left: 1px solid var(--line) }
+.hero-r { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 18px; padding-left: 28px; padding-bottom: 16px; border-left: 1px solid var(--line) }
 .fd-enter-active, .fd-leave-active { transition: transform .28s cubic-bezier(.2, .7, .2, 1), opacity .2s }
 .fd-enter-from { transform: translateX(28px); opacity: 0 } .fd-leave-to { transform: translateX(-12px); opacity: 0 }
 .fd-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap }

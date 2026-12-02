@@ -78,14 +78,40 @@ export function summarizeScores(rows) {
 
 // 프로젝트별 SWR 인메모리 캐시 (뒤로가기·재진입 시 즉시 표시 후 백그라운드 갱신)
 const scoreCache = new Map()
+const overviewCache = new Map()
+const turnAudioCache = new Map()
+const MAX_AUDIO_CACHE = 20
+
 export function getCachedScores(projectId) {
   return scoreCache.get(String(projectId)) ?? null
 }
 export function setCachedScores(projectId, rows) {
   scoreCache.set(String(projectId), rows)
 }
+export function getCachedOverview(cacheKey) {
+  return overviewCache.get(String(cacheKey)) ?? null
+}
+export function setCachedOverview(cacheKey, data) {
+  overviewCache.set(String(cacheKey), data)
+}
+export function getCachedTurnAudio(sessionId, turnId) {
+  const key = `${sessionId}:${turnId}`
+  if (!turnAudioCache.has(key)) return undefined
+  const val = turnAudioCache.get(key)
+  turnAudioCache.delete(key)
+  turnAudioCache.set(key, val)
+  return val
+}
+export function setCachedTurnAudio(sessionId, turnId, blob) {
+  const key = `${sessionId}:${turnId}`
+  if (turnAudioCache.has(key)) turnAudioCache.delete(key)
+  else if (turnAudioCache.size >= MAX_AUDIO_CACHE) turnAudioCache.delete(turnAudioCache.keys().next().value)
+  turnAudioCache.set(key, blob)
+}
 export function clearScoreCache() {
   scoreCache.clear()
+  overviewCache.clear()
+  turnAudioCache.clear()
 }
 
 // 프로젝트 전환 시 늦게 도착한 이전 응답을 무시하는 요청 세대 로더

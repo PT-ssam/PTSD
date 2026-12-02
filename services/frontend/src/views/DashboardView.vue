@@ -206,7 +206,7 @@ const allRes = computed(() => (LIVE
   ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber }))
   : modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) }))))
 const openSessionReport = (r) => {
-  if (LIVE && r.sessionId) return router.push({ name: 'server-report', params: { sessionId: r.sessionId } })
+  if (LIVE && r.sessionId) return router.push(`/proposals/${p.value.id}/sessions/${r.sessionId}`)
   return router.push(`/proposals/${p.value.id}/sessions/${r.no}`)
 }
 const results = allRes
@@ -260,7 +260,7 @@ const doneN = computed(() => (LIVE ? liveScores.value.length : p.value.sessions.
 // 보고서: 2회 이상이면 누적, 1회면 그 회차 보고서
 function print() {
   if (doneN.value >= 2) return router.push(`/proposals/${p.value.id}/summary`)
-  if (LIVE) { const s = liveScores.value[0]; return s && router.push({ name: 'server-report', params: { sessionId: s.sessionId } }) }
+  if (LIVE) { const s = liveScores.value[0]; return s && router.push(`/proposals/${p.value.id}/sessions/${s.sessionId}/pdf`) }
   const s = p.value.sessions.find((x) => x.report >= 100)
   if (s) router.push(`/proposals/${p.value.id}/sessions/${s.no}/pdf`)
 }
