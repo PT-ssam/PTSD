@@ -23,7 +23,7 @@ usage() {
   --build-ai           AI Docker 이미지 강제 재빌드
   --reconfigure        API 키·설정을 다시 입력받아 .env 갱신
   --reset-db           기존 로컬 DB·S3·Redis 볼륨을 삭제하고 초기화 후 기동
-  --skip-voice-models  음성 모델(VAD / Smart Turn) 다운로드 건너뛰기
+  --skip-voice-models  음성 모델(VAD / Smart Turn / Namo) 다운로드 건너뛰기
   -h, --help           도움말 출력
 EOF
 }
@@ -265,6 +265,22 @@ download_voice_models() {
       "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx" \
       -o "$VOICE_DIR/smart-turn/smart-turn-v3.2-cpu.onnx.tmp"
     mv "$VOICE_DIR/smart-turn/smart-turn-v3.2-cpu.onnx.tmp" "$VOICE_DIR/smart-turn/smart-turn-v3.2-cpu.onnx"
+  fi
+
+  # Namo 턴 판정(실시간 전사 글자로 말 끝 판단). 받지 못하면 AI 서버가 Smart Turn 으로 판단하므로 실패해도 계속 진행
+  local namo_dir="$VOICE_DIR/namo-korean"
+  local namo_url="https://huggingface.co/videosdk-live/Namo-Turn-Detector-v1-Korean/resolve/main"
+  if [ ! -f "$namo_dir/model_quant.onnx" ] || [ ! -f "$namo_dir/tokenizer.json" ]; then
+    log "Namo 턴 판정 모델 다운로드 중 (~135MB)..."
+    mkdir -p "$namo_dir"
+    if curl -fL --progress-bar "$namo_url/model_quant.onnx" -o "$namo_dir/model_quant.onnx.tmp" \
+      && curl -fL --progress-bar "$namo_url/tokenizer.json" -o "$namo_dir/tokenizer.json.tmp"; then
+      mv "$namo_dir/model_quant.onnx.tmp" "$namo_dir/model_quant.onnx"
+      mv "$namo_dir/tokenizer.json.tmp" "$namo_dir/tokenizer.json"
+    else
+      rm -f "$namo_dir/model_quant.onnx.tmp" "$namo_dir/tokenizer.json.tmp"
+      warn "Namo 모델 다운로드 실패 → 턴 판정은 Smart Turn 으로 동작합니다. (다음 ./up.sh 때 다시 시도)"
+    fi
   fi
 
   local stt_mode
