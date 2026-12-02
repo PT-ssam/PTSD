@@ -965,6 +965,11 @@ export async function retryProposalAnalysis(p) {
       p.server = 'PROCESSING'
       p.status = 'analyzing'
     }
+    if (res?.status === 'FAILED') {
+      toast('분석 상태가 갱신되었습니다. 한 번 더 시도해 주세요.')
+      loadProjects().catch(() => {})
+      return false
+    }
     toast('자료 분석을 다시 시작했습니다.')
     loadProjects().catch(() => {})
     return true

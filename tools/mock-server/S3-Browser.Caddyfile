@@ -1,0 +1,15 @@
+:8888 {
+    @root path /
+    redir @root /buckets/ptssam-local-develop/ 302
+
+    @browse {
+        method GET HEAD
+        path /buckets /buckets/* /seaweedfsstatic/*
+    }
+    handle @browse {
+        reverse_proxy s3:8888
+    }
+    handle {
+        respond 405
+    }
+}

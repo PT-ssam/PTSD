@@ -27,6 +27,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
+import com.ptssam.backendapi.domain.personas.dto.TechnologySpecialtyDraft;
 import com.ptssam.backendapi.domain.personas.service.PersonaService;
 import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
 import com.ptssam.backendapi.domain.projects.dto.InitialDraftResult;
@@ -114,11 +115,17 @@ public class DocumentJobService {
     // 초안 완료 저장이 실패하면 위원·구성·후속 작업도 같은 트랜잭션에서 롤백한다.
     @Transactional
     public Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts, UUID expectedJob) {
+        return registerDrafts(projectId, drafts, null, expectedJob);
+    }
+
+    @Transactional
+    public Mono<Long> registerDrafts(long projectId, List<PersonaDraft> drafts,
+                                     List<TechnologySpecialtyDraft> technologySpecialties, UUID expectedJob) {
         if (expectedJob == null && requireDraftJobId) return Mono.error(draftJobConflict());
         Mono<Long> target = expectedJob == null ? Mono.just(projectId)
                 : repository.lockProjectForJob(expectedJob).filter(id -> id == projectId)
                         .switchIfEmpty(Mono.error(draftJobConflict()));
-        return withLockTimeout(target.flatMap(id -> personas.registerInitialSet(id, drafts))
+        return withLockTimeout(target.flatMap(id -> personas.registerInitialSet(id, drafts, technologySpecialties))
                 .flatMap(set -> repository.findDraftJob(projectId)
                         .flatMap(job -> job.equals(expectedJob)
                                 ? finishDraftOrReplay(projectId, job, new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null))
@@ -141,7 +148,7 @@ public class DocumentJobService {
             case "QUEUED", "RUNNING" -> result.errorCode() == null && result.personas() == null
                     ? repository.confirmDraftAccepted(lookup.jobId()) : Mono.error(invalidResult());
             case "SUCCEEDED" -> result.errorCode() == null && result.personas() != null
-                    ? registerDrafts(lookup.projectId(), result.personas(), lookup.jobId()).then() : Mono.error(invalidResult());
+                    ? registerDrafts(lookup.projectId(), result.personas(), result.technologySpecialties(), lookup.jobId()).then() : Mono.error(invalidResult());
             case "FAILED" -> {
                 var failure = new DocumentJobResult(DocumentJobStatus.FAILED, result.errorCode());
                 if (!failure.validTerminalResult() || result.personas() != null) yield Mono.error(invalidResult());

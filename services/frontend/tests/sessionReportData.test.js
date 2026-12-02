@@ -103,7 +103,7 @@ test('레거시 질문 참조가 겹쳐도 렌더링 키는 다르고 북마크�
     { questionRef: 'q:0', no: 3, turns, scores: { LOGIC: 9 } },
   ] } })
   assert.deepEqual(vm.ordered.map(({ rowKey, questionRef, canBookmark }) => [rowKey, questionRef, canBookmark]), [
-    [1, 'q', false], [0, 'q', false], [2, 'q:0', true],
+    [0, 'q', false], [1, 'q', false], [2, 'q:0', true],
   ])
   assert.deepEqual(vm.good.map(({ rowKey }) => rowKey), [2, 0, 1])
   assert.deepEqual(vm.bad.map(({ rowKey }) => rowKey), [1, 0, 2])

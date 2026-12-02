@@ -54,7 +54,7 @@ from .ai_records import Table, key, now_seq
 logger = logging.getLogger('ptssam.be_jobs')
 router = APIRouter()
 
-FIELD_ROLE = {field: role for role, field in be_contract.ROLE_FIELD.items()}   # FINANCE→BIZ, TECHNOLOGY→TEC, …
+FIELD_ROLE = dict(be_contract.FIELD_ROLE)   # BUSINESS→PRF, TECHNOLOGY→TEC, DELIVERY→QSS, FINANCE→BIZ, OPERATIONS→OPS (+구 코드)
 # PoC panel order (agent_prompts.BASE_ROLES ↔ JUDGE_KEYS): J1 BIZ · J2 TEC · J3 OPS · J4 QSS · J5 PRF. The judge is found by
 # its base_role, never by key (keys are positional; base_role is what the composer assigned).
 VOICES = {'MALE': ('ash', 'cedar'), 'FEMALE': ('marin', 'coral', 'sage')}
@@ -432,7 +432,7 @@ def _boundary_item(item: dict) -> dict:
 
 def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
                          matches: dict, client: httpx.Client) -> list[dict]:
-    verified = []
+    groups: list[list[dict]] = []
     for ref in refs[:3]:
         file_type = be_contract.FILE_TYPE.get(str(ref.get('source_type') or '').upper())
         quote = str(ref.get('quote') or '').strip()
@@ -453,11 +453,25 @@ def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
             matches[key] = be_chunk_search.find_cited_sources(runs_by_type[file_type], quote, file_type)
         if not matches[key]:
             return []
-        for source in matches[key]:
+        groups.append(matches[key])
+
+    verified: list[dict] = []
+    for group in groups:
+        for source in group:
             if source not in verified:
                 verified.append(source)
-    # 계약의 세 출처 한도를 넘어가면 일부 근거만 있는 질문을 저장하지 않는다.
-    return verified if len(verified) <= 3 else []
+    if len(verified) <= 3:
+        return verified
+    # 한 인용구가 여러 문서 요소에 걸쳐 3개를 초과하면 인용별 대표 출처를 균형 있게 최대 3개까지 보존한다.
+    capped: list[dict] = []
+    max_depth = max((len(group) for group in groups), default=0)
+    for depth in range(max_depth):
+        for group in groups:
+            if depth < len(group) and group[depth] not in capped:
+                capped.append(group[depth])
+                if len(capped) == 3:
+                    return capped
+    return capped
 
 
 # 지금 처리 중인 위원 작업 본문(BE 원문 검색 범위용). _generate_all 이 contextvars 를 복사해 스레드에도 전달된다.
@@ -496,19 +510,30 @@ def _custom_judge(judge: dict, persona: dict) -> dict:
     custom = dict(judge)
     custom['specialty'] = specialty or judge.get('specialty') or ''
     if specialty:
+        topics = [item.strip() for item in specialty.split(',') if item.strip()]
         custom['focus'] = f"{specialty} — {judge.get('focus') or ''}".strip(' —')
-        custom['focus_topics'] = [specialty, *[t for t in judge.get('focus_topics') or [] if t != specialty]][:6]
+        custom['focus_topics'] = [*topics, *[t for t in judge.get('focus_topics') or [] if t not in topics]][:6]
     extra = [f"이 위원({persona.get('name') or ''}, {persona.get('position') or ''})은 같은 분야의 다른 위원과 달리"
              f" 세부 분야 '{custom['specialty']}' 관점에서만 묻는다. 다른 세부 분야 질문을 되풀이하지 않는다."]
     custom['persona_prompt'] = ' '.join(x for x in (str(judge.get('persona_prompt') or '').strip(), *extra) if x)
     return custom
 
 
-def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict]) -> bool:
-    """기본 질문 풀을 그대로 줄 수 있는가? 세부 분야가 바뀌었거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
+def _specialty_tokens(raw: str | None) -> frozenset[str]:
+    return frozenset(_norm(part) for part in str(raw or '').split(',') if _norm(part))
+
+
+def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict],
+                         initial_specialties: frozenset[str] | None = None) -> bool:
+    """기본 질문 풀을 그대로 줄 수 있는가?
+    - 초기 초안의 세부분야 집합과 동일하면 1단계 기본 질문 풀을 재사용한다(불필요한 5인 2중 생성 방지).
+    - 사용자가 세부분야를 변경했거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
     specialty = _norm(persona.get('specialty') or '')
     if specialty and specialty != _norm(judge.get('specialty') or ''):
-        return True
+        tokens = _specialty_tokens(persona.get('specialty'))
+        expected = frozenset(_norm(t) for t in (initial_specialties or ()) if _norm(t))
+        if not (expected and tokens == expected):
+            return True
     for item in pool:
         linked = be_registry.question_for(be_contract.question_ref(item))
         if linked and linked.get('be_persona_id') not in (None, str(pid)):
@@ -566,7 +591,8 @@ def persona_concurrency() -> int:
     return max(1, min(value, 10))
 
 
-def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int) -> tuple:
+def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int,
+                  initial_specialties: dict[str, frozenset[str]] | None = None) -> tuple:
     """(persona, judge, personaId, 기본 질문 풀, 새로 만들어야 하는가). LLM 호출 없이 정한다."""
     field = persona['field']
     judge = judges.get(FIELD_ROLE.get(field, ''))
@@ -586,7 +612,9 @@ def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, atte
     if not pool:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
     # 현장 자료를 연결한 위원은 그 자료를 반영한 질문을 새로 만든다(BE 는 fieldDataId 가 같은 결과만 받는다).
-    own = (_needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+    expected_initial = (initial_specialties or {}).get(field)
+    own = (_needs_own_questions(judge, persona, pid, pool, expected_initial)
+           or bool(be_registry.persona_questions(job_id, pid, attempt_no))
            or bool(field_data.field_data_id(persona)))
     return persona, judge, pid, pool, own
 
@@ -656,7 +684,9 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
     targets = [p for p in request['personas'] if p.get('regenerate', True) is not False]
     if not targets:
         raise JobFailed('QUESTION_VALIDATION_FAILED', 'no persona to generate')
-    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no) for persona in targets]
+    from . import be_initial_drafts
+    initial_specs = be_initial_drafts.initial_specialty_names(str(request['projectId']))
+    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no, initial_specs) for persona in targets]
     generated = _generate_all(project_id, analysis, job_id, attempt_no, plans)
     for index, (persona, judge, pid, pool, own) in enumerate(plans):
         field = persona['field']

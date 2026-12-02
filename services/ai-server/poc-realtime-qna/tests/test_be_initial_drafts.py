@@ -127,13 +127,14 @@ class InitialDraftTest(BeJobsBase):
         self.assertEqual(sorted(d['fieldId'] for d in drafts), sorted(FIELD_IDS.values()))
         valid = {g: {o['id'] for o in request['options'][g]} for g in ('positions', 'genders', 'affinities')}
         for d in drafts:
-            self.assertEqual(set(d), {'name', 'positionId', 'fieldId', 'specialtyId', 'genderId', 'affinityId'})
+            self.assertEqual(set(d), {'name', 'positionId', 'fieldId', 'specialtyId',
+                                      'specialtyIds', 'technologySpecialtyRefs', 'genderId', 'affinityId'})
             self.assertIn(d['positionId'], valid['positions'])
             self.assertIn(d['genderId'], valid['genders'])
             self.assertIn(d['affinityId'], valid['affinities'])
         tec = next(d for d in drafts if d['fieldId'] == '2')
         self.assertEqual((tec['positionId'], tec['genderId'], tec['affinityId']), ('13', '21', '33'))  # 산업계·남·공격
-        callback = {'jobId': request['jobId'], 'personas': drafts}
+        callback = {'jobId': request['jobId'], 'technologySpecialties': got['technologySpecialties'], 'personas': drafts}
         self.assertEqual(be_contract.validate('registerInitialPersonaSetRequest', callback), [])
         # callback to BE personas/initial with the same body
         [(url, body, headers)] = self.callbacks('/personas/initial')

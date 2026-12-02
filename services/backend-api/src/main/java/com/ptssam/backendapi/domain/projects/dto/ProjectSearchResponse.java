@@ -11,6 +11,7 @@ public record ProjectSearchResponse(
         String projectId,
         String title,
         ProjectStatus status,
+        long analysisAttempt,
         String createdAt,
         String presentationAt,
         Map<ProjectFileType, Long> fileCounts,

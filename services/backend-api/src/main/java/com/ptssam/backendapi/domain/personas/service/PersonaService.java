@@ -5,6 +5,7 @@ import com.ptssam.backendapi.domain.personas.exception.PersonaOptionInvalidExcep
 import com.ptssam.backendapi.domain.personas.dto.PersonaDraft;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetMemberPlan;
 import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest;
+import com.ptssam.backendapi.domain.personas.dto.TechnologySpecialtyDraft;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.ExistingSet;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.Member;
@@ -38,16 +39,73 @@ public class PersonaService {
     /** AI가 생성한 최초 5명을 등록한다. 최초 구성 공개는 생성 작업 성공을 처리하는 쪽에서 담당한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<Long> registerInitialSet(long projectId, List<PersonaDraft> drafts) {
-        List<PersonaDraft> input = drafts == null ? List.of() : new ArrayList<>(drafts);
+        return registerInitialSet(projectId, drafts, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<Long> registerInitialSet(long projectId, List<PersonaDraft> drafts,
+                                         List<TechnologySpecialtyDraft> technologySpecialties) {
+        List<PersonaDraft> rawInput = drafts == null ? List.of() : new ArrayList<>(drafts);
+        List<TechnologySpecialtyDraft> techSpecs = technologySpecialties == null ? List.of() : technologySpecialties;
         return repository.lockProject(projectId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
-                .flatMap(project -> repository.findCandidates(projectId, project.initialSetId()).collectList()
-                        .flatMap(sets -> {
-                            boolean published = project.initialSetId() != null;
-                            if (sets.isEmpty() && !published) return create(projectId, input);
-                            if (sets.size() != 1) return Mono.error(conflict());
-                            return replay(projectId, sets.getFirst(), published, input);
-                        }));
+                .flatMap(project -> resolveTechnologySpecialties(projectId, rawInput, techSpecs)
+                        .flatMap(input -> repository.findCandidates(projectId, project.initialSetId()).collectList()
+                                .flatMap(sets -> {
+                                    boolean published = project.initialSetId() != null;
+                                    if (sets.isEmpty() && !published) return create(projectId, input);
+                                    if (sets.size() != 1) return Mono.error(conflict());
+                                    return replay(projectId, sets.getFirst(), published, input);
+                                })));
+    }
+
+    private Mono<List<PersonaDraft>> resolveTechnologySpecialties(long projectId, List<PersonaDraft> rawInput,
+                                                                  List<TechnologySpecialtyDraft> techSpecs) {
+        boolean hasRefs = rawInput.stream().anyMatch(d -> d != null && d.technologySpecialtyRefs() != null && !d.technologySpecialtyRefs().isEmpty());
+        if (techSpecs.isEmpty() && !hasRefs) {
+            return Mono.just(rawInput.stream().map(d -> d == null ? null : d.canonical()).toList());
+        }
+        return repository.findActiveFieldIdByCode("TECHNOLOGY")
+                .switchIfEmpty(Mono.error(invalidDrafts()))
+                .flatMap(techFieldId -> {
+                    var refMap = new java.util.LinkedHashMap<String, Long>();
+                    return Flux.fromIterable(techSpecs)
+                            .concatMap(item -> {
+                                if (item == null || item.ref() == null || item.ref().isBlank()
+                                        || item.name() == null || item.name().isBlank()) {
+                                    return Mono.error(invalidDrafts());
+                                }
+                                String cleanName = item.name().trim();
+                                if (cleanName.length() > 255) {
+                                    return Mono.error(invalidDrafts());
+                                }
+                                return repository.upsertTechnologySpecialty(projectId, techFieldId, cleanName)
+                                        .doOnNext(id -> refMap.put(item.ref().trim(), id));
+                            })
+                            .then(Mono.fromCallable(() -> {
+                                List<PersonaDraft> resolved = new ArrayList<>(rawInput.size());
+                                for (PersonaDraft d : rawInput) {
+                                    if (d == null) {
+                                        resolved.add(null);
+                                        continue;
+                                    }
+                                    List<String> refs = d.technologySpecialtyRefs();
+                                    if (refs != null && !refs.isEmpty()) {
+                                        if (d.fieldId() != techFieldId) throw invalidDrafts();
+                                        List<Long> ids = new ArrayList<>(d.resolvedSpecialtyIds());
+                                        for (String ref : refs) {
+                                            Long mapped = ref == null ? null : refMap.get(ref.trim());
+                                            if (mapped == null) throw invalidDrafts();
+                                            ids.add(mapped);
+                                        }
+                                        resolved.add(d.withResolvedSpecialties(ids));
+                                    } else {
+                                        resolved.add(d.canonical());
+                                    }
+                                }
+                                return resolved;
+                            }));
+                });
     }
 
     public record Revision(long setId, boolean created) {}
@@ -106,7 +164,11 @@ public class PersonaService {
         if (member.personaId() != null && previous == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "기준 구성의 심사위원을 찾을 수 없습니다.");
         }
-        var draft = member.draft() == null ? previous.draft() : member.draft();
+        var rawDraft = member.draft();
+        if (rawDraft != null && hasInvalidSpecialtyIds(rawDraft)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "세부분야는 유효한 ID를 1개 이상 선택해야 합니다.");
+        }
+        var draft = rawDraft == null ? previous.draft() : rawDraft.canonical();
         String avatar = member.avatarId() != null ? member.avatarId() : (previous == null ? null : previous.avatarId());
         Long fieldDataId = member.fieldData() != null ? member.fieldData().fieldDataId()
                 : inheritedFieldData(previous, draft);
@@ -212,11 +274,15 @@ public class PersonaService {
                     if (invalidName(draft)) {
                         return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효한 심사위원 이름이 필요합니다."));
                     }
-                    return repository.revisionKey(setId, personaId, draft);
-                })
-                .flatMap(revisionKey -> repository.findRevision(projectId, revisionKey)
-                        .map(resultId -> new Revision(resultId, false))
-                        .switchIfEmpty(Mono.defer(() -> reviseSource(projectId, userId, setId, personaId, draft, revisionKey))));
+                    if (hasInvalidSpecialtyIds(draft)) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "세부분야는 유효한 ID를 1개 이상 선택해야 합니다."));
+                    }
+                    PersonaDraft canonical = draft.canonical();
+                    return repository.revisionKey(setId, personaId, canonical)
+                            .flatMap(revisionKey -> repository.findRevision(projectId, revisionKey)
+                                    .map(resultId -> new Revision(resultId, false))
+                                    .switchIfEmpty(Mono.defer(() -> reviseSource(projectId, userId, setId, personaId, canonical, revisionKey))));
+                });
     }
 
     private Mono<Revision> reviseSource(long projectId, long userId, long setId, Long personaId, PersonaDraft draft,
@@ -358,6 +424,12 @@ public class PersonaService {
                         .concatMap(entry -> repository.insertMember(setId, entry.getT2(), entry.getT1().intValue()))
                         .then(repository.insertPendingJob(setId))
                         .thenReturn(setId));
+    }
+
+    private static boolean hasInvalidSpecialtyIds(PersonaDraft draft) {
+        if (draft.specialtyIds() == null) return false;
+        return draft.specialtyIds().isEmpty()
+                || draft.specialtyIds().stream().anyMatch(id -> id == null || id <= 0);
     }
 
     private static boolean invalidName(PersonaDraft draft) {

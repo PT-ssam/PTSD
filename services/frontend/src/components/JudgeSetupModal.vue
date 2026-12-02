@@ -45,7 +45,8 @@
               <AvatarPicker v-if="facePick === j.id" :up="pickUp" :selected="j.avatarId" @select="id => { j.avatarId = id; facePick = null }" />
             </div>
             <SelectBox v-model="j.key" :options="fieldOpts" :invalid="miss(j) && !j.key" @change="changeField(j)" />
-            <SelectBox v-model="j.sub" :options="subOpts(j.key)" />
+            <!-- 세부 분야: 같은 대분야 안에서 1개 이상 다중 선택(전체 선택 지원), 0개면 저장 차단 -->
+            <MultiSelectBox :model-value="j.subs" :options="subs(j.key)" :invalid="miss(j) && !hasSubs(j)" :placeholder="j.key ? '세부 분야 선택' : '선택'" @update:model-value="(v) => syncSubs(j, v)" />
             <!-- 직책: 비워 두면 확인할 때 분야에 맞는 직책으로 자동으로 채움 (따로 알리지 않음) -->
             <SelectBox v-model="j.rank" :options="ranks" clearable placeholder="자동" />
             <div class="js-st" :class="{ miss: miss(j) && !affinityCodeOf(j) }" role="radiogroup" aria-label="우호도">
@@ -94,11 +95,12 @@ import { prepare, toast, MAX_JUDGES, saveToLibrary, libraryFor } from '../lib/st
 import { LIVE } from '../lib/mode'
 import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
+import MultiSelectBox from './MultiSelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
-import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge, SUB_ALL } from '../lib/panel'
+import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge, normalizeSubs } from '../lib/panel'
 import { FACE_META } from '../lib/faces'
 import { usePersonaOptions, refreshPersonaOptions, personaOptionsData } from '../lib/personaOptions'
-import { loadSpecialties, liveSubs, questionReadiness, saveLivePanel } from '../lib/livePanel'
+import { loadSpecialties, liveSubs, questionReadiness, saveLivePanel, isLegacyNullSpecialtySeat } from '../lib/livePanel'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelLibrary from './PanelLibrary.vue'
@@ -170,6 +172,7 @@ function setData(v) {
   }
 }
 function changeField(j) {
+  j.subs = []
   j.sub = ''
   if (LIVE) {
     j.fieldDataId = null
@@ -242,8 +245,19 @@ const copyPanel = (list) => {
   return list.slice(0, MAX_JUDGES).map((j) => {
     const avatarId = j.avatarId ?? randomFace(used)
     used.push(avatarId)
-    return { ...j, id: newSeatId(), avatarId, added: false, sub: LIVE || !j.sub || subs(j.key).includes(j.sub) ? j.sub || '' : '' } // 백엔드 연결 모드: 서버 값 그대로(세부 분야가 없는 위원도 있음)
+    const available = subs(j.key)
+    const initialSubs = normalizeSubs(j)
+    const resolved = LIVE
+      ? initialSubs
+      : (initialSubs.filter((x) => available.includes(x)).length ? initialSubs.filter((x) => available.includes(x)) : (available[0] ? [available[0]] : []))
+    return { ...j, id: newSeatId(), avatarId, added: false, subs: resolved, sub: resolved.join(', ') }
   })
+}
+const hasSubs = (j) => (Array.isArray(j.subs) && j.subs.length > 0) || (LIVE && isLegacyNullSpecialtySeat(j))
+function syncSubs(j, next) {
+  const clean = [...new Set((next || []).filter(Boolean))]
+  j.subs = clean
+  j.sub = clean.join(', ')
 }
 // 처음 여는 구성(= 기본 구성): 직전 회차 구성(회차가 없으면 자동 구성, 그 뒤 바꿨으면 바꾼 구성)
 const start = props.p.prep?.panel
@@ -254,13 +268,13 @@ const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) =
 
 // 완전히 같은 위원이 앞에 이미 있으면 뒤의 것을 표시
 // 다 고른 위원끼리만 비교 (아직 비어 있는 새 위원은 겹침으로 보지 않음)
-// 꼭 골라야 하는 것: 분야 · 우호도 · 프로필 (세부 분야는 비워도 됨, 직책은 비우면 확인할 때 자동)
-const complete = (j) => !!(j.key && affinityCodeOf(j) && (j.avatarId || j.face)) // 직책은 비워도 됨 (확인할 때 자동) // face: 예전 기록의 얼굴 이름
+// 꼭 골라야 하는 것: 분야 · 세부 분야(1개 이상) · 우호도 · 프로필 (직책은 비우면 확인할 때 자동)
+const complete = (j) => !!(j.key && hasSubs(j) && affinityCodeOf(j) && (j.avatarId || j.face))
 // '확인'을 눌렀을 때 비어 있던 위원만 표시 (그 뒤에 새로 추가한 위원은 빨갛게 시작하지 않음) + 목록 아래 안내 문구
 const marked = ref(new Set())
 const miss = (j) => marked.value.has(j.id)
-// 안내: 표시된 위원들에게서 아직 빈 항목만, 화면 왼쪽 칸 순서대로 ('프로필 · 우호도를 선택해야 진행할 수 있습니다.')
-const NEED = [['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['우호도', (j) => affinityCodeOf(j)]]
+// 안내: 표시된 위원들에게서 아직 빈 항목만, 화면 왼쪽 칸 순서대로 ('프로필 · 세부 분야를 선택해야 진행할 수 있습니다.')
+const NEED = [['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['세부 분야', hasSubs], ['우호도', (j) => affinityCodeOf(j)]]
 const warn = computed(() => {
   const left = panel.filter((j) => miss(j) && !complete(j))
   const names = NEED.filter(([, ok]) => left.some((j) => !ok(j))).map(([n]) => n)
@@ -282,7 +296,7 @@ function removeSeat(j) {
 }
 function add() {
   if (panel.length >= MAX_JUDGES) return
-  panel.push({ ...addPanelSeat(), added: true }) // 빈 자리로 추가 (분야 · 우호도 · 프로필은 직접 고름, 직책은 비워 두면 자동)
+  panel.push({ ...addPanelSeat(), subs: [], sub: '', added: true })
   nextTick(() => document.querySelector('.js-list .js-line:last-child')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) // 새 줄이 보이게
 }
 // 기본값 = 자료 분석 때 자동으로 만든 구성

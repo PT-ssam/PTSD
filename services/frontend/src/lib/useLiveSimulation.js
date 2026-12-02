@@ -45,8 +45,9 @@ export function useLiveSimulation() {
     asking: '심사위원이 질문하고 있습니다.', listening: '답변해 주세요.', thinking: '다음 질문을 준비하고 있습니다.',
     paused: '일시정지', ended: '질의응답이 끝났습니다.', error: '오류', closed: '연결 끊김',
   }
-  const phaseText = computed(() => PHASE[st.phase] || '')
-  const canControl = computed(() => ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
+  const ending = ref(false)
+  const phaseText = computed(() => (ending.value && st.phase !== 'ended' ? '질의응답을 마무리하고 있습니다.' : PHASE[st.phase] || ''))
+  const canControl = computed(() => !ending.value && ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
 
   function sendText() {
     if (!draft.value.trim() || st.phase !== 'listening') return
@@ -55,7 +56,14 @@ export function useLiveSimulation() {
   function finish() { live.finishAnswer() }
   function askPause() { if (!live.pause()) toast('연결이 끊겨 일시정지할 수 없습니다.') }
   async function resume() { await live.connect() }
-  function endNow() { modal.value = null; if (!live.end()) toast('연결이 끊겨 종료 요청을 보내지 못했습니다.') }
+  function endNow() {
+    modal.value = null
+    if (ending.value) return
+    if (!live.end()) return toast('연결이 끊겨 종료 요청을 보내지 못했습니다.')
+    ending.value = true
+    clearInterval(timer)
+    timer = 0
+  }
   function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId } }) }
   function leave() { leaving = true; router.push('/') }
   // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음

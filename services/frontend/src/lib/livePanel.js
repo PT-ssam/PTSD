@@ -6,23 +6,35 @@
 import { markRegen } from './prepProgress.js'
 import { reactive } from 'vue'
 import { request } from './api.js'
-import { affinityCodeOf } from './panel.js'
+import { affinityCodeOf, normalizeSubs } from './panel.js'
 
 // 서버 위원 → 화면 자리. 서버가 정한 성별 · 얼굴(sv*)은 따로 남겨 두고, 바꾸지 않은 위원은 그대로 보냄
 export function seatFromServer(m) {
+  const list = Array.isArray(m.specialties) && m.specialties.length
+    ? m.specialties
+    : (m.specialty ? [m.specialty] : [])
+  const subs = list.map((s) => s.name).filter(Boolean)
+  const specialtyIds = [...new Set(list.map((s) => s.id).filter((id) => id != null).map(String))]
+    .sort((a, b) => Number(a) - Number(b))
   return {
     id: 'sv' + m.personaId, personaId: m.personaId, name: m.name || '',
-    key: m.field?.name || '', personaFieldId: m.field?.id ?? null, sub: m.specialty?.name || '', rank: m.position?.name || '',
+    key: m.field?.name || '', personaFieldId: m.field?.id ?? null, sub: subs.join(', '), subs,
+    rank: m.position?.name || '',
     stance: m.affinity?.name || '', affinityCode: m.affinity?.code ?? null, avatarId: m.avatarId ?? null, added: false,
     fieldDataId: m.fieldDataId ?? null, fieldDataTitle: m.fieldDataTitle ?? null,
     svDraft: {
-      name: m.name, positionId: m.position?.id, fieldId: m.field?.id, specialtyId: m.specialty?.id ?? null,
+      name: m.name, positionId: m.position?.id, fieldId: m.field?.id, specialtyId: specialtyIds[0] ?? m.specialty?.id ?? null,
+      specialtyIds,
       genderId: m.gender?.id, affinityId: m.affinity?.id,
     },
-    svSpecialtyName: m.specialty?.name || '', svFieldDataId: m.fieldDataId ?? null,
+    svSpecialtyName: subs.join(', '), svFieldName: m.field?.name || '', svFieldDataId: m.fieldDataId ?? null,
     svGenderId: m.gender?.id ?? null, svGenderCode: m.gender?.code ?? null, svAvatarId: m.avatarId ?? null,
   }
 }
+// V011 이전 '분야 전체'(specialty=null)로 저장됐던 기존 위원이 대분야 변경 없이 유지 중인지 판별한다.
+export const isLegacyNullSpecialtySeat = (seat) => !!(
+  seat?.personaId && seat?.svDraft && !(seat.svDraft.specialtyIds?.length) && seat.key && seat.key === seat.svFieldName
+)
 const order = (list) => [...(list || [])].sort((a, b) => a.displayOrder - b.displayOrder)
 
 // 얼굴이 없는 위원(최초 구성)은 그 위원 성별의 얼굴 중 아직 안 쓴 첫 얼굴 (열 때마다 같은 얼굴)
@@ -90,13 +102,24 @@ export function draftOf(p, seat, options) {
   const avatar = options.avatars.find((a) => a.avatarId === seat.avatarId)
   const keepGender = seat.svGenderId != null && (seat.avatarId === seat.svAvatarId || !avatar || avatar.genderCode === seat.svGenderCode)
   const fieldId = pick(options.fields, (x) => x.name === seat.key)
-  const specialtyId = (specialties[p.id]?.[seat.key] || []).find((s) => s.name === seat.sub)?.specialtyId
-    ?? (fieldId === seat.svDraft?.fieldId && seat.sub === seat.svSpecialtyName ? seat.svDraft?.specialtyId : null)
+  const available = specialties[p.id]?.[seat.key] || []
+  const selectedNames = normalizeSubs(seat)
+  let specialtyIds = [...new Set(
+    selectedNames
+      .map((name) => available.find((s) => s.name === name)?.specialtyId)
+      .filter((id) => id != null)
+      .map(String),
+  )].sort((a, b) => Number(a) - Number(b))
+  if (!specialtyIds.length && fieldId === seat.svDraft?.fieldId && selectedNames.join(', ') === seat.svSpecialtyName) {
+    specialtyIds = seat.svDraft?.specialtyIds || (seat.svDraft?.specialtyId != null ? [String(seat.svDraft.specialtyId)] : [])
+  }
+  const preserveLegacyNull = !specialtyIds.length && isLegacyNullSpecialtySeat(seat)
   return {
     name: seat.name || `${seat.key} 위원`,
     positionId: pick(options.positions, (x) => x.name === seat.rank),
     fieldId,
-    specialtyId,
+    specialtyId: specialtyIds[0] ?? null,
+    specialtyIds: preserveLegacyNull ? null : specialtyIds,
     genderId: keepGender ? seat.svGenderId : pick(options.genders, (x) => x.code === avatar?.genderCode),
     affinityId: pick(options.affinities, (x) => x.code === affinityCodeOf(seat)),
   }
@@ -107,7 +130,11 @@ export function questionReadiness(p, seat, options) {
   if (!draft.positionId || !draft.fieldId || !draft.genderId || !draft.affinityId) return null
   const fieldDataId = seat.fieldDataId ?? null
   const unchanged = seat.svDraft && fieldDataId === seat.svFieldDataId
-    && Object.keys(draft).every(key => draft[key] === seat.svDraft[key])
+    && Object.keys(draft).every((key) => (
+      key === 'specialtyIds'
+        ? JSON.stringify(draft.specialtyIds || []) === JSON.stringify(seat.svDraft.specialtyIds || [])
+        : draft[key] === seat.svDraft[key]
+    ))
   return { draft, fieldDataId, unchanged }
 }
 

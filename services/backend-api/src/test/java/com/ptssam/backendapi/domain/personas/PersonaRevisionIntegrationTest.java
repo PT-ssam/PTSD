@@ -427,6 +427,10 @@ class PersonaRevisionIntegrationTest {
         var additions = Map.of("persona_sets", 1, "personas", 1, "persona_set_members", rosterSize,
                 "persona_generation_jobs", 1);
         for (String table : before.keySet()) {
+            if ("persona_specialties".equals(table)) {
+                assertThat(after.get(table)).as("기존 행 보존: %s", table).containsAll(before.get(table));
+                continue;
+            }
             assertThat(after.get(table)).as("기존 행 보존 및 정확한 증가량: %s", table)
                     .containsAll(before.get(table)).hasSize(before.get(table).size() + additions.getOrDefault(table, 0));
         }

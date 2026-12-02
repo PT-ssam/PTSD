@@ -250,6 +250,8 @@ class DeepgramStream:
                     await sock.send(json.dumps({'type': 'CloseStream'}))
                     break
                 if reader.done():
+                    if not self.failed and self._metadata is not None and not self._metadata.done():
+                        self._fail('stream closed early')
                     break
                 await asyncio.wait_for(sock.send(chunk), 10)
                 self.bytes_sent += len(chunk)
