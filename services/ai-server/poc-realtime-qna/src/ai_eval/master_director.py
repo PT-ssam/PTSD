@@ -9,11 +9,12 @@ master_panel.py 가 분석 단계에서 위원을 편성하고 질문 세트를 
   - 이벤트: QUESTION(본 질문) · FOLLOWUP(꼬리질문) · INTERRUPTION(끼어들기) · BRIDGE
   - 압박 단계: 같은 위원 질문에 '불충분'으로 판정된 답변 수(0 · 1 · 2+). 공격형 위원은 단계마다 감정이 올라간다.
 출력(Delivery)
-  - mood: ElevenLabs v3 감정(elevenlabs_tts.MOOD_TAGS, 11/25 tools/elevenlabs_tts_cases 실험의 태그)
+  - mood: ElevenLabs 감정 태그(elevenlabs_tts.MOOD_TAGS, 11/25 v3 실험의 태그를 v4 계열에서도 그대로 쓴다)
   - speed · stability: ElevenLabs voice_settings (끼어들기는 빠르게, 격앙일수록 안정도를 낮춰 감정 폭을 키운다)
+    v4 계열은 speed 를 쓰지 않아 보내지 않는다(elevenlabs_tts.supports_speed). speed 는 OpenAI 대체 TTS 말투 지시에는 그대로 반영된다.
   - lead_in: 끼어들기 첫마디("아니, 잠깐만요!" …). 정중한 존댓말은 유지한다(욕설·비하 없음).
 
-감정이 있는 발화는 ELEVENLABS_EMOTION_MODEL(예: eleven_v3)로, 중립은 빠른 기본 모델(flash)로 합성한다.
+감정이 있는 발화는 ELEVENLABS_EMOTION_MODEL(예: eleven_v4_turbo)로, 중립은 ELEVENLABS_MODEL 로 합성한다.
 """
 from __future__ import annotations
 
