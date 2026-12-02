@@ -13,7 +13,7 @@ import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
 const RETIRED_FIELD_DATA_IDS = new Set(['fd1', 'fd2'])
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 45 // 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 46 // 46: 기록이 아주 많은 예시(◇◇원 연습 40 · 실전 12, 심사위원 10인) · 현장데이터 예시 3건(12/2) · 45: 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
@@ -51,7 +51,7 @@ function mk(tplKey, list) {
   const base = defaultPanel(tpl) // 자료 분석 때 RFP 평가 항목으로 만든 기본 구성 (모든 회차가 같은 얼굴)
   const out = list.map(([mode, at, dur, cats = [], stances = {}], i) => {
     const n = seq[mode] // 이 회차 전까지의 같은 모드 회차 수
-    // 실전: RFP 기반 기본 위원 그대로(우호도만 회차마다 다르게) / 연습: 회차마다 세부 분야 · 직책 · 얼굴 · 인원을 조금씩 바꿔 기록이 서로 달라 보이게
+    // 실전: RFP 기반 기본 위원 그대로(우호도만 회차마다 다르게) / 연습: 회차마다 세부분야 · 직책 · 얼굴 · 인원을 조금씩 바꿔 기록이 서로 달라 보이게
     const full = mode === 'real' ? clone(base).map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) : base
       .filter((j, idx) => !(n % 3 === 2 && idx === base.length - 1 && !cats.includes(j.key)))
       .map((j, idx) => {
@@ -70,6 +70,50 @@ function mk(tplKey, list) {
   // base: 기본값(최적 구성) / prep: 다음 회차를 열 때 보이는 구성 = 직전 회차의 전체 구성
   out.extra = { base: clone(base), prep: out.length ? { panel: clone(out.at(-1).setup.full), progress: 100 } : undefined }
   return out
+}
+// 기록이 아주 많을 때 보기용(12/2): 심사위원 10인(기본 5인 × 2, 직책 · 우호도 · 얼굴만 다르게) · 연습 nP회 · 실전 nR회
+function mkBig(tplKey, nP, nR) {
+  const tpl = TEMPLATES[tplKey]
+  const base = defaultPanel(tpl)
+  const ST = ['중립', '우호', '공격']
+  const panel = [...base, ...base].map((j, i) => {
+    const stance = ST[(i * 2 + 1) % 3]
+    return { ...j, id: `big${i}`, sub: subsOf(j.key)[i < 5 ? 0 : 1] || j.sub, rank: RANKS[(i + 1) % RANKS.length], avatarId: FACE_IDS[(i * 3) % FACE_IDS.length], stance, affinityCode: affinityCodeOf({ stance }) }
+  })
+  const list = [
+    ...Array.from({ length: nP }, (_, k) => ['practice', ago(70 - Math.floor(k * 1.6), 10 + (k % 8), 0), 1500 + (k % 5) * 60]),
+    ...Array.from({ length: nR }, (_, k) => ['real', ago(66 - k * 5, 15, 0), 1750]),
+  ].sort((a, b) => a[1] - b[1])
+  const seq = { practice: 0, real: 0 }
+  const out = list.map(([mode, at, dur], i) => ({ no: i + 1, mode, seq: ++seq[mode], at, dur, report: 100, counts: { q: 6, tail: 2, intr: 1 }, setup: { cats: [], panel, full: panel } }))
+  out.extra = { base: JSON.parse(JSON.stringify(base)), prep: { panel: JSON.parse(JSON.stringify(panel)), progress: 100 } }
+  return out
+}
+// 현장데이터 예시 3건 (심사위원 설정에서 분야별 연결을 바로 해 볼 수 있게)
+function seedFieldData() {
+  const mkd = (id, name, days, result, src, qa) => {
+    const q = qa.map(([field, sourceType, text, a]) => ({ field, sourceType, q: text, a }))
+    return { id, name, sourceProjectId: src, at: Date.now() - days * DAY, status: 'ready', result, qa: q, extracted: q.length, personaFieldIds: [...new Set(q.map((x) => x.field))] }
+  }
+  return [
+    mkd('fdsA', '○○공사 통합 데이터 허브 구축 (2024 실제 심사)', 30, 'win', 'p1', [
+      ['기술', 'REVIEW', '병행 운영 기간에 데이터 정합성은 어떻게 보장합니까?', '이중 적재 후 매일 대사 결과를 리포트로 공유합니다.'],
+      ['기술', 'REVIEW', '클라우드 LLM 호출 시 내부 데이터가 외부로 나가지 않습니까?', '망연계 게이트웨이에서 마스킹 후 전송하고 원문은 저장하지 않습니다.'],
+      ['수행', 'REVIEW', '망분리 구간의 접근 통제는 어떻게 합니까?', '전용 게이트웨이와 2단계 인증으로만 접근합니다.'],
+      ['수행', 'REVIEW', '개인정보 가명처리 기준은 무엇입니까?', '개인정보보호위원회 가명정보 처리 가이드라인을 따릅니다.'],
+      ['재무', 'REVIEW', '클라우드 사용료 산정 근거를 설명해 주세요.', '3년 사용량 추정치에 단가표를 곱해 산정했습니다.'],
+      ['운영', 'REVIEW', '장애 발생 시 복구 목표 시간은 얼마입니까?', '핵심 서비스 기준 RTO 4시간, RPO 1시간입니다.']]),
+    mkd('fdsB', '△△시 스마트시티 발표 리허설', 12, 'unknown', 'p2', [
+      ['사업', 'REHEARSAL', '이 사업이 시민에게 주는 효과를 숫자로 말해 주세요.', '민원 처리 시간을 평균 30% 줄입니다.'],
+      ['사업', 'REHEARSAL', '타 지자체 사례와 다른 점은 무엇입니까?', ''],
+      ['기술', 'REHEARSAL', 'CCTV 영상 분석은 어디에서 처리합니까?', '엣지 장비에서 1차 분석 후 관제 센터로 보냅니다.'],
+      ['운영', 'REHEARSAL', '유지보수 인력은 몇 명이 상주합니까?', '2명 상주, 야간에는 원격 대응합니다.']]),
+    mkd('fdsC', '◇◇원 클라우드 전환 (2023 탈락)', 90, 'lose', null, [
+      ['재무', 'REVIEW', '단계별 대금 지급 조건은 어떻게 됩니까?', '착수 30%, 중간 40%, 완료 30%입니다.'],
+      ['재무', 'REVIEW', '투입 인력 수가 제안서와 다른 이유는 무엇입니까?', ''],
+      ['수행', 'REVIEW', '이관 중 서비스 중단 시간은 얼마나 됩니까?', '주말 야간 4시간 이내로 계획했습니다.'],
+      ['사업', 'REVIEW', '발주기관의 기존 시스템과 어떻게 연계합니까?', '표준 API로 단계적으로 연계합니다.']]),
+  ]
 }
 const panelsFrom = (sessions) => {
   const out = []
@@ -127,6 +171,7 @@ function seed() {
     ['real', ago(1, 10, 0), 1790, [], { 수행: '공격', 재무: '공격', 기술: '우호', 사업: '우호' }],
   ])
   const p2s = mk('B', [['practice', ago(3, 14, 0), 1790]])
+  const p3s = mkBig('B', 40, 12) // 기록이 아주 많을 때
   return {
     ver: DATA_VER,
     users: DEMO_USERS.map((u) => ({ ...u, createdAt: Date.now() })),
@@ -139,6 +184,7 @@ function seed() {
     cats: seedCats(),
     presCat: seedPres(),
     library: seedLibrary(), libSeeded: true, // 심사위원 구성 라이브러리(목업 예시)
+    fieldData: seedFieldData(), // 현장데이터 예시 3건
     proposals: [
       {
         id: 'p1', name: '○○공단 차세대 데이터 플랫폼', date: plusDays(2), dOff: 2, template: 'A', status: 'ready', progress: 100,
@@ -170,7 +216,7 @@ function seed() {
           qa: [], // 예상 Q&A는 선택
           deck: [{ name: '클라우드전환_발표.pptx', meta: 'PPTX · 18장' }],
         },
-        sessions: [], panels: [], run: null, createdAt: ago(4, 9, 0),
+        sessions: p3s, panels: panelsFrom(p3s), ...p3s.extra, run: null, createdAt: ago(80, 9, 0),
       },
       {
         id: 'p4', name: '□□청 민원 AI 상담', date: plusDays(22), dOff: 22, template: null, status: 'analyzing', progress: 46,
@@ -201,6 +247,7 @@ function migrate(st) {
     // 시험하다 남은 '멈춘 회차' 같은 기록을 지우고 시안 처음 상태로
     st.proposals = seed().proposals
     st.trash = []
+    if (!(st.fieldData || []).length) st.fieldData = seedFieldData() // 현장데이터가 비어 있으면 예시 3건
     // 시험하며 추가한 제안(위에서 예시 제안으로 교체)과 직접 추가한 일정 항목만 뺌.
     // 일정은 그대로 두되, 빠진 항목으로 넣은 일정만 함께 뺌 (기본 '일정' 항목 · 발표 이름/색은 유지)
     const added = (st.cats || []).filter((c) => c.id !== 'ev').map((c) => c.id)
@@ -247,7 +294,21 @@ function migrate(st) {
   if (!LIVE) {
     // 이전 목업의 샘플 자료와 해당 샘플을 가리키는 알림·공통 연결을 정리한다.
     st.fieldData = (st.fieldData || []).filter(data => !RETIRED_FIELD_DATA_IDS.has(data.id))
-    st.dataCommon = (st.dataCommon || []).filter(id => !RETIRED_FIELD_DATA_IDS.has(id))
+    // 회차는 지울 수 없게 바뀜(12/2): 삭제 내역에 있던 회차는 제안으로 되돌림 (제안도 지웠으면 그 제안 안으로)
+    for (const t of (st.trash || []).filter((x) => x.kind === 'session')) {
+      const p = (st.proposals || []).find((x) => x.id === t.pid) || (st.trash || []).find((x) => !x.kind && x.id === t.pid)
+      if (p && !p.sessions.some((x) => x.no === t.session.no)) p.sessions = [...p.sessions, t.session].sort((a, b) => a.no - b.no)
+    }
+    st.trash = (st.trash || []).filter((x) => x.kind !== 'session')
+    // 현장데이터를 백엔드와 같은 모양으로 (12/2, PR #148): 공통 연결은 없앰, 예전 자료(파일 · 결과 등)는 질문만 남김
+    delete st.dataCommon
+    st.fieldData = st.fieldData.map((d) => (d.personaFieldIds ? d : {
+      id: d.id, name: d.name, sourceProjectId: null, at: d.at || Date.now(), status: 'ready', personaFieldIds: [],
+      qa: (d.qa || []).filter((x) => x.q?.trim()).map((x) => ({ q: x.q, a: x.a || '', field: '', sourceType: 'REVIEW' })),
+      extracted: (d.qa || []).filter((x) => x.q?.trim()).length,
+    }))
+    // 위원마다 자료는 한 건만 (예전 목업은 여러 건)
+    for (const p of st.proposals || []) for (const j of p.prep?.panel || []) if (j.data?.length > 1) j.data = j.data.slice(0, 1)
     st.notis = (st.notis || []).filter(noti => noti.type !== 'FIELD_DATA_READY' || !RETIRED_FIELD_DATA_IDS.has(noti.fid))
     delete st.fieldSeeded
   }
@@ -459,6 +520,9 @@ export async function withdraw(currentPassword) {
     store.user = null
     return null
   }
+  // 목업도 백엔드와 같은 규칙: 진행 중인 회차가 있거나 마지막 관리자면 막음. 탈퇴한 이메일은 다시 가입할 수 있음
+  if (store.proposals.some((p) => p.run)) return '진행 중인 회차를 끝낸 뒤 탈퇴할 수 있습니다.'
+  if (store.user.role === 'admin' && store.users.filter((u) => u.role === 'admin').length <= 1) return '최소 1인의 관리자가 남아 있어야 합니다.'
   store.users = store.users.filter((u) => u.email !== store.user.email)
   store.user = null
   return null
@@ -678,36 +742,29 @@ export async function deleteProject(id) {
     return e.status === 404 || e.status === 405 ? '제안을 삭제하지 못했습니다.' : e.message || '제안을 삭제하지 못했습니다.' // 404 · 405: 서버에 삭제 기능이 아직 없음
   }
 }
-// 삭제 내역 한 줄: 제안(kind 없음) 또는 회차(kind 'session': 어느 제안의 몇 회차인지 + 회차 기록 통째로)
+// 삭제 내역 한 줄: 제안(kind 없음) 또는 현장데이터(kind 'field')
 export function restoreProposal(id) {
   const t = store.trash.find((x) => x.id === id)
   if (!t) return
-  if (t.kind === 'session') return restoreTrashSession(t)
+  if (t.kind === 'field') return restoreFieldData(t)
   const { deletedAt, deletedBy, deletedByEmail, ...p } = t
   store.proposals.push(p)
   store.trash = store.trash.filter((x) => x.id !== id)
 }
 export function purgeProposal(id) { store.trash = store.trash.filter((x) => x.id !== id) }
-// 회차 삭제: 바로 지우지 않고 삭제 내역으로 (계정 정보 > 삭제 내역 > 회차에서 되돌리기 · 완전 삭제)
-export function deleteSession(id, no) {
-  const p = getProposal(id)
-  const s = p.sessions.find((x) => x.no === no)
-  if (!s) return
-  store.trash.unshift({ kind: 'session', id: `s-${p.id}-${no}-${Date.now().toString(36)}`, pid: p.id, name: p.name, session: JSON.parse(JSON.stringify(s)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
-  p.sessions = p.sessions.filter((x) => x.no !== no)
+// 회차는 지울 수 없음 (12/2): 예전에 삭제 내역으로 옮긴 회차는 불러올 때 제안으로 되돌림 (migrate)
+// 현장데이터 삭제(목업): 삭제 내역으로 (내 정보 > 삭제 내역 > 현장데이터에서 되돌리기 · 완전 삭제). 위원 연결은 뺌
+export function trashFieldData(id) {
+  const d = (store.fieldData || []).find((x) => x.id === id)
+  if (!d) return
+  store.trash.unshift({ ...JSON.parse(JSON.stringify(d)), kind: 'field', deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
+  store.fieldData = store.fieldData.filter((x) => x.id !== id)
+  for (const p of store.proposals) for (const j of p.prep?.panel || []) if (j.data) j.data = j.data.filter((x) => x !== id)
 }
-// 회차 되돌리기: 제안이 남아 있을 때만 (제안도 지웠으면 제안을 먼저 되돌려야 함). 성공하면 null, 아니면 문구
-export function restoreTrashSession(t) {
-  const p = getProposal(t.pid)
-  if (!p) return '이 회차의 제안이 삭제되어 있습니다. 제안을 먼저 되돌려 주세요.'
-  // 그사이 같은 번호 · 같은 모드 회차 번호가 새로 생겼으면 맨 뒤 번호로 바꿔서 되돌림 (두 회차가 같은 번호가 되지 않게)
-  const s = { ...t.session }
-  if (p.sessions.some((x) => x.no === s.no)) s.no = Math.max(0, ...p.sessions.map((x) => x.no)) + 1
-  const same = p.sessions.filter((x) => x.mode === s.mode)
-  if (same.some((x) => x.seq === s.seq)) s.seq = Math.max(0, ...same.map((x) => x.seq || 0)) + 1
-  p.sessions = [...p.sessions, s].sort((a, b) => a.no - b.no)
+function restoreFieldData(t) {
+  const { kind, deletedAt, deletedBy, deletedByEmail, ...d } = t
+  store.fieldData = [d, ...(store.fieldData || []).filter((x) => x.id !== d.id)]
   store.trash = store.trash.filter((x) => x.id !== t.id)
-  return null
 }
 
 // ───────── 일정
@@ -802,7 +859,7 @@ export function savePanel(p, setup, from, mode = 'practice') {
 }
 
 // ───────── 심사위원 구성 라이브러리 (회사 안 공유, 목업 시안)
-//   구성 하나 = 심사위원 세트(분야 · 세부 분야 · 직책 · 우호도 · 얼굴). 저장하면 회사 사람들이 '공유 구성'에서 불러올 수 있음(공개 범위 없음)
+//   구성 하나 = 심사위원 세트(분야 · 세부분야 · 직책 · 우호도 · 얼굴). 저장하면 회사 사람들이 '공유 구성'에서 불러올 수 있음(공개 범위 없음)
 //   불러오면 내 제안에 복사됨(원본은 그대로). 원본을 지울 수 있는 사람은 만든 사람뿐. 저장할 때 그 제안 이름(projectName)도 함께 남김
 // function 으로 선언: 모듈을 읽는 중(load → migrate)에 불려도 쓸 수 있게
 function seat(key, sub, rank, stance, avatarId) { return { key, sub, rank, stance, affinityCode: affinityCodeOf({ stance }), avatarId } }
@@ -882,7 +939,6 @@ export function finishSession(id, { dur, counts, setup }) {
   const st = { cats: setup?.cats || [], panel: setup?.panel || defaultPanel(TEMPLATES[p.template]) }
   st.full = setup?.full || st.panel // 연습에서 일부만 골랐어도 그 회차의 전체 구성
   if (setup?.skip?.length) st.skip = [...setup.skip] // 이 회차에서 뺀 질문 (결과 계산에 그대로 씀)
-  if (!LIVE && store.dataCommon?.length) st.dataCommon = [...store.dataCommon] // 이 회차에 쓴 공통 현장데이터 (목업)
   p.sessions.push({ no, mode, seq, at: Date.now(), dur, counts, report: 0, setup: st })
   savePanel(p, { cats: st.cats, panel: st.panel }, `${MODES[mode].label} ${seq}회차`, mode)
   // 다음 회차의 심사위원 설정은 이 회차 구성으로 열림 (기본값 버튼은 처음 자동 구성)
@@ -911,15 +967,6 @@ if (!LIVE) setInterval(() => {
     if (p.prep && p.prep.progress < 100) {
       p.prep.progress = Math.min(100, p.prep.progress + 5)
       if (p.prep.progress >= 100) { toast(`${p.name} 질문을 다시 만들었습니다.`); pushNoti({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name, regen: true }) }
-    }
-  }
-  // 현장데이터: 등록하면 질문 · 답변을 뽑아 정리 (시안: 몇 초 뒤 끝남)
-  for (const d of store.fieldData || []) if (d.status === 'analyzing') {
-    d.progress = Math.min(100, d.progress + 20)
-    if (d.progress >= 100) {
-      d.status = 'ready'
-      d.extracted = Math.max(d.qa.filter((x) => x.q.trim()).length, 0) + d.qaFiles.length * 8 + 4
-      pushNoti({ type: 'FIELD_DATA_READY', fid: d.id, pname: d.name })
     }
   }
 }, 1000)
