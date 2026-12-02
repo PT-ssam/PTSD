@@ -50,13 +50,17 @@ _PLAN = {
     ('neutral', 'FOLLOWUP'): [('firm', 1.0, 0.5), ('firm', 1.03, 0.45), ('skeptical', 1.05, 0.4)],
     ('neutral', 'INTERRUPTION'): [('urgent', 1.12, 0.4)] * 3,
     ('hostile', 'QUESTION'): [('skeptical', 1.0, 0.4), ('skeptical', 1.03, 0.4), ('pressing', 1.05, 0.35)],
-    ('hostile', 'FOLLOWUP'): [('pressing', 1.05, 0.35), ('frustrated', 1.08, 0.3), ('angry', 1.1, 0.3)],
-    ('hostile', 'INTERRUPTION'): [('angry', 1.15, 0.3), ('angry', 1.18, 0.28), ('angry', 1.2, 0.25)],
+    # 공격형은 의심하고 딴지 거는 말투(pressing = [annoyed] + 한숨)가 기본이고, 화(angry)는 불충분한 답변이 2번 이상
+    # 쌓인 뒤 말을 끊을 때만 낸다(12/2 v4 Turbo 청취로 결정). 압박 단계는 회차 동안 내려가지 않으므로 꼬리질문에 angry 를
+    # 두면 그 뒤 꼬리질문이 계속 화난 말투가 된다 → 드물게 나오는 끼어들기에만 둔다. frustrated 는 어색해서 쓰지 않는다.
+    ('hostile', 'FOLLOWUP'): [('pressing', 1.05, 0.35), ('pressing', 1.08, 0.3), ('pressing', 1.1, 0.3)],
+    ('hostile', 'INTERRUPTION'): [('pressing', 1.15, 0.3), ('pressing', 1.18, 0.28), ('angry', 1.2, 0.25)],
 }
+# 끼어들기 첫마디. 압박 단계별로 다르게 둘 때는 (0단계, 1단계, 2단계 이상) 튜플로 적는다(화면 질문 문장에도 붙는다).
 _LEAD_INS = {
     ('friendly', 'INTERRUPTION'): '말씀 중에 죄송합니다만, ',
     ('neutral', 'INTERRUPTION'): '잠깐만요, ',
-    ('hostile', 'INTERRUPTION'): '아니, 잠깐만요! ',
+    ('hostile', 'INTERRUPTION'): ('잠깐만요, ', '잠깐만요, ', '아니, 잠깐만요! '),
 }
 _TURN_EVENT = {'QUESTION': 'QUESTION', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION', 'BRIDGE': 'BRIDGE'}
 
@@ -82,6 +86,11 @@ def pressure_level(state: dict | None, judge_key: str | None) -> int:
     return min(misses, 2)
 
 
+def lead_in_for(attitude: str, event: str, level: int) -> str:
+    lead = _LEAD_INS.get((attitude, event), '')
+    return lead[min(level, len(lead) - 1)] if isinstance(lead, tuple) else lead
+
+
 def direct(state: dict | None, *, judge_key: str | None, event: str) -> Delivery:
     """이벤트 하나의 연출. 모르는 이벤트(BRIDGE 등)는 우호도에 맞춘 차분한 본 질문 연출."""
     attitude = attitude_of(state, judge_key)
@@ -89,7 +98,7 @@ def direct(state: dict | None, *, judge_key: str | None, event: str) -> Delivery
     plan = _PLAN.get((attitude, event)) or _PLAN[(attitude, 'QUESTION')]
     mood, speed, stability = plan[min(level, len(plan) - 1)]
     return Delivery(event=event, attitude=attitude, mood=mood, speed=speed, stability=stability,
-                    lead_in=_LEAD_INS.get((attitude, event), ''), level=level)
+                    lead_in=lead_in_for(attitude, event, level), level=level)
 
 
 def direct_turn(state: dict | None, turn: dict) -> Delivery:
