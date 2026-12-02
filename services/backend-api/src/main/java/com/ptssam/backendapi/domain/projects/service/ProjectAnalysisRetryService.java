@@ -62,14 +62,12 @@ public class ProjectAnalysisRetryService {
 
     private Mono<Long> retryDocument(UUID jobId) {
         boolean indexEnabled = index.enabled();
-        Mono<Boolean> oversized = indexEnabled ? retries.hasOversizedArtifact(jobId) : Mono.just(false);
-        return oversized.flatMap(found -> {
-            if (found) {
-                return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT,
-                        "임베딩 결과가 적재 크기 한도를 초과했습니다. 더 작은 파일로 새 프로젝트를 만들어 주세요."));
-            }
-            return retries.retryFiles(jobId, indexEnabled).then(retries.retryDocument(jobId));
-        });
+        return retries.findDocumentRetryBlocker(jobId, indexEnabled)
+                .flatMap(code -> Mono.<Long>error(new ResponseStatusException(HttpStatus.CONFLICT,
+                        "EXPECTED_QA_FORMAT_INVALID".equals(code)
+                                ? "예상 Q&A 형식을 수정한 파일로 새 프로젝트를 만들어 주세요."
+                                : "임베딩 결과가 적재 크기 한도를 초과했습니다. 더 작은 파일로 새 프로젝트를 만들어 주세요.")))
+                .switchIfEmpty(Mono.defer(() -> retries.retryFiles(jobId, indexEnabled).then(retries.retryDocument(jobId))));
     }
 
     private static ResponseStatusException conflict() {

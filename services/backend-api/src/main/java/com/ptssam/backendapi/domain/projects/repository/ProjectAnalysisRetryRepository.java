@@ -34,6 +34,7 @@ public class ProjectAnalysisRetryRepository {
                        CASE WHEN %s AND p.initial_persona_set_id IS NULL AND j.status = 'FAILED'
                             THEN j.job_id END AS failed_document,
                        CASE WHEN %s AND p.initial_persona_set_id IS NULL AND j.status = 'SUCCEEDED'
+                                 AND pg.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID'
                             THEN pg.persona_generation_job_id END AS failed_persona
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
@@ -55,11 +56,18 @@ public class ProjectAnalysisRetryRepository {
     }
 
     // 프로젝트 잠금을 잡은 다음 문장에서 읽어, 기다리는 동안 커밋된 적재 오류까지 확인한다.
-    public Mono<Boolean> hasOversizedArtifact(UUID jobId) {
+    public Mono<String> findDocumentRetryBlocker(UUID jobId, boolean requireIndex) {
         return database.sql("""
-                SELECT (%s) FROM project_document_jobs j WHERE j.job_id = :job
-                """.formatted(HAS_OVERSIZED_ARTIFACT))
-                .bind("job", jobId).bind("requireIndex", true).mapValue(Boolean.class).one();
+                SELECT CASE WHEN j.error_code = 'EXPECTED_QA_FORMAT_INVALID'
+                                  OR failure.error_code = 'EXPECTED_QA_FORMAT_INVALID' THEN 'EXPECTED_QA_FORMAT_INVALID'
+                            WHEN (%s) THEN '%s' END AS blocker
+                FROM project_document_jobs j LEFT JOIN LATERAL (%s) failure ON j.initial_draft_request IS NULL
+                WHERE j.job_id = :job
+                """.formatted(HAS_OVERSIZED_ARTIFACT, FileEmbeddingIndexRepository.ARTIFACT_TOO_LARGE,
+                        DocumentJobRepository.SUBMITTED_FILE_FAILURE))
+                .bind("job", jobId).bind("requireIndex", requireIndex)
+                .map((row, metadata) -> java.util.Optional.ofNullable(row.get("blocker", String.class)))
+                .one().flatMap(Mono::justOrEmpty);
     }
 
     // 원본 키와 제출 목록은 그대로 둔다. 실패 작업에만 새 ID 또는 적재 예약을 적용한다.
@@ -116,7 +124,7 @@ public class ProjectAnalysisRetryRepository {
                         THEN GREATEST(clock_timestamp(), created_at + interval '1 microsecond') ELSE created_at END,
                     status = 'PENDING', dispatch_attempts = 0, error_code = NULL,
                     next_dispatch_at = now(), next_reconcile_at = NULL, initial_draft_request = NULL
-                WHERE job_id = :job AND status = 'FAILED'
+                WHERE job_id = :job AND status = 'FAILED' AND error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID'
                 """).bind("job", jobId).fetch().rowsUpdated();
     }
 
@@ -127,7 +135,7 @@ public class ProjectAnalysisRetryRepository {
                 SET status = 'PENDING', attempt_no = attempt_no + 1, dispatch_attempts = 0,
                     next_dispatch_at = now(), dispatch_rejection_retry_at = NULL,
                     error_code = NULL, completed_at = NULL
-                WHERE persona_generation_job_id = :job AND status = 'FAILED'
+                WHERE persona_generation_job_id = :job AND status = 'FAILED' AND error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID'
                 """).bind("job", jobId).fetch().rowsUpdated();
     }
 

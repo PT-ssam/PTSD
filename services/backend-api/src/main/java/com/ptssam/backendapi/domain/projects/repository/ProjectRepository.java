@@ -6,10 +6,13 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectFailureDetail;
+import tools.jackson.databind.ObjectMapper;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
+import com.ptssam.backendapi.domain.projects.entity.FailureStage;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.projects.dto.PreparationProgress;
@@ -40,6 +43,7 @@ import java.util.Optional;
 public class ProjectRepository {
 
     private final DatabaseClient databaseClient;
+    private final ObjectMapper objectMapper;
 
     public Mono<Long> insert(long userId, String title, OffsetDateTime presentationAt) {
         // 활성 사용자만 생성할 수 있고, 저장 중에는 해당 계정의 탈퇴 갱신을 막는다.
@@ -601,28 +605,71 @@ public class ProjectRepository {
                 .all();
     }
 
+    // CASE keeps this correlated aggregate off the normal polling path. Older submissions used storageKey only.
+    private static final String FAILURE_DETAIL = """
+            CASE WHEN p.status = 'FAILED' THEN (
+                WITH submitted AS (
+                    SELECT pf.id, pf.file_type, pf.original_name, min(item.ordinal) AS ordinal
+                    FROM jsonb_array_elements(j.files) WITH ORDINALITY item(file, ordinal)
+                    JOIN project_files pf ON pf.project_id = p.id AND pf.deleted_at IS NULL
+                        AND (pf.id = (item.file->>'fileId')::bigint OR
+                             (item.file->>'fileId' IS NULL AND pf.storage_key = item.file->>'storageKey'))
+                    GROUP BY pf.id
+                )
+                SELECT jsonb_build_object(
+                    'failedFiles', COALESCE(jsonb_agg(jsonb_build_object(
+                        'fileId', s.id::text, 'fileType', s.file_type, 'originalName', s.original_name,
+                        'stage', failed.stage, 'errorCode', failed.code
+                    ) ORDER BY s.ordinal, failed.priority) FILTER (WHERE failed.stage IS NOT NULL), '[]'::jsonb),
+                    'successfulFileCount', count(*) FILTER (WHERE failed.stage IS NULL AND parsing.status = 'SUCCEEDED'
+                        AND embedding.status = 'SUCCEEDED' AND (NOT :requireIndex OR embedding.index_status = 'SUCCEEDED')),
+                    'fileIndexingEnabled', :requireIndex
+                )::text
+                FROM submitted s
+                LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = s.id
+                LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = s.id
+                LEFT JOIN LATERAL %s ON failed.active
+                HAVING count(*) > 0
+            ) END AS failure_detail
+            """.formatted(DocumentJobRepository.FILE_FAILURE_STAGES);
+
     // 최초 공개 전에는 등록 서비스와 동일하게 프로젝트의 유일한 구성만 후보로 인정한다.
     public Mono<ProgressRead<ProjectDetailResponse>> findOwnedDetail(long projectId, long userId, boolean retryEnabled, boolean requireIndex) {
         return databaseClient.sql("""
                 SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
-                       %s, j.error_code, f.uploaded, f.parsed, f.embedded, f.indexed, pg.error_code AS generation_error,
+                       %s, CASE WHEN failure.error_code = 'EXPECTED_QA_FORMAT_INVALID' THEN failure.error_code
+                                ELSE j.error_code END AS error_code, f.uploaded, f.parsed, f.embedded, f.indexed,
+                       pg.error_code AS generation_error, %s,
+                       CASE WHEN p.status = 'FAILED' THEN
+                           CASE WHEN pg.status = 'FAILED' AND j.status IS DISTINCT FROM 'FAILED' THEN 'QUESTION_GENERATION'
+                                WHEN j.status = 'FAILED' THEN COALESCE(failure.stage,
+                                     CASE WHEN j.files->0->>'fileId' IS NOT NULL THEN 'INITIAL_DRAFT' END)
+                           END
+                       END AS failure_stage,
                        p.analysis_attempt, COALESCE(
                            :retryEnabled AND p.status = 'FAILED' AND p.initial_persona_set_id IS NULL AND (%s)
-                           AND ((j.status = 'FAILED' AND NOT (%s))
-                               OR (j.status = 'SUCCEEDED' AND pg.status = 'FAILED')),
+                           AND ((j.status = 'FAILED' AND j.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID'
+                                   AND failure.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID' AND NOT (%s))
+                               OR (j.status = 'SUCCEEDED' AND pg.status = 'FAILED'
+                                   AND pg.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID')),
                            false) AS can_retry
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 %s
+                LEFT JOIN LATERAL (%s) failure ON p.status = 'FAILED' AND j.status = 'FAILED'
+                    AND j.initial_draft_request IS NULL
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
-                """.formatted(PROGRESS_COLUMNS, ProjectAnalysisRetryRepository.FILE_JOB_SNAPSHOT,
-                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT, FILE_COUNTS.formatted("") + PROGRESS_JOINS))
+                """.formatted(PROGRESS_COLUMNS, FAILURE_DETAIL, ProjectAnalysisRetryRepository.FILE_JOB_SNAPSHOT,
+                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT, FILE_COUNTS.formatted("") + PROGRESS_JOINS,
+                        DocumentJobRepository.SUBMITTED_FILE_FAILURE))
                 .bind("retryEnabled", retryEnabled)
                 .bind("requireIndex", requireIndex)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .map((row, metadata) -> {
                     String jobStatus = row.get("job_status", String.class);
+                    String failureStage = row.get("failure_stage", String.class);
+                    String failureJson = row.get("failure_detail", String.class);
                     var detail = new ProjectDetailResponse(
                             row.get("id", Long.class).toString(), row.get("title", String.class),
                             ProjectStatus.valueOf(row.get("status", String.class)),
@@ -631,7 +678,8 @@ public class ProjectRepository {
                             row.get("error_code", String.class),
                             initialGeneration(row), row.get("analysis_attempt", Long.class),
                             Boolean.TRUE.equals(row.get("can_retry", Boolean.class)),
-                            null);
+                            failureStage == null ? null : FailureStage.valueOf(failureStage),
+                            failureJson == null ? null : objectMapper.readValue(failureJson, ProjectFailureDetail.class), null);
                     return progress(row, requireIndex, detail::withPreparationProgress);
                 })
                 .one();
