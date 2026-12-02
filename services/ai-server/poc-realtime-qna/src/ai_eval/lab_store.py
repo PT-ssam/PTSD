@@ -164,7 +164,7 @@ def get_report(session_id: str) -> dict | None:
 # 소유자 검사가 필요한 함수는 owner_id 를 명시적으로 받는다.
 
 _PROPOSAL_FIELDS = ('id', 'title', 'owner_id', 'created_at', 'updated_at', 'presentation_date', 'status', 'progress',
-                   'stage', 'error', 'analysis_started_at', 'be_scope')
+                   'stage', 'error', 'error_code', 'analysis_started_at', 'be_scope')
 
 
 def _proposal(row: dict, with_analysis: bool = True) -> dict:
@@ -209,7 +209,7 @@ def list_proposals(owner_id: str | None) -> list[dict]:
     return [_proposal(row) for row in rows]
 
 
-_UPDATABLE = frozenset({'title', 'presentation_date', 'status', 'progress', 'stage', 'error', 'analysis_json',
+_UPDATABLE = frozenset({'title', 'presentation_date', 'status', 'progress', 'stage', 'error', 'error_code', 'analysis_json',
                         'analysis_started_at'})
 
 

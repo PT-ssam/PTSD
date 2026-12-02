@@ -49,6 +49,31 @@ public class DocumentJobRepository {
                 """.formatted(indexCondition));
     }
 
+    static final String FILE_FAILURE_STAGES = """
+            (VALUES
+                (1, 'FILE_PARSING', parsing.status = 'FAILED', parsing.error_code, 'DOCUMENT_PARSE_FAILED'),
+                (2, 'FILE_EMBEDDING', embedding.status = 'FAILED', embedding.error_code, 'DOCUMENT_EMBEDDING_FAILED'),
+                (3, 'FILE_INDEXING', (:requireIndex OR j.error_code = 'DOCUMENT_INDEX_FAILED')
+                     AND embedding.index_status = 'FAILED', embedding.index_error_code, 'DOCUMENT_INDEX_FAILED')
+            ) failed(priority, stage, active, code, generic_code)
+            """;
+
+    // Use the same failed submitted job for project failure propagation and detail attribution.
+    static final String SUBMITTED_FILE_FAILURE = """
+            SELECT failed.stage,
+                   CASE WHEN failed.code = 'EXPECTED_QA_FORMAT_INVALID' THEN failed.code
+                        ELSE failed.generic_code END AS error_code
+            FROM jsonb_array_elements(j.files) WITH ORDINALITY AS submitted(file, ordinal)
+            JOIN project_files pf ON pf.id = (file->>'fileId')::bigint AND pf.project_id = j.project_id
+            LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = pf.id
+            LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = pf.id
+            CROSS JOIN LATERAL %s
+            WHERE failed.active
+            ORDER BY (failed.code IS NOT DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID') DESC,
+                     submitted.ordinal, failed.priority
+            LIMIT 1
+            """.formatted(FILE_FAILURE_STAGES);
+
     // 제출 파일이 최종 실패하면 최초 초안 작업과 프로젝트를 함께 실패로 표시한다.
     // 제출 전에 끝난 파일 작업도 검사하며, 프로젝트 행부터 잠근다.
     public Flux<ProjectAnalysisNotification> failPendingDraftsWithFailedFiles(int limit, boolean requireIndex) {
@@ -58,17 +83,7 @@ public class DocumentJobRepository {
                     JOIN projects p ON p.id = j.project_id AND p.status = 'PROCESSING' AND p.deleted_at IS NULL
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                     CROSS JOIN LATERAL (
-                        SELECT CASE
-                            WHEN parsing.status = 'FAILED' THEN 'DOCUMENT_PARSE_FAILED'
-                            WHEN embedding.status = 'FAILED' THEN 'DOCUMENT_EMBEDDING_FAILED'
-                            ELSE 'DOCUMENT_INDEX_FAILED'
-                        END AS error_code
-                        FROM jsonb_array_elements(j.files) WITH ORDINALITY AS submitted(file, ordinal)
-                        LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = (file->>'fileId')::bigint
-                        LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = parsing.file_id
-                        WHERE parsing.status = 'FAILED' OR embedding.status = 'FAILED'
-                           OR (:requireIndex AND embedding.index_status = 'FAILED')
-                        ORDER BY submitted.ordinal LIMIT 1
+                        %s
                     ) failure
                     WHERE j.status = 'PENDING' AND j.initial_draft_request IS NULL
                       AND j.files->0->>'fileId' IS NOT NULL
@@ -82,7 +97,7 @@ public class DocumentJobRepository {
                 UPDATE projects p SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP
                 FROM failed WHERE p.id = failed.project_id AND p.status = 'PROCESSING'
                 RETURNING p.user_id, p.id, p.analysis_attempt
-                """).bind("limit", limit).bind("requireIndex", requireIndex)
+                """.formatted(SUBMITTED_FILE_FAILURE)).bind("limit", limit).bind("requireIndex", requireIndex)
                 .map((row, metadata) -> ProjectAnalysisNotification.from(row)).all();
     }
 

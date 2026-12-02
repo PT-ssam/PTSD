@@ -15,10 +15,30 @@ from types import SimpleNamespace
 
 
 TIMEOUT_EXIT = 124
+TABLE_TIMEOUT_EXIT = 120
+TABLE_FALLBACK_EXIT = 121
 
 
 class ParserTimeoutError(TimeoutError):
     """The file exceeded its parser execution deadline."""
+
+
+class PdfTableHelperTimeout(ParserTimeoutError):
+    def __init__(self, page: int):
+        self.page = page
+        super().__init__("PDF table helper timed out")
+
+
+class PdfTableDetectionCrash(RuntimeError):
+    def __init__(self, pages: tuple[int, ...], *, fallback_failed=False):
+        self.pages = pages
+        self.fallback_failed = fallback_failed
+        super().__init__("PDF table detection terminated with SIGSEGV")
+
+
+def _table_crash_pages(directory: Path) -> tuple[int, ...]:
+    from ..ptssam_parser.pdf_faults import table_crash_page
+    return tuple(sorted({page for report in directory.glob("*.fault") if (page := table_crash_page(report))}))
 
 
 def parser_timeout_seconds() -> int:
@@ -43,13 +63,19 @@ def parse_file(source: Path, out: Path, *, consume_source: bool = False, lock_fd
     out.mkdir(parents=True, exist_ok=True)
     result = Path(tempfile.mkdtemp(prefix="parse-", dir=out))
     try:
-        with tempfile.TemporaryFile() as errors, subprocess.Popen(
-            [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "supervise",
-             str(os.getpid()), str(timeout), str(source), str(result), str(int(consume_source))],
-            # 같은 flock을 감시자 종료까지 유지한다. 파서 자식에게는 전달하지 않는다.
-            pass_fds=() if lock_fd is None else (lock_fd,),
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True,
-        ) as supervisor:
+        is_pdf = source.suffix.lower() == ".pdf"
+        with (
+            tempfile.TemporaryDirectory(prefix="fault-", dir=result) as faults,
+            tempfile.TemporaryFile() as errors,
+            subprocess.Popen(
+                [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "supervise",
+                 str(os.getpid()), str(timeout), str(source), str(result), str(int(consume_source))],
+                # 같은 flock을 감시자 종료까지 유지한다. 파서 자식에게는 전달하지 않는다.
+                env={**os.environ, "PTSSAM_PDF_FAULT_DIR": faults if is_pdf else ""},
+                pass_fds=() if lock_fd is None else (lock_fd,),
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True,
+            ) as supervisor,
+        ):
             try:
                 code = supervisor.wait()
             finally:
@@ -58,8 +84,21 @@ def parse_file(source: Path, out: Path, *, consume_source: bool = False, lock_fd
                 supervisor.wait()
             if code == TIMEOUT_EXIT:
                 raise ParserTimeoutError("File parser or Office conversion timed out")
+            if is_pdf and code in (TABLE_TIMEOUT_EXIT, TABLE_FALLBACK_EXIT):
+                data = (Path(faults) / "terminal-page").read_bytes()
+                page = int.from_bytes(data, "big")
+                if len(data) != 4 or page == 0:
+                    raise RuntimeError("Invalid PDF terminal page")
+                if code == TABLE_TIMEOUT_EXIT:
+                    raise PdfTableHelperTimeout(page)
+                raise PdfTableDetectionCrash((page,), fallback_failed=True)
             document = result / source.name / "doc.json"
             if code or not document.is_file():
+                if is_pdf:
+                    pages = _table_crash_pages(Path(faults)) if code else ()
+                    if pages:
+                        raise PdfTableDetectionCrash(pages)
+                    raise RuntimeError(f"PDF parser failed (exit {code})")
                 errors.seek(max(0, errors.seek(0, os.SEEK_END) - 2000))
                 detail = errors.read().decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"Parsing {source.name} failed (exit {code}): {detail}")
@@ -110,8 +149,6 @@ def _supervise(owner: int, timeout: int, source: Path, result: Path, consume_sou
 
 
 def _worker(source: Path, result: Path) -> None:
-    # The supplied modules use absolute sibling imports. Only the child sees these names.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ptssam_parser"))
     from common import ElementList, Meter, file_sha256, machine_info, stats_of, write_output
     from parse import parse_one
 
@@ -161,12 +198,25 @@ if __name__ == "__main__":
         sys.exit(_supervise(int(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]), Path(sys.argv[5]), bool(int(sys.argv[6]))))
     if sys.argv[1] != "parse":
         sys.exit(2)
+    # The vendor modules use absolute sibling imports. Only the child sees them.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ptssam_parser"))
+    from pdf_faults import TableFallbackFailed, TableHelperTimeout
+    source = Path(sys.argv[2])
     result_fd = int(sys.argv[4])
     os.set_inheritable(result_fd, False)
     try:
-        _worker(Path(sys.argv[2]), Path(sys.argv[3]))
+        _worker(source, Path(sys.argv[3]))
+    except (TableFallbackFailed, TableHelperTimeout) as exc:
+        page, = exc.args
+        (Path(os.environ["PTSSAM_PDF_FAULT_DIR"]) / "terminal-page").write_bytes(page.to_bytes(4, "big"))
+        status = TABLE_TIMEOUT_EXIT if isinstance(exc, TableHelperTimeout) else TABLE_FALLBACK_EXIT
     except subprocess.TimeoutExpired:
         status = TIMEOUT_EXIT
+    except Exception:
+        if source.suffix.lower() != ".pdf":
+            raise
+        # Signal before interpreter shutdown can wait for an unrelated pool worker.
+        status = 1
     else:
         status = 0
     os.write(result_fd, bytes([status]))

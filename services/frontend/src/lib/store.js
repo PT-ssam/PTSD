@@ -3,11 +3,12 @@ import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
 import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
+import { canRetryFailure } from './failureDetail.js'
 import { LIVE } from './mode.js'
-import { documentProgress } from './projectProgress.js'
+import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
 import { prepView } from './prepProgress.js'
 import { loadLivePrep } from './livePanel.js'
-import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
+import { auth as authApi, clearAuth, projects as projectApi, sessions } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
@@ -359,6 +360,12 @@ function load() {
 }
 
 export const store = reactive(load())
+if (LIVE) watch(() => store.user?.id, (id, previous) => {
+  if (previous != null && id !== previous) {
+    clearPreparationHistory()
+    store.proposals = []
+  }
+}, { flush: 'sync' })
 
 // ───────── 알림 (목업. 나중에 백엔드 SSE · API로 바꿈: 알림_SSE_API_프론트제안_1123.md)
 //   { id, type, pid, pname, sno, slabel, at, read }  문구는 화면(NotiBell)이 type으로 만듦
@@ -587,6 +594,21 @@ const KST_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year:
 const fromServerDate = (iso) => (iso ? KST_DAY.format(new Date(iso)) : '')
 // 서버 상태와 파일별 처리 완료 개수를 홈과 사이드바에서 사용한다.
 const STATUS = { UPLOADING: 'nofiles', PROCESSING: 'analyzing', READY: 'ready', FAILED: 'failed' }
+export function applyPreparationDetail(project, detail) {
+  project.server = detail.status
+  project.status = STATUS[detail.status] || 'nofiles'
+  project.preparationProgress = rememberProgress(store.user?.id, project.id, project.preparationProgress, detail.preparationProgress)
+  project.personaQuestionsGenerating = detail.personaQuestionsGenerating ?? false
+}
+export async function loadPreparationDetail(project, signal) {
+  const user = store.user
+  const revision = project.homeRevision
+  const attempt = project.analysisAttempt
+  const detail = await projectApi.detail(project.id, signal)
+  if (signal.aborted || user !== store.user || project !== getProposal(project.id) ||
+      revision !== project.homeRevision || attempt !== project.analysisAttempt) return
+  applyPreparationDetail(project, detail)
+}
 function fromServer(sp) {
   const counts = sp.fileCounts || {}
   return {
@@ -598,6 +620,7 @@ function fromServer(sp) {
     embeddedFileCount: sp.embeddedFileCount ?? 0,
     indexedFileCount: sp.indexedFileCount ?? 0,
     fileIndexingEnabled: sp.fileIndexingEnabled,
+    preparationProgress: sp.preparationProgress ?? null,
     personaQuestionsGenerating: sp.personaQuestionsGenerating ?? false,
     // 목록에는 파일 개수만 옴 (이름은 파일 목록 API로)
     files: Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, Array.from({ length: counts[FILE_TYPES[k]] || 0 }, () => ({ name: '' }))])),
@@ -624,13 +647,65 @@ let loadSeq = 0
 export async function loadProjects() {
   if (!LIVE || !store.user) return null
   const seq = ++loadSeq
+  const user = store.user
   try {
     const list = (await projectApi.list()).map(fromServer)
     // 받아 둔 심사위원 구성(prep · base)은 목록을 새로 받아도 이어서 씀 (질문 생성 상태 확인이 같은 객체를 봄)
-    if (seq === loadSeq) store.proposals = list.map((np) => { const old = store.proposals.find((o) => o.id === np.id); return old?.prep ? { ...np, prep: old.prep, base: old.base } : np })
+    if (seq !== loadSeq || user !== store.user) return null
+    const existing = new Map(store.proposals.map(project => [project.id, project]))
+    store.proposals = list.map(project => {
+      const old = existing.get(project.id)
+      const sameAttempt = old && old.analysisAttempt === project.analysisAttempt
+      project.homeRevision = (old?.homeRevision ?? 0) + 1
+      project.preparationProgress = rememberProgress(user.id, project.id,
+        sameAttempt ? old.preparationProgress : null, project.preparationProgress)
+      if (!sameAttempt) return project
+      // Keep the selected set and its in-flight poll attached across summary refreshes.
+      return Object.assign(old, project)
+    })
     return null
   } catch (e) { return seq === loadSeq ? e.message : null }
 }
+export async function pollHomeProjects(signal) {
+  if (!store.user || signal.aborted) return
+  const seq = loadSeq
+  const user = store.user
+  const current = () => !signal.aborted && user === store.user && seq === loadSeq
+  const preparing = store.proposals.filter(p => p.status === 'analyzing' || prepStep(p) === 'gen')
+  const tasks = []
+  for (let start = 0; start < preparing.length; start += 50) {
+    const batch = preparing.slice(start, start + 50)
+    tasks.push(projectApi.preparationProgress(batch.map(p => p.id), signal).then(rows => {
+      if (!current()) return false
+      const byId = new Map(rows.map(row => [String(row.projectId), row]))
+      let changed = false
+      for (const project of batch) {
+        if (getProposal(project.id) !== project) continue
+        project.homeRevision = (project.homeRevision ?? 0) + 1
+        const row = byId.get(String(project.id))
+        if (!row || row.status !== project.server ||
+            (project.preparationProgress?.stage !== row.preparationProgress?.stage &&
+              (!row.preparationProgress || row.preparationProgress.stage === 'READY'))) {
+          changed = true
+        } else {
+          project.preparationProgress = rememberProgress(user.id, project.id, project.preparationProgress, row.preparationProgress)
+        }
+      }
+      return changed
+    }))
+  }
+  for (const project of store.proposals) {
+    const id = project.scoringSession?.sessionId
+    if (id) tasks.push(sessions.report(id, signal).then(report =>
+      report.status === 'EVALUATED' || report.status === 'EVALUATION_FAILED',
+      error => error.status === 404))
+  }
+  const results = await Promise.allSettled(tasks)
+  if (current() && results.some(result => result.status === 'fulfilled' && result.value)) {
+    await loadProjects()
+  }
+}
+
 // 제안 만들기(이름 · 발표일). 성공하면 제안, 실패하면 { error }
 export async function createProject(name, date) {
   try {
@@ -914,11 +989,17 @@ export function autoPrep(p) {
   p.base = JSON.parse(JSON.stringify(panel))
   p.prep = { panel, progress: 100 }
 }
-export const prepStep = (p) => (p.prep && p.prep.progress < 100 ? 'gen' : 'ready')
+export function prepStep(p) {
+  if (!p.live) return p.prep && p.prep.progress < 100 ? 'gen' : 'ready'
+  if (livePreparation(p)) return 'gen'
+  if (!p.preparationProgress && (p.status === 'analyzing' || p.personaQuestionsGenerating)) return 'gen'
+  return 'ready'
+}
 export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(panel)), progress: 0 } }
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
 export async function openStart(p, mode, cats) {
   // 백엔드 연결 모드: 서버의 심사위원 구성을 받아 둔 뒤 시작 창 (최근 회차 구성, 없으면 최초 5명)
+  if (p.live && p.server !== 'READY') return toast(analysisLabel(p))
   if (LIVE && p.live && !p.prep) {
     try { await loadLivePrep(p) } catch (e) { return toast(e.message || '심사위원 구성을 불러오지 못했습니다.') }
   }
@@ -929,14 +1010,14 @@ export async function openStart(p, mode, cats) {
     ui.start = { id: p.id, step: 'setup', mode, cats }
     return
   }
-  if (prepStep(p) === 'gen' || (p.live && p.personaQuestionsGenerating)) return toast(prepView(p)?.hint || '질문을 만드는 중입니다.')
+  if (prepStep(p) === 'gen') return toast(prepView(p)?.hint || '질문을 만드는 중입니다.')
   ui.start = { id: p.id, step: 'start', mode, cats }
 }
 export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
 export function startLabel(p) {
   return prepStep(p) === 'gen' ? genLabel(p) : '심사 시작'
 }
-// 질문 생성 중 글자: 백엔드 연결 모드는 진행률이 없어 '질문 생성 중'만
+// 준비 중인 단계와 서버가 제공한 진행률을 표시한다.
 export const genLabel = (p) => prepView(p)?.label || '질문 생성 중'
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
@@ -961,7 +1042,7 @@ export function finishSession(id, { dur, counts, setup }) {
 if (!LIVE) setInterval(() => {
   for (const p of store.proposals) {
     if (p.status === 'analyzing') {
-      p.progress = Math.min(100, p.progress + 3) // 전체 3단계(자료 분석 → 심사위원 → 질문)를 한 값으로: 0~60 · 60~80 · 80~100
+      p.progress = Math.min(100, p.progress + 3)
       if (p.progress >= 100) {
         p.status = 'ready'
         p.template = 'B'
@@ -992,16 +1073,14 @@ export function sorted(list = store.proposals) {
 }
 export function analysisLabel(p, label = '자료 분석 중') {
   if (!p.live) return `${label} ${p.progress}%`
-  const { percent, complete } = documentProgress(p)
-  if (complete) return prepView(p)?.label || '질문 생성 중'
-  return percent === null ? label : `${label} ${percent}%`
+  return prepView(p)?.label || '준비 중'
 }
 export function statusLine(p) {
   const g = generating(p)
   if (p.status === 'analyzing') return { t: analysisLabel(p), hl: true }
   if (p.status === 'nofiles') return { t: '자료 없음', hl: true }
   if (p.status === 'failed') return { t: '자료 분석 실패', hl: true }
-  if (p.personaQuestionsGenerating) return { t: prepView(p)?.label || '질문 생성 중', hl: true }
+  if (p.live && prepStep(p) === 'gen') return { t: prepView(p)?.label || '질문 생성 중', hl: true }
   if (p.run) return { t: `${p.run.label || p.run.no + '회차'} 진행 중 · 질문 ${p.run.q + 1}에서 멈춤`, hl: true }
   if (g) return { t: `보고서 생성 중 · ${g.report}%`, hl: true }
   if (p.sessions.length) return { t: `${countText(p)} · 최근 ${fmtMD(lastAt(p))}`, hl: false }
@@ -1009,34 +1088,36 @@ export function statusLine(p) {
 }
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
-export async function retryProposalAnalysis(p) {
+export async function retryProposalAnalysis(p, detail) {
   if (p && !p.live) { p.status = 'analyzing'; p.progress = 0; p.failCode = null; toast('자료 분석을 다시 시작했습니다.'); return true } // 목업
-  if (!p?.live) return false
+  if (!p?.live || p.status !== 'failed' || getProposal(p.id) !== p || !canRetryFailure(p.id, detail)) return false
+  const user = store.user
   try {
-    const res = await projectApi.retry(p.id, p.analysisAttempt || 1)
-    if (res?.analysisAttempt != null) p.analysisAttempt = res.analysisAttempt
-    if (res?.status) {
+    const res = await projectApi.retry(p.id, detail.analysisAttempt)
+    if (store.user !== user) return false
+    if (getProposal(p.id) === p && p.status === 'failed' && res?.status && res.status !== 'FAILED') {
+      p.prep = null
+      p.preparationProgress = null
+      p.base = null
       p.server = res.status
       p.status = STATUS[res.status] || p.status
-    } else {
-      p.server = 'PROCESSING'
-      p.status = 'analyzing'
+      p.analysisAttempt = res.analysisAttempt
     }
-    if (res?.status === 'FAILED') {
-      toast('분석 상태가 갱신되었습니다. 한 번 더 시도해 주세요.')
-      loadProjects().catch(() => {})
-      return false
-    }
-    toast('자료 분석을 다시 시작했습니다.')
-    loadProjects().catch(() => {})
-    return true
+    const started = res?.status === 'PROCESSING'
+    toast(started ? '자료 분석을 다시 시작했습니다.' : '분석 상태가 변경되었습니다.')
+    return started
   } catch (e) {
-    toast(e?.message || '분석 재시도에 실패했습니다.')
+    if (store.user === user) toast(e?.message || '분석 재시도에 실패했습니다.')
     return false
+  } finally {
+    if (store.user === user) {
+      const err = await loadProjects()
+      if (err) toast(err)
+    }
   }
 }
 export function openProposal(router, p) {
-  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.')
+  if (p.status === 'failed') return router.push({ name: 'home', query: { project: p.id, fail: '1' } })
   if (p.status === 'analyzing') return toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)

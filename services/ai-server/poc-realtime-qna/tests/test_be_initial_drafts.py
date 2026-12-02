@@ -210,6 +210,20 @@ class InitialDraftTest(BeJobsBase):
         [(_, body, _)] = self.callbacks('persona-generation-jobs/0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10/result')
         self.assertEqual(body['status'], 'SUCCEEDED', body)
 
+    def test_invalid_expected_qa_reaches_draft_status_lookup(self):
+        request = draft_request(job='bad-format')
+        texts = {'101': P.RFP, '103': P.PROPOSAL, '104': 'PRIVATE_UNLABELED_CONTENT'}
+        with patch.object(D, 'fetch_doc_json', side_effect=lambda _, fid, key: doc_json(texts[fid])), \
+                self.assertLogs('ptssam', level='WARNING') as logs:
+            response = self.drafts.post('/internal/initial-persona-draft-jobs', json=request)
+        self.assertEqual(response.status_code, 202)
+        result = self.drafts.get('/internal/initial-persona-draft-jobs/bad-format').json()
+        self.assert_valid_result(result)
+        self.assertEqual((result['status'], result['errorCode'], result['personas']),
+                         ('FAILED', 'EXPECTED_QA_FORMAT_INVALID', None))
+        self.assertNotIn(texts['104'], str(logs.output))
+        self.assertFalse(self.callbacks('/personas/initial'))
+
     def test_versioned_artifacts_replace_the_mapping_for_a_reused_project_id(self):
         old_project = self.analyzed_project()
         request = draft_request()

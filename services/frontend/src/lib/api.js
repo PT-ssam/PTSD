@@ -40,7 +40,7 @@ async function loadCsrf() {
   csrf = json.data
 }
 
-async function send(method, path, { body, form, auth }) {
+async function send(method, path, { body, form, auth, signal }) {
   const headers = {}
   const usedToken = auth ? accessToken : null
   if (body !== undefined) headers['Content-Type'] = 'application/json' // FormData는 브라우저가 boundary를 붙이도록 비워 둠
@@ -52,10 +52,11 @@ async function send(method, path, { body, form, auth }) {
   let res
   try {
     res = await fetch(BASE + path, {
-      method, headers, credentials: 'include',
+      method, headers, signal, credentials: 'include',
       body: form || (body !== undefined ? JSON.stringify(body) : undefined),
     })
   } catch {
+    signal?.throwIfAborted()
     throw new ApiError(0, '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.', null)
   }
   if (res.status === 204) return { res, data: null, message: '', usedToken }
@@ -66,7 +67,9 @@ async function send(method, path, { body, form, auth }) {
 // auth: false → 가입 · 로그인 · refresh · logout 처럼 Bearer를 붙이지 않는 요청
 export async function request(method, path, opts = {}) {
   const o = { auth: true, ...opts }
+  o.signal?.throwIfAborted()
   const r = await send(method, path, o)
+  o.signal?.throwIfAborted()
   if (r.res.status === 403 && CSRF_403.test(r.message) && !o.csrfRetried) {
     csrf = null // CSRF가 맞지 않으면 새로 받아 한 번만 다시
     return request(method, path, { ...o, csrfRetried: true })
@@ -129,7 +132,8 @@ export function clearAuth() {
 // 목록은 복수형 /projects, 생성 · 상세 · 수정 · 파일은 단수형 /project (경로를 통일하면 404)
 export const projects = {
   list: () => request('GET', '/projects'),
-  detail: (id) => request('GET', `/project/${id}`),
+  preparationProgress: (ids, signal) => request('GET', `/projects/preparation-progress?ids=${ids.map(encodeURIComponent).join(',')}`, { signal }),
+  detail: (id, signal) => request('GET', `/project/${id}`, { signal }),
   // presentationAt: 시간대가 들어간 ISO 문자열 또는 null
   create: (title, presentationAt) => request('POST', '/project', { body: { title, presentationAt } }),
   // 보낸 항목만 바뀜. presentationAt 를 빼면 유지, null 이면 해제
@@ -205,7 +209,7 @@ export function sessionSocketUrl(sessionId, ticket) {
 export const sessions = {
   create: (body) => request('POST', '/sessions', { body }),
   ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
-  report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
+  report: (sessionId, signal) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`, { signal }),
   async turnAudio(sessionId, turnId, retried = false) {
     const url = `${BASE}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/audio`
     const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
