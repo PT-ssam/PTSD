@@ -51,7 +51,7 @@ STT 두 갈래(12/01, deepgram_stt 모듈 설명)
                                실패하면 턴 전체를 REST → SenseVoice 순으로 다시 전사한다(설정은 deepgram_stt.py)
   PTSSAM_INTERRUPTIONS       on(기본)|off. 답변 중 다른 위원 끼어들기(PTSSAM_INTERRUPT_CHECK_SEC마다 턴 로직에 묻는다)
   PTSSAM_TTS                 off면 TTS 없이 글자만(audio=null)
-  PTSSAM_TTS_PROVIDER        elevenlabs 면 감정 태그 TTS 먼저(ELEVENLABS_EMOTION_MODEL=eleven_v3), 실패하거나 키가 없으면
+  PTSSAM_TTS_PROVIDER        elevenlabs 면 감정 태그 TTS 먼저(ELEVENLABS_EMOTION_MODEL=eleven_v4_turbo), 실패하거나 키가 없으면
                                OpenAI TTS 에 같은 감정을 말투 지시(instructions)로 넣는다(master_director.tts_instructions)
   PTSSAM_TTS_MODEL / PTSSAM_TTS_VOICE   OpenAI TTS 모델·기본 목소리(기본 gpt-4o-mini-tts / marin)
   PTSSAM_VOICE_MODELS_DIR    음성 모델 폴더(기본 poc-realtime-qna/models/voice, 클러스터는 EFS voice-models)
@@ -290,14 +290,15 @@ def elevenlabs_tts(text: str, voice: str | None, delivery: dict | None) -> bytes
     """ElevenLabs 한국어 목소리 + 마스터 오케스트레이터 연출(감정 태그 · 속도 · 안정도) → 24 kHz PCM s16le.
 
     목소리: ELEVENLABS_VOICE_MAP(위원 키 → BE 목소리 이름 → default 순). 감정이 있는 발화는
-    ELEVENLABS_EMOTION_MODEL(예: eleven_v3, 태그 지원), 중립은 ELEVENLABS_MODEL(기본 flash, 태그 제거)."""
+    ELEVENLABS_EMOTION_MODEL(예: eleven_v4_turbo, 태그 지원), 중립은 ELEVENLABS_MODEL(코드 기본 flash, dev 는 v4 Turbo)."""
     from .. import elevenlabs_tts as el
     delivery = delivery or {}
     mood = delivery.get('mood') or None
     voice_id = el.voice_for(voice, delivery.get('judge_key'))
     model = el.model_for(mood if mood != 'neutral' else None)
-    settings = {'stability': float(delivery.get('stability') or 0.5), 'similarity_boost': 0.75,
-                'speed': max(0.7, min(1.2, float(delivery.get('speed') or 1.0)))}
+    settings = {'stability': float(delivery.get('stability') or 0.5), 'similarity_boost': 0.75}
+    if el.supports_speed(model):   # v4 계열은 speed 를 쓰지 않는다 → 빠르기 연출은 태그 · stability 로만
+        settings['speed'] = max(0.7, min(1.2, float(delivery.get('speed') or 1.0)))
     return el.synthesize(text, voice_id=voice_id, model=model, mood=mood, output_format=f'pcm_{OUT_RATE}',
                          voice_settings=settings).audio
 

@@ -5,13 +5,14 @@
 
 환경변수(이름만, 값은 .env):
   ELEVENLABS_MODEL            기본 모델. 기본 eleven_flash_v2_5(첫 음성 0.2~0.4초, 감정 태그 없음)
-  ELEVENLABS_EMOTION_MODEL    감정(mood)이 있을 때만 쓰는 모델(예: eleven_v3). 비우면 늘 ELEVENLABS_MODEL
+  ELEVENLABS_EMOTION_MODEL    감정(mood)이 있을 때만 쓰는 모델(예: eleven_v4_turbo). 비우면 늘 ELEVENLABS_MODEL
   ELEVENLABS_VOICE_MAP        JSON {위원키|OpenAI목소리|Gemini목소리|male|female|default: voice_id}. 기본은 premade
   ELEVENLABS_API_KEYS         쉼표로 여러 키. 없으면 ELEVENLABS_API_KEY, ELEVENLABS_API_KEY_2 … _N
   ELEVENLABS_KEY_COOLDOWN_SEC 401·402(한도/권한)로 뺀 키를 다시 시도하기까지(기본 3600). 429 는 60초
   ELEVENLABS_OUTPUT_FORMAT    기본 mp3_44100_128 (세션 오디오 계층은 stream_question(..., 'pcm_24000'))
 
-감정 태그([angry] [sighs] …)는 v3 모델에서만 붙이고, 다른 모델이면 지우고 보낸다(태그를 읽어 버리지 않게).
+감정 태그([angry] [sighs] …)는 태그를 지원하는 v3 · v4 계열 모델에서만 붙이고, 다른 모델(flash · multilingual v2)이면
+지우고 보낸다(태그를 읽어 버리지 않게).
 키 값은 절대 로그에 남기지 않는다(키 순번만).
 """
 from __future__ import annotations
@@ -51,7 +52,7 @@ DEFAULT_VOICE_MAP = {
     'male': _P['Eric'], 'female': _P['Sarah'], 'default': _P['Sarah'],
 }
 
-# mood → v3 첫머리 태그. 앱의 위원 성향(modes.persona_tts_instructions 의 Attitude 줄)에서 mood 를 고른다.
+# mood → 첫머리 오디오 태그(v3 · v4 계열). 앱의 위원 성향(modes.persona_tts_instructions 의 Attitude 줄)에서 mood 를 고른다.
 MOOD_TAGS = {'warm': '[warmly]', 'firm': '[firmly]', 'skeptical': '[skeptical]', 'pressing': '[annoyed]',
              'frustrated': '[frustrated]', 'angry': '[angry]', 'urgent': '[urgently]', 'calm': '', 'neutral': ''}
 # 첫 쉼표 뒤에 넣는 중간 태그(11/25 tools/elevenlabs_tts_cases 실험과 같은 위치): (쉼표 순번, 태그)
@@ -86,8 +87,19 @@ def model_for(mood: str | None = None) -> str:
     return emotion if (mood and MOOD_TAGS.get(mood) and emotion) else base
 
 
+# 오디오 태그를 지원하는 모델 계열: eleven_v3 · eleven_v3_conversational · eleven_v4 · eleven_v4_turbo
+_TAG_MODEL_FAMILIES = ('v3', 'v4')
+
+
 def supports_tags(model: str) -> bool:
-    return 'v3' in (model or '').lower()
+    name = (model or '').lower()
+    return any(family in name for family in _TAG_MODEL_FAMILIES)
+
+
+def supports_speed(model: str) -> bool:
+    """voice_settings.speed 를 반영하는 모델인지. v4 계열은 Stability · Similarity 만 쓴다(12/1 실측: speed 1.0과 1.2의
+    오디오 길이 2.88s · 2.96s 로 차이 없음, 오류도 없음 → 보내지 않는다)."""
+    return 'v4' not in (model or '').lower()
 
 
 def strip_tags(text: str) -> str:
@@ -95,7 +107,7 @@ def strip_tags(text: str) -> str:
 
 
 def prepare_text(text: str, model: str, mood: str | None = None) -> str:
-    """v3 면 mood 태그를 맨 앞(+중간 태그)에 붙이고(이미 태그로 시작하면 그대로), 아니면 모든 오디오 태그를 지운다."""
+    """태그 지원 모델(v3 · v4)이면 mood 태그를 맨 앞(+중간 태그)에 붙이고(이미 태그로 시작하면 그대로), 아니면 모든 오디오 태그를 지운다."""
     text = (text or '').strip()
     if not supports_tags(model):
         return strip_tags(text)
