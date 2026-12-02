@@ -30,7 +30,7 @@
               </dl>
             </template>
             <footer>
-              <span>{{ sessionLabel(it.sessionId) }} · {{ fmtMD(Date.parse(it.createdAt)) }}에 북마크</span>
+              <span>{{ sessionLabel(it.sessionId) }} · {{ fmtMD(Date.parse(it.createdAt)) }}</span>
               <button type="button" class="bmk-go" @click="goLive(it.sessionId)">이 회차 결과 보기<Icon n="right" :s="13" /></button>
             </footer>
           </article>
@@ -52,7 +52,7 @@
           <template v-if="it.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ it.better }}</dd></template>
         </dl>
         <footer>
-          <span>{{ it.from }}에서 북마크 · {{ fmtMD(it.at) }}</span>
+          <span>{{ it.from }} · {{ fmtMD(it.at) }}</span>
           <button v-if="it.no" class="bmk-go" @click="go(it.no)">이 회차 결과 보기<Icon n="right" :s="13" /></button>
         </footer>
       </article>
@@ -69,8 +69,8 @@ import { TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult } from '../lib/scoring'
 import { LIVE } from '../lib/mode'
 import { MODES } from '../lib/panel'
-import { bookmarks, sessions } from '../lib/api'
-import { mapServerReport } from '../lib/sessionReportData'
+import { bookmarks, sessions, request } from '../lib/api'
+import { mapServerReport, personaNameMap } from '../lib/sessionReportData'
 import Icon from './Icon.vue'
 import EmptyArt from './EmptyArt.vue'
 
@@ -105,8 +105,10 @@ async function loadDetail(item) {
   expanded.value = detail
   try {
     if (!reports.has(item.sessionId)) {
-      reports.set(item.sessionId, sessions.report(item.sessionId).then(payload => {
-        const report = mapServerReport(payload)
+      // 위원 이름(재무 위원 (대학교수))은 회차 위원 구성에서. 못 받으면 번호로 표시
+      const names = request('GET', `/project/${props.p.id}/sessions/${item.sessionId}/personas`).then(personaNameMap, () => null)
+      reports.set(item.sessionId, Promise.all([sessions.report(item.sessionId), names]).then(([payload, personaNames]) => {
+        const report = mapServerReport(payload, { personaNames })
         if (!report) throw new Error('평가 보고서를 불러오지 못했습니다.')
         return report
       }).catch(error => {
@@ -144,7 +146,7 @@ function goLive(sessionId) {
   const score = props.sessionScores.find(row => row.sessionId === sessionId)
   router.push({
     name: 'server-report', params: { sessionId },
-    query: { projectName: props.p.name, round: score?.roundNumber },
+    query: { projectName: props.p.name, round: score?.roundNumber, projectId: props.p.id },
   })
 }
 
@@ -184,7 +186,7 @@ function go(no) { router.push(`/proposals/${props.p.id}/sessions/${no}`) }
 .bmk-i .hl { color: var(--chipT) }
 /* 피드백은 회차 결과 화면처럼 초록 */
 .bmk-i dt.fb { color: var(--ok) }
-.bmk-i dd.fb { background: var(--okBg) }
+.bmk-i dd.fb { color: var(--ok) } /* 바탕 상자 없이 글자만 초록 */
 .bmk-i dd.hl { background: var(--chip); color: var(--ink) }
 .bmk-i footer { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink3) }
 .bmk-go { margin-left: auto; border: 0; background: none; font: inherit; font-size: 12px; font-weight: 700; color: var(--pri); cursor: pointer; display: inline-flex; align-items: center; gap: 2px }
