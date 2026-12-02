@@ -17,12 +17,12 @@ def state(attitude, misses=0):
 class InstructionsTest(unittest.TestCase):
     def test_attitude_and_pressure_change_mood_and_instructions(self):
         friendly = MD.direct(state('friendly'), judge_key='J1', event='QUESTION')
-        hostile = MD.direct(state('hostile', misses=2), judge_key='J1', event='FOLLOWUP')
+        hostile = MD.direct(state('hostile', misses=2), judge_key='J1', event='INTERRUPTION')
         self.assertEqual((friendly.mood, hostile.mood), ('warm', 'angry'))
         self.assertIn('warm', MD.tts_instructions(friendly.as_dict()))
         text = MD.tts_instructions(hostile.as_dict())
         self.assertIn('sharp', text)
-        self.assertIn('faster', text)                     # speed 1.1
+        self.assertIn('faster', text)                     # speed 1.2
         self.assertIn('never rude', text)
         self.assertIn('neutral', MD.tts_instructions(None))
 
