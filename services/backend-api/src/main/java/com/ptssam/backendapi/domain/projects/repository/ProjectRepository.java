@@ -365,7 +365,9 @@ public class ProjectRepository {
                        previous.accuracy AS previous_accuracy, previous.logic AS previous_logic,
                        previous.persuasion AS previous_persuasion, previous.attitude AS previous_attitude,
                        previous.average AS previous_average,
-                       scoring.id AS scoring_id, scoring.session_no AS scoring_no, scoring.mode::text AS scoring_mode
+                       scoring.id AS scoring_id, scoring.session_no AS scoring_no, scoring.mode::text AS scoring_mode,
+                       paused.id AS paused_id, paused.session_no AS paused_no, paused.mode::text AS paused_mode,
+                       paused.elapsed_sec AS paused_elapsed_sec
                 FROM (
                     SELECT COUNT(*) AS session_count,
                            COUNT(*) FILTER (WHERE mode = 'PRACTICE') AS practice_session_count,
@@ -383,6 +385,16 @@ public class ProjectRepository {
                     ORDER BY n.started_at DESC, n.id DESC
                     LIMIT 1
                 ) scoring ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT n.id, n.mode, n.session_no,
+                           CASE WHEN jsonb_typeof(c.snapshot -> 'elapsedSec') = 'number'
+                                THEN round((c.snapshot ->> 'elapsedSec')::numeric)::int END AS elapsed_sec
+                    FROM numbered n
+                    LEFT JOIN session_checkpoints c ON c.session_id = n.id
+                    WHERE n.status = 'PAUSED'
+                    ORDER BY n.started_at DESC, n.id DESC
+                    LIMIT 1
+                ) paused ON TRUE
             ) s
             WHERE p.user_id = :userId AND p.deleted_at IS NULL
             ORDER BY p.created_at DESC, p.id DESC
@@ -452,6 +464,7 @@ public class ProjectRepository {
 
     private static ProjectSearchResponse mapSummary(Row row, boolean fileIndexingEnabled) {
         Long scoringId = row.get("scoring_id", Long.class);
+        Long pausedId = row.get("paused_id", Long.class);
         return new ProjectSearchResponse(
                 row.get("id", Long.class).toString(),
                 row.get("title", String.class),
@@ -470,7 +483,10 @@ public class ProjectRepository {
                         SessionMode.REAL, row.get("real_session_count", Long.class)),
                 utc(row, "last_started_at"), mapScore(row, "latest"), mapScore(row, "previous"),
                 scoringId == null ? null : new ProjectSearchResponse.ScoringSession(scoringId.toString(),
-                        row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)), null));
+                        row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)), null),
+                pausedId == null ? null : new ProjectSearchResponse.PausedSession(pausedId.toString(),
+                        row.get("paused_no", Long.class), SessionMode.valueOf(row.get("paused_mode", String.class)),
+                        row.get("paused_elapsed_sec", Integer.class)));
     }
 
     private static ProjectSearchResponse.Score mapScore(Row row, String prefix) {
