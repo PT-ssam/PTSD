@@ -10,7 +10,7 @@
       </button>
       <!-- 실전은 5명 이상: 모자라면 실전 카드 바로 아래 작은 경고 (일정 화면 항목 지우기 확인과 같은 모양) -->
       <div v-if="realWarn" class="sm-wp" role="alert" @click.stop>
-        <p><b>실전 모드는 심사위원 {{ REAL_MIN }}명 이상이 필요합니다.</b></p>
+        <p><b>실전 모드는 심사위원 {{ REAL_MIN }}인 이상이 필요합니다.</b></p>
         <div><button type="button" class="sm-wb" @click="realWarn = false">닫기</button><button type="button" class="sm-wb red" @click="realWarn = false; emit('resetup')">심사위원 설정</button></div>
       </div>
     </div>
@@ -21,7 +21,7 @@
         <button v-for="j in panel" :key="j.id" :class="{ on: mode !== 'practice' || picked.includes(j.id) }" :tabindex="mode === 'practice' ? 0 : -1" @click="mode === 'practice' && toggle(j.id)">
           <span class="sm-f" v-html="faceSvg(j)" /><span class="sm-ck"><Icon n="check" :s="8" :w="3.4" /></span>
           <div><b>{{ seatName(panel, j) }}<i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small>
-            <small v-if="j.fieldDataId" class="sm-data-indicator" :title="j.fieldDataTitle"><Icon n="db" :s="12" />{{ j.fieldDataTitle }}</small>
+            <small v-if="dataName(j)" class="sm-data-indicator" :title="dataName(j)"><Icon n="db" :s="12" />{{ dataName(j) }}</small>
           </div>
         </button>
       </div>
@@ -32,7 +32,7 @@
       <p v-else-if="!isPanelValid(panel)" role="status">심사위원 설정에서 현재 사용할 수 있는 선택지를 골라 주세요.</p>
     <dl class="sm-sum">
       <div><dt>질문 분야</dt><dd>{{ useSome ? keys.join(' · ') || '-' : 'RFP 배점 기준' }}</dd></div>
-      <div><dt>심사위원</dt><dd>{{ shown.length }}명 · {{ panelText(shown) }}</dd></div>
+      <div><dt>심사위원</dt><dd>{{ shown.length }}인 · {{ panelText(shown) }}</dd></div>
       <div v-if="rs"><dt>질문 평가 반영</dt><dd>{{ rs }}</dd></div>
     </dl>
 
@@ -52,7 +52,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePersonaOptions } from '../lib/personaOptions'
 import { useRouter } from 'vue-router'
-import { nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
+import { store, nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
 import { MODES, affinityOf, faceSvg, seatName, panelText, defaultPanel } from '../lib/panel'
 import { TEMPLATES } from '../lib/templates'
 import { handOffInput, takeInput } from '../lib/audio'
@@ -68,7 +68,7 @@ const emit = defineEmits(['close', 'resetup', 'started'])
 const router = useRouter()
 const MODE_CARDS = [
   { key: 'practice', icon: 'target', desc: '원하는 위원만 골라 연습' },
-  { key: 'real', icon: 'flag', desc: LIVE ? '모든 위원이 참여하는 실전형 질의응답' : 'RFP 기본 구성 위원 전원과 실전형 질의응답' },
+  { key: 'real', icon: 'flag', desc: 'RFP 평가 항목에 적합한 위원 5인을 기본값으로 진행' },
 ]
 // 실전은 위원 5명 이상일 때만
 const REAL_MIN = 5
@@ -158,6 +158,8 @@ async function go() {
   emit('started')
   router.push(`/proposals/${props.p.id}/sim`)
 }
+// 위원에게 연결한 현장데이터 이름 (백엔드: fieldDataTitle, 목업: 브라우저에 저장한 자료)
+const dataName = (j) => j.fieldDataTitle || (store.fieldData || []).find((d) => j.data?.includes(d.id))?.name || ''
 </script>
 
 <style scoped>

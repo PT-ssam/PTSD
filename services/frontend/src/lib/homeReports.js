@@ -1,5 +1,6 @@
-export function reportLocation(sessionId) {
-  return { name: 'server-report', params: { sessionId } }
+// projectId: 보고서에서 위원 번호를 '재무 위원 (대학교수)'로 바꿀 때 씀 (회차 위원 구성 API가 프로젝트 주소 아래에 있음)
+export function reportLocation(sessionId, projectId) {
+  return { name: 'server-report', params: { sessionId }, ...(projectId ? { query: { projectId } } : {}) }
 }
 
 export function scoreDelta(latest, previous) {

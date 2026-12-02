@@ -1,16 +1,17 @@
 <!-- 질문 하나의 흐름: 질문 → 답변 → (끼어들기 · 꼬리질문) → 피드백 · 모범 답안 → (판단 근거는 눌러서 열기) → 이 질문 평가 -->
 <template>
   <div class="sts">
-    <div class="st q"><span class="stn">{{ n(1) }}</span><div class="stb"><div class="sth"><b>질문 · {{ jname(q.judge) }}</b></div><p>{{ q.text }}</p></div></div>
+    <div class="st q"><span class="stn">{{ n(1) }}</span><div class="stb"><div class="sth"><b>질문</b></div><p>{{ q.text }}</p></div></div>
     <div class="st a"><span class="stn">{{ n(2) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="24" /></div><p>{{ q.answer }}</p></div></div>
     <template v-if="q.intr">
-      <div class="st q"><span class="stn">{{ n(3) }}</span><div class="stb">
+      <!-- 끼어들기: 주황 (제목 · 사유 · 질문 글) -->
+      <div class="st ir"><span class="stn">{{ n(3) }}</span><div class="stb">
         <div class="sth"><b>끼어들기 · {{ jname(q.intr.judge) }}</b><span class="chip">{{ q.intr.item }}</span></div>
         <div class="why"><b>끼어든 사유</b>{{ q.intr.why }}</div><p>{{ q.intr.text }}</p></div></div>
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="6" /></div><p>{{ q.intr.answer }}</p></div></div>
     </template>
     <template v-if="q.tail">
-      <div class="st r tl"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문 · {{ jname(q.judge) }}</b></div><p>{{ q.tail.text }}</p></div></div>
+      <div class="st r tl"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문</b></div><p>{{ q.tail.text }}</p></div></div>
       <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="9" /></div><p>{{ q.tail.answer }}</p></div></div>
     </template>
     <div class="st f"><span class="stn">{{ n(base + 1) }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p>
@@ -79,6 +80,9 @@ function reason(m) {
 .st.tl .stb > p { color: #2741a8; font-weight: 600 }
 :global([data-theme=dark]) .st.tl .stb > p { color: #9fb2ff }
 .st.f .stb > p { color: var(--ok) }
+.st.ir .stn { border-color: #d9824a; color: #d9824a } .st.ir .sth b, .st.ir .stb > p { color: #c9733a } .st.ir .stb > p { font-weight: 600 } /* 끼어들기 = 차분한 주황 */
+.st.ir .why { background: none; padding: 0; color: var(--ink3) } .st.ir .why b { color: var(--ink3) } /* 끼어든 사유: 상자 없이 회색 글자 */
+:global([data-theme=dark]) .st.ir .stn, :global([data-theme=dark]) .st.ir .sth b, :global([data-theme=dark]) .st.ir .stb > p { color: #f0a774; border-color: #f0a774 }
 .qd-ref { margin: 0 0 4px 42px }
 /* 지표별 점수 (열면 보임): 이름 · 점수 · 근거 한 줄씩, 세로 가운데 맞춤 */
 .qd-mx { margin-top: 10px; display: flex; flex-direction: column; gap: 8px }

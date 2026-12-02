@@ -1,0 +1,398 @@
+[
+  {
+    "action": "update",
+    "id": "FR-0104",
+    "name": "로그인 상태 갱신"
+  },
+  {
+    "action": "update",
+    "id": "FR-0106",
+    "name": "사용자 표시 이름 수정"
+  },
+  {
+    "action": "update",
+    "id": "FR-0112",
+    "name": "사용자 비밀번호 초기화(관리자)"
+  },
+  {
+    "action": "update",
+    "id": "FR-0302",
+    "name": "자료 등록 취소"
+  },
+  {
+    "action": "update",
+    "id": "FR-0303",
+    "name": "자료 업로드·파싱 상태 조회"
+  },
+  {
+    "action": "update",
+    "id": "FR-0304",
+    "name": "자료 등록 완료·분석 요청"
+  },
+  {
+    "action": "update",
+    "id": "FR-0311",
+    "name": "실패한 자료 분석 재시도"
+  },
+  {
+    "action": "update",
+    "id": "FR-0315",
+    "name": "용어 등록"
+  },
+  {
+    "action": "update",
+    "id": "FR-0316",
+    "name": "등록 용어 삭제"
+  },
+  {
+    "action": "update",
+    "id": "FR-0401",
+    "name": "최초 심사위원 구성 자동 생성"
+  },
+  {
+    "action": "update",
+    "id": "FR-0406",
+    "name": "심사위원 설정 수정"
+  },
+  {
+    "action": "update",
+    "id": "FR-0409",
+    "name": "심사위원 구성 준비 상태 조회"
+  },
+  {
+    "action": "update",
+    "id": "FR-0410",
+    "name": "최근 회차 심사위원 구성 불러오기"
+  },
+  {
+    "action": "update",
+    "id": "FR-0411",
+    "name": "회차별 심사위원 구성 조회"
+  },
+  {
+    "action": "update",
+    "id": "FR-0412",
+    "name": "심사위원 구성 이력 이름 변경"
+  },
+  {
+    "action": "update",
+    "id": "FR-0413",
+    "name": "심사위원 구성 이력 삭제"
+  },
+  {
+    "action": "update",
+    "id": "FR-0414",
+    "name": "로컬 심사위원 구성 이력 가져오기"
+  },
+  {
+    "action": "update",
+    "id": "FR-0416",
+    "name": "내 심사위원 구성·공유 구성 조회"
+  },
+  {
+    "action": "update",
+    "id": "FR-0417",
+    "name": "공유 심사위원 구성 불러오기"
+  },
+  {
+    "action": "update",
+    "id": "FR-0418",
+    "name": "본인 공유 심사위원 구성 삭제"
+  },
+  {
+    "action": "update",
+    "id": "FR-0420",
+    "name": "심사위원 구성원 제거"
+  },
+  {
+    "action": "update",
+    "id": "FR-0518",
+    "name": "회차 일시정지"
+  },
+  {
+    "action": "update",
+    "id": "FR-0519",
+    "name": "회차 재개"
+  },
+  {
+    "action": "update",
+    "id": "FR-0601",
+    "name": "회차 답변 평가·보고서 생성"
+  },
+  {
+    "action": "update",
+    "id": "FR-0605",
+    "name": "평가 항목별 점수·심사위원별 평가 산출"
+  },
+  {
+    "action": "update",
+    "id": "FR-0609",
+    "name": "회차 보고서 인쇄·PDF 저장"
+  },
+  {
+    "action": "update",
+    "id": "FR-0610",
+    "name": "누적 보고서 인쇄·PDF 저장"
+  },
+  {
+    "action": "update",
+    "id": "FR-0612",
+    "name": "질문 유용성 피드백 등록"
+  },
+  {
+    "action": "update",
+    "id": "FR-0702",
+    "name": "현장 질문·기존 질문 연결"
+  },
+  {
+    "action": "update",
+    "id": "FR-0703",
+    "name": "질문별 현장 적중 횟수·신뢰도 갱신"
+  },
+  {
+    "action": "update",
+    "id": "FR-0705",
+    "name": "미연결 현장 질문 저장"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0201",
+    "name": "업무 API 인증 필수화"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0202",
+    "name": "제안·회차 소유자별 접근 제한"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0204",
+    "name": "요청 위조(CSRF) 방어"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0206",
+    "name": "내부 서비스 간 통신 인증"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0207",
+    "name": "민감정보 포함 응답의 캐시 저장 제한"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0208",
+    "name": "웹 응답 보안 헤더 적용"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0301",
+    "name": "동일 파일 재전송 시 중복 등록 방지"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0302",
+    "name": "동일 작업 결과의 중복 반영 방지"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0303",
+    "name": "평가 작업 등록 시 일시적 DB 오류 재시도"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0304",
+    "name": "파일 처리 실패 시 자동 재시도·산출물 복구",
+    "notes": "인증 오류·손상 산출물 등은 즉시 실패 처리합니다. 재확인 간격은 2·5·15초입니다. 운영 장애 실측은 별도입니다. 자동 재시도는 일시적 오류에 한정됩니다."
+  },
+  {
+    "action": "update",
+    "id": "NFR-0305",
+    "name": "AI 작업 상태 영속 저장·동시 수정 충돌 방지"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0501",
+    "name": "서비스 정상 상태·요청 수신 준비 상태 점검"
+  },
+  {
+    "action": "update",
+    "id": "NFR-0601",
+    "name": "업로드 파일 형식·내용·크기 제한"
+  },
+  {
+    "action": "update",
+    "id": "FR-0501",
+    "description": "심사위원 설정과 RFP·제안서 근거로 질문을 생성합니다. 활성화된 현장 질문 참조 경로에서는 연결 자료와 유사 현장 질문의 관점·우려·말투·깊이를 함께 참고합니다.",
+    "evidence": [
+      {
+        "path": "services/ai-server/poc-realtime-qna/src/ai_eval/be_jobs.py",
+        "symbol": "_generate_for_persona / field_data.references"
+      },
+      {
+        "path": "services/ai-server/poc-realtime-qna/src/ai_eval/agents.py",
+        "symbol": "run_judge_agent / payload['field_questions']"
+      },
+      {
+        "path": "services/ai-server/poc-realtime-qna/src/ai_eval/agent_prompts.py",
+        "symbol": "JUDGE_QUESTION_SET_PROMPT 현장 질문 참고 지침"
+      }
+    ],
+    "notes": "현장 심사 경험 기반 질문 생성은 동일한 질문 생성 기능의 입력 확장이므로 이 ID에 포함합니다. 최대 8개 참고 질문을 전달하며 이번 RFP·제안서 근거를 요구합니다. PTSSAM_FIELD_DATA=off 또는 조회 실패 시 현장 자료 없이 진행할 수 있어 연결 ID만으로 반영 성공을 보장하지 않습니다. 회사 공통 공유·학습 완료를 뜻하지 않습니다."
+  },
+  {
+    "action": "update",
+    "id": "FR-0701",
+    "description": "현장에서 받은 질문·답변을 분야별 현장 데이터로 등록합니다. 목업에서는 보유 자료·배경·파일 정보 입력도 제공합니다.",
+    "implementation": "운영 경로 코드·목업",
+    "evidence": [
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+        "symbol": "POST /field-data / create"
+      },
+      {
+        "path": "services/frontend/src/views/FieldDataView.vue",
+        "symbol": "save"
+      }
+    ],
+    "notes": "질문·답변 등록은 서버 API와 연결돼 있습니다. 목업의 파일 원본 업로드·자동 추출·회사 전체 공유까지 구현됐다는 의미는 아닙니다."
+  },
+  {
+    "action": "update",
+    "id": "FR-0706",
+    "implementation": "운영 경로 코드",
+    "evidence": [
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+        "symbol": "GET /field-data / GET /field-data/{id}"
+      },
+      {
+        "path": "services/frontend/src/views/FieldDataView.vue",
+        "symbol": "loadList / fieldData.detail"
+      }
+    ],
+    "notes": "본인 현장 데이터 목록·상세의 서버 API와 화면이 연결돼 있습니다. 회사 전체 사용자 간 공유와는 구분합니다."
+  },
+  {
+    "action": "update",
+    "id": "FR-0708",
+    "implementation": "운영 경로 코드",
+    "evidence": [
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+        "symbol": "DELETE /field-data/{id} / delete"
+      },
+      {
+        "path": "services/frontend/src/views/FieldDataView.vue",
+        "symbol": "remove"
+      }
+    ],
+    "notes": "서버 삭제 API와 화면이 연결돼 있습니다. 회사 데이터 보존·세부 삭제 정책 준수 여부는 별도 확인 대상입니다."
+  },
+  {
+    "action": "update",
+    "id": "FR-0709",
+    "notes": "전체 위원 공통 연결은 목업 모드에서만 제공됩니다. 실제 운영의 개별 위원 자료 연결·질문 생성 참조 경로와 구분합니다."
+  },
+  {
+    "action": "update",
+    "id": "FR-0710",
+    "implementation": "운영 경로 코드",
+    "evidence": [
+      {
+        "path": "services/frontend/src/components/JudgeSetupModal.vue",
+        "symbol": "setData / fieldDataId"
+      },
+      {
+        "path": "services/frontend/src/lib/livePanel.js",
+        "symbol": "saveLivePanel / member.fieldData"
+      },
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+        "symbol": "saveSet"
+      }
+    ],
+    "notes": "위원별 같은 분야의 현장 자료를 연결·해제해 서버 구성으로 저장합니다. 연결 후 현장 질문 조회·유사 검색·AI 질문 생성 참조 코드가 있습니다. 전체 위원 공통 연결·회사 전체 공유와는 구분하며 실제 생성 반영 성공은 별도입니다."
+  },
+  {
+    "action": "add",
+    "key": "persona.question-readiness",
+    "kind": "FR",
+    "group": "04",
+    "name": "심사위원별 질문 준비 상태 조회",
+    "description": "위원 설정과 연결 현장 자료 조합으로 이미 준비된 질문이 있는지 확인합니다.",
+    "implementation": "운영 경로 코드",
+    "evidence": [
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+        "symbol": "POST /project/{projectId}/persona-sets/question-readiness / questionReadiness"
+      },
+      {
+        "path": "services/frontend/src/components/JudgeSetupModal.vue",
+        "symbol": "checkReadiness"
+      }
+    ],
+    "notes": "FR-0409의 구성 전체 작업 상태 조회와 달리 개별 위원 설정·자료 조합의 질문 재사용 준비 여부를 확인합니다."
+  },
+  {
+    "action": "add",
+    "key": "field-data.selected-questions",
+    "kind": "FR",
+    "group": "07",
+    "name": "심사위원 연결 현장 질문 조회",
+    "description": "질문 생성 작업에서 위원에게 연결한 현장 자료 중 같은 분야의 Q&A를 조회합니다.",
+    "implementation": "운영 경로 코드",
+    "evidence": [
+      {
+        "path": "services/ai-server/poc-realtime-qna/src/ai_eval/field_data.py",
+        "symbol": "selected"
+      },
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataSearchController.java",
+        "symbol": "GET /internal/persona-generation-jobs/{jobId}/field-data / selected"
+      }
+    ],
+    "notes": "현장 데이터 관리 화면 조회(FR-0706)와 달리 질문 생성용 내부 조회입니다. 연결 자료 소유권·위원 분야 범위로 제한합니다."
+  },
+  {
+    "action": "add",
+    "key": "field-data.similar-questions",
+    "kind": "FR",
+    "group": "07",
+    "name": "분야별 유사 현장 질문 검색",
+    "description": "본인 현장 자료의 같은 분야 Q&A를 임베딩 유사도로 검색해 질문 생성 참고 자료로 제공합니다.",
+    "implementation": "운영 경로 코드",
+    "evidence": [
+      {
+        "path": "services/ai-server/poc-realtime-qna/src/ai_eval/field_data.py",
+        "symbol": "similar / references"
+      },
+      {
+        "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/repository/FieldDataSearchRepository.java",
+        "symbol": "search"
+      }
+    ],
+    "notes": "같은 프로젝트 상위 3개·다른 프로젝트 상위 2개 후보를 조회하고 AI에서 유사도 하한을 적용합니다. 기존 질문과 입력 현장 질문을 연결하는 FR-0702와 다른 검색입니다. 회사 전체 사용자 자료 검색은 아닙니다."
+  },
+  {
+    "action": "retire",
+    "id": "NFR-0401",
+    "notes": "사용자 검토에 따라 기능별 사용 안내 조회를 FR-0801(08 사용 지원)로 재분류했습니다. 기능 삭제가 아닌 분류 이관이며 기존 ID는 재사용하지 않습니다."
+  },
+  {
+    "action": "add",
+    "key": "usability.menu-guide.functional",
+    "kind": "FR",
+    "group": "08",
+    "name": "기능별 사용 안내 조회",
+    "description": "분류별 안내 질문을 선택해 사용 설명과 관련 화면 바로가기를 제공합니다.",
+    "implementation": "화면·로컬 코드",
+    "evidence": [
+      {
+        "path": "services/frontend/src/components/GuideBot.vue",
+        "symbol": "분류형 안내·바로가기"
+      }
+    ],
+    "notes": "NFR-0401에서 분류 이관한 사용자 기능입니다. 고정 메뉴형 설명과 관련 화면 바로가기를 제공하며 자유 입력 생성형 챗봇이 아닙니다."
+  }
+]

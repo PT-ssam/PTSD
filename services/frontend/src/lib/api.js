@@ -141,8 +141,10 @@ export const projects = {
     form.append('file', file)
     return request('PUT', `/project/${id}/files/${fileType}`, { form })
   },
-  // 제안 삭제: 백엔드에 아직 없음(요청함). 생기면 이 주소로 맞춤
+  // 제안 삭제: 목록에서 숨기고 휴지통에 보관 (되돌리기 가능, 완전 삭제 API는 없음)
   remove: (id) => request('DELETE', `/project/${id}`),
+  trash: (page = 0, size = 50) => request('GET', `/projects/trash?page=${page}&size=${size}`),
+  restore: (id) => request('POST', `/project/${id}/restore`),
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
   complete: (id) => request('POST', `/project/${id}/complete`),
@@ -179,6 +181,14 @@ export const fieldData = {
   async remove(id) {
     const cache = fieldDataCache
     const result = await request('DELETE', `/field-data/${encodeURIComponent(id)}`)
+    cache.list = null
+    return result
+  },
+  // 삭제 내역 · 되돌리기: 백엔드에 요청함(제안 휴지통과 같은 모양). 생기기 전에는 404 → 화면에 안내만
+  trash: (page = 0, size = 50) => request('GET', `/field-data/trash?page=${page}&size=${size}`),
+  async restore(id) {
+    const cache = fieldDataCache
+    const result = await request('POST', `/field-data/${encodeURIComponent(id)}/restore`)
     cache.list = null
     return result
   },

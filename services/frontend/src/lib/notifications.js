@@ -18,7 +18,7 @@ export function message(n) {
 }
 
 export function destination(n) {
-  if (n.type === 'SESSION_REPORT_READY') return { name: 'server-report', params: { sessionId: n.sessionId } }
+  if (n.type === 'SESSION_REPORT_READY') return { name: 'server-report', params: { sessionId: n.sessionId }, ...(n.projectId ? { query: { projectId: n.projectId } } : {}) }
   if (n.type === 'SESSION_REPORT_FAILED') return { name: 'dashboard', params: { id: n.projectId } }
   return { name: 'home', query: { project: n.projectId } }
 }

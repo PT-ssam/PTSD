@@ -5,7 +5,7 @@
 //   · todo: 발표 전 할 일. act 는 대시보드에서 바로 실행할 동작
 import { dday } from './store.js'
 import { METRICS, TEMPLATES, judgeOf } from './templates.js'
-import { sessionResult, avgScore, LOW, meanOf, minScore, minIdx } from './scoring.js'
+import { sessionResult, avgScore, LOW, meanOf, minScore, minIdx, nn } from './scoring.js'
 
 const round1 = (x) => Math.round(x * 10) / 10
 const avgOf = (xs) => round1(meanOf(xs))
@@ -37,7 +37,11 @@ export function prepPlan(p) {
     const lowsAt = asked.filter((x) => minScore(x.q.scores) < LOW)
     const lows = lowsAt.map((x) => x.q.scores)
     const low = METRICS.filter((_, m) => lows.filter((sc) => sc[m] != null && sc[m] < LOW).length * 2 >= lows.length)
-    return { title: q.title, judge: q.judge, fb: q.fb, asked: asked.length, who: `${judgeOf(tpl, q.judge).name} · ${q.item}`, cnt: lows.length, low: low.join(' · '), no: lowsAt.at(-1)?.r.no }
+    // 가장 자주 낮았던 지표 하나와 그 횟수 (여러 지표를 한 줄에 늘어놓으면 무엇이 몇 번 낮았는지 알 수 없음)
+    const per = METRICS.map((name, m) => ({ name, n: lows.filter((sc) => sc[m] != null && sc[m] < LOW).length })).sort((a, b) => b.n - a.n)
+    const lastSc = nn(asked.at(-1)?.q.scores || [])
+    const last = lastSc.length ? Math.round((lastSc.reduce((a, b) => a + b, 0) / lastSc.length) * 10) / 10 : null // 가장 최근에 받았을 때 점수
+    return { title: q.title, judge: q.judge, fb: q.fb, asked: asked.length, who: `${judgeOf(tpl, q.judge).name} · ${q.item}`, cnt: lows.length, low: low.join(' · '), top: per[0], last, no: lowsAt.at(-1)?.r.no }
   }).filter((r) => r.cnt >= 2).sort((a, b) => b.cnt - a.cnt).slice(0, 4)
 
   const dd = dday(p.date)

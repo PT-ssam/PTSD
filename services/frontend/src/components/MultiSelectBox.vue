@@ -1,4 +1,4 @@
-<!-- 다중 선택 상자: 개별 다중 선택 + 전체 선택/해제 지원 (SelectBox와 동일한 시각·Teleport 방식) -->
+<!-- 다중 선택 상자: 개별 다중 선택 + 전체 선택/해제 지원 (SelectBox와 동일한 시각·Teleport 방식). 선택 표시는 서비스 공통인 동그라미 + 체크 아이콘 -->
 <template>
   <button ref="btn" type="button" class="sb-btn" :class="{ on: open, off: !opts.length, miss: invalid }" :disabled="!opts.length" @click.stop="toggle">
     <span :class="{ ph: !selected.length }">{{ summary }}</span>
@@ -7,11 +7,11 @@
   <Teleport to="body">
     <ul v-if="open" ref="listEl" class="sb-list" :style="pos" @click.stop>
       <li class="all" :class="{ on: allSelected }" @click="toggleAll">
-        <span class="chk">{{ allSelected ? '✓' : '' }}</span>
+        <span class="chk"><Icon v-if="allSelected" n="check" :s="11" :w="3" /></span>
         <span>{{ allSelected ? '전체 해제' : '전체 선택' }}</span>
       </li>
       <li v-for="o in opts" :key="o.v" :class="{ on: selected.includes(o.v) }" @click="toggleItem(o.v)">
-        <span class="chk">{{ selected.includes(o.v) ? '✓' : '' }}</span>
+        <span class="chk"><Icon v-if="selected.includes(o.v)" n="check" :s="11" :w="3" /></span>
         <span>{{ o.t }}</span>
       </li>
     </ul>
@@ -20,6 +20,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import Icon from './Icon.vue'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -41,7 +42,8 @@ const allSelected = computed(() => opts.value.length > 0 && selected.value.lengt
 const summary = computed(() => {
   if (!selected.value.length) return props.placeholder
   if (allSelected.value && opts.value.length > 1) return `전체 (${selected.value.length})`
-  const first = opts.value.find((o) => o.v === selected.value[0])?.t ?? selected.value[0]
+  // 대표 이름은 누른 순서가 아니라 목록 순서로 첫 번째 (항상 같은 이름이 보이게)
+  const first = opts.value.find((o) => selected.value.includes(o.v))?.t ?? selected.value[0]
   return selected.value.length === 1 ? first : `${first} 외 ${selected.value.length - 1}`
 })
 
@@ -91,6 +93,6 @@ onBeforeUnmount(() => { document.removeEventListener('click', close); window.rem
 .sb-list li.all { border-bottom: 1px solid var(--line); margin-bottom: 3px; padding-bottom: 7px; font-weight: 700 }
 .sb-list li:hover { background: var(--seg) }
 .sb-list li.on { background: var(--chip); color: var(--chipT); font-weight: 700 }
-.chk { width: 15px; height: 15px; border: 1px solid var(--line2); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none }
+.chk { width: 16px; height: 16px; border: 1.5px solid var(--line2); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none }
 .sb-list li.on .chk { background: var(--pri); border-color: var(--pri); color: #fff }
 </style>

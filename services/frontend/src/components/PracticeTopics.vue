@@ -2,12 +2,12 @@
      연습은 매번 위원 · 분야 · 우호도가 달라서 회차 점수끼리 비교하면 오해가 생김.
      같은 주제의 질문끼리는 위원이 달라도 비교가 공정하므로, 주제마다 '처음 받았을 때 → 최근' 점수를 비교함.
      · 표 한 줄 = 한 주제: 주제(RFP 항목) | 받은 수 | 처음 | 최근 | 변화 (빈 곳을 글로 채우지 않음: 숫자 칸을 고르게 펼침)
-     · 위쪽 칩으로 정렬: 낮은 점수 순(기본) · 많이 오른 순 · 많이 받은 순. 6점 미만 최근 점수만 빨강
+     · 위쪽 칩으로 정렬: 낮은 점수 순(기본) · 많이 오른 순 · 질문 많은 순. 7점(LOW) 미만 최근 점수만 빨강
      · 줄을 누르면 그 주제를 최근에 받은 회차 결과 -->
 <template>
   <section class="db-card pt">
     <div class="db-ch">
-      <div><b>주제별 점수 변화</b><small>같은 주제를 다시 받았을 때 점수가 어떻게 바뀌었는지 봅니다.</small></div>
+      <div><b>주제별 점수 변화</b></div>
       <div class="db-lg" role="radiogroup" aria-label="정렬">
         <button v-for="o in SORTS" :key="o.k" type="button" role="radio" :class="{ on: sort === o.k }" :aria-checked="sort === o.k" @click="sort = o.k">{{ o.t }}</button>
       </div>
@@ -32,8 +32,8 @@ import { LOW, meanOf } from '../lib/scoring'
 const props = defineProps({ rs: { type: Array, required: true } }) // 연습 회차 결과(오래된 순): { seq, no, questions }
 defineEmits(['open'])
 
-// 정렬: 낮은 점수 순(최근 점수) · 많이 오른 순(최근 - 처음) · 많이 받은 순
-const SORTS = [{ k: 'low', t: '낮은 점수 순' }, { k: 'up', t: '많이 오른 순' }, { k: 'many', t: '많이 받은 순' }]
+// 정렬: 낮은 점수 순(최근 점수) · 많이 오른 순(최근 - 처음) · 질문 많은 순
+const SORTS = [{ k: 'low', t: '낮은 점수 순' }, { k: 'up', t: '많이 오른 순' }, { k: 'many', t: '질문 많은 순' }]
 const sort = ref('low')
 // 주제 = 질문 제목. 같은 회차에 두 번 나오면 둘 다 점으로
 const topics = computed(() => {
@@ -68,7 +68,7 @@ const shown = computed(() => [...topics.value].sort(SORT_FN[sort.value]))
 .db-lg button { display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); font: inherit; font-size: 12px; font-weight: 600; color: var(--ink2); cursor: pointer; white-space: nowrap }
 .db-lg button:hover:not(:disabled) { border-color: var(--line2) }
 .db-lg button.on { border-color: var(--pri); background: var(--chip); color: var(--chipT) }
-.pt { display: flex; flex-direction: column; height: calc(var(--tc-h) + 66px); min-width: 0; container-type: inline-size }
+.pt { display: flex; flex-direction: column; height: calc(var(--tc-h) + 90px); min-width: 0; container-type: inline-size }
 .pt .db-ch small { white-space: normal }
 .pt .db-lg button:disabled { opacity: .45; cursor: default }
 .pt-head, .pt-list li { display: grid; grid-template-columns: minmax(180px, 1.6fr) repeat(4, minmax(56px, 1fr)); align-items: center; gap: 12px } /* 숫자 칸이 고르게 퍼져서 가운데가 비지 않게 */
