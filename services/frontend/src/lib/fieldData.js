@@ -1,18 +1,9 @@
-// 현장데이터 (도입 전 보유 데이터): 서비스를 쓰기 전부터 회사가 가지고 있던 심사 질문 · 답변 · 배경 자료.
-//   1) 현장데이터 화면에서 먼저 등록 · 저장 (이때는 심사위원과 연결하지 않음)
-//   2) 심사위원 설정에서 같은 분야의 자료를 위원에게 연결한다. 목업에서는 공통 연결도 지원한다.
-//   목업에서 브라우저에 저장하는 자료의 형태:
-//   { id, name, org, year, result: 'win' | 'lose' | 'unknown', at,
-//     files: { rfp: [{name, meta}], proposal: [{name, meta}], ref: [] },
-//     qaMode: 'write' | 'file', qa: [{ q, bg, a }], qaFiles: [{name, meta}],
-//     status: 'analyzing' | 'ready', progress, extracted: 추출한 질문 수 }
-
-export const RESULTS = [
-  { v: 'win', t: '수주' },
-  { v: 'lose', t: '탈락' },
-  { v: 'unknown', t: '모름' },
-]
-export const resultText = (v) => RESULTS.find((r) => r.v === v)?.t || '모름'
+// 현장데이터 (현장 Q&A): 실제 심사 · 발표 리허설에서 받은 질문과 답변을 분야별로 등록해 두는 자료.
+//   1) 현장데이터 화면에서 등록 (자료 이름 · 출처 프로젝트(선택) · 질문마다 분야 · 출처 · 질문 · 답변)
+//   2) 심사위원 설정에서 위원 한 명에 같은 분야의 자료 한 건을 연결 (공통 연결은 없음, PR #148)
+//   목업도 백엔드와 같은 모양으로 브라우저에 저장:
+//   { id, name, sourceProjectId, at, extracted: 질문 수, personaFieldIds: [분야 이름], status: 'ready', result,
+//     qa: [{ q, a, field, sourceType: 'REVIEW' | 'REHEARSAL' }] }
 
 export const fieldDataRow = (summary) => ({
   id: String(summary.fieldDataId),
@@ -29,11 +20,20 @@ export function matchingFieldData(rows, fieldId) {
   return rows.filter(row => row.personaFieldIds?.some(id => String(id) === String(fieldId)))
 }
 
-// 질문 · 답변 파일로 받을 수 있는 형식 (자료 칸은 제안 등록과 같은 형식)
-export const QA_FORMATS = ['txt', 'docx', 'doc', 'hwp', 'hwpx', 'xlsx', 'md', 'pdf']
+// 목업: 등록 창이 만든 요청(백엔드와 같은 모양) → 브라우저에 저장할 자료. 목업의 분야 id는 분야 이름
+export function mockFieldData(body, id = 'fd' + Date.now().toString(36)) {
+  const qa = body.qaItems.map((x) => ({ q: x.question, a: x.answer || '', field: x.personaFieldId, sourceType: x.sourceType }))
+  return {
+    id, name: body.title, sourceProjectId: body.sourceProjectId ?? null, at: Date.now(),
+    extracted: qa.length, personaFieldIds: [...new Set(qa.map((x) => x.field))], status: 'ready', qa,
+    result: body.result || 'unknown', // 제안 결과(목업): win 수주 · lose 탈락 · unknown 모름
+  }
+}
 
-export const newFieldData = () => ({
-  id: 'fd' + Date.now().toString(36), name: '', org: '', year: new Date().getFullYear() - 1, result: 'unknown', at: Date.now(),
-  files: { rfp: [], proposal: [], ref: [] }, qaMode: 'write', qa: [{ q: '', bg: '', a: '' }], qaFiles: [],
-  status: 'analyzing', progress: 0, extracted: 0,
-})
+// 목업 자료의 질문이 바뀐 뒤 질문 수 · 분야를 다시 셈
+export function recountFieldData(d) {
+  d.extracted = d.qa.length
+  d.personaFieldIds = [...new Set(d.qa.map((x) => x.field).filter(Boolean))]
+  return d
+}
+export const RESULT_TEXT = { win: '수주', lose: '탈락', unknown: '모름' }

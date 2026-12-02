@@ -524,6 +524,65 @@ class SessionAudioTest(unittest.TestCase):
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()
 
+    def test_pause_and_resume_round_trip(self):
+        class PausableTurns(FakeTurns):
+            async def on_session_pause(self, *, elapsed_sec=0, voices=None):
+                return {'roundId': 'r-1', 'elapsedSec': elapsed_sec, 'currentTurnId': 't1', 'voices': voices or {}}
+
+            async def on_session_resume(self, ctx, snapshot):
+                await self.transport.send_question(question(1), None)
+                return {'sessionId': ctx.session_id, 'mode': ctx.mode, 'personas': [], 'elapsedSec': snapshot['elapsedSec']}
+
+        app = FastAPI()
+        engines = Engines()
+        app.include_router(SA.create_router(handler_factory=lambda t: PausableTurns(t, n=2),
+                                            engines_factory=engines.build))
+        with TestClient(app) as client:
+            with self.connect(client) as ws:
+                self.start(ws)
+                ws.send_text(json.dumps({'v': 1, 'type': 'session.pause', 'data': {}}))
+                paused = ws.receive_json()
+                self.assertEqual(paused['type'], 'session.paused')
+                checkpoint = paused['data']['checkpoint']
+                self.assertEqual(checkpoint['schemaVersion'], 1)
+                self.assertEqual(checkpoint['snapshot']['currentTurnId'], 't1')
+                with self.assertRaises(WebSocketDisconnect):
+                    ws.receive_json()
+            self.assertIsNone(FakeTurns.instances[-1].ended_with)   # 일시정지는 on_session_end 를 호출하지 않는다
+
+            with self.connect(client) as ws:
+                resume_msg = json.loads(start_message())
+                resume_msg['type'] = 'session.resume'
+                resume_msg['data']['checkpoint'] = checkpoint
+                ws.send_text(json.dumps(resume_msg))
+                resumed = ws.receive_json()
+                self.assertEqual(resumed['type'], 'session.resumed')
+                ask, _ = self.recv_question(ws)
+                self.assertEqual(ask['data']['turnId'], 't1')
+                self.assertIn('1번 질문입니다', ask['data']['text'])
+
+    def test_interruption_pre_synthesizes_tts_before_turn_end(self):
+        os.environ['PTSSAM_INTERRUPT_CHECK_SEC'] = '0.1'
+        self.addCleanup(os.environ.pop, 'PTSSAM_INTERRUPT_CHECK_SEC', None)
+        app = FastAPI()
+        engines = Engines()
+        app.include_router(SA.create_router(handler_factory=lambda t: InterruptingTurns(t, n=2),
+                                            engines_factory=engines.build))
+        with TestClient(app) as client, self.connect(client) as ws:
+            self.start(ws)
+            self.assertEqual(len(engines.voices), 1)          # 첫 질문 TTS 1회
+            for _ in range(20):
+                ws.send_bytes(SPEECH)
+                time.sleep(0.02)
+            end = self.recv_turn_end(ws)
+            self.assertEqual((end['turnId'], end['reason']), ('t1', 'INTERRUPTED'))
+            self.assertEqual(len(engines.voices), 2)          # turn.end 직전에 이미 끼어들기 TTS 합성 완료
+            ask, _ = self.recv_question(ws)
+            self.assertEqual((ask['data']['turnId'], ask['data']['kind']), ('t9', 'INTERRUPTION'))
+            self.assertEqual(len(engines.voices), 2)          # question.ask 시 중복 합성 없음
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.end', 'data': {}}))
+            ws.receive_json()
+
     def test_turn_metrics_logged(self):
         with self.assertLogs('ptssam.turn_metrics', level='INFO') as logs:
             with self.client(n=1) as client, self.connect(client) as ws:

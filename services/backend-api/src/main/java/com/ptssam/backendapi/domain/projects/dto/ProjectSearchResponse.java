@@ -26,11 +26,14 @@ public record ProjectSearchResponse(
         String lastSessionStartedAt,
         Score latestScore,
         Score previousScore,
-        ScoringSession scoringSession
+        ScoringSession scoringSession,
+        PausedSession pausedSession
 ) {
     public record Score(String sessionId, long sessionNo, SessionMode mode, Metrics metrics, BigDecimal average) {}
 
     public record Metrics(BigDecimal accuracy, BigDecimal logic, BigDecimal persuasion, BigDecimal attitude) {}
 
     public record ScoringSession(String sessionId, long sessionNo, SessionMode mode, Integer progress) {}
+
+    public record PausedSession(String sessionId, long sessionNo, SessionMode mode, Integer elapsedSec) {}
 }

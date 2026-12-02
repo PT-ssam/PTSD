@@ -3,7 +3,7 @@
   <AppShell :side="false" nav="">
     <div class="admw">
       <div class="mh">
-        <div><h1>계정 관리</h1><p class="sub">관리자가 계정을 발급·관리합니다 · 전체 {{ rows.length }}명 (관리자 {{ admins }}명)</p></div>
+        <div><h1>계정 관리</h1><p class="sub">관리자가 계정을 발급·관리합니다 · 전체 {{ rows.length }}인 (관리자 {{ admins }}인)</p></div>
         <div class="actw">
           <RouterLink to="/admin/dashboard" class="btn">운영자 대시보드</RouterLink>
           <button class="btn pri" @click="openNew"><Icon n="plus" :s="15" />계정 추가</button>
@@ -149,7 +149,7 @@ async function create() {
 }
 
 async function setRole(u, role) {
-  if (role === 'user' && admins.value <= 1 && u.role === 'admin') return toast('관리자는 최소 한 명 있어야 합니다.')
+  if (role === 'user' && admins.value <= 1 && u.role === 'admin') return toast('관리자는 최소 1인 있어야 합니다.')
   if (LIVE) {
     try {
       const updated = await adminApi.updateRole(u.id, role === 'admin' ? 'ADMIN' : 'USER')

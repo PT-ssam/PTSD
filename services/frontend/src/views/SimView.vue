@@ -21,7 +21,7 @@
             <div class="vc-tph" v-html="tileFace(j, i)" />
             <span v-if="speaker === i" class="vc-chip" :class="{ o: cur.t === 'intr' }"><span class="wv2 live" :class="{ o: cur.t === 'intr' }"><i v-for="(h, k) in WAVE.slice(0, 6)" :key="k" :style="{ height: h * 0.5 + 'px' }" /></span>{{ cur.t === 'intr' ? '끼어들기' : cur.tail ? '꼬리질문' : '질문 중' }}</span>
             <span v-else-if="cur.done && askerIndex(seatList, cur.done) === i" class="vc-chip g"><Icon n="check" :s="11" :w="2.8" />확인함</span>
-            <div class="vc-name"><b>{{ j.key }} 위원</b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small></div>
+            <div class="vc-name"><b>{{ withRank(`${j.key} 위원`, j) }}</b></div>
           </div>
         </div>
       </div>
@@ -52,7 +52,7 @@
 
     <Confirm v-if="modal === 'leave'" title="질의응답을 나갈까요?" icon="out" ok="계속 진행" cancel="나가기" :dismissable="false" @ok="stay" @cancel="leaveNow">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
-      <p class="note2">{{ isLive ? '나가면 질의응답이 멈춥니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
+      <p class="note2">{{ isLive ? '나가면 자동으로 일시정지되어 메인에서 이어서 할 수 있습니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
     </Confirm>
     <Confirm v-if="modal === 'confirm-end'" title="질의응답을 끝낼까요?" ok="종료" cancel="계속" @ok="endNow" @cancel="modal = null"><p>지금까지 답한 내용으로 보고서를 만듭니다.</p></Confirm>
     <Confirm v-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
@@ -86,7 +86,7 @@ import { useRoute } from 'vue-router'
 import { useMockSimulation } from '../lib/useMockSimulation'
 import { useLiveSimulation } from '../lib/useLiveSimulation'
 import { fmtDur } from '../lib/store'
-import { faceSvg, askerIndex } from '../lib/panel'
+import { faceSvg, askerIndex, withRank } from '../lib/panel'
 import MascotMark from '../components/MascotMark.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
@@ -137,7 +137,7 @@ const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCod
 .vc-chip .wv2 { height: 14px; gap: 2px } .vc-chip .wv2 i { width: 3px }
 .vc-chip.o { color: #c2410c } .vc-chip.g { color: var(--ok); background: color-mix(in srgb, var(--okBg) 90%, #fff) }
 .vc-name { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px; padding: 22px 12px 10px; background: linear-gradient(transparent, rgba(20, 12, 50, .72)); color: #fff }
-.vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap }
+.vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .vc-name small { font-size: 11.5px; color: rgba(255, 255, 255, .82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 /* 백엔드 연결 모드: 자막 · 알림 */
 .vc-live { position: relative; z-index: 1; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(760px, 100%) }

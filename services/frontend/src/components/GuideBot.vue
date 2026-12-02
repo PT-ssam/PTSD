@@ -33,7 +33,7 @@
     <section v-if="open" ref="panelEl" class="gb" :style="panelStyle" role="dialog" aria-label="가이드 챗봇">
       <header @pointerdown="startDrag">
         <b>PTSD 가이드</b>
-        <button v-if="log.length" type="button" class="gb-reset" title="질문을 고르던 처음 화면으로" @click="restart"><Icon n="home" :s="13" :w="2.2" />처음으로</button>
+        <button v-if="log.length" type="button" class="gb-reset" aria-label="대화 기록 초기화" title="대화 기록 초기화" @click="restart"><Icon n="reset" :s="15" :w="2" /></button>
         <button type="button" aria-label="닫기" @click="open = false"><Icon n="x" :s="16" /></button>
       </header>
       <div ref="logEl" class="gb-log">
@@ -75,6 +75,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { store, ui, toggleTheme, openAdd, openStart, lastAt, toast } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { FORMAT_TEXT, MAX_MB } from '../lib/files'
+import { chat } from '../lib/guideChat'
 import MascotLive from './MascotLive.vue'
 import MascotMark from './MascotMark.vue'
 import Icon from './Icon.vue'
@@ -244,6 +245,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', outside, true)
   for (const ev of ['pointermove', 'keydown', 'wheel']) window.removeEventListener(ev, touch)
   clearInterval(idleT); clearInterval(decayT); clearTimeout(petHideT); clearTimeout(cheerT); clearInterval(typeT); clearTimeout(waitT)
+  // 답을 쓰는 중에 화면을 옮기면 그 답은 다 쓴 것으로 남김
+  const last = log.value.at(-1)
+  if (last && !last.me && !last.done) Object.assign(last, { wait: false, n: Infinity, done: true })
+  typing.value = false
 })
 
 // ───── 질문 · 답 (모두 '기능 안내'. 답 아래 바로 가기 버튼)
@@ -255,37 +260,38 @@ const FAQ = [
     { q: '어떤 파일을 올릴 수 있나요?', a: `형식: ${FORMAT_TEXT.replaceAll(', ', ' · ')}\n크기: **파일당 ${MAX_MB}MB까지**\n암호가 걸린 PDF는 암호를 풀고 올려 주세요.` },
     { q: '자료 분석은 얼마나 걸리나요?', a: '**홈 → 내 제안** 목록에서 진행률을 볼 수 있습니다.\n자료 분석 → 심사위원 생성 → 질문 생성 순서로 진행됩니다.\n끝나면 알림으로 알려 드립니다.' },
     { q: '심사는 어떻게 시작하나요?', a: '**홈 → 내 제안 → 심사 시작**\n모드 선택 → 심사위원 확인 → 장치 점검 → 시작 순서입니다.', acts: [{ t: '심사 시작 바로가기', run: 'start' }] },
-    { q: '지운 제안을 되살릴 수 있나요?', a: '**내 정보 → 삭제 내역**\n지운 제안 · 회차를 되돌리거나 완전히 지울 수 있습니다.', acts: [{ t: '삭제 내역 바로가기', to: '/account' }] },
+    { q: '지운 제안을 되살릴 수 있나요?', a: '**내 정보 → 삭제 내역**\n지운 제안 · 현장데이터를 되돌리거나 완전히 지울 수 있습니다.', acts: [{ t: '삭제 내역 바로가기', to: '/account' }] },
   ] },
   { c: '연습·실전', qs: [
     { q: '연습 모드와 실전 모드의 다른 점은 무엇인가요?', a: '연습 모드: 원하는 위원만 골라 약한 부분을 반복해서 연습합니다.\n실전 모드: RFP 기본 구성 위원 전원이 참여해 **회차끼리 비교**할 수 있습니다.' },
     { q: '질의응답 중에 나가면 어떻게 되나요?', a: '나가기 전에 한 번 더 확인합니다.\n멈춘 곳이 저장되어 **홈 → 내 제안**에서 이어서 할 수 있습니다.' },
   ] },
   { c: '심사위원', qs: [
-    { q: '심사위원은 어떻게 바꾸나요?', a: '**심사 시작 → 심사위원 설정**\n분야 · 세부 분야 · 직책 · 우호도 · 프로필을 바꾸거나 위원을 추가합니다.\n기본값을 누르면 자동 구성으로 되돌립니다.', acts: [{ t: '심사 시작 바로가기', run: 'start' }] },
-    { q: '세부 분야는 꼭 골라야 하나요?', a: '세부 분야 목록 맨 위의 **분야 전체**를 고르면 그 분야 전체에서 고르게 질문합니다.\n특정 부분만 묻게 하려면 세부 분야 하나를 고릅니다.' },
+    { q: '심사위원은 어떻게 바꾸나요?', a: '**심사 시작 → 심사위원 설정**\n분야 · 세부분야 · 직책 · 우호도 · 프로필을 바꾸거나 위원을 추가합니다.\n기본값을 누르면 자동 구성으로 되돌립니다.', acts: [{ t: '심사 시작 바로가기', run: 'start' }] },
+    { q: '세부분야는 꼭 골라야 하나요?', a: '네, 위원마다 **1개 이상** 골라야 합니다.\n여러 개를 고를 수 있고, **전체 선택**을 누르면 그 분야의 세부분야를 모두 고릅니다.' },
     { q: '직책을 고르지 않으면 어떻게 되나요?', a: '분야에 맞는 직책이 **자동으로** 정해집니다.\n직책은 선택입니다.' },
     { q: '심사위원 구성을 저장해 둘 수 있나요?', a: '**심사위원 설정 → 구성 저장**\n저장한 구성은 구성 불러오기에서 다른 제안에도 쓸 수 있습니다.' },
-    ...(LIVE ? [] : [{ q: '현장데이터는 어떻게 연결하나요?', a: '**심사위원 설정 → 공통 현장데이터**에서 모든 위원에게 연결합니다.\n위원 줄 우측 버튼으로 그 위원에게만 연결할 수도 있습니다.\n연결은 저장되어 다음에도 쓰입니다.', acts: [{ t: '현장데이터 바로가기', to: '/data' }] }]), // 현장데이터는 목업에서만
+    { q: '현장데이터는 어떻게 연결하나요?', a: '**심사위원 설정 → 위원 줄 우측 현장데이터 버튼**\n위원마다 같은 분야의 자료 한 건을 연결합니다.\n분야를 바꾸면 연결이 풀립니다.', acts: [{ t: '현장데이터 바로가기', to: '/data' }] },
   ] },
   { c: '결과', qs: [
     { q: '점수는 어떻게 매겨지나요?', a: '정확성 · 논리성 · 설득력 · 대응태도 4개 지표를 1~10점으로 채점합니다.\n그 점수를 **RFP 평가 항목 배점**으로 환산합니다.\n회차 결과에서 지표 이름을 누르면 채점 기준이 보입니다.' },
-    { q: '대시보드는 어떻게 보나요?', a: '**상단 바 → 대시보드**\n종합: 분야별 점수와 낮은 점수 주제\n연습 · 실전: 회차별 점수 추이', acts: [{ t: '대시보드 바로가기', run: 'dash' }] },
+    { q: '대시보드는 어떻게 보나요?', a: '**상단 바 → 대시보드**\n종합: 분야별 점수와 낮은 점수 주제\n연습: 주제별 점수 변화\n실전: 회차별 점수 추이', acts: [{ t: '대시보드 바로가기', run: 'dash' }] },
     { q: '회차 결과는 어디서 보나요?', a: '**대시보드 → 회차 목록 → 회차 선택**\n점수 · 심사위원 구성 · 질문별 피드백을 볼 수 있습니다.', acts: [{ t: '대시보드 바로가기', run: 'dash' }] },
     { q: '보고서를 파일로 받을 수 있나요?', a: '**회차 결과 → 우측 상단 회차 보고서**\n누적 보고서는 대시보드에 있습니다.\n인쇄 화면에서 PDF로 저장합니다.' },
     { q: '북마크한 질문은 어디서 보나요?', a: '회차 결과에서 질문 우측 북마크를 누르면\n**대시보드 → 북마크 탭**에 모입니다.', acts: [{ t: '대시보드 바로가기', run: 'dash' }] },
   ] },
-  ...(LIVE ? [] : [{ c: '현장데이터', qs: [
-    { q: '현장데이터는 무엇인가요?', a: '가지고 있던 RFP · 제안서 · 질의응답 자료입니다.\n등록해 두면 **AI 심사위원이 질문을 만들 때 참고**합니다.', acts: [{ t: '현장데이터 바로가기', to: '/data' }] },
-    { q: '현장데이터에는 무엇을 넣나요?', a: 'RFP · 제안서는 **필수**, 참고자료 · 현장 Q&A는 선택입니다.\n현장 Q&A는 파일로 올리거나 직접 작성합니다.', acts: [{ t: '데이터 등록 바로가기', to: '/data' }] },
-    { q: '등록할 때 심사위원을 골라야 하나요?', a: '고르지 않아도 됩니다.\n먼저 등록해 두고, **심사위원 설정**에서 필요한 데이터를 골라 연결합니다.' },
-  ] }]),
+  { c: '현장데이터', qs: [
+    { q: '현장데이터는 무엇인가요?', a: '실제 심사나 발표 리허설에서 받은 질문과 답변입니다.\n등록해 두면 **같은 분야 AI 심사위원이 질문을 만들 때 참고**합니다.', acts: [{ t: '현장데이터 바로가기', to: '/data' }] },
+    { q: '현장데이터에는 무엇을 넣나요?', a: '자료 이름과 질문마다 **분야 · 받은 질문**을 넣습니다.\n출처(실제 심사 · 발표 리허설)와 답변, 출처 프로젝트는 선택입니다.', acts: [{ t: '현장데이터 등록 바로가기', to: '/data?new=1' }] }, // 현장데이터 화면에서 등록 창까지
+    { q: '제안이 없어도 등록할 수 있나요?', a: '네, **상단 바 → 현장데이터**에서 언제든 등록할 수 있습니다.\n심사위원 연결은 제안을 만든 뒤 심사위원 설정에서 합니다.' },
+  ] },
 ]
 const total = FAQ.reduce((n, c) => n + c.qs.length, 0)
 const maxRows = Math.max(...FAQ.map((c) => c.qs.length)) // 질문 목록 높이 = 가장 긴 분류 (스크롤 없이 · 분류를 바꿔도 높이 그대로)
-const cat = ref(0)
-const menu = ref(true)
-const log = ref([])
+// 대화는 lib/guideChat 에 둠: 화면을 옮겨도 남음 ('새 대화'로 지움)
+const { cat, menu, log } = chat
+const me = store.user?.email || store.user?.id || null
+if (chat.owner !== me) { chat.owner = me; log.value = []; menu.value = true; cat.value = 0 } // 다른 계정이면 새 대화
 const logEl = ref(null)
 const mascot = ref(null)
 async function ask(q) {
@@ -340,7 +346,7 @@ function dashId() {
 function act(a) {
   if (a.to) { open.value = false; return router.push(a.to) }
   if (a.run === 'theme') return toggleTheme()
-  if (a.run === 'add') { open.value = false; return openAdd() }
+  if (a.run === 'add') { open.value = false; if (route.path !== '/') return router.push('/').then(() => openAdd()); return openAdd() } // 홈으로 옮긴 뒤 제안 추가 창
   if (a.run === 'dash') {
     const id = dashId()
     if (!id) return toast('아직 연습한 제안이 없습니다. 먼저 심사를 시작해 보세요.')
@@ -383,8 +389,8 @@ header button:hover { background: var(--seg); color: var(--ink) }
 .bot p b { font-weight: 700; color: var(--chipT) }
 .bot p, .me p { margin: 0; padding: 9px 13px; border-radius: 14px; font-size: 13.5px; line-height: 1.6; white-space: pre-line; word-break: keep-all; overflow-wrap: anywhere } /* 문장마다 줄바꿈 · 낱말 중간에서 안 끊김 */
 .bot p { background: color-mix(in srgb, var(--pri) 9%, var(--card)); border: 1px solid color-mix(in srgb, var(--pri) 16%, transparent); border-top-left-radius: 4px; color: var(--ink) } /* 라이트에서도 흰 창과 구분되게 */
-header .gb-reset { width: auto; height: 28px; padding: 0 10px 0 8px; gap: 4px; border: 1px solid var(--line2); border-radius: 14px; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink2) }
-header .gb-reset:hover { border-color: var(--pri); color: var(--pri) }
+header .gb-reset { color: var(--ink3) } /* 대화 기록 초기화: 아이콘만 (닫기 버튼과 같은 크기) */
+header .gb-reset:hover { color: var(--pri) }
 .me { display: flex; justify-content: flex-end } .me p { max-width: 82%; background: var(--pri); color: #fff; border-top-right-radius: 4px; font-weight: 600 }
 .acts { display: flex; flex-wrap: wrap; gap: 6px }
 .acts button { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px 0 12px; border: 1px solid color-mix(in srgb, var(--pri) 45%, var(--line)); border-radius: 15px; background: var(--card); font: inherit; font-size: 12.5px; font-weight: 700; color: var(--chipT); cursor: pointer }

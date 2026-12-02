@@ -99,6 +99,8 @@ class TurnLogic:
         self._tasks: set[asyncio.Task] = set()
         self._main_asked = 0
         self._followups_asked = 0
+        self._asked_turns: list[dict] = []
+        self._personas_payload: list[dict] = []
         # ① 실시간 STT keyterm(제안 용어 사전). 세션 시작 뒤 백그라운드로 읽는다. None 이면 오디오 계층이 기본값을 쓴다.
         self.stt_keyterms: list[str] | None = None
 
@@ -121,6 +123,7 @@ class TurnLogic:
                              'voice': mapped.get('voice')})
             if tts.get(str(pid)):
                 personas[-1]['ttsVoice'] = tts[str(pid)]     # 오디오 계층만 쓴다(session.ready 로는 안 나감)
+        self._personas_payload = [{k: v for k, v in p.items() if k != 'ttsVoice'} for p in personas]
         ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
                  'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
         self._spawn(self._load_stt_keyterms())
@@ -230,6 +233,58 @@ class TurnLogic:
         return None
 
     # ------------------------------------------------------------ extra hooks (FE session.end / time limit)
+
+    async def on_session_pause(self, *, elapsed_sec: int = 0, voices: dict | None = None) -> dict:
+        if self.round_id is None:
+            raise RuntimeError('진행 중인 라운드가 없습니다.')
+        self.ended = True
+        return {
+            'roundId': self.round_id,
+            'projectId': self.project_id,
+            'mode': self.ctx.mode if self.ctx else 'PRACTICE',
+            'elapsedSec': int(elapsed_sec),
+            'currentTurnId': self.current_turn_id,
+            'mainAsked': self._main_asked,
+            'followupsAsked': self._followups_asked,
+            'askedTurns': list(self._asked_turns),
+            'personaByJudge': dict(self.persona_by_judge),
+            'personas': list(self._personas_payload),
+            'voices': dict(voices or {}),
+        }
+
+    async def on_session_resume(self, ctx: SessionContext, snapshot: dict) -> dict:
+        round_id = str(snapshot.get('roundId') or '').strip()
+        if not round_id:
+            raise ValueError('체크포인트에 roundId가 없습니다.')
+        row = await asyncio.to_thread(rounds.get_round, round_id, self.owner)
+        if not row:
+            raise LookupError(f'라운드 {round_id} 를 찾을 수 없습니다.')
+        self.ctx = ctx
+        self.round_id = round_id
+        self.project_id = str(snapshot.get('projectId') or '') or None
+        self.persona_by_judge = dict(snapshot.get('personaByJudge') or {})
+        self._main_asked = int(snapshot.get('mainAsked') or 0)
+        self._followups_asked = int(snapshot.get('followupsAsked') or 0)
+        self._asked_turns = list(snapshot.get('askedTurns') or [])
+        self._personas_payload = list(snapshot.get('personas') or [])
+        self.ended = False
+        if self.project_id:
+            be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
+            self._spawn(self._load_stt_keyterms())
+        turn_id = snapshot.get('currentTurnId')
+        if turn_id:
+            question = await asyncio.to_thread(self._turn_question, str(turn_id))
+            await self._send(question, count=False)
+        return {
+            'sessionId': ctx.session_id,
+            'mode': ctx.mode,
+            'audioIn': AUDIO_IN,
+            'audioOut': AUDIO_OUT,
+            'personas': list(self._personas_payload),
+            'elapsedSec': int(snapshot.get('elapsedSec') or 0),
+            'asked': list(self._asked_turns),
+            'askedTurns': list(self._asked_turns),
+        }
 
     async def on_session_end(self, reason: str = 'USER') -> None:
         if not self.ended:
@@ -401,6 +456,9 @@ class TurnLogic:
             self._main_asked += 1
         elif count and question.kind == 'FOLLOWUP':
             self._followups_asked += 1
+        if not any(x.get('turnId') == question.turn_id for x in self._asked_turns):
+            self._asked_turns.append({'turnId': question.turn_id, 'kind': question.kind,
+                                      'questionNo': question.question_no})
         await self.transport.send_question(question, None)   # audio_ref: the audio layer synthesises / fetches TTS
 
     def _spawn(self, coro) -> None:

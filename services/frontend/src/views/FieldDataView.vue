@@ -1,23 +1,13 @@
-<!-- 등록한 현장 질문과 답변을 목록에서 확인하고 삭제한다. -->
+<!-- 현장데이터: 등록한 현장 Q&A를 목록에서 확인하고 삭제한다. 목업 · 백엔드 연결 모드 모두 같은 모양 (PR #148)
+     심사위원 연결은 심사위원 설정에서 위원마다 같은 분야 자료 한 건 (공통 연결 없음). 제안이 없어도 등록할 수 있음 -->
 <template>
   <AppShell :side="false" nav="현장데이터">
     <div class="mh">
       <div>
         <h1>현장데이터</h1>
-        <p>{{ LIVE ? '현장에서 받은 질문과 답변을 분야별로 등록해 두세요.' : '가지고 있던 현장데이터(RFP, 제안서, 질의응답 자료 등)를 등록해 두면, AI 심사위원이 질문을 만들 때 참고합니다.' }}</p>
+        <p>현장에서 받은 질문과 답변을 분야별로 등록해 두면, 같은 분야 AI 심사위원이 질문을 만들 때 참고합니다.</p>
       </div>
-      <div class="mhr"><button class="btn pri" :disabled="listLoading" @click="editing = 'new'"><Icon n="plus" :s="15" />데이터 등록</button></div>
-    </div>
-
-    <!-- 쓰는 순서: 실제 진행에 따라 색이 채워짐 (등록함 → 정리 끝남 → 심사위원에 연결함) -->
-    <div v-if="!LIVE" class="fd-flow" :style="{ '--p': Math.max(0, Math.min(flow, STEPS.length) - 1) / (STEPS.length - 1) }" aria-label="쓰는 순서">
-      <span class="fd-track"><i /></span>
-      <ol>
-        <li v-for="(t, k) in STEPS" :key="t.t" :class="{ done: flow > k, now: flow === k }">
-          <span class="fd-dot"><svg v-if="flow > k" viewBox="0 0 24 24" width="14" height="14"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg><i v-else-if="k === 1 && flow === 1 && analyzing" class="spin" /><template v-else>{{ k + 1 }}</template></span>
-          <b>{{ t.t }}</b>
-        </li>
-      </ol>
+      <div class="mhr"><button class="btn pri" :disabled="listLoading" @click="editing = 'new'"><Icon n="plus" :s="15" />현장데이터 등록</button></div>
     </div>
 
     <!-- 왼쪽 목록(고정 폭) · 오른쪽 고른 데이터 자세히 -->
@@ -26,59 +16,61 @@
       <button v-if="listError && !listLoading" type="button" class="btn" @click="loadList">다시 시도</button>
     </div>
     <div v-else-if="list.length" class="fd-wrap">
-      <ul class="card fd-list">
+      <div class="card fd-lw">
+      <!-- 정렬: 자료가 둘 이상일 때만 -->
+      <div v-if="list.length > 1" class="fd-sort"><span>{{ list.length }}개</span><SelectBox v-model="sort" :options="SORT_OPTS" /></div>
+      <ul class="fd-list">
         <li v-for="d in list" :key="d.id" :class="{ on: cur?.id === d.id }" @click="openId = d.id">
           <span class="fd-ic"><Icon n="db" :s="17" /></span>
           <div class="fd-t">
             <b>{{ d.name }}</b>
-            <small v-if="d.status === 'analyzing'" class="run"><i class="spin" />정리 중 {{ d.progress }}%</small>
-            <small v-else>{{ fmtMD(d.at) }} · 질문 {{ d.extracted }}개</small>
+            <small>{{ fmtMD(d.at) }} · 질문 {{ d.extracted }}개</small>
           </div>
-          <span v-if="!LIVE" class="bdg" :class="{ ok: d.result === 'win', bad: d.result === 'lose' }">{{ resultText(d.result) }}</span>
+          <span v-if="!LIVE" class="bdg" :class="{ ok: d.result === 'win', bad: d.result === 'lose' }">{{ RESULT_TEXT[d.result || 'unknown'] }}</span>
         </li>
       </ul>
+      </div>
       <section v-if="cur" class="card fd-det">
         <div class="fd-dh">
-          <div>
-            <h2>{{ cur.name }}<span v-if="!LIVE" class="bdg" :class="{ ok: cur.result === 'win', bad: cur.result === 'lose' }">{{ resultText(cur.result) }}</span></h2>
-            <p>{{ [sourceProjectTitle, cur.org, cur.year && cur.year + '년 제안', fmtMD(cur.at) + ' 등록', cur.from && '내 기록에서 가져온 자료'].filter(Boolean).join(' · ') }}</p>
-          </div>
+          <h2>{{ cur.name }}</h2>
+          <!-- 홈 제안 목록처럼: 연필 = 기본 정보 수정 + 질문 추가, X = 삭제 (질문 고치기는 질문마다. 수정은 백엔드 API가 생기기 전까지 목업만) -->
           <div class="fd-act">
-            <button v-if="!LIVE" class="btn sm" @click="editing = cur"><Icon n="edit" :s="14" />수정</button>
-            <button class="btn sm red" @click="removing = cur"><Icon n="trash" :s="14" />삭제</button>
+            <button v-if="!LIVE" class="fd-ib" aria-label="기본 정보 수정" title="기본 정보 수정" @click="openEdit('info')"><Icon n="edit" :s="15" /></button>
+            <button class="fd-ib r" aria-label="삭제" title="삭제" @click="removing = cur"><Icon n="x" :s="16" /></button>
           </div>
         </div>
-        <div class="fd-sum" :class="{ live: LIVE }">
-          <div><span>정리한 질문</span><b>{{ cur.status === 'analyzing' ? `정리 중 ${cur.progress}%` : `${cur.extracted}개` }}</b></div>
-          <div v-if="!LIVE"><span>연결</span><b :class="{ mut: !linkText(cur) }">{{ linkText(cur) || '연결 전' }}</b></div>
-          <div v-if="!LIVE"><span>자료</span><b>{{ fileText(cur) }}</b></div>
-        </div>
-        <div v-if="!LIVE" class="fd-files">
-          <div v-for="g in GROUPS" :key="g.k"><span class="fd-cap">{{ g.t }}</span><p v-for="f in cur.files[g.k]" :key="f.name" :title="f.name"><Icon n="file" :s="14" /><em>{{ f.name }}</em><small>{{ f.meta }}</small></p><p v-if="!cur.files[g.k].length" class="none">없음</p></div>
+        <!-- 요약: 질문 수 · 분야(위원) · 제안 결과 · 연결된 위원 수 (제안 결과 · 연결은 목업) -->
+        <div class="fd-sum" :class="{ two: LIVE }">
+          <div><span>질문</span><b>{{ cur.extracted }}개</b></div>
+          <div><span>분야</span><b :class="{ mut: !fieldNames(cur) }">{{ fieldNames(cur) || '-' }}</b></div>
+          <div v-if="!LIVE"><span>제안 결과</span><b class="res" :class="cur.result || 'unknown'">{{ RESULT_TEXT[cur.result || 'unknown'] }}</b></div>
+          <div v-if="!LIVE"><span>연결된 위원</span><b :class="{ mut: !linkedSeats }">{{ linkedSeats ? `${linkedSeats}인` : '없음' }}</b></div>
         </div>
         <div class="fd-qa">
           <span class="fd-cap">현장 Q&amp;A</span>
-          <p v-for="f in cur.qaFiles" :key="f.name" class="fd-qfile"><Icon n="file" :s="14" />{{ f.name }}<small>{{ f.meta }}</small></p>
           <p v-if="detailLoading" class="none" role="status">질문을 불러오는 중입니다.</p>
           <div v-else-if="detailError" role="status"><p>{{ detailError }}</p><button class="btn sm" @click="detailRetry++">다시 시도</button></div>
           <ol v-else-if="qa.length">
-            <li v-for="(x, i) in qa" :key="x.id ?? i"><b>Q{{ i + 1 }}</b><div><p>{{ x.q }}</p><small v-if="x.field"><i>분야</i>{{ x.field }}</small><small v-if="x.bg"><i>배경</i>{{ x.bg }}</small><small v-if="x.a"><i>답변</i>{{ x.a }}</small></div></li>
+            <!-- 질문마다 연필 = 그 질문만 수정, X = 그 질문 빼기 (목업) -->
+            <li v-for="(x, i) in qa" :key="x.id ?? i"><b>Q{{ i + 1 }}</b><div><p>{{ x.q }}</p><small v-if="x.field"><i>분야</i>{{ x.field }}</small><small v-if="x.src"><i>출처</i>{{ x.src }}</small><small v-if="x.a"><i>답변</i>{{ x.a }}</small></div>
+              <span v-if="!LIVE" class="fd-qact"><button class="fd-ib" :aria-label="`질문 ${i + 1} 수정`" @click="openEdit('qa', i)"><Icon n="edit" :s="14" /></button><button class="fd-ib r" :aria-label="`질문 ${i + 1} 빼기`" :disabled="qa.length < 2" @click="dropQa(i)"><Icon n="x" :s="15" /></button></span>
+            </li>
           </ol>
-          <p v-else-if="!cur.qaFiles?.length" class="none">등록한 현장 Q&A가 없습니다.</p>
+          <p v-else class="none">등록한 현장 Q&amp;A가 없습니다.</p>
         </div>
       </section>
     </div>
-    <div v-else class="card fd-empty">
-      <span class="empi"><Icon n="db" :s="40" /></span>
+    <!-- 비어 있음: 로고 그림 + 안내 (등록 버튼은 우측 위 하나만) -->
+    <div v-else class="fd-empty bare"><!-- 비어 있을 때는 큰 흰 상자 없이 배경 위에 가운데 -->
+      <EmptyArt />
       <b>등록한 현장데이터가 없습니다.</b>
-      <p>{{ LIVE ? '현장에서 받은 질문을 등록해 보세요.' : '예전 제안의 RFP · 제안서와 그때 받은 질문을 등록해 보세요.' }}</p>
-      <button class="btn pri" @click="editing = 'new'"><Icon n="plus" :s="15" />데이터 등록</button>
+      <p>실제 심사나 발표 리허설에서 받은 질문을 등록해 보세요.</p>
     </div>
 
     <template #overlay>
-      <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing" :busy="saving" @close="editing = null" @save="save" />
+      <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing.item" :mode="editing === 'new' ? 'new' : editing.mode" :qa-index="editing.qaIndex" :busy="saving" @close="editing = null" @save="save" />
       <Confirm v-if="removing" title="현장데이터를 지울까요?" icon="trash" tone="red" danger :ok="deleting ? undefined : '삭제'" :cancel="deleting ? undefined : '취소'" :dismissable="!deleting" @ok="remove" @cancel="removing = null">
-        <p class="fd-cm">'{{ removing.name }}'을(를) 지웁니다.<br>연결된 심사위원에서도 함께 빠집니다.</p>
+        <p class="fd-cm">'{{ removing.name }}'을(를) 지웁니다.<br>연결된 심사위원에서도 함께 빠집니다.<template v-if="!LIVE"><br>내 정보 &gt; 삭제 내역에서 되돌릴 수 있습니다.</template></p>
       </Confirm>
     </template>
   </AppShell>
@@ -86,9 +78,9 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { store, toast, fmtMD } from '../lib/store'
-import { fieldDataRow, resultText } from '../lib/fieldData'
+import { useRoute, useRouter } from 'vue-router'
+import { store, toast, fmtMD, trashFieldData } from '../lib/store'
+import { fieldDataRow, mockFieldData, recountFieldData, RESULT_TEXT } from '../lib/fieldData'
 import { fieldData } from '../lib/api'
 import { LIVE } from '../lib/mode'
 import { personaOptionsData } from '../lib/personaOptions'
@@ -96,28 +88,20 @@ import AppShell from '../components/AppShell.vue'
 import FieldDataModal from '../components/FieldDataModal.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
+import EmptyArt from '../components/EmptyArt.vue'
+import SelectBox from '../components/SelectBox.vue'
 
-const STEPS = [{ t: '등록' }, { t: '자동 정리' }, { t: '심사위원에 연결' }]
-// 진행: 1 등록한 데이터가 있음 → 2 정리가 끝난 데이터가 있음 → 3 심사위원에 연결한 데이터가 있음
-const analyzing = computed(() => (store.fieldData || []).some((d) => d.status === 'analyzing'))
-const linked = computed(() => (store.fieldData || []).some((d) => linkText(d)))
-const flow = computed(() => {
-  const xs = store.fieldData || []
-  if (!xs.length) return 0
-  if (!xs.some((d) => d.status === 'ready')) return 1
-  return linked.value ? 3 : 2
-})
-const GROUPS = [{ k: 'rfp', t: 'RFP' }, { k: 'proposal', t: '제안서' }, { k: 'ref', t: '참고자료' }]
 const serverRows = ref([])
-const list = computed(() => LIVE ? serverRows.value : [...(store.fieldData || [])].sort((a, b) => b.at - a.at))
+// 정렬: 최근 등록순(기본) · 이름순 · 질문 많은 순
+const SORT_OPTS = [{ v: 'recent', t: '최근 등록순' }, { v: 'name', t: '이름순' }, { v: 'many', t: '질문 많은 순' }]
+const sort = ref('recent')
+const SORT_FN = { recent: (a, b) => b.at - a.at, name: (a, b) => a.name.localeCompare(b.name, 'ko'), many: (a, b) => b.extracted - a.extracted || b.at - a.at }
+const list = computed(() => [...(LIVE ? serverRows.value : store.fieldData || [])].sort(SORT_FN[sort.value]))
 const openId = ref(null)
 // 알림에서 들어오면(?item=…) 그 데이터를 바로 펼침
 const route = useRoute()
 watch(() => route.query.item, (v) => { if (v) openId.value = v }, { immediate: true })
 const cur = computed(() => list.value.find((d) => d.id === openId.value) || list.value[0])
-const sourceProjectTitle = computed(() => cur.value?.sourceProjectId == null
-  ? ''
-  : store.proposals.find(p => String(p.id) === cur.value.sourceProjectId)?.name)
 const editing = ref(null)
 const removing = ref(null)
 const saving = ref(false)
@@ -128,11 +112,18 @@ const detail = ref(null)
 const detailError = ref('')
 const detailLoading = ref(false)
 const detailRetry = ref(0)
+const SRC = { REVIEW: '실제 심사', REHEARSAL: '발표 리허설' }
 const qa = computed(() => LIVE ? (detail.value?.qaItems || []).map(item => ({
-  id: item.fieldQuestionId, q: item.question, a: item.answer,
-  field: personaOptionsData()?.fields?.find(field => field.code === item.fieldCode)?.name ?? item.fieldCode,
-})) : cur.value?.qa || [])
-const fileText = (d) => `${GROUPS.reduce((n, g) => n + d.files[g.k].length, 0)}개`
+  id: item.fieldQuestionId, q: item.question, a: item.answer, sourceType: item.sourceType, src: SRC[item.sourceType] || '',
+  field: `${personaOptionsData()?.fields?.find(field => field.code === item.fieldCode)?.name ?? item.fieldCode} 위원`,
+})) : (cur.value?.qa || []).map((x) => ({ ...x, field: x.field ? `${x.field} 위원` : '', src: SRC[x.sourceType] || '' })))
+// 자료의 분야 이름들 (백엔드는 분야 id → 이름, 목업은 이름 그대로)
+function fieldNames(d) {
+  const ids = d?.personaFieldIds || []
+  if (!LIVE) return ids.filter(Boolean).map((x) => `${x} 위원`).join(' · ')
+  const rows = personaOptionsData()?.fields || []
+  return ids.map((id) => rows.find((f) => String(f.id) === String(id))?.name).filter(Boolean).map((x) => `${x} 위원`).join(' · ')
+}
 
 async function loadList() {
   listLoading.value = true
@@ -163,12 +154,6 @@ watch([() => cur.value?.id, detailRetry], async ([id], _, onCleanup) => {
     if (current) detailLoading.value = false
   }
 })
-// 연결: 공통(회사 전체 AI 심사위원) · 개별 위원(각 제안의 지금 구성에서 이 데이터를 쓰는 위원 수)
-function linkText(d) {
-  const common = (store.dataCommon || []).includes(d.id)
-  const seats = store.proposals.reduce((n, p) => n + (p.prep?.panel || []).filter((j) => j.data?.includes(d.id)).length, 0)
-  return [common && '공통', seats && `위원 ${seats}명`].filter(Boolean).join(' · ')
-}
 async function save(out) {
   if (LIVE) {
     if (saving.value) return
@@ -188,13 +173,46 @@ async function save(out) {
     }
     return
   }
-  store.fieldData ||= []
-  const i = store.fieldData.findIndex((x) => x.id === out.id)
-  if (i >= 0) store.fieldData.splice(i, 1, out)
-  else store.fieldData.push(out)
+  // 목업: 백엔드와 같은 모양으로 저장
+  if (editing.value !== 'new') {
+    const d = store.fieldData.find((x) => x.id === editing.value.item.id)
+    if (out.info) {
+      Object.assign(d, { name: out.info.title, sourceProjectId: out.info.sourceProjectId, result: out.info.result })
+      // 기본 정보 수정 창에서 새로 추가한 질문
+      for (const x of out.added || []) d.qa.push({ q: x.question, a: x.answer || '', field: x.personaFieldId, sourceType: x.sourceType })
+      recountFieldData(d)
+    } else {
+      const q = { q: out.qa.question, a: out.qa.answer || '', field: out.qa.personaFieldId, sourceType: out.qa.sourceType }
+      if (out.qaIndex == null) d.qa.push(q)
+      else d.qa.splice(out.qaIndex, 1, q)
+      recountFieldData(d)
+      unlinkGone(d)
+    }
+    editing.value = null
+    return toast(out.info ? (out.added?.length ? `기본 정보를 수정하고 질문 ${out.added.length}개를 추가했습니다.` : '기본 정보를 수정했습니다.') : '질문을 수정했습니다.')
+  }
+  const row = mockFieldData(out)
+  store.fieldData = [row, ...(store.fieldData || [])]
   editing.value = null
-  openId.value = out.id
-  toast(i >= 0 ? '현장데이터를 저장했습니다.' : '현장데이터를 등록했습니다. 질문 · 답변을 정리합니다.')
+  openId.value = row.id
+  toast('현장데이터를 등록했습니다.')
+}
+// 수정 창 열기: 'info' 기본 정보 · 'qa' 질문 하나(i 없으면 새 질문)
+function openEdit(mode, i) { editing.value = { mode, item: cur.value, qaIndex: i } }
+// 이 자료를 연결한 위원 수 (모든 제안의 지금 심사위원 구성)
+const linkedSeats = computed(() => store.proposals.reduce((n, p) => n + (p.prep?.panel || []).filter((j) => j.data?.includes(cur.value?.id)).length, 0))
+// 질문 빼기 (목업)
+function dropQa(i) {
+  const d = store.fieldData.find((x) => x.id === cur.value.id)
+  if (!d || d.qa.length < 2) return
+  d.qa.splice(i, 1)
+  recountFieldData(d)
+  unlinkGone(d)
+  toast('질문을 뺐습니다.')
+}
+// 분야가 더는 없는 위원의 연결은 뺌
+function unlinkGone(d) {
+  for (const p of store.proposals) for (const j of p.prep?.panel || []) if (j.data?.includes(d.id) && !d.personaFieldIds.includes(j.key)) j.data = []
 }
 async function remove() {
   const id = removing.value.id
@@ -213,67 +231,64 @@ async function remove() {
     }
     return
   }
-  store.fieldData = store.fieldData.filter((x) => x.id !== id)
-  store.dataCommon = (store.dataCommon || []).filter((x) => x !== id)
-  for (const p of store.proposals) for (const j of p.prep?.panel || []) if (j.data) j.data = j.data.filter((x) => x !== id)
+  // 목업: 삭제 내역(내 정보)으로 옮김 → 되돌리거나 완전 삭제
+  trashFieldData(id)
   removing.value = null
-  toast('현장데이터를 지웠습니다.')
+  toast('현장데이터를 삭제 내역으로 옮겼습니다.')
 }
+// 가이드 '현장데이터 등록 바로가기'(?new=1): 등록 창을 바로 엶
+const router = useRouter()
+watch(() => route.query.new, (v) => { if (v) { editing.value = 'new'; router.replace({ query: {} }) } }, { immediate: true })
 </script>
 
 <style scoped>
-.fd-flow { position: relative; width: min(460px, 100%); margin: 0 auto 22px }
-.fd-track { position: absolute; left: calc(100% / 6); right: calc(100% / 6); top: 13px; height: 3px; border-radius: 2px; background: var(--line2) }
-.fd-track i { position: absolute; inset: 0 auto 0 0; width: calc(var(--p) * 100%); border-radius: 2px; background: var(--pri); transition: width .6s cubic-bezier(.4, 0, .2, 1) }
-.fd-flow ol { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) }
-.fd-flow li { display: flex; flex-direction: column; align-items: center; gap: 6px }
-.fd-dot { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--card); border: 2px solid var(--line2); color: var(--ink4); font-size: 12.5px; font-weight: 800; transition: background .3s, border-color .3s, color .3s }
-.fd-dot svg { fill: none; stroke: #fff; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round }
-.fd-dot .spin { width: 14px; height: 14px; border-width: 2px }
-.fd-flow li.done .fd-dot { background: var(--pri); border-color: var(--pri) }
-.fd-flow li.now .fd-dot { border-color: var(--pri); color: var(--pri) }
-.fd-flow b { font-size: 12.5px; font-weight: 700; color: var(--ink3) } .fd-flow li.done b, .fd-flow li.now b { color: var(--ink) }
 .fd-wrap { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start }
-.fd-list { list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 16px }
+.fd-lw { padding: 0; position: sticky; top: 16px; overflow: hidden }
+.fd-sort { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line) }
+.fd-sort > span { font-size: 12.5px; font-weight: 600; color: var(--ink3) }
+.fd-sort :deep(.sb-btn) { width: 132px; height: 32px; font-size: 12.5px; line-height: 1 }
+.fd-sort :deep(.sb-btn span) { line-height: 1; padding-top: 1px } /* 글자가 위로 떠 보이지 않게 가운데 */
+.fd-list { list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 2px }
 .fd-list li { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; cursor: pointer }
 .fd-list li:hover { background: var(--soft) }
 .fd-list li.on { background: var(--chip) }
 .fd-ic { width: 36px; height: 36px; flex: none; border-radius: 10px; background: var(--chip); color: var(--pri); display: flex; align-items: center; justify-content: center }
 .fd-list li.on .fd-ic { background: var(--pri); color: #fff }
 .fd-t { min-width: 0; display: flex; flex-direction: column; gap: 2px }
-.fd-t b { font-size: 13.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.fd-t b { font-size: 13.5px; color: var(--ink); line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere } /* 긴 이름은 줄바꿈 (잘리지 않게) */
 .fd-t small { font-size: 12px; color: var(--ink3); display: flex; align-items: center; gap: 5px }
-.fd-t small.run { color: var(--pri); font-weight: 600 }
-.fd-t .spin { width: 12px; height: 12px; border-width: 2px }
 .fd-det { padding: 22px 24px; display: flex; flex-direction: column; gap: 20px; min-width: 0 }
 .fd-dh { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px }
 .fd-dh h2 { margin: 0; font-size: 18px; font-weight: 800; color: var(--ink); display: flex; align-items: center; gap: 8px }
-.fd-dh p { margin: 4px 0 0; font-size: 12.5px; color: var(--ink3) }
-.fd-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
-.fd-sum.live { grid-template-columns: 1fr }
+.fd-sum { display: grid; grid-template-columns: 100px minmax(0, 1fr) 110px 110px; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
 .fd-sum div { display: flex; flex-direction: column; gap: 4px; padding: 0 16px; border-left: 1px solid var(--line) }
 .fd-sum div:first-child { border-left: 0; padding-left: 0 }
 .fd-sum span { font-size: 12px; font-weight: 600; color: var(--ink3) }
 .fd-sum b { font-size: 15px; font-weight: 800; color: var(--ink) }
 .fd-sum b.mut { color: var(--ink4) }
-.fd-files { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
+.fd-sum.two { grid-template-columns: 110px minmax(0, 1fr) }
+.fd-sum b.res.win { color: var(--ok) } .fd-sum b.res.lose { color: var(--bad) } .fd-sum b.res.unknown { color: var(--ink3) } /* 제안 결과: 수주 초록 · 탈락 빨강 · 모름 회색 */
+.fd-sum b small { font-size: 12px; font-weight: 600; color: var(--ink3); margin-left: 2px }
 .fd-cap { display: block; margin-bottom: 8px; font-size: 12px; font-weight: 700; color: var(--ink3) }
-.fd-files p, .fd-qfile { margin: 0 0 4px; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); min-width: 0 }
-.fd-files p em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.fd-files p small, .fd-qfile small { color: var(--ink3); font-size: 12px; white-space: nowrap }
 .none { color: var(--ink4) !important; font-size: 12.5px !important }
 .fd-qa ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column }
-.fd-qa li { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px; padding: 12px 0; border-top: 1px solid var(--line) }
+.fd-qa li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line) }
 .fd-qa li:first-child { border-top: 0; padding-top: 2px }
 .fd-qa li b { font-size: 12.5px; color: var(--pri) }
 .fd-qa li p { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.5 }
 .fd-qa li small { display: grid; grid-template-columns: 64px minmax(0, 1fr); font-size: 12.5px; color: var(--ink2); line-height: 1.6 }
 .fd-qa li small i { font-style: normal; font-weight: 700; color: var(--ink3) }
-.fd-act { display: flex; gap: 6px; flex: none }
+.fd-act { display: flex; gap: 2px; flex: none }
+.fd-qact { display: flex; gap: 2px; align-self: start }
+.fd-ib:disabled { opacity: .3; cursor: default; background: none !important; color: var(--ink3) !important }
+.fd-ib { width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--ink3); cursor: pointer; display: inline-flex; align-items: center; justify-content: center }
+.fd-ib:hover { background: var(--seg); color: var(--ink) }
+.fd-ib.r:hover { color: var(--bad); background: var(--badBg) }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
 .fd-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 20px; text-align: center }
+.fd-empty.bare { min-height: calc(var(--fullH) - 90px); justify-content: center; padding: 0 20px }
 .fd-empty b { font-size: 16px; color: var(--ink) }
 .fd-empty p { margin: 0 0 8px; font-size: 13px; color: var(--ink3) }
 .fd-cm { margin: 0 0 18px; text-align: center; font-size: 13.5px; line-height: 1.6; color: var(--ink2) }
-@media (max-width: 960px) { .fd-wrap, .fd-files { grid-template-columns: 1fr } .fd-list { position: static } }
+@media (max-width: 960px) { .fd-wrap { grid-template-columns: 1fr } .fd-list { position: static } }
 </style>

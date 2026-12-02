@@ -41,17 +41,22 @@ class PcmPlayer {
     u.sources.add(src)
     src.onended = () => u.sources.delete(src)
   }
-  // 남은 소리가 끝나는 시각에 onDone (청크가 하나도 없었으면 바로)
-  end(onDone) {
+  // 남은 소리가 끝나기 earlyMs(기본 300ms) 전에 onDone 을 먼저 호출해 마이크 · 초록 표시를 미리 연다.
+  // (마지막 0.3초 오디오는 끊지 않고 끝까지 재생하며, stop() 시 두 타이머 모두 정리)
+  end(onDone, earlyMs = 300) {
     const u = this.cur
     if (!u) return onDone()
     const wait = Math.max(0, (u.at - (this.ctx?.currentTime ?? 0)) * 1000)
-    u.timer = setTimeout(() => { if (this.cur === u) { this.cur = null; onDone() } }, wait + 30)
+    const fire = () => { if (!u.done && this.cur === u) { u.done = true; onDone() } }
+    if (wait <= earlyMs) fire()
+    else u.earlyTimer = setTimeout(fire, wait - earlyMs)
+    u.timer = setTimeout(() => { if (this.cur === u) { this.cur = null; fire() } }, wait + 30)
   }
   stop() {
     const u = this.cur
     this.cur = null
     if (!u) return
+    clearTimeout(u.earlyTimer)
     clearTimeout(u.timer)
     for (const s of u.sources) { try { s.stop() } catch { /* 이미 끝남 */ } }
   }
