@@ -1,5 +1,8 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
+import com.ptssam.backendapi.domain.projects.dto.PreparationProgress;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
@@ -68,6 +71,8 @@ class ProjectHttpIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired ObjectMapper mapper;
     @Autowired ProjectService projects;
+    @Autowired ReactiveStringRedisTemplate redis;
+    @Autowired ProjectRepository projectRepository;
     @Autowired ReactiveTransactionManager transactionManager;
     @MockitoBean S3AsyncClient s3;
 
@@ -154,6 +159,105 @@ class ProjectHttpIntegrationTest {
             assertQuestionGeneration(project, "READY", true);
             finishPersonaGeneration(revision);
             assertQuestionGeneration(project, "READY", false);
+        }
+
+        @Test
+        void progressUsesFileCountsThenCurrentDraftAndQuestionAttempts() {
+            long project = Long.parseLong(create(Map.of("title", "준비 진행률")));
+            database.sql("UPDATE projects SET status = 'PROCESSING' WHERE id = :p")
+                    .bind("p", project).then().block(TIMEOUT);
+            String file = ProjectFileFixtures.insertPdf(database, project, "RFP", "progress.pdf", "UPLOADED");
+            UUID draft = database.sql("""
+                    INSERT INTO project_document_jobs(project_id, files, status) VALUES (:p, '[]', 'DISPATCHED')
+                    RETURNING job_id
+                    """).bind("p", project).mapValue(UUID.class).one().block(TIMEOUT);
+            String draftKey = "ptssam:prep:draft-raw:" + draft;
+            putProgress(draftKey, "99");
+            assertProgress(project, "FILE_ANALYSIS", 0);
+            insertEmbeddingJob(file, "SUCCEEDED", "PENDING");
+            for (int[] sample : new int[][]{{0, 5}, {49, 29}, {50, 30}, {75, 52}, {99, 74}}) {
+                putProgress(draftKey, Integer.toString(sample[0]));
+                assertProgress(project, sample[0] < 50 ? "PERSONA_GENERATION" : "QUESTION_GENERATION", sample[1]);
+            }
+
+            long initial = insertPersonaGeneration(project, false);
+            String question = questionKey(initial);
+            putProgress(question + "1", "99");
+            // The same project with indexing enabled still has one of three file steps outstanding.
+            var indexedDetail = projectRepository.findOwnedDetail(project, owner, false, true).block(TIMEOUT);
+            assertThat(indexedDetail.key()).isNull();
+            assertThat(indexedDetail.resolve().apply(null).preparationProgress())
+                    .satisfies(progress -> {
+                        assertThat(progress.stage()).isEqualTo(PreparationProgress.Stage.FILE_ANALYSIS);
+                        assertThat(progress.percent()).isEqualTo(3);
+                    });
+            assertProgress(project, "QUESTION_GENERATION", 99);
+            database.sql("UPDATE persona_generation_jobs SET attempt_no = 2 WHERE persona_set_id = :s")
+                    .bind("s", initial).then().block(TIMEOUT);
+            assertProgress(project, "QUESTION_GENERATION", 75);
+            finishPersonaGeneration(initial);
+            database.sql("UPDATE projects SET status = 'READY', initial_persona_set_id = :s WHERE id = :p")
+                    .bind("s", initial).bind("p", project).then().block(TIMEOUT);
+            assertProgress(project, "READY", 100);
+
+            long custom = insertPersonaGeneration(project, true);
+            putProgress(questionKey(custom) + "1", "37");
+            assertProgress(project, "QUESTION_REGENERATION", 37);
+            String uri = PROJECT + "/" + project + "/persona-sets/" + custom + "/status";
+            client.get().uri(uri).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.progressPercent").isEqualTo(37);
+            String customTracking = questionKey(custom).substring("ptssam:prep:".length());
+            redis.delete(questionKey(custom) + "1").block(TIMEOUT);
+            client.get().uri(uri).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.progressPercent").isEmpty()
+                    .jsonPath("$.data.trackingKey").isEqualTo(customTracking + "1");
+            database.sql("UPDATE persona_generation_jobs SET attempt_no = 2 WHERE persona_set_id = :s")
+                    .bind("s", custom).then().block(TIMEOUT);
+            client.get().uri(uri).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.trackingKey").isEqualTo(customTracking + "2");
+            finishPersonaGeneration(custom);
+            client.get().uri(uri).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.progressPercent").isEqualTo(100);
+            assertProgress(project, "READY", 100);
+        }
+
+        @Test
+        void progressBatchOmitsInaccessibleIdsAndRejectsOversizedRequests() {
+            long own = Long.parseLong(create(Map.of("title", "active")));
+            long trash = Long.parseLong(create(Map.of("title", "deleted")));
+            projects.delete(owner, trash).block(TIMEOUT);
+            long foreign = projects.create(createUser(), "another owner", null).block(TIMEOUT);
+            String path = "/api/projects/preparation-progress?ids=";
+            client.get().uri(path + trash + "," + foreign + "," + own + "," + own)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0))).exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].projectId").isEqualTo(Long.toString(own))
+                    .jsonPath("$.data[0].status").isEqualTo("UPLOADING")
+                    .jsonPath("$.data[0].preparationProgress").isEmpty();
+            client.get().uri(path + String.join(",", java.util.Collections.nCopies(51, "1")))
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0))).exchange().expectStatus().isBadRequest();
+        }
+
+        private String questionKey(long set) {
+            return "ptssam:prep:question:" + database.sql("""
+                    SELECT persona_generation_job_id FROM persona_generation_jobs WHERE persona_set_id = :s
+                    """).bind("s", set).mapValue(UUID.class).one().block(TIMEOUT) + ":";
+        }
+
+        private void putProgress(String key, String value) {
+            redis.opsForValue().set(key, value, Duration.ofMinutes(2)).block(TIMEOUT);
+        }
+
+        private void assertProgress(long project, String stage, int percent) {
+            for (String path : java.util.List.of("/api/projects", PROJECT + "/" + project,
+                    "/api/projects/preparation-progress?ids=" + project)) {
+                String progress = path.startsWith("/api/projects") ? "$.data[0].preparationProgress" : "$.data.preparationProgress";
+                client.get().uri(path).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                        .exchange().expectStatus().isOk().expectBody()
+                        .jsonPath(progress + ".trackingKey").isNotEmpty()
+                        .jsonPath(progress + ".stage").isEqualTo(stage)
+                        .jsonPath(progress + ".percent").isEqualTo(percent);
+            }
         }
 
         private void assertQuestionGeneration(long project, String status, boolean generating) {

@@ -85,6 +85,8 @@ class DocumentJobHttpIntegrationTest {
                     .jsonPath("$.data.status").isEqualTo("UPLOADING")
                     .jsonPath("$.data.createdAt").isNotEmpty()
                     .jsonPath("$.data.presentationAt").isEqualTo(null)
+                    .jsonPath("$.data.failureDetail").isEmpty()
+                    .jsonPath("$.data.failureStage").isEqualTo(null)
                     .jsonPath("$.data.jobStatus").isEqualTo(null)
                     .jsonPath("$.data.errorCode").isEqualTo(null);
             detail(project, createUser()).expectStatus().isNotFound();
@@ -143,6 +145,13 @@ class DocumentJobHttpIntegrationTest {
             detail(project, owner).expectStatus().isOk().expectBody()
                     .jsonPath("$.data.status").isEqualTo("FAILED")
                     .jsonPath("$.data.jobStatus").isEqualTo("FAILED")
+                    .jsonPath("$.data.failureDetail.fileIndexingEnabled").isEqualTo(false)
+                    .jsonPath("$.data.failureDetail.successfulFileCount").isEqualTo(1)
+                    .jsonPath("$.data.failureDetail.failedFiles.length()").isEqualTo(1)
+                    .jsonPath("$.data.failureDetail.failedFiles[0].originalName").isEqualTo("proposal.pdf")
+                    .jsonPath("$.data.failureDetail.failedFiles[0].errorCode").isEqualTo(
+                            embeddingFailure ? "EMBEDDING_FAILED" : "DOCUMENT_PARSE_FAILED")
+                    .jsonPath("$.data.failureStage").isEqualTo(embeddingFailure ? "FILE_EMBEDDING" : "FILE_PARSING")
                     .jsonPath("$.data.errorCode").isEqualTo(
                             embeddingFailure ? "DOCUMENT_EMBEDDING_FAILED" : "DOCUMENT_PARSE_FAILED");
             client.get().uri("/api/projects")
@@ -152,6 +161,23 @@ class DocumentJobHttpIntegrationTest {
                     .jsonPath("$.data[0].uploadedFileCount").isEqualTo(2)
                     .jsonPath("$.data[0].parsedFileCount").isEqualTo(embeddingFailure ? 2 : 1)
                     .jsonPath("$.data[0].embeddedFileCount").isEqualTo(1);
+        }
+
+        @Test
+        void passesTheExactWorkerTableFailureThroughToItsSubmittedFile() {
+            long project = createProject("UPLOADING");
+            completeEmbedding(createParsingJob(project, "PROPOSAL", "proposal.pdf"));
+            UUID failed = createParsingJob(project, "RFP", "tables.pdf");
+            projects.completeUploads(owner, project).block(TIMEOUT);
+            postResult(PARSE_RESULT, failed, WORKER_TOKEN, Map.of("status", "FAILED", "errorCode", "PDF_TABLE_DETECTION_CRASH"))
+                    .expectStatus().isNoContent();
+            assertThat(scanDraftsFor(project)).isEmpty();
+            detail(project, owner).expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.failureDetail.failedFiles.length()").isEqualTo(1)
+                    .jsonPath("$.data.failureDetail.failedFiles[0].originalName").isEqualTo("tables.pdf")
+                    .jsonPath("$.data.failureDetail.failedFiles[0].stage").isEqualTo("FILE_PARSING")
+                    .jsonPath("$.data.failureDetail.failedFiles[0].errorCode").isEqualTo("PDF_TABLE_DETECTION_CRASH")
+                    .jsonPath("$.data.failureDetail.successfulFileCount").isEqualTo(1);
         }
 
         @Test

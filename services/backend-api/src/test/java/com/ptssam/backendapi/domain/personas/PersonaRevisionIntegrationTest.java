@@ -191,7 +191,11 @@ class PersonaRevisionIntegrationTest {
         private void assertStatus(long set, String expected, String errorCode) {
             var body = getStatus(PROJECT, set, ownerToken).expectStatus().isOk().expectBody().returnResult().getResponseBody();
             var data = mapper.readTree(body).path("data");
-            assertThat(data.propertyNames()).containsExactlyInAnyOrder("personaSetId", "generationStatus", "errorCode");
+            assertThat(data.propertyNames()).containsExactlyInAnyOrder("personaSetId", "generationStatus", "errorCode",
+                    "progressPercent", "trackingKey");
+            assertThat(data.path("trackingKey").asString()).isNotBlank();
+            if ("SUCCEEDED".equals(expected)) assertThat(data.path("progressPercent").asInt()).isEqualTo(100);
+            else assertThat(data.path("progressPercent").isNull()).isTrue();
             assertThat(data.path("personaSetId").isString()).isTrue();
             assertThat(data.path("personaSetId").asString()).isEqualTo(Long.toString(set));
             assertThat(data.path("generationStatus").asString()).isEqualTo(expected);
