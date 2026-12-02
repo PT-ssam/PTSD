@@ -69,7 +69,7 @@
           <ul v-if="selEvs.length" class="cl-list">
             <li v-for="e in selEvs" :key="e.id" :class="[e.kind, { done: e.done, editing: editing === e.id }]" :style="{ '--k': e.color }" @click="e.kind === 'pres' ? router.push(`/proposals/${e.pid}/dashboard`) : startEdit(e)">
               <!-- 완료 체크: 발표는 제외, 직접 넣은 일정만 -->
-              <button v-if="e.kind === 'ev'" class="cl-chk" :class="{ on: e.done }" :aria-label="e.done ? '완료 취소' : '완료'" @click.stop="done(e.id)"><Icon n="check" :s="10" :w="3.4" /></button>
+              <button v-if="e.kind === 'ev'" class="cl-chk" :class="{ on: e.done }" :aria-label="e.done ? '완료 취소' : '완료'" @click.stop="done(e, $event)"><Icon n="check" :s="10" :w="3.4" /></button>
               <i v-else />
               <div><b>{{ e.title }}</b><small>{{ [when(e), pname(e)].filter(Boolean).join(' · ') }}</small></div>
               <button v-if="e.kind === 'ev'" class="cl-del" aria-label="삭제" @click.stop="remove(e.id)"><Icon n="x" :s="15" /></button>
@@ -98,6 +98,13 @@
 
       </aside>
     </div>
+    <!-- 완료 축하: 체크한 동그라미에서 일정 색 · 달력 색 조각이 팡 터짐 (완료로 바꿀 때만) -->
+    <Teleport to="body">
+      <div v-for="b in bursts" :key="b.id" class="cl-pop" :style="{ left: b.x + 'px', top: b.y + 'px' }" aria-hidden="true">
+        <i class="ring" :style="{ borderColor: b.color }" />
+        <i v-for="(c, k) in b.bits" :key="k" class="bit" :class="c.s" :style="{ '--dx': c.dx + 'px', '--dy': c.dy + 'px', '--r': c.r + 'deg', background: c.color, animationDelay: c.d + 's' }" />
+      </div>
+    </Teleport>
   </AppShell>
 </template>
 
@@ -267,7 +274,27 @@ async function add() {
   toast('일정을 추가했습니다.')
 }
 async function remove(id) { deleteEvent(id); await refresh() }
-async function done(id) { toggleDone(id); await refresh() }
+// 완료로 바꿀 때 축하 조각 (취소할 때는 없음)
+const bursts = ref([])
+let bid = 0
+function celebrate(el, color) {
+  const r = el.getBoundingClientRect()
+  const pal = [color, color, ...CAT_COLORS.slice(0, 5), '#7c5cff']
+  const bits = Array.from({ length: 16 }, (_, k) => {
+    const a = (k / 16) * Math.PI * 2 + Math.random() * 0.3
+    const dist = 26 + Math.random() * 26
+    return { dx: Math.round(Math.cos(a) * dist), dy: Math.round(Math.sin(a) * dist), r: Math.round(Math.random() * 360), color: pal[k % pal.length], s: k % 3 === 0 ? 'dot' : 'bar', d: Math.random() * 0.06 }
+  })
+  const b = { id: ++bid, x: r.left + r.width / 2, y: r.top + r.height / 2, color, bits }
+  bursts.value = [...bursts.value, b]
+  setTimeout(() => { bursts.value = bursts.value.filter((x) => x.id !== b.id) }, 900)
+}
+async function done(e, ev) {
+  const was = e.done
+  toggleDone(e.id)
+  if (!was && ev?.currentTarget && !matchMedia('(prefers-reduced-motion: reduce)').matches) celebrate(ev.currentTarget, e.color)
+  await refresh()
+}
 // 일정 항목(발표 · 내 일정 · 직접 만든 것) 관리. 같은 색도 쓸 수 있고, 열 때는 아직 안 쓴 색을 먼저 골라 둠
 const catOpen = ref(false)
 const colorEdit = ref(null)
@@ -426,7 +453,8 @@ input.cl-cpt:focus { outline: 0; border-color: var(--pri); background: var(--fie
 .cl-side .cl-edb .btn { height: 46px; font-size: 15px }
 .cl-chk { width: 18px; height: 18px; flex: none; padding: 0; border: 1.5px solid var(--k); border-radius: 50%; background: var(--card); color: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center }
 .cl-chk:hover { background: color-mix(in srgb, var(--k) 12%, var(--card)) }
-.cl-chk.on { background: var(--k); color: #fff }
+.cl-chk.on { background: var(--k); color: #fff; animation: cl-chk-pop .32s cubic-bezier(.3, 1.6, .5, 1) }
+@keyframes cl-chk-pop { 0% { transform: scale(.7) } 100% { transform: scale(1) } }
 .cl-list li.done b { text-decoration: line-through; color: var(--ink3) }
 .cl-ev.done { opacity: .5; text-decoration: line-through }
 .cl-list li > i { width: 3px; align-self: stretch; border-radius: 2px; background: var(--k); flex: none }
@@ -516,4 +544,11 @@ input.cl-cpt:focus { outline: 0; border-color: var(--pri); background: var(--fie
 /* 오른쪽이 좁으면 시간 칸의 시계 아이콘을 빼고 한 줄로 */
 .cl-side :deep(.ts-btn) { white-space: nowrap; overflow: hidden }
 @media (max-width: 1180px) { .cl-side :deep(.ts-btn svg) { display: none } .cl-side :deep(.ts-btn) { padding: 0 8px; justify-content: center } }
+/* 완료 축하 조각 (body로 옮겨져 scoped 밖이라 :global) */
+:global(.cl-pop) { position: fixed; z-index: 2000; width: 0; height: 0; pointer-events: none }
+:global(.cl-pop .ring) { position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border: 2px solid; border-radius: 50%; animation: cl-ring .5s ease-out forwards }
+:global(.cl-pop .bit) { position: absolute; left: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; opacity: 0; animation: cl-bit .75s cubic-bezier(.15, .7, .3, 1) forwards }
+:global(.cl-pop .bit.bar) { width: 3px; height: 8px; border-radius: 2px; left: -1.5px; top: -4px }
+@keyframes cl-ring { 0% { transform: scale(.6); opacity: .9 } 100% { transform: scale(2.6); opacity: 0 } }
+@keyframes cl-bit { 0% { opacity: 1; transform: translate(0, 0) rotate(0) } 70% { opacity: 1 } 100% { opacity: 0; transform: translate(var(--dx), calc(var(--dy) + 8px)) rotate(var(--r)) } }
 </style>

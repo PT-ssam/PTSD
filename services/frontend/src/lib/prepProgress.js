@@ -3,7 +3,7 @@
 //   · 서버 진행률은 띄엄띄엄 오거나(파일 단위) 아예 없어서, 화면에는 1씩 천천히 오르는 '보여 주는 진행률'을 씀.
 //     실제 값보다 앞서 나가지 않도록 단계 끝(구간 끝 - 1)에서 멈추고, 실제 값이 올라오면 빠르게 따라감
 //   · 심사위원 구성을 바꿔 질문을 다시 만드는 것은 '질문 다시 생성 중' (처음 준비와 구분)
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { store } from './store.js'
 import { documentProgress } from './projectProgress.js'
 
@@ -54,6 +54,25 @@ export function realPrep(p) {
     return { stage: 'question', overall: 80, cap: 98 }
   }
   return null
+}
+
+// 회차 결과 분석 진행률: 서버 값이 있으면 그 값, 없으면 처음 본 때부터 천천히 오르는 추정값 (95%에서 멈춤)
+const scoreSeen = {}
+const scoreClock = ref(Date.now())
+let scoreT = 0
+export function scoringPct(s) {
+  if (!s) return null
+  if (s.progress != null) return Math.round(s.progress)
+  const k = s.sessionId ?? 'x'
+  if (scoreSeen[k] == null) { // 새로고침해도 0%로 돌아가지 않게 처음 본 시각을 저장
+    let t = 0
+    try { t = Number(sessionStorage.getItem('ptsd-scoring-' + k)) || 0 } catch { /* 저장소 없음 */ }
+    if (!t) { t = Date.now(); try { sessionStorage.setItem('ptsd-scoring-' + k, String(t)) } catch { /* 저장 못 해도 됨 */ } }
+    scoreSeen[k] = t
+  }
+  if (!scoreT) scoreT = setInterval(() => { scoreClock.value = Date.now() }, 1000)
+  const sec = Math.max(0, (scoreClock.value - scoreSeen[k]) / 1000)
+  return Math.min(95, Math.round(95 * (1 - Math.exp(-sec / 50))))
 }
 
 // 보여 주는 진행률 (제안 id별). 0.4초마다 실제 값 쪽으로
