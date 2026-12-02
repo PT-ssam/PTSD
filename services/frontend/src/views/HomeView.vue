@@ -31,7 +31,7 @@
       <table class="hm-t">
         <colgroup><col /><col class="c-d" /><col class="c-r" /><col class="c-s" /><col class="c-a" /><col class="c-o" /></colgroup>
         <tbody>
-          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: String($route.query.project) === String(r.p.id) }"  @click="openProposal(router, r.p)">
+          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: String($route.query.project) === String(r.p.id) }" @click="openProposal(router, r.p)">
             <td>
               <div class="hm-name">
                 <span class="hm-ic" :class="r.kind"><Icon :n="r.icon" :s="16" /></span>
@@ -61,7 +61,7 @@
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <!-- 분석 실패: 붉은 버튼. 누르면 실패 이유를 보여 주고 거기서 다시 시도 -->
-              <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" :disabled="retryingId === r.p.id" @click="failing = r.p"><Icon n="alert" :s="13" />{{ retryingId === r.p.id ? '재시도 중…' : '분석 재시도' }}</button>
+              <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" @click="failingId = r.p.id"><Icon n="alert" :s="13" />실패 상세</button>
               <PrepButton v-else-if="r.p.status === 'analyzing' && (!r.p.live || !r.scoringTo)" :p="r.p" sm class="hm-wide" />
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
@@ -125,11 +125,7 @@
 
     <template #overlay>
       <EditProposalModal v-if="editing" :p="editing" @close="editing = null" />
-      <Confirm v-if="failing" title="자료 분석에 실패했습니다." icon="alert" tone="red" ok="분석 재시도" cancel="닫기" @ok="retryFailed(failing); failing = null" @cancel="failing = null">
-        <p><b>{{ failing.name }}</b></p>
-        <p class="hm-why"><b>실패 이유</b>{{ failReason(failing.failCode) }}</p>
-        <p class="hm-why-sub">파일에 문제가 있으면 제안 수정에서 파일을 바꾼 뒤 다시 시도해 주세요.</p>
-      </Confirm>
+      <FailureDetailModal v-if="failing" :key="failing.id" :p="failing" @close="failingId = null" />
       <Confirm v-if="removing" title="제안을 삭제할까요?" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
         <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<br>내 정보 &gt; 삭제 내역에서 되돌릴 수 있습니다.</p>
       </Confirm>
@@ -144,7 +140,7 @@ import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProp
 import { MODES } from '../lib/panel'
 import { inbox } from '../lib/notifications'
 import { LIVE } from '../lib/mode'
-import { loadProjects, pollHomeProjects, retryProposalAnalysis } from '../lib/store'
+import { loadProjects, pollHomeProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
 import { habits } from '../lib/habits'
 import { METRICS } from '../lib/templates'
@@ -156,7 +152,7 @@ import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 import PrepButton from '../components/PrepButton.vue'
 import { scoringPct } from '../lib/prepProgress'
-import { failReason } from '../lib/failReasons'
+import FailureDetailModal from '../components/FailureDetailModal.vue'
 import EmptyArt from '../components/EmptyArt.vue'
 
 const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
@@ -188,23 +184,20 @@ onBeforeUnmount(() => {
   clearTimeout(poll)
 })
 const removing = ref(null)
-const retryingId = ref(null)
-const failing = ref(null) // 실패 이유를 보고 있는 제안
+const failingId = ref(null)
+const failing = computed(() => getProposal(failingId.value))
+watch(() => failing.value?.status, status => {
+  if (status !== 'failed') failingId.value = null
+})
 // 분석 실패 알림을 눌러 들어오면(?project=…&fail=1) 그 제안의 실패 이유 창을 바로 엶
 const route = useRoute()
-watch(() => [route.query.fail, route.query.project, store.proposals.length], () => {
+watch(() => [route.query.fail, route.query.project, getProposal(route.query.project)?.status], () => {
   if (route.query.fail !== '1') return
   const p = getProposal(route.query.project)
   if (!p) return
-  if (p.status === 'failed') failing.value = p
+  if (p.status === 'failed') failingId.value = p.id
   router.replace({ query: { project: route.query.project } })
 }, { immediate: true })
-async function retryFailed(p) {
-  if (retryingId.value) return
-  retryingId.value = p.id
-  try { await retryProposalAnalysis(p) } finally { retryingId.value = null }
-}
-
 // 제안 검색: 이름 · 올린 파일 이름으로 찾기
 const q = ref('')
 const hit = (p) => {
@@ -429,8 +422,6 @@ async function doRemove() {
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
 .hm-act .btn.sm { gap: 6px }
 .hm-act .btn.hm-fail { color: var(--bad); border-color: var(--badLn); background: var(--badBg); gap: 4px } .hm-act .btn.hm-fail:hover { background: var(--bad); border-color: var(--bad); color: #fff }
-.hm-why { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--badBg); color: var(--ink); font-size: 13px; line-height: 1.6; text-align: left } .hm-why b { display: block; margin-bottom: 2px; color: var(--bad); font-size: 12px }
-.hm-why-sub { margin-top: 8px; font-size: 12.5px; color: var(--ink3) }
 .hm-act .btn.hm-wide { width: 100%; max-width: 160px; min-width: 0; padding: 0 8px; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
 .hm-progress-label { white-space: normal; line-height: 1.15; text-align: center }
 .hm-question-status { display: block; margin-top: 4px; color: var(--ink3); font-size: 12px }

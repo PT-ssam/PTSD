@@ -3,6 +3,7 @@ import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
 import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
+import { canRetryFailure } from './failureDetail.js'
 import { LIVE } from './mode.js'
 import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
 import { prepView } from './prepProgress.js'
@@ -1087,34 +1088,36 @@ export function statusLine(p) {
 }
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
-export async function retryProposalAnalysis(p) {
+export async function retryProposalAnalysis(p, detail) {
   if (p && !p.live) { p.status = 'analyzing'; p.progress = 0; p.failCode = null; toast('자료 분석을 다시 시작했습니다.'); return true } // 목업
-  if (!p?.live) return false
+  if (!p?.live || p.status !== 'failed' || getProposal(p.id) !== p || !canRetryFailure(p.id, detail)) return false
+  const user = store.user
   try {
-    const res = await projectApi.retry(p.id, p.analysisAttempt || 1)
-    if (res?.analysisAttempt != null) p.analysisAttempt = res.analysisAttempt
-    if (res?.status) {
+    const res = await projectApi.retry(p.id, detail.analysisAttempt)
+    if (store.user !== user) return false
+    if (getProposal(p.id) === p && p.status === 'failed' && res?.status && res.status !== 'FAILED') {
+      p.prep = null
+      p.preparationProgress = null
+      p.base = null
       p.server = res.status
       p.status = STATUS[res.status] || p.status
-    } else {
-      p.server = 'PROCESSING'
-      p.status = 'analyzing'
+      p.analysisAttempt = res.analysisAttempt
     }
-    if (res?.status === 'FAILED') {
-      toast('분석 상태가 갱신되었습니다. 한 번 더 시도해 주세요.')
-      loadProjects().catch(() => {})
-      return false
-    }
-    toast('자료 분석을 다시 시작했습니다.')
-    loadProjects().catch(() => {})
-    return true
+    const started = res?.status === 'PROCESSING'
+    toast(started ? '자료 분석을 다시 시작했습니다.' : '분석 상태가 변경되었습니다.')
+    return started
   } catch (e) {
-    toast(e?.message || '분석 재시도에 실패했습니다.')
+    if (store.user === user) toast(e?.message || '분석 재시도에 실패했습니다.')
     return false
+  } finally {
+    if (store.user === user) {
+      const err = await loadProjects()
+      if (err) toast(err)
+    }
   }
 }
 export function openProposal(router, p) {
-  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.')
+  if (p.status === 'failed') return router.push({ name: 'home', query: { project: p.id, fail: '1' } })
   if (p.status === 'analyzing') return toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)
