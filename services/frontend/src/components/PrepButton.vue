@@ -1,9 +1,4 @@
-<!-- 심사 준비 버튼: 자료 분석 → 심사위원 생성 → 질문 생성
-     · 앞의 '2/3': 3단계 중 몇 번째인지 (상자 없이 글자만)
-     · 글자 + 버튼 안 채움: 지금 단계의 진행률 하나만 (예: 위원 생성 45% · 버튼이 45%까지 참). 단계가 바뀌면 다시 0부터
-     · 단계가 끝나면 100%를 잠깐(0.9초) 보여 준 뒤 다음 단계로 (바로 넘어가면 오류처럼 보임)
-     · 질문 다시 생성(심사위원을 바꾼 뒤)은 단계가 하나라 '2/3' 없음
-     · 누르면 지금 단계 안내 -->
+<!-- 서버 진행률은 받은 값 그대로, 시안에서만 단계 전환을 연출한다. -->
 <template>
   <button v-if="view" type="button" class="btn pb3" :class="{ sm }" :style="{ '--pg': view.pct + '%' }" :title="view.n ? `3단계 중 ${view.n}단계` : ''" @click="toast(view.hint)">
     <span v-if="view.n" class="pb3-n">{{ view.n }}/3</span><span>{{ sm ? view.short : view.label }}</span>
@@ -21,15 +16,15 @@ const v = computed(() => prepView(props.p))
 const hold = ref(null)
 let holdT = 0
 watch(() => v.value?.stage, (now, before) => {
-  if (!before || !now || !STAGES[before].n || STAGES[now].n <= STAGES[before].n) return
+  if (props.p.live || !before || !now || !STAGES[before].n || STAGES[now].n <= STAGES[before].n) return
   hold.value = before
   clearTimeout(holdT)
   holdT = setTimeout(() => (hold.value = null), 900)
 })
 onBeforeUnmount(() => clearTimeout(holdT))
 const view = computed(() => {
-  if (!v.value) return null
-  if (hold.value) {
+  if (!v.value) return props.p.live ? { label: '준비 중', short: '준비 중', hint: '심사를 준비하고 있습니다.', pct: 0 } : null
+  if (!props.p.live && hold.value) {
     const s = STAGES[hold.value]
     return { n: s.n, label: `${s.t} 100%`, short: `${s.s} 100%`, hint: s.hint, pct: 100 }
   }

@@ -62,14 +62,14 @@
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <!-- 분석 실패: 붉은 버튼. 누르면 실패 이유를 보여 주고 거기서 다시 시도 -->
               <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" :disabled="retryingId === r.p.id" @click="failing = r.p"><Icon n="alert" :s="13" />{{ retryingId === r.p.id ? '재시도 중…' : '분석 재시도' }}</button>
-              <PrepButton v-else-if="r.p.status === 'analyzing'" :p="r.p" sm class="hm-wide" />
+              <PrepButton v-else-if="r.p.status === 'analyzing' && (!r.p.live || !r.scoringTo)" :p="r.p" sm class="hm-wide" />
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
                   결과 분석 중 {{ scoringPct(r.p.scoringSession) }}%
                 </RouterLink>
-                <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
+                <small v-if="r.step === 'gen'" class="hm-question-status">{{ genLabel(r.p) }}</small>
               </template>
-              <PrepButton v-else-if="r.p.personaQuestionsGenerating || r.step === 'gen'" :p="r.p" sm class="hm-wide" />
+              <PrepButton v-else-if="r.step === 'gen'" :p="r.p" sm class="hm-wide" />
               <button v-else-if="r.p.live ? r.p.server === 'READY' : r.p.status === 'ready'" class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
@@ -140,11 +140,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, genLabel, prepStep, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { inbox } from '../lib/notifications'
 import { LIVE } from '../lib/mode'
-import { loadProjects, retryProposalAnalysis } from '../lib/store'
+import { loadProjects, pollHomeProjects, retryProposalAnalysis } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
 import { habits } from '../lib/habits'
 import { METRICS } from '../lib/templates'
@@ -165,11 +165,14 @@ const editing = ref(null)
 // 이전 목록 응답이 끝나면 다음 폴링을 예약한다.
 let poll = 0
 let mounted = false
+const controller = new AbortController()
+function pollDelay() {
+  const preparing = store.proposals.some(p => prepStep(p) === 'gen')
+  return inbox.connected && !preparing ? 30000 : 5000
+}
 async function pollProjects() {
-  if (store.proposals.some((p) => p.status === 'analyzing' || p.personaQuestionsGenerating || p.scoringSession)) {
-    await loadProjects()
-  }
-  if (mounted) poll = setTimeout(pollProjects, inbox.connected ? 30000 : 5000)
+  await pollHomeProjects(controller.signal)
+  if (mounted) poll = setTimeout(pollProjects, pollDelay())
 }
 onMounted(async () => {
   if (!LIVE) return
@@ -177,10 +180,11 @@ onMounted(async () => {
   const err = await loadProjects()
   if (!mounted) return
   if (err) toast(err)
-  poll = setTimeout(pollProjects, inbox.connected ? 30000 : 5000)
+  poll = setTimeout(pollProjects, pollDelay())
 })
 onBeforeUnmount(() => {
   mounted = false
+  controller.abort()
   clearTimeout(poll)
 })
 const removing = ref(null)
