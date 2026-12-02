@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.controller;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectDashboardOverviewResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionScore;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
@@ -133,6 +134,14 @@ public class ProjectController {
             @RequestParam(name = "mode", required = false) SessionMode mode) {
         return projectService.listSessionScores(userId, projectId, mode)
                 .map(rows -> ApiResponse.respond(HttpStatus.OK, "프로젝트 회차 점수를 조회했습니다.", rows));
+    }
+
+    // 대시보드 '종합' 탭용 단건 조회: 평가 완료 회차별 보고서와 참여 위원 구성을 함께 반환한다.
+    @GetMapping("/project/{projectId}/dashboard-overview")
+    public Mono<ResponseEntity<ApiResponse<ProjectDashboardOverviewResponse>>> dashboardOverview(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
+        return projectService.getDashboardOverview(userId, projectId)
+                .map(overview -> ApiResponse.respond(HttpStatus.OK, "프로젝트 대시보드 종합 정보를 조회했습니다.", overview));
     }
 
     // 내 프로젝트에 등록된 파일의 업로드 상태와 파일별 파싱 결과를 반환한다.

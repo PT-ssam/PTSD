@@ -13,6 +13,8 @@ import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
+
 @Repository
 @RequiredArgsConstructor
 public class PersonaQueryRepository {
@@ -178,6 +180,38 @@ public class PersonaQueryRepository {
         return query.map((row, metadata) -> new SessionMemberRow(row.get("session_id", Long.class),
                 row.get("persona_set_id", Long.class), member(row), row.get("participated", Boolean.class),
                 row.get("participant_count", Long.class), row.get("real_mode", Boolean.class))).all();
+    }
+
+    public Flux<SessionMemberRow> findSessionMembersBySessionIds(long projectId, long userId, List<Long> sessionIds) {
+        if (sessionIds == null || sessionIds.isEmpty()) return Flux.empty();
+        return database.sql("""
+                WITH selected AS (
+                    SELECT s.id, s.project_id, s.persona_set_id, s.mode
+                    FROM sessions s
+                    JOIN projects pr ON pr.id = s.project_id AND pr.user_id = s.user_id AND pr.deleted_at IS NULL
+                    JOIN users u ON u.id = pr.user_id AND u.deleted_at IS NULL
+                    WHERE s.project_id = :projectId AND s.user_id = :userId AND s.id = ANY(:sessionIds)
+                )
+                SELECT s.id AS session_id, ps.persona_set_id, s.mode = 'REAL' AS real_mode,
+                       roster.participant_count, actual.persona_id IS NOT NULL AS participated,
+                """ + MEMBER_COLUMNS + """
+                FROM selected s
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS participant_count FROM session_personas WHERE session_id = s.id
+                ) roster
+                LEFT JOIN persona_sets ps ON ps.persona_set_id = s.persona_set_id AND ps.project_id = s.project_id
+                LEFT JOIN persona_set_members m ON m.persona_set_id = ps.persona_set_id
+                LEFT JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = s.project_id
+                LEFT JOIN session_personas actual ON actual.session_id = s.id AND actual.persona_id = p.persona_id
+                """ + CHOICE_JOINS + """
+                ORDER BY s.id, m.display_order
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .bind("sessionIds", sessionIds.toArray(Long[]::new))
+                .map((row, metadata) -> new SessionMemberRow(row.get("session_id", Long.class),
+                        row.get("persona_set_id", Long.class), member(row), row.get("participated", Boolean.class),
+                        row.get("participant_count", Long.class), row.get("real_mode", Boolean.class))).all();
     }
 
     public record SessionMemberRow(long sessionId, Long setId, Member member, boolean participated,

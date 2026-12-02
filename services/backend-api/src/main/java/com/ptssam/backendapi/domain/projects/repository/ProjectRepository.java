@@ -146,6 +146,91 @@ public class ProjectRepository {
                 .map(rows -> rows.stream().flatMap(Optional::stream).toList());
     }
 
+    public Mono<List<DashboardOverviewSessionRow>> findDashboardOverviewSessions(long projectId, long userId) {
+        // 프로젝트 접근 권한을 확인하고, 평가 완료된 회차의 보고서 원문을 시작 순서대로 일괄 조회한다.
+        return databaseClient.sql("""
+                SELECT h.id, h.mode::text AS mode, h.round_number, h.started_at, h.ended_at, h.completed_at,
+                       h.report_version, h.report::text AS report_json
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN LATERAL (
+                    SELECT n.id, n.mode, n.started_at, n.ended_at, n.round_number, job.completed_at,
+                           report.report_version, report.report
+                    FROM (
+                        SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
+                               ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
+                        FROM sessions s
+                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                    ) n
+                    JOIN evaluation_jobs job ON job.session_id = n.id AND job.status = 'SUCCEEDED'
+                    JOIN session_reports report ON report.session_id = n.id
+                    WHERE n.status = 'EVALUATED'
+                ) h ON TRUE
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                ORDER BY h.started_at ASC, h.id ASC
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .<Optional<DashboardOverviewSessionRow>>map((row, metadata) -> {
+                    Long id = row.get("id", Long.class);
+                    if (id == null) return Optional.empty();
+                    return Optional.of(new DashboardOverviewSessionRow(id,
+                            SessionMode.valueOf(row.get("mode", String.class)), row.get("round_number", Long.class),
+                            utc(row, "started_at"), utc(row, "ended_at"), utc(row, "completed_at"),
+                            row.get("report_version", String.class), row.get("report_json", String.class)));
+                })
+                .all().collectList()
+                .filter(rows -> !rows.isEmpty())
+                .map(rows -> rows.stream().flatMap(Optional::stream).toList());
+    }
+
+    public Mono<Map<String, String>> findProjectPersonaFieldNames(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT p.persona_id, pf.name AS field_name
+                FROM personas p
+                JOIN projects pr ON pr.id = p.project_id AND pr.user_id = :userId AND pr.deleted_at IS NULL
+                JOIN persona_fields pf ON pf.persona_field_id = p.persona_field_id
+                WHERE p.project_id = :projectId
+                ORDER BY p.persona_id
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> Map.entry(
+                        Long.toString(row.get("persona_id", Long.class)),
+                        row.get("field_name", String.class)))
+                .all()
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
+    }
+
+    public Mono<Map<String, String>> findProjectQuestionTopics(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT q.metadata->>'questionRef' AS question_ref,
+                       COALESCE(NULLIF(q.metadata->>'criterionKey', ''), NULLIF(q.metadata->'meta'->>'criterionKey', '')) AS criterion_key
+                FROM questions q
+                JOIN personas p ON p.persona_id = q.persona_id
+                JOIN projects pr ON pr.id = p.project_id AND pr.user_id = :userId AND pr.deleted_at IS NULL
+                WHERE p.project_id = :projectId
+                  AND q.metadata->>'questionRef' IS NOT NULL
+                  AND COALESCE(NULLIF(q.metadata->>'criterionKey', ''), NULLIF(q.metadata->'meta'->>'criterionKey', '')) IS NOT NULL
+                ORDER BY q.id
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> {
+                    String ref = row.get("question_ref", String.class);
+                    String raw = row.get("criterion_key", String.class);
+                    int slash = raw.lastIndexOf('/');
+                    String topic = (slash >= 0 && slash + 1 < raw.length()) ? raw.substring(slash + 1).trim() : raw.trim();
+                    return Map.entry(ref, topic);
+                })
+                .all()
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
+    }
+
+    public record DashboardOverviewSessionRow(long sessionId, SessionMode mode, long roundNumber,
+                                              String startedAt, String endedAt,
+                                              String completedAt, String reportVersion, String reportJson) {}
+
     public Mono<ProjectInfoResponse> updateInfo(long userId, long projectId, String title,
                                                 boolean hasPresentationAt, OffsetDateTime presentationAt) {
         // 활성 사용자 행에 공유 잠금을 잡아 탈퇴와 수정 중 먼저 시작된 갱신이 끝날 때까지 기다린다.
