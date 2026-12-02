@@ -110,8 +110,8 @@ const LIST = [
   ['f4', '여', '중년', { skin: '#f1d0b2', hair: '#3e2a20', style: 'wave', suit: '#6a2e45', bg: '#f6e4d2', lips: '#c25a66', shirt: '#f6f4f2' }],
   ['f5', '여', '청년', { skin: '#f6dcc4', hair: '#1a1719', style: 'layered', suit: '#1f3b4d', bg: '#d8efeb', lips: '#d06a72', shirt: '#f6f4f2' }],
   ['f6', '여', '장년', { skin: '#efcaa8', hair: '#6b6670', style: 'pixie', suit: '#3b2f4f', bg: '#e9e2f6', glasses: '#4a4550', lines: true, shirt: '#f6f4f2' }],
-  ['f7', '여', '중년', { skin: '#eec7a6', hair: '#1b1716', style: 'layered', suit: '#2f4a3a', bg: '#f1ead3', shirt: '#f6f4f2' }],
-  ['f8', '여', '청년', { skin: '#f8e0ca', hair: '#33241c', style: 'seebob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733', lips: '#d06a72', shirt: '#f6f4f2' }],
+  ['f7', '여', '청년', { skin: '#eec7a6', hair: '#1b1716', style: 'layered', suit: '#2f4a3a', bg: '#f1ead3', shirt: '#f6f4f2' }],
+  ['f8', '여', '중년', { skin: '#f8e0ca', hair: '#33241c', style: 'seebob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733', lips: '#d06a72', shirt: '#f6f4f2' }],
 ]
 
 export const FACE = {} // 보통 표정 (프로필 고르기 · 파일로 꺼낼 때)

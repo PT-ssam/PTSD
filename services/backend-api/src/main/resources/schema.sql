@@ -307,8 +307,8 @@ FROM (VALUES
     ('f4', '여', '중년'),
     ('f5', '여', '청년'),
     ('f6', '여', '장년'),
-    ('f7', '여', '중년'),
-    ('f8', '여', '청년')
+    ('f7', '여', '청년'),
+    ('f8', '여', '중년')
 ) AS face(avatar_id, gender_label, age_group);
 
 CREATE TABLE persona_set_members (
