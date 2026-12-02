@@ -20,8 +20,8 @@
         <div class="kpis">
           <div class="card kpi">
             <span>전체 사용자</span>
-            <b>{{ overview.totalUsers }}<small>명</small></b>
-            <em>관리자 {{ overview.adminUsers }}명</em>
+            <b>{{ overview.totalUsers }}<small>인</small></b>
+            <em>관리자 {{ overview.adminUsers }}인</em>
           </div>
           <div class="card kpi">
             <span>전체 프로젝트</span>
