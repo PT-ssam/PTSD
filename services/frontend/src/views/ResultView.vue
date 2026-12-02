@@ -1,12 +1,17 @@
 <template>
   <AppShell nav="대시보드" :active="p?.id" @add="openAdd()">
-    <template v-if="p && s && res">
+    <div v-if="LIVE && liveLoading" class="card rs-state">회차 결과를 불러오는 중입니다.</div>
+    <div v-else-if="LIVE && liveError" class="card rs-state" role="alert">
+      <p>{{ liveError }}</p>
+      <button type="button" class="btn pri" @click="reloadLive">다시 시도</button>
+    </div>
+    <template v-else-if="p && s && res">
       <!-- 이전: 이 회차가 있는 대시보드 탭(연습 · 실전 기록 목록)으로 바로 -->
       <button type="button" class="rs-back" @click="router.push({ path: `/proposals/${p.id}/dashboard`, query: { mode: s.mode } })"><Icon n="right" :s="14" :w="2.2" />{{ MODES[s.mode].label }} 기록</button>
       <div class="mh">
         <div>
           <h1>{{ p.name }}<span v-if="p.date" class="bdg" :class="{ bad: dd.n <= 3 && dd.n >= 0 }">{{ dd.label }}</span></h1>
-          <p><span class="mdb" :class="s.mode">{{ MODES[s.mode].label }}</span>{{ s.seq }}회차 결과 · {{ fmtFull(s.at) }} {{ hhmm(s.at) }}</p>
+          <p><span class="mdb" :class="s.mode">{{ MODES[s.mode].label }}</span>{{ s.seq }}회차 결과<template v-if="s.at"> · {{ fmtFull(s.at) }} {{ hhmm(s.at) }}</template></p>
         </div>
         <div class="mhr">
           <button class="btn" @click="print"><Icon n="pdf" :s="15" />{{ s.seq }}회차 보고서</button>
@@ -22,7 +27,7 @@
             <li v-for="(v, i) in res.metrics" :key="i" :class="{ lo: i === lowIdx }">
               <button type="button" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">{{ METRICS[i] }}</button>
               <b>{{ v ?? '–' }}</b>
-              <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''" :title="`직전 회차 ${prev.metrics[i]}`">{{ v > prev.metrics[i] ? `▲${v - prev.metrics[i]}` : v < prev.metrics[i] ? `▼${prev.metrics[i] - v}` : '-' }}</em>
+              <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''" :title="`직전 회차 ${prev.metrics[i]}`">{{ v > prev.metrics[i] ? `▲${round1(v - prev.metrics[i])}` : v < prev.metrics[i] ? `▼${round1(prev.metrics[i] - v)}` : '-' }}</em>
               <em v-else />
             </li>
           </ul>
@@ -31,7 +36,7 @@
           <div class="ct"><b>RFP 평가 항목</b></div>
           <!-- 항목 | 득점 / 배점 | 가장 높은 지표 | 가장 낮은 지표 (그 항목 질문들에서 가장 높게 · 낮게 받은 지표와 점수).
                항목 이름은 굵지 않게, 숫자는 가운데. 빨강은 가장 낮은 것 하나씩만 (가장 많이 잃은 항목의 득점 · 가장 낮은 지표 점수) -->
-          <table class="rs-it2">
+          <table v-if="itemBars.length" class="rs-it2">
             <colgroup><col /><col style="width:92px" /><col style="width:96px" /><col style="width:96px" /></colgroup>
             <thead><tr><th>항목</th><th>득점 / 배점</th><th>가장 높은 지표</th><th>가장 낮은 지표</th></tr></thead>
             <tbody>
@@ -43,6 +48,7 @@
               </tr>
             </tbody>
           </table>
+          <p v-else class="rs-empty">항목별 평가 데이터가 없습니다.</p>
         </section>
         <section class="card rs-c rs-jd">
           <div class="ct"><b>심사위원 구성</b><span>{{ judges.length }}인<template v-if="judges.length > 6"> · {{ stanceSum }}</template></span></div>
@@ -67,12 +73,14 @@
       <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
       <!-- 낮은 점수 순 · 질문 순 모두 닫힌 목록으로 시작 -->
       <div class="card">
-        <template v-for="q in list" :key="q.no">
-          <div class="qr" :class="{ open: openNo === q.no }" @click="openNo = openNo === q.no ? null : q.no">
-            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeOf(tpl, q.judge).name }}</span><p><span v-if="q.tail" class="qtag">(꼬리질문)</span><span v-if="q.intr" class="qtag ir">(끼어들기)</span>{{ q.text }}<Icon v-if="qRate(p, q.title)" :n="qRate(p, q.title).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, q.title).v" /></p>
-            <ScoreChips :scores="q.scores" /><button class="bm" :class="{ on: isMarked(p, q.title) }" :aria-label="isMarked(p, q.title) ? '북마크 빼기' : '북마크'" @click.stop="toggleMark(p, q.title, s.no)"><Icon n="bookmark" :s="16" /></button><span class="ex"><Icon n="down" :s="16" /></span>
+        <template v-for="q in list" :key="q.rowKey || q.no">
+          <div class="qr" :class="{ open: openNo === (q.rowKey || q.no) }" @click="openNo = openNo === (q.rowKey || q.no) ? null : (q.rowKey || q.no)">
+            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span v-if="q.tail || q.tails?.length" class="qtag">(꼬리질문)</span><span v-if="q.intr || q.intrs?.length" class="qtag ir">(끼어들기)</span>{{ q.text }}<Icon v-if="!LIVE && qRate(p, q.title)" :n="qRate(p, q.title).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, q.title).v" /></p>
+            <ScoreChips :scores="q.scores" />
+            <button v-if="!LIVE || q.canBookmark" class="bm" :class="{ on: isBookmarked(q) }" :disabled="LIVE && pendingBookmarks.has(q.questionRef)" :aria-label="isBookmarked(q) ? '북마크 빼기' : '북마크'" @click.stop="onToggleBookmark(q)"><Icon n="bookmark" :s="16" /></button>
+            <span class="ex"><Icon n="down" :s="16" /></span>
           </div>
-          <div v-if="openNo === q.no" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
+          <div v-if="openNo === (q.rowKey || q.no)" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
         </template>
       </div>
     </template>
@@ -93,13 +101,18 @@
 
 <script setup>
 import { difficulty, LEVELS } from '../lib/difficulty'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getProposal, dday, nextSeq, openAdd, prepStep, genLabel, openStart, isMarked, toggleMark, qRate } from '../lib/store'
-import { MODES, faceSvg, affinityOf } from '../lib/panel'
+import { getProposal, dday, openAdd, prepStep, genLabel, openStart, isMarked, toggleMark, qRate, toast } from '../lib/store'
+import { LIVE } from '../lib/mode'
+import { bookmarks, projects as projectApi, request, sessions as sessionApi } from '../lib/api'
+import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
+import { mapServerReport } from '../lib/sessionReportData'
+import { seatFromServer } from '../lib/livePanel'
+import { MODES, affinityOf } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
-import { sessionResult, heat, meanOf, minScore, minIdx } from '../lib/scoring'
-import { fmtFull, durText } from '../lib/format'
+import { sessionResult, meanOf, minScore, minIdx } from '../lib/scoring'
+import { fmtFull } from '../lib/format'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
 import QDetail from '../components/QDetail.vue'
@@ -111,43 +124,160 @@ import RubricModal from '../components/RubricModal.vue'
 const route = useRoute()
 const router = useRouter()
 const p = computed(() => getProposal(route.params.id))
-const s = computed(() => p.value?.sessions.find((x) => x.no === +route.params.no))
+const sessionId = computed(() => String(route.params.no || ''))
+
+const liveLoading = ref(false)
+const liveError = ref('')
+const liveSession = ref(null)
+const liveResult = ref(null)
+const livePrev = ref(null)
+const bookmarkedRefs = ref(new Set())
+const pendingBookmarks = ref(new Set())
+const retry = ref(0)
+const reloadLive = () => { retry.value++ }
+
+const scoreLoader = createScoreLoader((id) => projectApi.sessionScores(id))
+
+watch(() => (LIVE && p.value?.id ? `${p.value.id}:${sessionId.value}:${retry.value}` : ''), async (key, _, onCleanup) => {
+  if (!LIVE || !p.value?.id || !sessionId.value) return
+  let active = true
+  onCleanup(() => { active = false })
+  liveLoading.value = true
+  liveError.value = ''
+  try {
+    const sid = sessionId.value
+    const pid = p.value.id
+    const cachedScores = getCachedScores(pid)
+    const [reportRes, personaRes, scoreRes] = await Promise.all([
+      sessionApi.report(sid),
+      request('GET', `/project/${pid}/sessions/${sid}/personas`).catch(() => null),
+      cachedScores ? Promise.resolve({ rows: cachedScores }) : scoreLoader.load(pid).catch(() => ({ rows: [] })),
+    ])
+    if (!active) return
+    if (reportRes?.status === 'EVALUATING') {
+      liveError.value = '회차 보고서를 분석 중입니다. 잠시 후 다시 시도해 주세요.'
+      return
+    }
+    if (!reportRes?.report) {
+      liveError.value = '회차 보고서를 찾을 수 없습니다.'
+      return
+    }
+    const rep = mapServerReport(reportRes)
+    const scores = Array.isArray(scoreRes?.rows) ? scoreRes.rows : []
+    const curScore = scores.find((x) => String(x.sessionId) === sid)
+    const modeKey = curScore?.mode || (rep.mode === 'REAL' ? 'real' : 'practice')
+    const sameMode = scores.filter((x) => x.mode === modeKey)
+    const curIdx = sameMode.findIndex((x) => String(x.sessionId) === sid)
+    const prevScore = curIdx > 0 ? sameMode[curIdx - 1] : null
+
+    const joined = new Set((personaRes?.participantPersonaIds || []).map(String))
+    const allSeats = (personaRes?.personas || []).map(seatFromServer)
+    const panel = joined.size ? allSeats.filter((x) => joined.has(String(x.personaId))) : allSeats
+    const byId = new Map(allSeats.map((x) => [String(x.personaId), x]))
+
+    const ordered = rep.ordered.map((q) => {
+      const seat = byId.get(String(q.personaId))
+      return {
+        ...q,
+        who: q.who || (seat?.key ? `${seat.key} 위원` : '심사위원'),
+      }
+    })
+
+    liveSession.value = {
+      no: sid,
+      seq: curScore?.roundNumber || rep.roundNumber || 1,
+      mode: modeKey,
+      at: curScore?.at || 0,
+      report: 100,
+    }
+    liveResult.value = {
+      metrics: rep.metrics,
+      items: rep.items,
+      counts: rep.counts,
+      ordered,
+      questions: ordered,
+      setup: { panel },
+    }
+    livePrev.value = prevScore ? { metrics: prevScore.metrics } : null
+    bookmarkedRefs.value = new Set(rep.bookmarkedRefs || [])
+  } catch (e) {
+    if (!active) return
+    liveError.value = e?.message || '회차 결과를 불러오지 못했습니다.'
+  } finally {
+    if (active) liveLoading.value = false
+  }
+}, { immediate: true })
+
+const s = computed(() => (LIVE ? liveSession.value : p.value?.sessions.find((x) => x.no === +route.params.no)))
 watchEffect(() => {
-  if (!p.value || !s.value) router.replace('/')
-  else if (s.value.report < 100) router.replace(`/proposals/${p.value.id}/report`)
+  if (!LIVE) {
+    if (!p.value || !s.value) router.replace('/')
+    else if (s.value.report < 100) router.replace(`/proposals/${p.value.id}/report`)
+  } else if (!p.value) {
+    router.replace('/')
+  }
 })
-const tpl = computed(() => TEMPLATES[p.value.template])
-const dd = computed(() => dday(p.value.date))
-const res = computed(() => s.value && s.value.report >= 100 && sessionResult(p.value, s.value.no))
+const tpl = computed(() => (p.value?.template ? TEMPLATES[p.value.template] : null))
+const dd = computed(() => dday(p.value?.date))
+const res = computed(() => (LIVE ? liveResult.value : (s.value && s.value.report >= 100 && sessionResult(p.value, s.value.no))))
 // 같은 모드의 바로 전 회차와 비교
-const prevS = computed(() => p.value.sessions.filter((x) => x.mode === s.value.mode && x.no < s.value.no && x.report >= 100).at(-1))
-const prevNo = computed(() => prevS.value?.seq)
-const prev = computed(() => prevS.value && sessionResult(p.value, prevS.value.no))
-const lowIdx = computed(() => minIdx(res.value.metrics))
+const prevS = computed(() => (LIVE ? null : p.value.sessions.filter((x) => x.mode === s.value.mode && x.no < s.value.no && x.report >= 100).at(-1)))
+const prev = computed(() => (LIVE ? livePrev.value : (prevS.value && sessionResult(p.value, prevS.value.no))))
+const lowIdx = computed(() => (res.value ? minIdx(res.value.metrics) : -1))
 // 질문 정렬 (홈의 정렬 상자와 같은 모양)
-const qSorts = [{ v: 'low', t: '낮은 점수 순' }, { v: 'no', t: '질문 순' }]
-const qSort = ref('low')
-const list = computed(() => (qSort.value === 'low' ? res.value.ordered : [...res.value.questions].sort((a, b) => a.no - b.no)))
-// 질문 난이도 개수 (가상 기준: lib/difficulty.js)
-const diffCount = computed(() => LEVELS.map((l, i) => `${l.label} ${res.value.ordered.filter((q) => difficulty(q).lv === i).length}`).join(' · '))
+const qSorts = [{ v: 'no', t: '질문 순' }, { v: 'low', t: '낮은 점수 순' }]
+const qSort = ref('no')
+const list = computed(() => {
+  if (!res.value) return []
+  if (qSort.value === 'no') return [...res.value.questions].sort((a, b) => a.no - b.no)
+  return [...res.value.ordered].sort((a, b) => (meanOf(a.scores) ?? 99) - (meanOf(b.scores) ?? 99) || a.no - b.no)
+})
 const openNo = ref(null)
 const src = ref(null)
 const srcQ = ref(null) // 근거 원문을 연 질문
 const rubric = ref(null) // 채점 기준 보기 { m: 지표, v: 점수 }
-const itemPts = (name) => tpl.value.items.find((i) => i.name === name)?.pts
+const itemPts = (name) => tpl.value?.items.find((i) => i.name === name)?.pts
+const judgeLabel = (q) => (LIVE ? (q.who || '심사위원') : judgeOf(tpl.value, q.judge).name)
+const round1 = (x) => Math.round(x * 10) / 10
+
+const isBookmarked = (q) => (LIVE ? bookmarkedRefs.value.has(q.questionRef) : isMarked(p.value, q.title))
+async function onToggleBookmark(q) {
+  if (!LIVE) return toggleMark(p.value, q.title, s.value.no)
+  const refKey = q.questionRef
+  if (!q.canBookmark || !refKey || pendingBookmarks.value.has(refKey)) return
+  const nextPending = new Set(pendingBookmarks.value)
+  nextPending.add(refKey)
+  pendingBookmarks.value = nextPending
+  const active = bookmarkedRefs.value.has(refKey)
+  try {
+    if (active) await bookmarks.remove(sessionId.value, refKey)
+    else await bookmarks.save(sessionId.value, refKey)
+    const next = new Set(bookmarkedRefs.value)
+    if (active) next.delete(refKey)
+    else next.add(refKey)
+    bookmarkedRefs.value = next
+  } catch (e) {
+    toast(e?.message || '북마크를 변경하지 못했습니다.')
+  } finally {
+    const done = new Set(pendingBookmarks.value)
+    done.delete(refKey)
+    pendingBookmarks.value = done
+  }
+}
 
 const itemAvg = (it) => Math.round(meanOf(it.scores) * 10) / 10
 // 배점 대비 득점: 항목 평균(10점 만점)을 배점으로 환산. 많이 잃은 항목부터
-const itemBars = computed(() => res.value.items.filter((x) => x.count && x.scores).map((it) => {
+const itemBars = computed(() => (res.value?.items || []).filter((x) => x.count && x.scores).map((it) => {
   const avg = itemAvg(it)
+  const pts = it.pts ?? 10
   const sc = it.scores.map((v) => (v == null ? -Infinity : v))
   const maxI = sc.indexOf(Math.max(...sc))
-  return { name: it.name, pts: it.pts, count: it.count, avg, got: (it.pts * avg) / 10, min: minScore(it.scores), minI: minIdx(it.scores), max: it.scores[maxI], maxI }
+  return { name: it.name, pts, count: it.count, avg, got: (pts * avg) / 10, min: minScore(it.scores), minI: minIdx(it.scores), max: it.scores[maxI], maxI }
 }).sort((a, b) => (b.pts - b.got) - (a.pts - a.got))) // 많이 잃은 항목부터 (맨 위 = 가장 낮은 항목)
 // 가장 낮은 지표 점수가 제일 낮은 항목 하나 (빨강)
 const lowestMin = computed(() => itemBars.value.reduce((lo, it) => (!lo || it.min < lo.min ? it : lo), null))
 // 이 회차에 참여한 심사위원 (연습에서 일부만 골랐으면 고른 위원만)
-const judges = computed(() => res.value.setup.panel)
+const judges = computed(() => res.value?.setup?.panel || [])
 // 위원이 많을 때: 분야별 묶음(처음 나온 순서) · 우호도 수 요약
 const judgeGroups = computed(() => {
   const m = new Map()
@@ -157,11 +287,11 @@ const judgeGroups = computed(() => {
 const stanceSum = computed(() => ['friendly', 'neutral', 'hostile'].map((k) => [k, judges.value.filter((j) => affinityOf(j).key === k).length]).filter(([, n]) => n).map(([k, n]) => `${{ friendly: '우호', neutral: '중립', hostile: '공격' }[k]} ${n}`).join(' · '))
 const hhmm = (ts) => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}/pdf`)
-// 숫자 뒤 조사: 3·6·10은 '으로', 나머지는 '로'
-const ro = (t) => ('036'.includes(t.at(-1)) ? '으로' : '로')
 </script>
 
 <style scoped>
+.rs-state { padding: 48px 24px; text-align: center; font-size: 14px; color: var(--ink3); display: flex; flex-direction: column; align-items: center; gap: 12px }
+.rs-empty { padding: 24px 0; text-align: center; font-size: 13px; color: var(--ink3) }
 .rs-sum { margin-bottom: 0 }
 .rs-back { display: inline-flex; align-items: center; gap: 4px; height: 28px; margin: -6px 0 6px -6px; padding: 0 10px 0 4px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink3); cursor: pointer }
 .rs-back :deep(svg) { transform: scaleX(-1) } /* 왼쪽 화살표 */

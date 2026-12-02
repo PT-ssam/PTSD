@@ -138,10 +138,10 @@ export function mapServerReport(payload, context = {}) {
       && typeof t.transcript === 'string' && Boolean(t.transcript.trim()))
     const tails = turns
       .filter((t) => String(t.kind || '').toUpperCase() === 'FOLLOWUP')
-      .map((t) => ({ text: t.question || '', answer: t.transcript || '답변 없음' }))
+      .map((t) => ({ turnId: t.turnId || null, text: t.question || '', answer: t.transcript || '답변 없음' }))
     const intrs = turns
       .filter((t) => String(t.kind || '').toUpperCase() === 'INTERRUPT')
-      .map((t) => ({ text: t.question || '', answer: t.transcript || '답변 없음', why: t.reason || '' }))
+      .map((t) => ({ turnId: t.turnId || null, text: t.question || '', answer: t.transcript || '답변 없음', why: t.reason || '' }))
 
     tailCount += tails.length
     intrCount += intrs.length
@@ -164,6 +164,7 @@ export function mapServerReport(payload, context = {}) {
       item: itemName,
       scores,
       avg,
+      turnId: mainTurn?.turnId || null,
       text: mainTurn?.question || '',
       answer: mainTurn?.transcript || '답변 없음',
       turns,

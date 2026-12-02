@@ -1,6 +1,10 @@
 package com.ptssam.backendapi.domain.projects.service;
 
 
+import com.ptssam.backendapi.domain.personas.repository.PersonaQueryRepository;
+import com.ptssam.backendapi.domain.personas.repository.PersonaQueryRepository.SessionMemberRow;
+import com.ptssam.backendapi.domain.projects.dto.ProjectDashboardOverviewResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectDashboardOverviewResponse.SessionOverview;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionScore;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
@@ -23,13 +27,18 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -45,6 +54,8 @@ public class ProjectService {
 
     private final ProjectRepository projectRepository;
     private final ProjectFileRepository projectFileRepository;
+    private final PersonaQueryRepository personaQueryRepository;
+    private final ObjectMapper objectMapper;
     private final FileEmbeddingIndexConfiguration fileEmbeddingIndex;
     private final ProjectAnalysisRetryConfiguration analysisRetry;
 
@@ -152,6 +163,44 @@ public class ProjectService {
         return projectRepository.findSessionScores(projectId, userId, mode)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
+    }
+
+    // 대시보드 '종합' 탭용 단건 조회: 평가 완료 회차의 보고서 원문과 참여 심사위원 구성을 배치 쿼리 2회로 묶어 반환한다.
+    public Mono<ProjectDashboardOverviewResponse> getDashboardOverview(long userId, long projectId) {
+        return projectRepository.findDashboardOverviewSessions(projectId, userId)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
+                .flatMap(rows -> {
+                    if (rows.isEmpty()) {
+                        return Mono.just(new ProjectDashboardOverviewResponse(Long.toString(projectId), List.of(), Map.of(), Map.of()));
+                    }
+                    List<Long> sessionIds = rows.stream().map(ProjectRepository.DashboardOverviewSessionRow::sessionId).toList();
+                    Mono<List<SessionMemberRow>> membersMono = personaQueryRepository
+                            .findSessionMembersBySessionIds(projectId, userId, sessionIds).collectList();
+                    Mono<Map<String, String>> fieldsMono = projectRepository.findProjectPersonaFieldNames(projectId, userId);
+                    Mono<Map<String, String>> topicsMono = projectRepository.findProjectQuestionTopics(projectId, userId);
+                    return Mono.zip(membersMono, fieldsMono, topicsMono)
+                            .map(tuple -> {
+                                List<SessionMemberRow> memberRows = tuple.getT1();
+                                Map<String, String> personaFields = tuple.getT2();
+                                Map<String, String> questionTopics = tuple.getT3();
+                                Map<Long, List<SessionMemberRow>> bySession = memberRows.stream()
+                                        .collect(Collectors.groupingBy(SessionMemberRow::sessionId, LinkedHashMap::new, Collectors.toList()));
+                                List<SessionOverview> sessions = rows.stream().map(row -> {
+                                    List<SessionMemberRow> members = bySession.getOrDefault(row.sessionId(), List.of());
+                                    var personas = members.stream().map(SessionMemberRow::member).filter(Objects::nonNull).toList();
+                                    var participants = members.stream()
+                                            .filter(m -> m.participated() && m.member() != null)
+                                            .map(m -> m.member().personaId())
+                                            .toList();
+                                    var reportNode = row.reportJson() == null ? null : objectMapper.readTree(row.reportJson());
+                                    return new SessionOverview(Long.toString(row.sessionId()), row.mode(), row.roundNumber(),
+                                            row.startedAt(), row.endedAt(), row.completedAt(), row.reportVersion(),
+                                            reportNode, personas, participants);
+                                }).toList();
+                                return new ProjectDashboardOverviewResponse(Long.toString(projectId), sessions, personaFields, questionTopics);
+                            });
+                });
     }
 
     // 파일 정보는 DB에서 조회한다. 내 프로젝트에 파일이 없으면 빈 목록, 접근할 수 없으면 404로 처리한다.

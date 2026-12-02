@@ -3,7 +3,7 @@
      칸은 내용만큼만: 좁은 그래프는 고정 폭, 넓게 늘이지 않음 -->
 <template>
   <div class="ov-box">
-  <!-- 백엔드 연결 모드도 목업과 같은 화면: 회차 보고서 + 회차 위원 구성을 받아 같은 모양(res)으로 바꿔 씀 -->
+  <!-- 백엔드 연결 모드도 단건 종합 API(/api/project/{id}/dashboard-overview)로 목업과 동일한 풀 UI(오각형 · 막대 · 낮은 점수 주제) 표시 -->
   <div v-if="liveLoading" class="ov"><section class="ov-card ov-empty">회차 기록을 불러오는 중입니다.</section></div>
   <div v-else-if="liveError" class="ov"><section class="ov-card ov-empty">{{ liveError }}</section></div>
   <div v-else class="ov">
@@ -80,56 +80,68 @@ import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
 import { affinityOf, stanceCount } from '../lib/panel'
 import { mapServerReport } from '../lib/sessionReportData'
 import { seatFromServer } from '../lib/livePanel'
-import { request, sessions as sessionApi } from '../lib/api'
+import { getCachedOverview, setCachedOverview } from '../lib/dashboardData'
+import { projects as projectApi } from '../lib/api'
 import RadarChart from './RadarChart.vue'
 import Icon from './Icon.vue'
 
 const props = defineProps({ p: Object, serverScores: { type: Array, default: null } })
 const isLive = computed(() => Array.isArray(props.serverScores))
-// 백엔드 연결 모드: 회차마다 보고서(질문 · 점수 · 피드백)와 회차 위원 구성(분야 · 직책 · 우호도)을 받아
-// 목업 회차 결과와 같은 모양 { questions: [{ judge, title, scores, text, answer, fb }], setup: { panel } } 으로 바꿈
-const liveCache = new Map() // sessionId → 바꾼 회차 (한 번 받은 회차는 다시 받지 않음)
 const liveRes = ref([])
 const liveLoading = ref(false)
 const liveError = ref('')
-async function loadLiveSession(sessionId) {
-  if (liveCache.has(sessionId)) return liveCache.get(sessionId)
-  const [payload, set] = await Promise.all([
-    sessionApi.report(sessionId),
-    request('GET', `/project/${props.p.id}/sessions/${sessionId}/personas`).catch(() => null),
-  ])
-  if (!payload?.report?.questions) return null // 아직 평가 중 · 실패
-  if (!set) throw new Error('회차 심사위원 구성을 불러오지 못했습니다.') // 구성 없이 저장하면 분야가 비어 계속 빠짐 → 다음에 다시 받음
-  const joined = set.participantPersonaIds?.length ? new Set(set.participantPersonaIds.map(String)) : null // 실제로 참여한 위원만
-  const panel = (set.personas || []).filter((m) => !joined || joined.has(String(m.personaId))).map(seatFromServer)
-  const byId = new Map(panel.map((j) => [String(j.personaId), j]))
-  const rep = mapServerReport(payload)
-  if (!rep) return null
-  const out = {
-    questions: rep.ordered.map((q) => ({ judge: byId.get(String(q.personaId))?.key || '', title: q.title, scores: q.scores, text: q.text, answer: q.answer === '답변 없음' ? '' : q.answer, fb: q.fb })),
+
+function toOverviewResult(s, personaFields = {}, questionTopics = {}) {
+  if (!s?.report) return null
+  const rep = mapServerReport({ status: 'EVALUATED', report: s.report, bookmarkedQuestionRefs: [] })
+  const joined = new Set((s.participantPersonaIds || []).map(String))
+  const seats = (s.personas || []).map(seatFromServer)
+  const panel = joined.size ? seats.filter((x) => joined.has(String(x.personaId))) : seats
+  const byId = new Map(seats.map((x) => [String(x.personaId), x]))
+  return {
+    questions: rep.ordered.map((q) => ({
+      judge: byId.get(String(q.personaId))?.key || personaFields[String(q.personaId)] || '',
+      title: (q.questionRef && questionTopics[q.questionRef]) || q.title,
+      scores: q.scores,
+      text: q.text,
+      answer: q.answer === '답변 없음' ? '' : q.answer,
+      fb: q.fb,
+    })),
     setup: { panel },
   }
-  liveCache.set(sessionId, out)
-  return out
 }
-watch(() => (isLive.value ? props.serverScores.map((r) => r.sessionId).join(',') : ''), async (ids, _, onCleanup) => {
-  if (!isLive.value) return
+
+watch(() => (isLive.value && props.p?.id ? `${props.p.id}:${props.serverScores.map((r) => r.sessionId).join(',')}` : ''), async (cacheKey, _, onCleanup) => {
+  if (!isLive.value || !props.p?.id) return
   let active = true
   onCleanup(() => { active = false })
   liveError.value = ''
-  const list = ids ? ids.split(',') : []
-  if (list.some((id) => !liveCache.has(id))) liveLoading.value = true
+  if (!props.serverScores.length) {
+    liveRes.value = []
+    return
+  }
+  const cached = getCachedOverview(cacheKey)
+  if (cached) {
+    liveRes.value = cached
+    return
+  }
+  liveLoading.value = true
   try {
-    const got = await Promise.allSettled(list.map((id) => loadLiveSession(id)))
+    const data = await projectApi.dashboardOverview(props.p.id)
     if (!active) return
-    liveRes.value = got.filter((x) => x.status === 'fulfilled' && x.value).map((x) => x.value)
-    // 한 회차도 못 받으면 안내 (일부만 실패하면 받은 회차로 보여 줌)
-    const failed = got.filter((x) => x.status === 'rejected')
-    if (list.length && failed.length === list.length) liveError.value = failed[0].reason?.message || '회차 기록을 불러오지 못했습니다.'
+    const pFields = data?.personaFields || {}
+    const qTopics = data?.questionTopics || {}
+    const mapped = (data?.sessions || []).map((s) => toOverviewResult(s, pFields, qTopics)).filter(Boolean)
+    setCachedOverview(cacheKey, mapped)
+    liveRes.value = mapped
+  } catch (e) {
+    if (!active) return
+    liveError.value = e?.message || '회차 기록을 불러오지 못했습니다.'
   } finally {
     if (active) liveLoading.value = false
   }
 }, { immediate: true })
+
 const FIELD_KEYS = ['사업', '기술', '수행', '재무', '운영'] // 5개 분야만 (SUBS 에는 예전 분야 보안 · 도메인이 호환용으로 남아 있음)
 const tpl = computed(() => TEMPLATES[props.p.template])
 const res = computed(() => (isLive.value ? liveRes.value : props.p.sessions.filter((s) => s.report >= 100).map((s) => ({ ...s, ...sessionResult(props.p, s.no) }))))
@@ -153,7 +165,7 @@ const sel = computed(() => {
   const vs = radar.value[1].values
   let best = null
   vs.forEach((v, i) => { if (v != null && (best == null || v < vs[best])) best = i })
-  return best
+  return best ?? 0
 })
 // 고른 분야 상세: 누적 평균 · 처음 회차 평균 · 지표 4개 · 위원 구성 · 가장 낮은 질문 3개
 const fd = computed(() => {
@@ -204,8 +216,8 @@ const repeatAll = computed(() => {
 // 오각형에 넣을 것: 연습량 띠 두께(가장 많이 받은 분야 = 1) · 이름 아래 문항 수 · 반복 약점 수
 const bands = computed(() => { const qn = FIELD_KEYS.map((k) => qs.value.filter((q) => q.judge === k).length); const mx = Math.max(1, ...qn); return qn.map((n) => n / mx) })
 const notes = computed(() => FIELD_KEYS.map((k) => ({ q: qs.value.filter((q) => q.judge === k).length, weak: repeatAll.value.filter((r) => r.judge === k).length })))
-// 분야를 바꾸면 맨 위 주제 하나만 펼친 상태로 (나머지는 접힘, 누르면 펼침)
-watch(() => fd.value?.k, () => { const t = fd.value?.reps[0]?.title; openRep.value = new Set(t ? [t] : []) }, { immediate: true })
+// 처음 열 때와 분야를 바꿀 때는 모두 접힌 상태로 시작 (누르면 펼침)
+watch(() => fd.value?.k, () => { openRep.value = new Set() }, { immediate: true })
 </script>
 
 <style scoped>
@@ -248,8 +260,7 @@ watch(() => fd.value?.k, () => { const t = fd.value?.reps[0]?.title; openRep.val
 .fd-w b { font-size: 14px; font-weight: 800; line-height: 1; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums } .fd-w b.lo { color: var(--bad) }
 .fd-none { margin: 0; font-size: 13px; color: var(--ink3) }
 .hero-l { --rd-max: 330px; min-width: 0; display: flex; flex-direction: column }
-.hero-r { overflow-y: auto; scrollbar-gutter: stable } /* 스크롤바 자리를 늘 비워 둠 */
-.hero-r { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding-left: 28px; border-left: 1px solid var(--line) }
+.hero-r { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 18px; padding-left: 28px; padding-bottom: 16px; border-left: 1px solid var(--line) }
 .fd-enter-active, .fd-leave-active { transition: transform .28s cubic-bezier(.2, .7, .2, 1), opacity .2s }
 .fd-enter-from { transform: translateX(28px); opacity: 0 } .fd-leave-to { transform: translateX(-12px); opacity: 0 }
 .fd-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap }

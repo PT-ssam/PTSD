@@ -2,19 +2,19 @@
 <template>
   <div class="sts">
     <div class="st q"><span class="stn">{{ n(1) }}</span><div class="stb"><div class="sth"><b>질문</b></div><p>{{ q.text }}</p></div></div>
-    <div class="st a"><span class="stn">{{ n(2) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="24" /></div><p>{{ q.answer }}</p></div></div>
-    <template v-if="q.intr">
+    <div class="st a"><span class="stn">{{ n(2) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip v-if="!LIVE || q.turnId" :sec="LIVE ? 0 : 24" :session-id="LIVE ? sno : ''" :turn-id="LIVE ? q.turnId : ''" /></div><p>{{ q.answer }}</p></div></div>
+    <template v-for="(ir, ii) in intrList" :key="`ir-${ii}`">
       <!-- 끼어들기: 주황 (제목 · 사유 · 질문 글) -->
       <div class="st ir"><span class="stn">{{ n(3) }}</span><div class="stb">
-        <div class="sth"><b>끼어들기 · {{ jname(q.intr.judge) }}</b><span class="chip">{{ q.intr.item }}</span></div>
-        <div class="why"><b>끼어든 사유</b>{{ q.intr.why }}</div><p>{{ q.intr.text }}</p></div></div>
-      <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="6" /></div><p>{{ q.intr.answer }}</p></div></div>
+        <div class="sth"><b>끼어들기<template v-if="ir.judge"> · {{ jname(ir.judge) }}</template></b><span v-if="ir.item" class="chip">{{ ir.item }}</span></div>
+        <div v-if="ir.why" class="why"><b>끼어든 사유</b>{{ ir.why }}</div><p>{{ ir.text }}</p></div></div>
+      <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip v-if="!LIVE || ir.turnId" :sec="LIVE ? 0 : 6" :session-id="LIVE ? sno : ''" :turn-id="LIVE ? ir.turnId : ''" /></div><p>{{ ir.answer }}</p></div></div>
     </template>
-    <template v-if="q.tail">
-      <div class="st r tl"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문</b></div><p>{{ q.tail.text }}</p></div></div>
-      <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip :sec="9" /></div><p>{{ q.tail.answer }}</p></div></div>
+    <template v-for="(tl, ti) in tailList" :key="`tl-${ti}`">
+      <div class="st r tl"><span class="stn">{{ n(3) }}</span><div class="stb"><div class="sth"><b>꼬리질문</b></div><p>{{ tl.text }}</p></div></div>
+      <div class="st a"><span class="stn">{{ n(4) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip v-if="!LIVE || tl.turnId" :sec="LIVE ? 0 : 9" :session-id="LIVE ? sno : ''" :turn-id="LIVE ? tl.turnId : ''" /></div><p>{{ tl.answer }}</p></div></div>
     </template>
-    <div class="st f"><span class="stn">{{ n(base + 1) }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p>
+    <div v-if="q.fb || q.better" class="st f"><span class="stn">{{ n(base + 1) }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p>
       <div v-if="q.better" class="better"><b>모범 답안</b><p>{{ q.better }}</p></div></div></div>
     <!-- 지표별 점수: 판단 근거처럼 눌러서 열고 닫음. 지표 이름을 누르면 1~10점 채점 기준 -->
     <div class="qd-ref">
@@ -28,17 +28,23 @@
       </div>
     </div>
     <!-- 판단 근거: 필요할 때만 열어 봄 -->
-    <div v-if="q.refs" class="qd-ref">
+    <div v-if="q.refs?.length" class="qd-ref">
       <button type="button" class="qd-rt" :class="{ on: refOpen }" @click="refOpen = !refOpen"><Icon n="file" :s="14" />판단 근거 {{ q.refs.length }}개<Icon n="down" :s="14" class="qd-ra" /></button>
       <div v-if="refOpen" class="qd-rb">
-        <div v-for="r in q.refs" :key="r.file + r.page" class="refc">
-          <div class="rfh"><Icon n="file" :s="15" /><b>{{ r.file }}</b><span>{{ r.page }}쪽 · {{ r.where }}</span><span class="lk" @click="emit('source', r)">원문 보기<Icon n="ext" :s="13" /></span></div>
-          <p>"{{ r.quote }}"</p>
+        <div v-for="(r, ri) in q.refs" :key="r.label || (r.file + r.page) || ri" class="refc">
+          <template v-if="r.file">
+            <div class="rfh"><Icon n="file" :s="15" /><b>{{ r.file }}</b><span>{{ r.page }}쪽 · {{ r.where }}</span><span v-if="r.source" class="lk" @click="emit('source', r)">원문 보기<Icon n="ext" :s="13" /></span></div>
+            <p>"{{ r.quote }}"</p>
+          </template>
+          <template v-else>
+            <div class="rfh"><Icon n="file" :s="15" /><b>{{ r.label }}</b></div>
+            <p v-if="r.hint">{{ r.hint }}</p>
+          </template>
         </div>
       </div>
     </div>
     <!-- 질문 평가: 좋아요 · 별로예요만 (2026-11-20 세부 이유 없앰). 평가는 저장만 하고, 다음 회차 반영은 질문 생성 서버에서 -->
-    <div v-if="p" class="qd-rate">
+    <div v-if="p && !LIVE" class="qd-rate">
       <div class="qd-rr">
         <b>이 질문 어땠나요?</b>
         <button type="button" class="qd-rv up" :class="{ on: rate?.v === 'up' }" aria-label="좋아요" @click="rateQuestion(p, q.title, 'up', sno)"><Icon n="thumbup" :s="16" /></button>
@@ -51,18 +57,21 @@
 <script setup>
 import { seatName } from '../lib/panel'
 import { computed, ref } from 'vue'
+import { LIVE } from '../lib/mode'
 import { METRICS, judgeOf } from '../lib/templates'
 import { LOW } from '../lib/scoring'
 import { RUBRIC } from '../lib/rubric'
 import { qRate, rateQuestion } from '../lib/store'
 import PlayChip from './PlayChip.vue'
 import Icon from './Icon.vue'
-const props = defineProps({ q: Object, tpl: Object, seats: Array, p: Object, sno: Number })
+const props = defineProps({ q: Object, tpl: Object, seats: Array, p: Object, sno: [Number, String] })
 const emit = defineEmits(['source', 'rubric'])
 // 이번 회차에 앉은 심사위원 자리
-const judges = computed(() => props.seats || props.tpl.judges)
-const jname = (k) => judgeOf(props.tpl, k).name
-const base = computed(() => 2 + (props.q.intr || props.q.tail ? 2 : 0))
+const judges = computed(() => props.seats || props.tpl?.judges || [])
+const jname = (k) => (props.tpl ? judgeOf(props.tpl, k).name : (k || '심사위원'))
+const intrList = computed(() => (Array.isArray(props.q.intrs) ? props.q.intrs : (props.q.intr ? [props.q.intr] : [])))
+const tailList = computed(() => (Array.isArray(props.q.tails) ? props.q.tails : (props.q.tail ? [props.q.tail] : [])))
+const base = computed(() => 2 + (intrList.value.length || tailList.value.length ? 2 : 0))
 const n = (x) => x
 const refOpen = ref(false)
 const mxOpen = ref(false)
@@ -71,7 +80,8 @@ const rate = computed(() => (props.p ? qRate(props.p, props.q.title) : null))
 function reason(m) {
   const v = props.q.scores[m]
   if (v == null) return '사실 주장이 없어 채점하지 않았습니다.'
-  return props.q.reasons?.[m] || RUBRIC[m][v - 1]
+  const idx = Math.max(0, Math.min(9, Math.round(v) - 1))
+  return props.q.reasons?.[m] || RUBRIC[m][idx]
 }
 </script>
 

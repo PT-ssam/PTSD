@@ -150,6 +150,7 @@ export const projects = {
   complete: (id) => request('POST', `/project/${id}/complete`),
   retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
   sessionScores: (id, mode) => request('GET', `/project/${id}/session-scores${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`),
+  dashboardOverview: (id) => request('GET', `/project/${encodeURIComponent(id)}/dashboard-overview`),
 }
 
 export const fieldData = {
@@ -205,6 +206,17 @@ export const sessions = {
   create: (body) => request('POST', '/sessions', { body }),
   ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
   report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
+  async turnAudio(sessionId, turnId, retried = false) {
+    const url = `${BASE}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/audio`
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+    const res = await fetch(url, { headers, credentials: 'include' })
+    if (res.status === 401 && !retried && (await refreshOnce())) {
+      return sessions.turnAudio(sessionId, turnId, true)
+    }
+    if (res.status === 404) return null
+    if (!res.ok) throw new ApiError(res.status, '녹음 파일을 불러오지 못했습니다.', null)
+    return res.blob()
+  },
 }
 
 const bookmarkChangeHandlers = new Set()
