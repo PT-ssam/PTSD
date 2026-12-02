@@ -149,7 +149,8 @@ export function mapServerReport(payload, context = {}) {
     const scores = extractQuestionScores(q.scores)
     const avg = meanNonNull(scores)
     const itemName = (q.itemKey && itemNameByKey.get(q.itemKey)) || q.itemKey || ''
-    const who = q.askedByPersonaName || (q.askedByPersonaId ? `심사위원 ${q.askedByPersonaId}` : '심사위원')
+    // 보고서에는 위원 번호만 옴 → 회차 위원 구성(context.personaNames)으로 '재무 위원 (대학교수)'. 못 받으면 번호 그대로
+    const who = context.personaNames?.get(String(q.askedByPersonaId)) || q.askedByPersonaName || (q.askedByPersonaId ? `심사위원 ${q.askedByPersonaId}` : '심사위원')
     const refs = (Array.isArray(q.evidence) ? q.evidence : []).map(formatEvidenceRef).filter(Boolean)
 
     return {
@@ -238,4 +239,23 @@ export function mapServerReport(payload, context = {}) {
     bad,
     todo,
   }
+}
+
+// 회차 위원 구성(GET /project/{id}/sessions/{sessionId}/personas) → personaId별 표기 '재무 위원 (대학교수)'
+//   같은 분야가 여럿이면 '재무 위원 1 (대학교수)'처럼 번호를 붙임
+export function personaNameMap(set) {
+  const joined = set?.participantPersonaIds?.length ? new Set(set.participantPersonaIds.map(String)) : null // 실제로 참여한 위원만 번호를 셈
+  const list = [...(set?.personas || [])].filter((m) => !joined || joined.has(String(m.personaId))).sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+  const total = {}
+  for (const m of list) { const f = m.field?.name || ''; total[f] = (total[f] || 0) + 1 }
+  const seen = {}
+  const out = new Map()
+  for (const m of list) {
+    const f = m.field?.name || ''
+    seen[f] = (seen[f] || 0) + 1
+    const base = f ? `${f} 위원${total[f] > 1 ? ' ' + seen[f] : ''}` : m.name || '심사위원'
+    const rank = m.position?.name
+    out.set(String(m.personaId), rank ? `${base} (${rank})` : base)
+  }
+  return out
 }

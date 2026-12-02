@@ -26,7 +26,7 @@ export const OLD_RANK = { '대학 교수': '대학교수', '발주기관 담당�
 // 신규 5개 대분야(사업·기술·수행·재무·운영) + 구(보안·도메인) 표시 호환
 export const SUBS = {
   사업: ['필요성·목적', '대상·요구', '목표·성과', '범위·결과물'],
-  기술: ['기술 요구 검토'],
+  기술: ['클라우드 아키텍처', '데이터 연계', 'AI 모델 운영', '보안 설계'], // 목업 예시. 실제는 서버가 RFP에서 3~6개 뽑아 줌(없으면 '기술 요구 검토')
   수행: ['인력·자원', '일정·절차', '책임·변경관리'],
   재무: ['사업비 산정', '비용누락·변동', '경제성·효과'],
   운영: ['인수·전환', '교육·활용', '유지·지원'],
@@ -106,6 +106,8 @@ export function seatName(panel, seat) {
   const same = panel.filter((j) => j.key === seat.key)
   return `${seat.key} 위원${same.length > 1 ? ' ' + (same.indexOf(seat) + 1) : ''}`
 }
+// 화면 표기: '재무 위원 (대학교수)' (세부분야는 따로 적지 않음)
+export const withRank = (name, j) => (j?.rank ? `${name} (${j.rank})` : name)
 // 질문하는 자리: 그 분야 위원(여럿이면 첫 번째). 없으면 첫 자리가 대신 묻습니다.
 export const askerIndex = (panel, key) => Math.max(0, panel.findIndex((j) => j.key === key))
 
@@ -129,7 +131,7 @@ export function stanceCount(panel) {
   return [...counts.values()].sort((a, b) => a.level - b.level)
 }
 export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
-// 완전히 같은 심사위원: 분야 · 세부 분야 · 직책 · 우호도 · 성별이 모두 같음 (얼굴 그림은 달라도 같은 위원으로 봄)
+// 완전히 같은 심사위원: 분야 · 세부분야 · 직책 · 우호도 · 성별이 모두 같음 (얼굴 그림은 달라도 같은 위원으로 봄)
 //   genderOf(avatarId): 얼굴의 성별
 export const sameJudge = (a, b, genderOf) => a.key === b.key && subsKey(a) === subsKey(b) && a.rank === b.rank &&
   (affinityCodeOf(a) ?? a.stance) === (affinityCodeOf(b) ?? b.stance) && genderOf(a.avatarId) === genderOf(b.avatarId)

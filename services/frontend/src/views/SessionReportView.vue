@@ -137,7 +137,7 @@
               <dt class="tla">꼬리 답변</dt><dd class="tla">{{ t.answer }}</dd>
             </template>
             <template v-for="(ir, ii) in q.intrs" :key="`i-${ii}`">
-              <dt>끼어들기</dt><dd>{{ ir.text }}<template v-if="ir.why"> <span class="mut">({{ ir.why }})</span></template><br><span class="mut">답변: </span>{{ ir.answer }}</dd>
+              <dt class="ir">끼어들기</dt><dd class="ir">{{ ir.text }}<template v-if="ir.why"> <span class="mut">({{ ir.why }})</span></template><br><span class="mut">답변: </span>{{ ir.answer }}</dd>
             </template>
             <template v-if="q.fb"><dt class="fb">피드백</dt><dd class="fb">{{ q.fb }}</dd></template>
             <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
@@ -157,10 +157,18 @@
       <!-- 6. 다음 연습 -->
       <section v-if="serverVm.todo.length">
         <h2><i>6</i>다음 연습에서 집중할 곳</h2>
-        <ol class="rp-todo"><li v-for="t in serverVm.todo" :key="t.h"><b>{{ t.h }}</b><small v-if="t.d">{{ t.d }}</small></li></ol>
+        <ol class="rp-todo"><li v-for="t in serverVm.todo" :key="t.h"><b>{{ t.h }}</b><small v-if="t.d"> · {{ t.d }}</small></li></ol>
       </section>
 
-      <footer class="rp-ft">PTSD · 제안 발표 질의응답 모의심사 - 점수는 지표 4개(정확성 · 논리성 · 설득력 · 대응태도) 평균, 10점 만점. {{ LOW }}점 미만은 붉은색.</footer>
+      <!-- 맨 아래 안내: 누적 보고서와 같은 모양 (쪽 아래 끝, 줄마다 하나씩) -->
+      <footer class="rp-ft">
+        <b>PTSD · 제안 발표 질의응답 모의심사</b>
+        <ul>
+          <li>점수: 지표 4개(정확성 · 논리성 · 설득력 · 대응태도)의 평균, 10점 만점</li>
+          <li>지표 점수: 심사위원 채점에서 최고 · 최저를 뺀 평균</li>
+          <li>빨간 점수: {{ LOW }}점 미만</li>
+        </ul>
+      </footer>
     </article>
   </div>
 
@@ -238,7 +246,7 @@
       <section>
         <h2><i>3</i>심사위원별 결과</h2>
         <table class="rp-t ctr">
-          <thead><tr><th>위원</th><th>우호도</th><th>세부 분야 · 직책</th><th>질문</th><th>받은 평균</th><th>가장 어려웠던 질문</th></tr></thead>
+          <thead><tr><th>위원</th><th>우호도</th><th>세부분야 · 직책</th><th>질문</th><th>받은 평균</th><th>가장 어려웠던 질문</th></tr></thead>
           <tbody>
             <tr v-for="j in judges" :key="j.id">
               <td class="b">{{ j.name }}</td>
@@ -277,7 +285,7 @@
               <dt>질문</dt><dd>{{ q.text }}</dd>
               <dt>내 답변</dt><dd>{{ q.answer }}</dd>
               <template v-if="q.tail"><dt class="tl">꼬리질문</dt><dd class="tl"><b>{{ q.tail.text }}</b></dd><dt class="tla">꼬리 답변</dt><dd class="tla">{{ q.tail.answer }}</dd></template>
-              <template v-if="q.intr"><dt>끼어들기</dt><dd>{{ q.intr.text }} <span class="mut">({{ q.intr.why }})</span><br><span class="mut">답변: </span>{{ q.intr.answer }}</dd></template>
+              <template v-if="q.intr"><dt class="ir">끼어들기</dt><dd class="ir">{{ q.intr.text }} <span class="mut">({{ q.intr.why }})</span><br><span class="mut">답변: </span>{{ q.intr.answer }}</dd></template>
               <dt class="fb">피드백</dt><dd class="fb">{{ q.fb }}</dd>
               <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
               <template v-if="q.refs?.length"><dt>근거</dt><dd>{{ q.refs.map((r) => `${r.file} ${r.page}쪽`).join(' · ') }}</dd></template>
@@ -288,10 +296,18 @@
       <!-- 6. 다음 연습 -->
       <section>
         <h2><i>6</i>다음 연습에서 집중할 곳</h2>
-        <ol class="rp-todo"><li v-for="t in todo" :key="t.h"><b>{{ t.h }}</b><small v-if="t.d">{{ t.d }}</small></li></ol>
+        <ol class="rp-todo"><li v-for="t in todo" :key="t.h"><b>{{ t.h }}</b><small v-if="t.d"> · {{ t.d }}</small></li></ol>
       </section>
 
-      <footer class="rp-ft">PTSD · 제안 발표 질의응답 모의심사 - 점수는 지표 4개(정확성 · 논리성 · 설득력 · 대응태도) 평균, 10점 만점. 지표 점수는 심사위원 채점에서 최고 · 최저를 뺀 평균, {{ LOW }}점 미만은 붉은색.</footer>
+      <!-- 맨 아래 안내: 누적 보고서와 같은 모양 (쪽 아래 끝, 줄마다 하나씩) -->
+      <footer class="rp-ft">
+        <b>PTSD · 제안 발표 질의응답 모의심사</b>
+        <ul>
+          <li>점수: 지표 4개(정확성 · 논리성 · 설득력 · 대응태도)의 평균, 10점 만점</li>
+          <li>지표 점수: 심사위원 채점에서 최고 · 최저를 뺀 평균</li>
+          <li>빨간 점수: {{ LOW }}점 미만</li>
+        </ul>
+      </footer>
     </article>
   </div>
 </template>
@@ -305,7 +321,8 @@ import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
 import { bookmarks, sessions } from '../lib/api'
-import { mapServerReport, minScoreInfo } from '../lib/sessionReportData'
+import { mapServerReport, minScoreInfo, personaNameMap } from '../lib/sessionReportData'
+import { request } from '../lib/api'
 import Icon from '../components/Icon.vue'
 
 const route = useRoute()
@@ -346,6 +363,26 @@ watch([() => route.params.sessionId, retry], ([sessionId], _, onCleanup) => {
   load()
 }, { immediate: true })
 
+// 위원 이름: 보고서엔 번호만 있어서 회차 위원 구성을 따로 받음. projectId가 없으면(알림 등) 내 제안 중 회차가 있는 곳에서 찾음
+const personaNames = ref(null)
+// 새로고침 직후엔 제안 목록이 아직 없을 수 있어 목록 개수도 함께 봄
+watch([() => route.params.sessionId, () => store.proposals.length], async ([sessionId], _, onCleanup) => {
+  if (!sessionId || personaNames.value?.sid === sessionId) return
+  personaNames.value = null
+  let active = true
+  onCleanup(() => { active = false })
+  const given = route.query.projectId
+  const ids = given ? [given] : store.proposals.filter((x) => x.live && x.sessionCount).map((x) => x.id)
+  for (const pid of ids) {
+    try {
+      const set = await request('GET', `/project/${pid}/sessions/${sessionId}/personas`)
+      if (active) personaNames.value = Object.assign(personaNameMap(set), { sid: sessionId })
+      return
+    } catch { /* 이 제안의 회차가 아님 · 못 받으면 번호로 표시 */ }
+    if (!active) return
+  }
+}, { immediate: true })
+
 async function toggleBookmark(questionRef) {
   const report = serverResult.value
   const pending = pendingBookmarks.value
@@ -373,6 +410,7 @@ const serverVm = computed(() => {
   return mapServerReport(serverResult.value, {
     projectName: route.query.projectName || '',
     roundNumber: route.query.round ? Number(route.query.round) : null,
+    personaNames: personaNames.value,
   })
 })
 
@@ -409,6 +447,7 @@ const items = computed(() => [...res.value.items].sort((a, b) => b.pts - a.pts))
 
 const judges = computed(() => {
   const panel = res.value.setup.panel
+  const order = (k) => panel.findIndex((x) => x.key === k) // 분야가 처음 나온 순서
   return panel.map((j) => {
     const qs = res.value.questions.filter((q) => q.judge === j.key)
     const all = nn(qs.flatMap((q) => q.scores))
@@ -417,7 +456,7 @@ const judges = computed(() => {
       avg: all.length ? avgOf(all) : null,
       hard: [...qs].sort((a, b) => meanOf(a.scores) - meanOf(b.scores))[0],
     }
-  })
+  }).sort((a, b) => order(a.key) - order(b.key)) // 같은 분야 위원끼리 붙여서 (위원이 많을 때 보기 쉽게)
 })
 
 const todo = computed(() => {
@@ -448,31 +487,31 @@ const print = () => window.print()
 .rp-seg button { height: 28px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: #c3c1dc; font: 600 13px Pretendard, sans-serif; cursor: pointer }
 .rp-seg button.on { background: #fff; color: #1c1a33 }
 /* A4 종이 */
-.rp { width: 210mm; min-height: 297mm; margin: 24px auto 0; background: #fff; color: #1c1a33; padding: 16mm 15mm; font-family: Pretendard, sans-serif; font-size: 11.5px; line-height: 1.55; word-break: keep-all; text-wrap: pretty; box-shadow: 0 10px 30px -12px rgba(20, 10, 60, .35) }
+.rp { display: flex; flex-direction: column; width: 210mm; min-height: 297mm; margin: 24px auto 0; background: #fff; color: #1c1a33; padding: 16mm 15mm; font-family: Pretendard, sans-serif; font-size: 12.5px; line-height: 1.55; word-break: keep-all; text-wrap: pretty; box-shadow: 0 10px 30px -12px rgba(20, 10, 60, .35) }
 .rp-hd { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding-bottom: 10px; border-bottom: 2px solid #1c1a33; margin-bottom: 14px }
 .rp-kind { font-size: 11px; font-weight: 700; color: #5b2ee6; letter-spacing: .04em; margin: 0 0 4px }
 .rp-hd h1 { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -.01em }
 .rp-sub { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: #4a4866 }
-.rp-meta { border-collapse: collapse; font-size: 10.5px }
-.rp-meta th { text-align: left; color: #7a7894; font-weight: 600; padding: 1px 10px 1px 0; white-space: nowrap }
+.rp-meta { border-collapse: collapse; font-size: 11.5px }
+.rp-meta th { text-align: left; color: #55536e; font-weight: 600; padding: 1px 10px 1px 0; white-space: nowrap }
 .rp-meta td { padding: 1px 0; white-space: nowrap }
 section { margin-top: 16px; break-inside: avoid }
 h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 800; margin: 0 0 8px }
 h2 i { font-style: normal; width: 20px; height: 20px; border-radius: 50%; background: #5b2ee6; color: #fff; font-size: 11px; display: inline-flex; align-items: center; justify-content: center }
-h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
+h2 small { font-size: 12px; font-weight: 500; color: #55536e }
 .rp-top { display: grid; grid-template-columns: 150px 1fr; gap: 8px }
 .rp-total { border-radius: 8px; padding: 8px 12px; background: #1c1a33; color: #fff }
 .rp-total span { display: block; font-size: 11px; color: #c3c1dc; font-weight: 600 }
 .rp-total b { font-size: 30px; font-weight: 800 }
-.rp-total b small { font-size: 12px; color: #a9a7bf; margin-left: 2px }
-.rp-total em { display: block; font-style: normal; font-size: 10.5px }
+.rp-total b small { font-size: 12px; color: #77758f; margin-left: 2px }
+.rp-total em { display: block; font-style: normal; font-size: 11.5px }
 .rp-total .up { color: #6fe0a1 !important } .rp-total .dn { color: #ff8da1 !important }
 .rp-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px }
 .rp-kpi { border: 1px solid #e6e4ef; border-radius: 8px; padding: 8px 12px }
-.rp-kpi span { display: block; font-size: 11px; color: #7a7894; font-weight: 600 }
+.rp-kpi span { display: block; font-size: 12px; color: #55536e; font-weight: 600 }
 .rp-kpi b { font-size: 24px; font-weight: 800 }
-.rp-kpi b small { font-size: 12px; color: #a9a7bf; margin-left: 2px }
-.rp-kpi em { display: block; font-style: normal; font-size: 10.5px; color: #7a7894 }
+.rp-kpi b small { font-size: 12px; color: #77758f; margin-left: 2px }
+.rp-kpi em { display: block; font-style: normal; font-size: 11.5px; color: #55536e }
 .rp-kpi b.t { font-size: 18px; display: block; margin: 2px 0 }
 .rp-kpi.lo { border-color: #f5c2cc; background: #fdecef } .rp-kpi.lo b { color: #d92d4b }
 .up { color: #16924f !important } .dn { color: #d92d4b !important }
@@ -482,8 +521,8 @@ h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
 .rp-box.ok { background: #eaf7ef } .rp-box.ok > b { color: #16924f }
 .rp-box.bad { background: #fdecef } .rp-box.bad > b { color: #d92d4b }
 .rp-box ol { margin: 4px 0 0; padding-left: 18px }
-.rp-box small { color: #7a7894 }
-.rp-t { width: 100%; border-collapse: collapse; font-size: 10.5px }
+.rp-box small { color: #55536e }
+.rp-t { width: 100%; border-collapse: collapse; font-size: 12px }
 .rp-t th { background: #f4f3f9; color: #4a4866; font-weight: 700; padding: 5px 6px; border-top: 1px solid #d6d3e4; border-bottom: 1px solid #d6d3e4; text-align: left; white-space: nowrap }
 .rp-t td { padding: 5px 6px; border-bottom: 1px solid #ecebf3; vertical-align: top }
 .rp-t tr.cur td { background: #f4f0ff; font-weight: 700 }
@@ -492,30 +531,30 @@ h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
 .rp-t .b { font-weight: 700 }
 .rp-t .lo { color: #d92d4b; font-weight: 700; background: #fdecef }
 .rp-t .hi { color: #16924f }
-.rp-st { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: #f0eff5; color: #4a4866 }
+.rp-st { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: #f0eff5; color: #4a4866 }
 .rp-state { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; font-size: 14px; color: #4a4866 }
 .rp-ref + .rp-ref { margin-top: 4px }
 .rp-st.friendly { background: #eaf7ef; color: #16924f }
 .rp-st.hostile { background: #fdecef; color: #d92d4b }
-.mut { color: #a9a7bf }
+.mut { color: #6c6a85 }
 .rp-todo { margin: 0; padding-left: 18px }
 .rp-todo li { margin-bottom: 7px }
-.rp-todo li b { display: block; font-weight: 700 }
-.rp-todo li small { display: block; color: #7a7894; font-size: 10.5px }
+.rp-todo li b { font-weight: 700 }
+.rp-todo li small { color: #55536e; font-size: 12px } /* 제목 옆 한 줄로 */
 .rp-qs { break-inside: auto }
 .rp-q { border: 1px solid #e6e4ef; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; break-inside: avoid }
 .rp-qh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid #ecebf3; margin-bottom: 6px }
 .rp-qh .qn { font-weight: 800; color: #5b2ee6 }
-.rp-qh .who { color: #7a7894; font-size: 10.5px }
+.rp-qh .who { color: #55536e; font-size: 11.5px }
 .rp-qh .sc { margin-left: auto; display: flex; gap: 4px }
-.rp-qh .sc i { font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 5px; background: #f4f3f9; color: #4a4866 }
+.rp-qh .sc i { font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 5px; background: #f4f3f9; color: #4a4866 }
 .rp-qh .sc i.lo { background: #fdecef; color: #d92d4b; font-weight: 700 }
-.dfc { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 10px }
+.dfc { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px }
 .dfc.easy { background: #e6f4ea; color: #137333 }
 .dfc.mid { background: #fef7e0; color: #b06000 }
 .dfc.hard { background: #fce8e6; color: #c5221f }
 .rp-q dl { display: grid; grid-template-columns: 72px 1fr; gap: 3px 10px; margin: 0 }
-.rp-q dt { color: #7a7894; font-weight: 700; font-size: 10.5px }
+.rp-q dt { color: #55536e; font-weight: 700; font-size: 11.5px }
 .rp-q dd { margin: 0 }
 .rp-q .hl { color: #5b2ee6 }
 .rp-q dd.hl { background: #f4f0ff; border-radius: 4px; padding: 2px 6px; color: #1c1a33 }
@@ -526,8 +565,12 @@ h2 small { font-size: 11px; font-weight: 500; color: #7a7894 }
 .rp-q dd.tl b { color: #2741a8; font-weight: 700 }
 /* 꼬리 답변: 피드백처럼 굵지 않은 파란 글자만 */
 .rp-q dt.tla { color: #2741a8 }
+.rp-q dt.ir, .rp-q dd.ir { color: #b8652f } .rp-q dd.ir .mut { color: #6c6a85 } /* 끼어들기 = 차분한 주황, 사유는 회색 (회차 결과 화면과 같게) */
 .rp-q dd.tla { color: #2741a8 }
-.rp-ft { margin-top: 18px; padding-top: 8px; border-top: 1px solid #e6e4ef; font-size: 9.5px; color: #a9a7bf }
+.rp-ft { margin-top: auto; padding-top: 10px; border-top: 1px solid #e6e4ef; font-size: 11px; line-height: 1.7; color: #55536e } /* 쪽 아래 끝 */
+.rp > section:last-of-type { margin-bottom: 24px }
+.rp-ft b { display: block; margin-bottom: 2px; font-size: 11.5px; color: #3e3c58 }
+.rp-ft ul { margin: 0; padding-left: 14px }
 @media print {
   /* 종이 여백 0: 브라우저가 위아래에 찍는 주소 · 날짜 · 제목 줄이 생기지 않게.
      대신 보고서 상자 안 여백을 쪽마다 다시 넣음(clone) → 둘째 쪽부터도 위아래 여백이 있어 글이 잘려 보이지 않음 */

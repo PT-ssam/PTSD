@@ -2,7 +2,8 @@
 <template>
   <Teleport to="body">
     <div class="dp" :style="pos" @click.stop>
-      <ul v-if="single || items.length" :role="single ? 'radiogroup' : undefined" :aria-label="single ? '현장데이터 연결' : undefined">
+      <!-- 고를 자료가 없으면 '연결 안 함'도 숨김 (안내 글과 현장데이터 관리만) -->
+      <ul v-if="items.length" :role="single ? 'radiogroup' : undefined" :aria-label="single ? '현장데이터 연결' : undefined">
         <li v-if="single">
           <label><input type="radio" name="session-field-data" :checked="!modelValue.length" @change="toggle(null)" /><span><b>연결 안 함</b></span></label>
         </li>
@@ -64,7 +65,7 @@ input { margin-top: 3px; accent-color: var(--pri); width: 15px; height: 15px; fl
 label span { display: flex; flex-direction: column; min-width: 0 }
 label b { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 label small { font-size: 12px; color: var(--ink3) }
-.dp-none { margin: 0; padding: 14px 8px; font-size: 13px; color: var(--ink3) }
-.dp-go { margin-top: 6px; width: 100%; height: 38px; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; padding: 2px 0 0; background: none; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--chipT); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px }
+.dp-none { margin: 0; padding: 12px 8px; font-size: 13px; line-height: 1.5; color: var(--ink3); text-align: center }
+.dp-go { margin-top: 4px; width: 100%; height: 36px; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; padding: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--chipT); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px }
 .dp-go:hover { background: var(--soft) }
 </style>

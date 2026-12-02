@@ -6,7 +6,7 @@ import { TEMPLATES, METRICS } from './templates.js'
 import { defaultPanel, intensity, affinityOf, askerIndex } from './panel.js'
 
 export const MAX = 10
-export const LOW = 6 // 이 점수 미만이면 약점으로 표시
+export const LOW = 7 // 이 점수 미만이면 약점으로 표시 (12/2: 6 → 7. 10점 만점에 과반을 조금 넘는 선)
 
 export function trimmed(scores) {
   // 심사위원이 3명보다 적으면(분야를 골라 연습한 경우) 빼지 않고 평균만 냅니다.

@@ -1,6 +1,6 @@
-// 백엔드 연결 모드: 심사위원 구성 불러오기 · 세부 분야 · 한 번에 저장 · 질문 생성 상태
+// 백엔드 연결 모드: 심사위원 구성 불러오기 · 세부분야 · 한 번에 저장 · 질문 생성 상태
 //   - 구성: 최근에 시작한 회차의 구성(없으면 자료 분석 때 만든 최초 5명)
-//   - 세부 분야: 제안마다 다름 (GET /project/{id}/persona-specialties)
+//   - 세부분야: 제안마다 다름 (GET /project/{id}/persona-specialties)
 //   - 저장: '확인' 한 번에 전체 명단을 보냄 (POST /project/{id}/persona-sets) → 새 구성 ID
 //   - 바뀐 위원이 있으면 서버가 질문을 다시 만들고, 상태(GET …/persona-sets/{id}/status)가 끝날 때까지 '질문 생성 중'
 import { markRegen } from './prepProgress.js'
@@ -84,7 +84,7 @@ export async function loadLivePrep(p) {
   }
 }
 
-// 세부 분야: 제안별로 받아 둠. specialties[제안 id][분야 이름] = [{ specialtyId, name }]
+// 세부분야: 제안별로 받아 둠. specialties[제안 id][분야 이름] = [{ specialtyId, name }]
 export const specialties = reactive({})
 export async function loadSpecialties(p, options) {
   const rows = await request('GET', `/project/${p.id}/persona-specialties`)

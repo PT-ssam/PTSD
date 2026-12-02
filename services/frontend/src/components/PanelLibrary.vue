@@ -1,6 +1,6 @@
 <!-- 심사위원 구성 불러오기: 기록(이 제안 회차) · 내 구성 · 공유 구성(회사 사람들이 저장한 구성)을 탭으로.
      불러오면 지금 심사위원 설정에 복사됨(원본은 그대로). 내가 만든 구성만 지울 수 있음.
-     같은 분야 위원은 한 칩으로 묶어 '재무 2'처럼 보여 줌(마우스를 올리면 세부 분야 · 직책). 목업 시안: 공유 API 연결 전 -->
+     같은 분야 위원은 한 칩으로 묶어 '재무 2'처럼 보여 줌(마우스를 올리면 세부분야 · 직책). 목업 시안: 공유 API 연결 전 -->
 <template>
   <Modal title="심사위원 구성 불러오기" :sub="p.name" icon="users" :width="980" body-class="jfix" @close="emit('closeAll')"><!-- X: 설정 창까지 모두 닫기 / 이전: 심사위원 설정으로 -->
     <div class="pl-bar">
@@ -21,7 +21,7 @@
           <span v-if="k.mode" class="pl-badge" :class="k.mode">{{ MODES[k.mode].label }}</span>
           <b>{{ k.mode ? `${k.seq}회차` : k.name }}</b>
           <!-- 내 구성: 날짜 · 인원만 / 공유 구성: 만든 사람도 -->
-          <small>{{ tab === 'shared' ? `${k.ownerName} · ` : '' }}{{ fmtMD(k.at) }} · {{ k.panel.length }}명</small>
+          <small>{{ tab === 'shared' ? `${k.ownerName} · ` : '' }}{{ fmtMD(k.at) }} · {{ k.panel.length }}인</small>
           <span class="pl-act">
             <button v-if="!k.mode && k.ownerEmail === store.user?.email" class="pl-del" :aria-label="`${k.name} 지우기`" @click="dropping = dropping === k.id ? null : k.id"><Icon n="x" :s="15" /></button>
             <button class="btn sm pri" @click="emit('load', k)">불러오기</button>

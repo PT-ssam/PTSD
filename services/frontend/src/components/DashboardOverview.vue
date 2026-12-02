@@ -30,7 +30,7 @@
         <div class="fd-sec"><b>전체 회차 기록</b></div>
         <ul class="fd-w" style="margin-top: 8px">
           <li v-for="r in [...liveSummary.all.list].reverse()" :key="r.sessionId">
-            <button type="button" class="rw" @click="router.push({ name: 'server-report', params: { sessionId: r.sessionId } })">
+            <button type="button" class="rw" @click="router.push({ name: 'server-report', params: { sessionId: r.sessionId }, query: { projectId: p.id } })">
               <span>{{ MODES[r.mode].label }} {{ r.roundNumber }}회차</span>
               <em class="cnt">{{ r.questionCount != null ? `질문 ${r.questionCount}개` : '평가 완료' }}</em>
               <b :class="{ lo: r.average != null && r.average < LOW }">{{ formatMetric(r.average) }}</b>
@@ -79,10 +79,10 @@
             </div>
             <div>
           <!-- 이 분야 위원 구성 -->
-          <div class="fd-sec"><b>위원 구성</b></div>
+          <div class="fd-sec"><b>심사위원 구성</b></div>
           <dl class="fd-pn">
-            <dt>우호도</dt><dd><span v-for="s in fd.st" :key="s.code" :class="s.key"><i />{{ s.k }} {{ s.n }}명</span></dd>
-            <dt>직책</dt><dd><span v-for="r in fd.rankList" :key="r[0]" class="rk">{{ r[0] }} {{ r[1] }}명</span></dd>
+            <dt>우호도</dt><dd><span v-for="s in fd.st" :key="s.code" :class="s.key"><i />{{ s.k }} {{ s.n }}인</span></dd>
+            <dt>직책</dt><dd><span v-for="r in fd.rankList" :key="r[0]" class="rk">{{ r[0] }} {{ r[1] }}인</span></dd>
           </dl>
             </div>
           </div>
@@ -113,7 +113,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, LOW, meanOf, minScore, nn } from '../lib/scoring'
-import { MODES, SUBS, affinityOf, stanceCount } from '../lib/panel'
+import { MODES, affinityOf, stanceCount } from '../lib/panel'
 import { formatMetric, summarizeScores } from '../lib/dashboardData'
 import RadarChart from './RadarChart.vue'
 import Icon from './Icon.vue'
@@ -121,7 +121,7 @@ import Icon from './Icon.vue'
 const router = useRouter()
 const props = defineProps({ p: Object, serverScores: { type: Array, default: null } })
 const liveSummary = computed(() => (Array.isArray(props.serverScores) ? summarizeScores(props.serverScores) : null))
-const FIELD_KEYS = Object.keys(SUBS)
+const FIELD_KEYS = ['사업', '기술', '수행', '재무', '운영'] // 5개 분야만 (SUBS 에는 예전 분야 보안 · 도메인이 호환용으로 남아 있음)
 const tpl = computed(() => TEMPLATES[props.p.template])
 const res = computed(() => props.p.sessions.filter((s) => s.report >= 100).map((s) => ({ ...s, ...sessionResult(props.p, s.no) })))
 const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10)
@@ -138,7 +138,7 @@ const pick = ref(null)
 const openRep = ref(new Set()) // 펼친 주제들
 const toggleRep = (t) => { const n = new Set(openRep.value); n.has(t) ? n.delete(t) : n.add(t); openRep.value = n }
 // 지표별 보완 방법 (한 줄)
-const TIPS = ['제안서 수치 · 쪽수를 근거로 짚어 답하세요.', '결론 → 근거 → 예시 순서로 말하세요.', '발주기관이 얻는 효과를 먼저 말하세요.', '반박이 와도 차분히 요점을 다시 정리하세요.']
+const TIPS = ['제안서의 수치를 근거로 짚어 답하세요.', '결론 → 근거 → 예시 순서로 말하세요.', '발주기관이 얻는 효과를 먼저 말하세요.', '반박이 와도 차분히 요점을 다시 정리하세요.']
 const sel = computed(() => {
   if (pick.value != null) return pick.value
   const vs = radar.value[1].values
@@ -223,7 +223,7 @@ watch(() => fd.value?.k, () => { const t = fd.value?.reps[0]?.title; openRep.val
 .fd-w .rd { margin: 0 6px 10px; padding: 12px 14px; border-radius: 10px; background: var(--soft); display: flex; flex-direction: column; gap: 6px }
 .fd-w .rd p { margin: 0; display: grid; grid-template-columns: 46px minmax(0, 1fr); column-gap: 8px; font-size: 12.5px; line-height: 1.6; color: var(--ink2) } /* 이름표(질문 · 내 답 · 피드백) 칸을 고정 → 두 번째 줄도 글 시작에 맞춤 */
 .fd-w .rd i { font-style: normal; font-weight: 700; color: var(--ink) }
-.fd-w .rd p.fb i { color: var(--pri) }
+.fd-w .rd p.fb, .fd-w .rd p.fb i { color: var(--ok) } /* 피드백은 어디서나 초록 글자 (상자 없음) */
 .fd-w li:first-child { border-top: 0 }
 .fd-w .rw span { font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .fd-w em { font-style: normal; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 700; line-height: 1; color: var(--bad); background: var(--badBg); white-space: nowrap }
@@ -246,7 +246,7 @@ watch(() => fd.value?.k, () => { const t = fd.value?.reps[0]?.title; openRep.val
 .fd-pn dt:not(:first-child) { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--line) }
 .fd-pn dt { font-size: 12.5px; font-weight: 800; color: var(--ink) } .fd-pn dd { margin: 0; display: flex; flex-wrap: wrap; gap: 6px }
 .fd-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
-.fd-pn span, .fd-tags span { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--card); border: 1px solid var(--line2); font-size: 12.5px; font-weight: 700; color: var(--ink) }
+.fd-pn span, .fd-tags span { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 1px 10px 0; line-height: 1; border-radius: 13px; background: var(--card); border: 1px solid var(--line2); font-size: 12.5px; font-weight: 700; color: var(--ink) }
 .fd-pn span i, .fd-tags span i { width: 8px; height: 8px; border-radius: 50% }
 .fd-pn .friendly i, .fd-tags .friendly i { background: #16924f } .fd-pn .neutral i { background: #8a8aa3 } .fd-pn .hostile i { background: #d92d4b }
 .ov-box { container-type: inline-size } /* 칸 나누기는 화면이 아니라 이 영역 폭 기준 */

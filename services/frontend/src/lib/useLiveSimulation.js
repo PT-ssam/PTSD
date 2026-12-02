@@ -64,7 +64,7 @@ export function useLiveSimulation() {
     clearInterval(timer)
     timer = 0
   }
-  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId } }) }
+  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId }, query: { projectId: route.params.id } }) }
   function leave() { leaving = true; router.push('/') }
   // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
   let leaving = false, nextTo = null
