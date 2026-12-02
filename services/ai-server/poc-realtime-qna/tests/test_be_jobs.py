@@ -8,7 +8,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import httpx
 from fastapi import FastAPI
@@ -442,7 +442,7 @@ class BeJobsTest(BeJobsBase):
         barrier = threading.Barrier(len(request['personas']), timeout=5)   # 한 명씩 돌면 여기서 시간 초과
         seen_threads = set()
 
-        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool):
+        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool, progress):
             seen_threads.add(threading.get_ident())
             barrier.wait()
             return [{**item, 'id': str(_uuid.uuid4()), 'origin': 'PERSONA', 'be_persona_id': str(pid)}
@@ -466,7 +466,7 @@ class BeJobsTest(BeJobsBase):
         request['personas'] = [{**p, 'specialty': f'세부{n}'} for n, p in enumerate(request['personas'])]
         order = []
 
-        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool):
+        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool, progress):
             order.append(str(pid))
             return [{**pool[0], 'id': f'q-{pid}', 'origin': 'PERSONA', 'be_persona_id': str(pid)}]
 
@@ -481,7 +481,7 @@ class BeJobsTest(BeJobsBase):
         request = persona_request()
         request['personas'] = [{**p, 'specialty': f'세부{n}'} for n, p in enumerate(request['personas'])]
 
-        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool):
+        def fake_generate(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool, progress):
             if str(pid) == request['personas'][2]['personaId']:
                 raise be_jobs.JobFailed('QUESTION_GENERATION_FAILED', 'boom')
             return [{**pool[0], 'id': f'q-{pid}', 'origin': 'PERSONA', 'be_persona_id': str(pid)}]
@@ -587,7 +587,7 @@ class BeJobsTest(BeJobsBase):
                 patch.object(be_jobs, '_generate_for_persona', return_value=[new_question]) as generate:
             self.assertEqual(self.client.post('/internal/persona-generation-jobs', json=request).status_code, 202)
             generate.assert_called_once_with('poc', analysis, analysis['judges'][0], custom, 311,
-                                             request['jobId'], request['attemptNo'], [base_question])
+                                             request['jobId'], request['attemptNo'], [base_question], ANY)
 
         [(_, result, _)] = self.callbacks('/result')
         self.assertEqual(result['status'], 'SUCCEEDED', result)
