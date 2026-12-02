@@ -40,6 +40,9 @@ STT 두 갈래(12/01, deepgram_stt 모듈 설명)
      판단(luna)은 이것만 쓴다.
   ② 보고서용: 턴이 끝나면 그 턴의 PCM 을 on_turn_end(audio=, stt=)로 넘긴다. 턴 로직(rounds 'stt' 작업)이 WAV 로 저장하고
      Deepgram REST 로 다시 전사한다. 끼어들기로 끊긴 턴도 on_turn_interrupted(audio=)로 넘긴다(그것도 대답).
+     ② 음성은 ①(스트리밍)에 보낸 것과 같은 프레임 전부다(듣기 시작 ~ 턴 종료, _answer_audio). VAD 가 말 시작을 늦게 잡거나
+     짧은 소리를 잡음으로 지워도(TurnCollector.audio) ② 는 잘리지 않는다. 턴 종료 판단은 예전처럼 TurnCollector 가 한다.
+     상한: (PTSSAM_MAX_ANSWER_SEC × 2 + 60)초. 넘으면 앞쪽(대개 말하기 전 무음)부터 버린다.
      이 인자 · 훅을 받지 않는 예전 턴 로직에는 넘기지 않는다.
 
 환경 변수
@@ -92,7 +95,8 @@ IN_RATE, OUT_RATE = 16000, 24000
 FRAME_BYTES = 640                      # 20 ms @ 16 kHz s16le
 FRAME_MS = 20
 OUT_CHUNK_BYTES = 4800                 # 100 ms @ 24 kHz s16le
-PRE_ROLL_FRAMES = 50                   # 말 시작 앞 1초도 전사에 넣는다(VAD가 말 시작을 늦게 잡아 ② 첫 음절이 잘리던 문제)
+PRE_ROLL_FRAMES = 50                   # 말 시작 앞 1초도 전사에 넣는다(턴 판단 · 대체 전사용 VAD 버퍼)
+BYTES_PER_SEC = 32000                  # 16 kHz · s16le · 모노
 
 
 def _env_float(name: str, default: float) -> float:
@@ -489,6 +493,11 @@ class AudioSession:
         self._pre_synthesized: dict[str, tuple[bytes | None, float]] = {}  # 끼어들기 사전 합성 PCM
         self._base_elapsed_sec = 0.0
         self._session_started_at: float | None = None
+        # ② 보고서용 음성: 듣는 동안 받은 프레임 전부(스트리밍 ①과 같은 소리). VAD 와 무관하게 모은다.
+        self._answer_audio = bytearray()
+        self._answer_audio_turn: str | None = None
+        cap = int((self.settings.max_answer_sec * 2 + 60) * BYTES_PER_SEC)
+        self._answer_audio_cap = max(FRAME_BYTES, cap - cap % FRAME_BYTES)
 
     # ------------------------------------------------------------ 보내기
 
@@ -659,6 +668,7 @@ class AudioSession:
             self._open_stream(turn_id)
         if self._stream is not None and self._stream_turn == turn_id:
             self._stream.send(frame)
+        self._keep_answer_audio(turn_id, frame)
         event = self._collector.feed(frame, self._is_speech(frame))
         if event == 'MAX_ANSWER':
             self._end_turn(turn_id, 'MAX_ANSWER')
@@ -834,6 +844,21 @@ class AudioSession:
         self._spawn(self._finish_turn(turn_id, reason, b'', data.get('speechEndMs'),
                                       transcript=str(data.get('transcript') or '')))
 
+    def _keep_answer_audio(self, turn_id: str, frame: bytes) -> None:
+        """② 보고서용 음성에 프레임을 더한다. 상한을 넘으면 앞쪽(대개 말하기 전 무음)부터 버린다."""
+        if self._answer_audio_turn != turn_id:
+            self._answer_audio, self._answer_audio_turn = bytearray(), turn_id
+        self._answer_audio.extend(frame)
+        excess = len(self._answer_audio) - self._answer_audio_cap
+        if excess > 0:
+            del self._answer_audio[:excess]
+
+    def _take_answer_audio(self, turn_id: str) -> bytes:
+        """이 턴의 ② 음성을 꺼내고 버퍼를 비운다(다른 턴 것이면 빈 바이트)."""
+        audio = bytes(self._answer_audio) if self._answer_audio_turn == turn_id else b''
+        self._answer_audio, self._answer_audio_turn = bytearray(), None
+        return audio
+
     def _start_listening(self, turn_id: str, *, playback_sec: float = 0.0) -> None:
         if self.ended or self.closed:
             return
@@ -841,6 +866,7 @@ class AudioSession:
         self.partial_text = ''
         self._text_check = {}
         self._collector.start(turn_id)
+        self._answer_audio, self._answer_audio_turn = bytearray(), turn_id
         # 질문 TTS 재생이 끝난 시점부터 무응답 제한(NO_SPEECH)을 센다
         self._listen_since = time.monotonic() + max(0.0, playback_sec)
         self._listening = turn_id
@@ -920,8 +946,10 @@ class AudioSession:
         self._pre_synthesized[question.turn_id] = (pcm, started)
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
         # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
-        if hasattr(self.handler, 'on_turn_interrupted') and captured_audio:
-            self._spawn(self._hand_over_interrupted(turn_id, captured_audio,
+        # ② 음성은 듣기 시작부터 받은 프레임 전부(_answer_audio). 없으면 VAD 버퍼(captured_audio).
+        answer_audio = self._take_answer_audio(turn_id) or captured_audio
+        if hasattr(self.handler, 'on_turn_interrupted') and captured_audio and answer_audio:
+            self._spawn(self._hand_over_interrupted(turn_id, answer_audio,
                                                     {'source': 'interrupted-partial', 'keyterms': None}))
         try:
             await self.handler.send_interruption(question)
@@ -1026,17 +1054,21 @@ class AudioSession:
         if audio is None:
             audio = bytes(self._collector.audio) if self._collector.speech_started else b''
         speech_end = self._collector.speech_end_ms if reason != 'NO_SPEECH' else None
+        answer_audio = self._take_answer_audio(turn_id)
         stream = self._take_stream(turn_id)
         if stream is not None and (reason == 'NO_SPEECH' or not audio):
             self._spawn(stream.aclose())
             stream = None
-        self._spawn(self._finish_turn(turn_id, reason, audio, speech_end, stream=stream))
+        self._spawn(self._finish_turn(turn_id, reason, audio, speech_end, stream=stream, answer_audio=answer_audio))
 
     async def _finish_turn(self, turn_id: str, reason: str, audio: bytes, speech_end_ms: int | None,
-                           transcript: str | None = None, stream: Any = None) -> None:
+                           transcript: str | None = None, stream: Any = None, answer_audio: bytes | None = None) -> None:
+        """audio = VAD 버퍼(턴 판단 · 스트림 실패 때 대체 전사), answer_audio = ② 보고서용 음성(듣는 동안 받은 프레임 전부)."""
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': reason, 'speechEndMs': speech_end_ms})
         metrics = self._metrics.setdefault(turn_id, {})
-        metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms())
+        metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms(),
+                       vad_audio_ms=len(audio or b'') * 1000 // BYTES_PER_SEC,
+                       answer_audio_ms=len(answer_audio or b'') * 1000 // BYTES_PER_SEC)
         if transcript is None and stream is not None:
             started = time.perf_counter()
             try:
@@ -1072,14 +1104,17 @@ class AudioSession:
             if _accepts(self.handler.on_turn_end, 'stt'):
                 if reason == 'NO_SPEECH':
                     stt = {'source': 'no-speech'}
-                elif not audio and metrics.get('stt') is None:
+                elif not audio and not answer_audio and metrics.get('stt') is None:
                     stt = {'source': 'text'}            # answer.text(개발용)
+                elif not audio and metrics.get('stt') is None:
+                    stt = {'source': 'none'}            # VAD 가 말을 못 잡아 실시간 전사 없음(② 음성은 있음)
                 else:
                     stt = self._live_stt(metrics)
                 if metrics.get('stt_model_versions'):
                     stt['model_versions'] = metrics['stt_model_versions']
+                report_audio = (answer_audio or audio) if reason != 'NO_SPEECH' else None
                 await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms,
-                                               audio=audio if audio and reason != 'NO_SPEECH' else None, stt=stt)
+                                               audio=report_audio or None, stt=stt)
             else:
                 await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms)
         except Exception:
