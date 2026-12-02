@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import logging
 import os
-import re
 import shutil
 import tempfile
 import threading
@@ -21,6 +20,7 @@ from pydantic import BaseModel, Field
 from .bedrock_gateway import configured_gateway, GatewayConfigurationError
 from .decision_workflow import SessionDecisionWorkflow
 from .documents import MAX_FILE_BYTES, parse_document
+from .expected_qa import FORMAT_HELP, parse_qas
 from .embeddings import configured_embedding_provider
 from .mariadb_vector_store import open_vector_store
 from .question_generation import EvidenceExcerpt, QuestionGenerator
@@ -109,19 +109,6 @@ def _get_session(session_id: str) -> dict | None:
                        'completed': set(state.get('completed', [])), 'lock': threading.Lock()}
             _sessions[session_id] = session
         return session
-
-
-def parse_qas(text: str) -> list[tuple[str, str | None]]:
-    """Extract explicit Q/A blocks; never invent missing questions."""
-    pattern = re.compile(r'(?im)^\s*(?:#{1,6}\s*)?(?:Q(?:uestion)?\s*\d*|질문\s*\d*)[.：:\-]\s*(?:\[[^\]]+\]\s*)?(.+?)\s*$')
-    matches = list(pattern.finditer(text))
-    result = []
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        answer = text[match.end():end].strip()
-        answer = re.sub(r'^(?:A(?:nswer)?|답변|답)\s*[.：:\-]\s*', '', answer, flags=re.I)
-        result.append((match.group(1).strip(), answer or None))
-    return result
 
 
 def public_question(question: dict | None) -> dict | None:
@@ -259,7 +246,7 @@ def _prepare(files: list[tuple[str, str, bytes]], project_id: str | None = None)
         qa_text = '\n'.join(item.quote for item in parsed[2].excerpts)
         qas = parse_qas(qa_text)
         if not qas:
-            raise ValueError('예상 Q&A에서 Q1. 질문 / A: 답변 형식을 찾지 못했습니다.')
+            raise ValueError(FORMAT_HELP)
         # Embed the supplied source excerpts with the selected BGE-M3 model.
         excerpts = [item for doc in parsed for item in doc.excerpts]
         provider = configured_embedding_provider()

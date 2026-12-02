@@ -48,6 +48,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from .expected_qa import EXPECTED_QA_FORMAT_INVALID
 from . import be_chunk_search, be_contract, be_evidence, be_registry, field_data, lab_store, prep_progress
 from .agent_loop import flag_on
 from .ai_records import Table, key, now_seq
@@ -929,6 +930,8 @@ def _wait_ready(project_id: str, draft_job_id: str | None = None) -> dict:
         if proposal.get('status') == 'READY':
             return _ready_analysis(project_id)
         if proposal.get('status') != 'ANALYZING':
+            if proposal.get('status') == 'FAILED' and proposal.get('error_code') == EXPECTED_QA_FORMAT_INVALID:
+                raise JobFailed(EXPECTED_QA_FORMAT_INVALID)
             raise JobFailed('ANALYSIS_LLM_FAILED', f"PoC analysis status {proposal.get('status')}")
         if time.monotonic() >= deadline:
             raise JobFailed('ANALYSIS_TIMEOUT')

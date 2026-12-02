@@ -571,8 +571,8 @@ def run_draft_job(job_id: str) -> dict:
                 _set(job_id, status='FAILED', error_code='PERSONA_DRAFT_REJECTED',
                      personas_json=None, tech_specialties_json=None)
     except JobFailed as exc:
-        logger.warning('draft job %s failed: %s', job_id, exc)
         code = exc.code if ERROR_CODE.fullmatch(exc.code or '') else 'INTERNAL_ERROR'
+        logger.warning('draft job %s failed: %s', job_id, code)
         _set(job_id, status='FAILED', error_code=code, personas_json=None, tech_specialties_json=None)
     except Exception:
         logger.exception('draft job %s crashed', job_id)
