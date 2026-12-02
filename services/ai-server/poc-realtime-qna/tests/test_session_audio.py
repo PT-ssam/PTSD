@@ -82,9 +82,12 @@ class InterruptingTurns(FakeTurns):
 
 
 class Engines:
-    def __init__(self, probabilities=None, tts=True, tts_fail=False, stream=None, directed=False, directed_fail=False):
+    def __init__(self, probabilities=None, tts=True, tts_fail=False, stream=None, directed=False, directed_fail=False,
+                 text_turn=None):
         self.probabilities = list(probabilities or [])
         self.voices, self.stt_inputs, self.streams, self.directed_calls = [], [], [], []
+        self.smart_turn_inputs, self.text_turn_inputs = [], []
+        self.text_turn = None if text_turn is None else list(text_turn)    # 가짜 Namo p(끝) 순서
         self.tts, self.tts_fail = tts, tts_fail
         self.stream = stream                    # None | 'ok' | 'fail': 가짜 스트리밍 전사
         self.directed, self.directed_fail = directed, directed_fail
@@ -101,8 +104,13 @@ class Engines:
             return f'답변 {len(self.stt_inputs)}'
 
         def probability(pcm):
+            self.smart_turn_inputs.append(len(pcm))
             time.sleep(0.05)                    # 판단 중에도 프레임이 계속 들어오는 상황을 일부러 만든다
             return self.probabilities.pop(0) if self.probabilities else 0.9
+
+        def text_probability(text):
+            self.text_turn_inputs.append(text)
+            return self.text_turn.pop(0) if self.text_turn else 0.9
 
         def stream_factory(on_partial):
             fake = FakeStream(on_partial, fail=self.stream == 'fail')
@@ -118,7 +126,8 @@ class Engines:
         return SA.AudioEngines(vad_factory=lambda: (lambda frame: any(frame)), transcribe=transcribe,
                                turn_probability=probability, synthesize=synthesize if self.tts else None,
                                synthesize_directed=synthesize_directed if self.directed else None,
-                               stream_factory=stream_factory if self.stream else None)
+                               stream_factory=stream_factory if self.stream else None,
+                               text_turn_probability=text_probability if self.text_turn is not None else None)
 
 class FakeStream:
     """engines.stream_factory 가짜: 받은 프레임 수를 세고, finish()에서 최종 글자를 돌려준다(또는 실패)."""
@@ -129,6 +138,8 @@ class FakeStream:
 
     def send(self, pcm):
         self.frames += 1
+        if self.frames == 1:                    # 말하는 동안 실시간 전사(①)가 들어온 상황
+            asyncio.get_running_loop().create_task(self.on_partial('답변을 마치겠습니다.'))
 
     async def finish(self):
         self.finished = True
@@ -585,6 +596,59 @@ class SessionAudioTest(unittest.TestCase):
             self.assertIn(key, record)
 
 
+    def turn_metrics(self, engines, answer_frames, **env):
+        """한 턴을 답하고 turn.end 사유와 턴 지표(ptssam.turn_metrics)를 돌려준다."""
+        with mock.patch.dict(os.environ, env), self.assertLogs('ptssam.turn_metrics', level='INFO') as logs:
+            with self.client(engines, n=1) as client, self.connect(client) as ws:
+                self.start(ws)
+                self.answer(ws, *answer_frames)
+                reason = self.recv_turn_end(ws)['reason']
+                ws.receive_json()                   # session.ended
+        return reason, json.loads(logs.records[-1].getMessage())
+
+    def test_namo_ends_turn_from_live_transcript(self):
+        """스트리밍 전사가 열린 턴은 무음이 이어질 때 실시간 글자를 Namo 가 보고 끝낸다(Smart Turn 은 부르지 않는다)."""
+        engines = Engines(stream='ok', text_turn=[0.9])
+        reason, metrics = self.turn_metrics(engines, (15, 12))
+        self.assertEqual(reason, 'VAD')
+        self.assertEqual(engines.text_turn_inputs, ['답변을 마치겠습니다.'])
+        self.assertEqual(engines.smart_turn_inputs, [])
+        self.assertEqual((metrics['turn_model'], metrics['turn_decision'], metrics['turn_prob']), ('namo', 'END', 0.9))
+
+    def test_namo_not_finished_waits_until_silence_fallback(self):
+        """Namo 가 "아직"이면 같은 글자로는 다시 묻지 않고, 무음이 PTSSAM_TURN_FALLBACK_MS 에 닿으면 끝낸다."""
+        engines = Engines(stream='ok', text_turn=[0.1])
+        reason, metrics = self.turn_metrics(engines, (15, 22), PTSSAM_TURN_FALLBACK_MS='400')
+        self.assertEqual(reason, 'VAD')
+        self.assertEqual(engines.text_turn_inputs, ['답변을 마치겠습니다.'])
+        self.assertEqual((metrics['turn_model'], metrics['turn_decision']), ('namo', 'FALLBACK'))
+
+    def test_without_live_transcript_smart_turn_decides(self):
+        """스트리밍 전사가 없는 턴(SenseVoice 등)은 Namo 가 있어도 Smart Turn(음성)으로 판단한다."""
+        engines = Engines(text_turn=[0.9])
+        reason, metrics = self.turn_metrics(engines, (15, 12))
+        self.assertEqual(reason, 'VAD')
+        self.assertEqual(engines.text_turn_inputs, [])
+        self.assertEqual(len(engines.smart_turn_inputs), 1)
+        self.assertEqual(metrics['turn_model'], 'smart-turn')
+
+
+class TurnModelTest(unittest.TestCase):
+    def test_namo_when_model_files_exist_unless_smart_turn_is_forced(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as voice:
+            with mock.patch.dict(os.environ, {'PTSSAM_VOICE_MODELS_DIR': voice, 'PTSSAM_TURN_MODEL': ''}):
+                self.assertEqual(SA.turn_model(), 'smart-turn')            # 모델 파일 없음
+                folder = Path(voice) / 'namo-korean'
+                folder.mkdir()
+                (folder / 'model_quant.onnx').write_bytes(b'')
+                (folder / 'tokenizer.json').write_text('{}')
+                self.assertEqual(SA.turn_model(), 'namo')
+                with mock.patch.dict(os.environ, {'PTSSAM_TURN_MODEL': 'smart-turn'}):
+                    self.assertEqual(SA.turn_model(), 'smart-turn')
+
+
 class CollectorTest(unittest.TestCase):
     def test_pre_roll_and_silence_check_once(self):
         collector = SA.TurnCollector(silence_ms=100, max_answer_ms=10_000)
@@ -593,7 +657,7 @@ class CollectorTest(unittest.TestCase):
         events += [collector.feed(SPEECH, True) for _ in range(3)]
         events += [collector.feed(SILENCE, False) for _ in range(12)]
         self.assertEqual(events.count('CHECK'), 1)
-        self.assertEqual(len(collector.audio), (SA.PRE_ROLL_FRAMES + 3 + 12) * 640)
+        self.assertEqual(len(collector.audio), (min(15, SA.PRE_ROLL_FRAMES) + 3 + 12) * 640)
 
 
 if __name__ == '__main__':
