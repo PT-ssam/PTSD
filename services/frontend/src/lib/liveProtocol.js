@@ -12,6 +12,7 @@ export function initialState() {
     question: null, // { turnId, questionRef, personaId, kind, questionNo, text, audio }
     asked: [], // 받은 질문 기록(질문 번호 · 종류)
     finals: {}, judgments: {}, followups: 0, notice: null, ended: null, error: null,
+    resumedElapsedSec: null,
     utterance: null, // 재생 중인 TTS { utteranceId, turnId, sampleRateHz }
   }
 }
@@ -93,6 +94,15 @@ export function applyEvent(state, type, data = {}) {
       break
     case 'session.resumed':
       state.phase = state.question ? 'thinking' : 'ready'
+      state.sessionId = data.sessionId ?? state.sessionId
+      state.mode = data.mode || state.mode
+      if (Array.isArray(data.personas) && data.personas.length) state.personas = data.personas
+      if (data.totalMainQuestions != null) state.totalMain = data.totalMainQuestions
+      const askedList = Array.isArray(data.askedTurns) ? data.askedTurns : (Array.isArray(data.asked) ? data.asked : null)
+      if (askedList && !state.asked.length) {
+        state.asked = askedList.map((x) => ({ turnId: x.turnId, kind: x.kind || 'MAIN', questionNo: x.questionNo }))
+      }
+      if (typeof data.elapsedSec === 'number') state.resumedElapsedSec = data.elapsedSec
       break
     case 'session.ended':
       state.phase = 'ended'

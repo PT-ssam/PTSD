@@ -63,8 +63,8 @@ const PRESETS = [
   ['f4', '여', '중년', { skin: '#e3b892', hair: '#5a3a26', style: 'wave', suit: '#6a2e45', bg: '#f6e4d2', lips: '#a8404e' }],
   ['f5', '여', '청년', { skin: '#f0cfae', hair: '#1a1719', style: 'pony', suit: '#1f3b4d', bg: '#d8efeb' }],
   ['f6', '여', '장년', { skin: '#e9c3a0', hair: '#d6d2da', style: 'pixie', suit: '#3b2f4f', bg: '#e9e2f6', glasses: '#4a4550', lines: true }],
-  ['f7', '여', '중년', { skin: '#c99a74', hair: '#1b1716', style: 'bun', suit: '#2f4a3a', bg: '#f1ead3' }],
-  ['f8', '여', '청년', { skin: '#efcaa8', hair: '#8a5a36', style: 'bob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733' }],
+  ['f7', '여', '청년', { skin: '#c99a74', hair: '#1b1716', style: 'bun', suit: '#2f4a3a', bg: '#f1ead3' }],
+  ['f8', '여', '중년', { skin: '#efcaa8', hair: '#8a5a36', style: 'bob', suit: '#4b3b6b', bg: '#f6dcdc', glasses: '#2b2733' }],
 ];
 const BY_KEY = Object.fromEntries(PRESETS.map(([k, g, age, opt]) => [k, { g, age, opt }]));
 export const FACES = PRESETS.map(([k]) => k);

@@ -605,7 +605,17 @@ function fromServer(sp) {
     lastSessionAt: Date.parse(sp.lastSessionStartedAt) || 0,
     sessionCounts: sp.sessionCounts ?? {}, latestScore: sp.latestScore ?? null,
     previousScore: sp.previousScore ?? null, scoringSession: sp.scoringSession ?? null,
-    template: null, sessions: [], panels: [], marks: [], run: null, live: true,
+    template: null, sessions: [], panels: [], marks: [],
+    run: sp.pausedSession ? {
+      live: true,
+      sessionId: sp.pausedSession.sessionId,
+      no: sp.pausedSession.sessionNo,
+      mode: sp.pausedSession.mode === 'REAL' ? 'real' : 'practice',
+      left: Math.max(0, 1800 - (sp.pausedSession.elapsedSec ?? 0)),
+      q: 0,
+      label: `${sp.pausedSession.sessionNo}회차`,
+    } : null,
+    live: true,
   }
 }
 // 홈 · 왼쪽 목록이 쓰는 제안 목록을 서버에서 다시 받음. 실패하면 문구
