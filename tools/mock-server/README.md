@@ -18,6 +18,8 @@ cd tools/mock-server
 ## 자주 쓰는 옵션
 
 ```bash
+./up.sh --changed       # 직전 기동 이후 git 변경분 기준 바뀐 서비스(FE/BE/AI)만 빌드·재기동
+./up.sh --only fe       # 프론트엔드만 빌드·반영 (be, ai, ai-api, worker 조합 가능: --only be,ai)
 ./up.sh --no-build      # BE/FE 재빌드 생략, 컨테이너만 빠르게 재기동
 ./up.sh --reconfigure   # API 키·임베딩 설정 다시 입력
 ./up.sh --build-ai      # AI Docker 이미지 강제 재빌드 (pyproject.toml 변경 시)

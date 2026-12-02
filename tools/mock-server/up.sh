@@ -7,38 +7,72 @@ ENV_FILE="$SCRIPT_DIR/.env"
 COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"
 VOICE_DIR="$SCRIPT_DIR/voice"
 PROJECT_NAME="ptssam-local-dev"
+RUNTIME_DIR="$SCRIPT_DIR/.runtime"
+LAST_REF_FILE="$RUNTIME_DIR/last-up-ref"
 
 NO_BUILD=false
 RECONFIGURE=false
 RESET_DB=false
 BUILD_AI=false
 SKIP_VOICE_MODELS=false
+CHANGED_ONLY=false
+ONLY_SERVICES=""
+
+PARTIAL_MODE=false
+DO_FE=false
+DO_BE=false
+DO_AI=false
+DO_WORKER=false
 
 usage() {
   cat <<'EOF'
 사용법: ./up.sh [옵션]
 
 옵션:
+  --changed            직전 기동 이후 수정된 서비스(FE/BE/AI)만 자동 감지해 빌드·재기동
+  --only <서비스목록>   지정한 서비스만 빌드·재기동 (쉼표 구분: fe,be,ai,ai-api,worker)
   --no-build           BE(bootJar) / FE(vite build) 빌드를 건너뛰고 기존 산출물로 기동
   --build-ai           AI Docker 이미지 강제 재빌드
   --reconfigure        API 키·설정을 다시 입력받아 .env 갱신
   --reset-db           기존 로컬 DB·S3·Redis 볼륨을 삭제하고 초기화 후 기동
   --skip-voice-models  음성 모델(VAD / Smart Turn / Namo) 다운로드 건너뛰기
   -h, --help           도움말 출력
+
+예시:
+  ./up.sh --changed         # git 변경분 기준 바뀐 서비스만 반영
+  ./up.sh --only fe         # 프론트엔드만 빌드·반영
+  ./up.sh --only be,ai      # 백엔드 + AI(워커 포함)만 빌드·재기동
 EOF
 }
 
-for arg in "$@"; do
-  case "$arg" in
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --changed) CHANGED_ONLY=true ;;
+    --only)
+      shift
+      if [ $# -eq 0 ] || [ -z "$1" ]; then
+        echo "[오류] --only 옵션에는 서비스 목록(예: fe,be,ai)이 필요합니다." >&2
+        usage
+        exit 1
+      fi
+      ONLY_SERVICES="$1"
+      ;;
+    --only=*) ONLY_SERVICES="${1#--only=}" ;;
     --no-build) NO_BUILD=true ;;
     --reconfigure) RECONFIGURE=true ;;
     --reset-db) RESET_DB=true ;;
     --build-ai) BUILD_AI=true ;;
     --skip-voice-models) SKIP_VOICE_MODELS=true ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "[오류] 알 수 없는 옵션: $arg" >&2; usage; exit 1 ;;
+    *) echo "[오류] 알 수 없는 옵션: $1" >&2; usage; exit 1 ;;
   esac
+  shift
 done
+
+if [ "$CHANGED_ONLY" = "true" ] && [ -n "$ONLY_SERVICES" ]; then
+  echo "[오류] --changed 와 --only 는 함께 사용할 수 없습니다." >&2
+  exit 1
+fi
 
 log()  { printf '\033[1;34m[ptssam-local]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[주의]\033[0m %s\n' "$*"; }
@@ -295,30 +329,159 @@ download_voice_models() {
   fi
 }
 
+infra_running() {
+  local running
+  running="$(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps --status running --services 2>/dev/null || true)"
+  local svc
+  for svc in postgres redis s3; do
+    if ! printf '%s\n' "$running" | grep -qx "$svc"; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+parse_only_services() {
+  local raw="$1"
+  local IFS=','
+  local item
+  for item in $raw; do
+    item="$(printf '%s' "$item" | tr -d '[:space:]')"
+    case "$item" in
+      fe|frontend) DO_FE=true ;;
+      be|backend)  DO_BE=true ;;
+      ai)          DO_AI=true; DO_WORKER=true ;;
+      ai-api)      DO_AI=true ;;
+      worker|file-worker) DO_WORKER=true ;;
+      "") ;;
+      *)
+        err "알 수 없는 서비스 이름: $item (사용 가능: fe, be, ai, ai-api, worker)"
+        exit 1
+        ;;
+    esac
+  done
+  if [ "$DO_FE" = "false" ] && [ "$DO_BE" = "false" ] && [ "$DO_AI" = "false" ] && [ "$DO_WORKER" = "false" ]; then
+    err "--only 에 유효한 서비스를 1개 이상 지정해 주세요."
+    exit 1
+  fi
+  PARTIAL_MODE=true
+}
+
+detect_changed_services() {
+  if ! command -v git >/dev/null 2>&1 || ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    warn "git 저장소를 확인할 수 없어 전체 기동으로 전환합니다."
+    PARTIAL_MODE=false
+    return 0
+  fi
+
+  local changed_files=""
+  local wt_files=""
+  wt_files="$(git -C "$REPO_ROOT" status --porcelain | awk '{ if (NF >= 4 && $(NF-1) == "->") print $NF; else { sub(/^.../, ""); print } }' || true)"
+
+  local committed_files=""
+  if [ -f "$LAST_REF_FILE" ]; then
+    local last_ref
+    last_ref="$(tr -d '[:space:]' < "$LAST_REF_FILE")"
+    if [ -n "$last_ref" ] && git -C "$REPO_ROOT" rev-parse --verify "${last_ref}^{commit}" >/dev/null 2>&1; then
+      committed_files="$(git -C "$REPO_ROOT" diff --name-only "${last_ref}..HEAD" || true)"
+    fi
+  elif [ -z "$wt_files" ]; then
+    log "직전 기동 기록(.runtime/last-up-ref)이 없어 직전 커밋(HEAD~1..HEAD) 기준으로 변경 감지..."
+    committed_files="$(git -C "$REPO_ROOT" diff --name-only "HEAD~1..HEAD" 2>/dev/null || true)"
+  fi
+
+  changed_files="$(printf '%s\n%s\n' "$wt_files" "$committed_files" | sed '/^[[:space:]]*$/d' | sort -u)"
+
+  if [ -z "$changed_files" ]; then
+    log "변경된 파일이 없습니다. (강제 반영은 ./up.sh 또는 --only <fe|be|ai> 사용)"
+    exit 0
+  fi
+
+  local need_full=false
+  local f
+  while IFS= read -r f; do
+    case "$f" in
+      services/frontend/*)
+        DO_FE=true
+        ;;
+      services/backend-api/*)
+        DO_BE=true
+        ;;
+      services/ai-server/Dockerfile|services/ai-server/*/pyproject.toml|services/ai-server/*/uv.lock|services/ai-server/*/requirements*)
+        DO_AI=true
+        DO_WORKER=true
+        BUILD_AI=true
+        ;;
+      services/ai-server/*)
+        DO_AI=true
+        DO_WORKER=true
+        ;;
+      tools/mock-server/compose.yaml|tools/mock-server/Caddyfile|tools/mock-server/S3-Browser.Caddyfile)
+        need_full=true
+        ;;
+    esac
+  done <<< "$changed_files"
+
+  if [ "$need_full" = "true" ]; then
+    log "Compose/Caddy 설정 변경 감지 → 전체 스택 반영으로 전환"
+    PARTIAL_MODE=false
+    return 0
+  fi
+
+  if [ "$DO_FE" = "false" ] && [ "$DO_BE" = "false" ] && [ "$DO_AI" = "false" ] && [ "$DO_WORKER" = "false" ]; then
+    log "서비스(FE/BE/AI) 코드 변경이 없습니다. (문서·스크립트 등만 변경됨)"
+    exit 0
+  fi
+
+  PARTIAL_MODE=true
+}
+
+record_last_ref() {
+  if command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    mkdir -p "$RUNTIME_DIR"
+    git -C "$REPO_ROOT" rev-parse HEAD > "$LAST_REF_FILE" 2>/dev/null || true
+  fi
+}
+
 build_artifacts() {
   local jar="$REPO_ROOT/services/backend-api/build/libs/backend-api-0.0.1-SNAPSHOT.jar"
   local dist="$REPO_ROOT/services/frontend/dist/index.html"
+  local build_be=true
+  local build_fe=true
+
+  if [ "$PARTIAL_MODE" = "true" ]; then
+    build_be="$DO_BE"
+    build_fe="$DO_FE"
+  fi
 
   if [ "$NO_BUILD" = "true" ]; then
-    if [ ! -f "$jar" ] || [ ! -f "$dist" ]; then
-      err "--no-build 옵션이지만 기존 빌드 산출물(backend jar 또는 frontend dist)이 없습니다."
+    if [ "$build_be" = "true" ] && [ ! -f "$jar" ]; then
+      err "--no-build 옵션이지만 기존 백엔드 산출물($jar)이 없습니다."
+      exit 1
+    fi
+    if [ "$build_fe" = "true" ] && [ ! -f "$dist" ]; then
+      err "--no-build 옵션이지만 기존 프론트엔드 산출물($dist)이 없습니다."
       exit 1
     fi
     log "--no-build: 기존 BE/FE 산출물 사용"
     return 0
   fi
 
-  log "백엔드 빌드 중 (./gradlew bootJar -x test)..."
-  (cd "$REPO_ROOT/services/backend-api" && ./gradlew bootJar -x test)
+  if [ "$build_be" = "true" ]; then
+    log "백엔드 빌드 중 (./gradlew bootJar -x test)..."
+    (cd "$REPO_ROOT/services/backend-api" && ./gradlew bootJar -x test)
+  fi
 
-  log "프론트엔드 빌드 중 (npm run build)..."
-  (
-    cd "$REPO_ROOT/services/frontend"
-    if [ ! -d node_modules ]; then
-      npm ci
-    fi
-    npm run build
-  )
+  if [ "$build_fe" = "true" ]; then
+    log "프론트엔드 빌드 중 (npm run build)..."
+    (
+      cd "$REPO_ROOT/services/frontend"
+      if [ ! -d node_modules ]; then
+        npm ci
+      fi
+      npm run build
+    )
+  fi
 }
 
 main() {
@@ -336,20 +499,40 @@ main() {
     fi
   fi
 
+  if [ "$CHANGED_ONLY" = "true" ]; then
+    detect_changed_services
+  elif [ -n "$ONLY_SERVICES" ]; then
+    parse_only_services "$ONLY_SERVICES"
+  fi
+
+  if [ "$PARTIAL_MODE" = "true" ] && [ "$RESET_DB" = "true" ]; then
+    log "--reset-db 가 지정되어 전체 스택 기동으로 전환합니다."
+    PARTIAL_MODE=false
+  fi
+
+  if [ "$PARTIAL_MODE" = "true" ] && ! infra_running; then
+    log "기반 인프라(postgres/redis/s3)가 아직 실행 중이 아니어서 전체 스택 기동으로 전환합니다."
+    PARTIAL_MODE=false
+  fi
+
   resolve_ports
-  download_voice_models
+
+  if [ "$PARTIAL_MODE" = "false" ] || [ "$DO_AI" = "true" ] || [ "$DO_WORKER" = "true" ]; then
+    download_voice_models
+  fi
+
   build_artifacts
 
   local build_flag=()
-  if [ "$BUILD_AI" = "true" ] || ! docker image inspect "${PROJECT_NAME}-ai:latest" >/dev/null 2>&1; then
-    log "AI Docker 이미지 빌드 포함 실행 (최초 1회는 수 분 소요될 수 있습니다)..."
-    build_flag=(--build)
+  if [ "$PARTIAL_MODE" = "false" ] || [ "$DO_AI" = "true" ] || [ "$DO_WORKER" = "true" ]; then
+    if [ "$BUILD_AI" = "true" ] || ! docker image inspect "${PROJECT_NAME}-ai:latest" >/dev/null 2>&1; then
+      log "AI Docker 이미지 빌드 포함 실행 (최초 1회는 수 분 소요될 수 있습니다)..."
+      build_flag=(--build)
+    fi
   fi
 
-  log "컨테이너 기동 중..."
   # 셸에 남아 있는 오래된 API 키가 .env를 덮어쓰지 않도록 정리
   unset OPENAI_API_KEY DEEPGRAM_API_KEY ELEVENLABS_API_KEY FILE_EMBEDDING_URL FILE_EMBEDDING_TOKEN
-  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d ${build_flag[@]+"${build_flag[@]}"}
 
   local fe_port be_port ai_port pg_port rd_port s3_port s3b_port
   fe_port="$(get_env_val FRONTEND_PORT)"
@@ -360,6 +543,46 @@ main() {
   s3_port="$(get_env_val S3_PORT)"
   s3b_port="$(get_env_val S3_BROWSER_PORT)"
 
+  if [ "$PARTIAL_MODE" = "true" ]; then
+    local target_services=()
+    [ "$DO_AI" = "true" ]     && target_services+=(ai-api)
+    [ "$DO_WORKER" = "true" ] && target_services+=(file-worker)
+    [ "$DO_BE" = "true" ]     && target_services+=(backend)
+    [ "$DO_FE" = "true" ]     && target_services+=(frontend)
+
+    log "선택 서비스 재기동 중: ${target_services[*]}"
+    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --force-recreate ${build_flag[@]+"${build_flag[@]}"} "${target_services[@]}"
+
+    log "선택 서비스 준비 대기 중..."
+    local i
+    for i in $(seq 1 40); do
+      local ok=true
+      if [ "$DO_FE" = "true" ] && ! curl -fsS "http://127.0.0.1:${fe_port}/" >/dev/null 2>&1; then
+        ok=false
+      fi
+      if [ "$DO_BE" = "true" ] && ! curl -s --connect-timeout 2 "http://127.0.0.1:${be_port}/" >/dev/null 2>&1; then
+        ok=false
+      fi
+      if [ "$DO_AI" = "true" ] && ! curl -fsS "http://127.0.0.1:${ai_port}/health/ready" >/dev/null 2>&1; then
+        ok=false
+      fi
+      if [ "$ok" = "true" ]; then
+        break
+      fi
+      sleep 2
+    done
+
+    if [ "$CHANGED_ONLY" = "true" ]; then
+      record_last_ref
+    fi
+
+    log "완료 (${target_services[*]}) — FE: http://localhost:${fe_port} | BE: http://localhost:${be_port} | AI: http://localhost:${ai_port}"
+    return 0
+  fi
+
+  log "컨테이너 기동 중..."
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d ${build_flag[@]+"${build_flag[@]}"}
+
   log "서비스 준비 대기 중..."
   local i
   for i in $(seq 1 40); do
@@ -369,6 +592,8 @@ main() {
     fi
     sleep 2
   done
+
+  record_last_ref
 
   cat <<EOF
 
@@ -384,6 +609,7 @@ main() {
   S3 Endpoint    : http://127.0.0.1:${s3_port}
 ------------------------------------------------------------
   TTS : $(get_env_val PTSSAM_TTS_PROVIDER)  |  STT : $(get_env_val PTSSAM_SESSION_STT)
+  변경분만 반영  : ./up.sh --changed
   종료(DB 유지)  : ./down.sh
   전체 초기화    : ./down.sh --clean
 ============================================================
