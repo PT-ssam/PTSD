@@ -61,8 +61,21 @@ def _drawings(page):
         return page.get_drawings()
 
 
-def prepass(path):
+def _open_pdf(path):
+    """PDF 열기. 태그 PDF의 구조 트리는 메모리에서만 지운다(원본 파일은 그대로).
+    PyMuPDF 2.x 표 찾기(레이아웃 모델)가 일부 태그 PDF에서 MuPDF 내부 오류(segfault)로 프로세스째 죽는 문제 회피."""
     doc = pymupdf.open(str(path))
+    try:
+        cat = doc.pdf_catalog()
+        if cat > 0 and doc.xref_get_key(cat, "StructTreeRoot")[0] != "null":
+            doc.xref_set_key(cat, "StructTreeRoot", "null")
+    except Exception:
+        pass
+    return doc
+
+
+def prepass(path):
+    doc = _open_pdf(path)
     pages, img_pages, sizes = [], defaultdict(set), Counter()
     for i, page in enumerate(doc):
         W, H = page.rect.width, page.rect.height
@@ -604,7 +617,7 @@ def process_page(doc, pno, pre, opts, asset_dir):
 
 def work_chunk(args):
     path, pnos, pre, opts, asset_dir = args
-    doc = pymupdf.open(str(path))
+    doc = _open_pdf(path)
     results, T, skipped, page_ms = [], Counter(), Counter(), {}
     for pno in pnos:
         p0 = time.perf_counter()

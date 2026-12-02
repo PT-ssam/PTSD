@@ -94,7 +94,16 @@ def _supervise(owner: int, timeout: int, source: Path, result: Path, consume_sou
                                 return 1
                             if done in ready:
                                 status = done.read(1)
-                                return status[0] if status else 1
+                                if status:
+                                    return status[0]
+                                # 결과 없이 끝남: 시그널로 죽었으면(메모리 초과 9, 라이브러리 오류 11 등) 이유를 남긴다
+                                try:
+                                    parser.wait(timeout=5)
+                                except subprocess.TimeoutExpired:
+                                    pass
+                                if parser.returncode is not None and parser.returncode < 0:
+                                    print(f"parser killed by signal {-parser.returncode}", file=sys.stderr, flush=True)
+                                return 1
                         return 1
                     finally:
                         # 완료 코드는 파이프로 받는다. 리더 PID는 그룹 종료 이후 Popen이 회수한다.

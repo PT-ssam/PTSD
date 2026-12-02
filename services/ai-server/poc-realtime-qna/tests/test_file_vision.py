@@ -173,3 +173,97 @@ class DeadlineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- 스캔 쪽 글자 옮기기(scan_ocr.py) · 그림 임베딩 · 태그 PDF
+OCR_OK = {"text": "# TEAM\n- 구도은 생산 기술팀(배양)\n- 배양공정설계 및 운영 경력 16년", "unreadable_count": 0, "has_table": False}
+
+
+class Status401(Exception):
+    status = 401
+
+
+def make_scan_doc(root: Path, pages=2):
+    from PIL import Image
+    d = root / "slides.pdf"
+    (d / "assets").mkdir(parents=True)
+    elements = []
+    for i in range(1, pages + 1):
+        b = io.BytesIO()
+        Image.new("RGB", (64, 36), (i * 40, 10, 10)).save(b, "PNG")      # 쪽마다 다른 그림(캐시에 안 걸리게)
+        (d / "assets" / f"s{i}.png").write_bytes(b.getvalue())
+        elements.append({"id": f"s{i}", "type": "figure", "text": "", "loc": {"page": i}, "section_path": [],
+                         "figure": {"kind": "scan", "asset": f"assets/s{i}.png"}})
+    doc = {"schema": "ptssam.parse/v1", "source": {"sha256": "x", "format": "pdf"},
+           "pending": {"figures_for_ai": [e["id"] for e in elements]}, "elements": elements}
+    (d / "doc.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return d / "doc.json"
+
+
+ONLY_SCAN = {"FILE_VISION_CONCURRENCY": "1", "FILE_FIGURE_ANALYSIS": "off", "FILE_TABLE_VISION": "off"}
+
+
+class ScanOcrTests(unittest.TestCase):
+    def test_scan_pages_get_text_and_ocr_mark(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_scan_doc(Path(tmp))
+            client = FakeClient([OCR_OK, dict(OCR_OK, text="")])        # 둘째 쪽: 글자 없는 슬라이드
+            with patch.dict("os.environ", ONLY_SCAN):
+                summary = enrich.enrich_document(path, client=client)
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            s1, s2 = doc["elements"]
+            self.assertTrue(s1["text"].startswith("# TEAM"))
+            self.assertEqual(s1["figure"]["ocr"]["method"], "vision")
+            self.assertEqual(s2["text"], "")
+            self.assertNotIn("ocr", s2["figure"])
+            self.assertEqual(summary["scans"]["ocr"], 1)
+            self.assertEqual(summary["scans"]["empty"], 1)
+            self.assertEqual(summary["scans"]["prompt_version"], "ocr-v1")
+
+    def test_scan_ocr_can_be_turned_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_scan_doc(Path(tmp))
+            client = FakeClient([])
+            with patch.dict("os.environ", dict(ONLY_SCAN, FILE_SCAN_OCR="off")):
+                summary = enrich.enrich_document(path, client=client)
+            self.assertEqual(summary, {"skipped": "disabled"})
+            self.assertEqual(client.calls, 0)
+
+    def test_scan_ocr_stops_on_auth_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_scan_doc(Path(tmp), pages=3)
+            client = FakeClient([Status401(), OCR_OK, OCR_OK])
+            with patch.dict("os.environ", ONLY_SCAN):
+                summary = enrich.enrich_document(path, client=client)
+            self.assertEqual(client.calls, 1)
+            self.assertEqual(summary["scans"]["failed"], 1)
+            self.assertEqual(summary["scans"]["skipped_deadline"], 2)
+
+    def test_scan_text_reaches_embedding(self):
+        from src.file_jobs.embedding import element_parts
+        scan = {"id": "s1", "type": "figure", "text": OCR_OK["text"], "figure": {"kind": "scan", "ocr": {}}}
+        self.assertEqual(element_parts(scan)[0][0], OCR_OK["text"])     # 옮긴 글이 인용 원문·검색 입력이 됨
+        self.assertEqual(element_parts(dict(scan, text="")), [])          # 옮기기 전에는 빠짐(기존 실패 원인)
+
+
+class TaggedPdfTests(unittest.TestCase):
+    def test_structure_tree_is_dropped_in_memory_only(self):
+        import sys
+        import pymupdf
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "ptssam_parser"))
+        from pdf_parser import _open_pdf
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "tagged.pdf"
+            doc = pymupdf.open()
+            doc.new_page().insert_text((72, 72), "hello")
+            tree = doc.get_new_xref()
+            doc.update_object(tree, "<< /Type /StructTreeRoot >>")
+            doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"{tree} 0 R")
+            doc.save(src)
+            doc.close()
+            opened = _open_pdf(src)
+            self.assertEqual(opened.xref_get_key(opened.pdf_catalog(), "StructTreeRoot")[0], "null")
+            self.assertEqual(opened[0].get_text().strip(), "hello")
+            opened.close()
+            original = pymupdf.open(src)                                # 원본 파일은 그대로
+            self.assertNotEqual(original.xref_get_key(original.pdf_catalog(), "StructTreeRoot")[0], "null")

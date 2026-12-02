@@ -8,6 +8,8 @@
   FILE_FIGURE_MAX                 문서당 분석할 그림 수 상한 (기본 200)
   FILE_TABLE_MAX                  문서당 다시 읽을 표 수 상한 (기본 300)
   FILE_FIGURE_INCLUDE_SCAN        스캔 쪽 전체 이미지도 분석할지 (기본 off)
+  FILE_SCAN_OCR                   스캔 쪽(글자층 없는 쪽) 글자 옮기기 on/off (기본 on)
+  FILE_SCAN_OCR_MAX               문서당 글자를 옮길 스캔 쪽 수 상한 (기본 300)
   FILE_VISION_CONCURRENCY         동시 호출 수 (기본 8)
   FILE_VISION_TIMEOUT_SECONDS     호출 하나 제한 시간 (기본 90)
   FILE_VISION_DEADLINE_SECONDS    문서 하나의 그림·표 단계 전체 제한 시간. 비우면 자동:
