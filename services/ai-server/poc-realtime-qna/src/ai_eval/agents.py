@@ -410,11 +410,14 @@ def judge_elements(judge: dict) -> list[dict]:
 
 def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[dict], summaries: dict,
                     search: Search, presenter_qas: list[dict] | None = None, target_count: int | None = None,
-                    field_questions: list[dict] | None = None, flow: str = 'analysis') -> tuple[list[dict], dict]:
+                    field_questions: list[dict] | None = None, flow: str = 'analysis',
+                    progress: Callable[[int], None] | None = None) -> tuple[list[dict], dict]:
     """(questions, agent summary) for one judge. The agent gathers evidence (RAG tools); the fallback makes the
     same structured call with the seed evidence only. Raises only if that call also fails."""
     target = target_count or judge_target_count()
     pool = _seed_pool(judge, items, crosswalk, search)
+    if progress:
+        progress(20)
     mine = [row for row in crosswalk if row['id'] in set(judge.get('crosswalk_ids') or [])]
     payload = {'judge': {key: judge.get(key) for key in ('key', 'name', 'focus', 'specialty', 'persona_prompt',
                                                           'item_keys', 'crosswalk_ids', 'focus_topics')}
@@ -459,7 +462,9 @@ def run_judge_agent(gateway, *, judge: dict, items: list[dict], crosswalk: list[
             flow=flow, step=f'judge_agent:{judge["key"]}', purpose=f'judge_agent:{judge["key"]}',
             agent=agent, fallback=fallback, trace_input={'judge': judge['key']},
             limits=A.Limits.for_agent('JUDGE', max_tool_calls=5, timeout_sec=150))
-    questions, check = check_answered(gateway, questions, search, judge_key=judge['key'])
+    if progress:
+        progress(60)
+    questions, check = check_answered(gateway, questions, search, judge_key=judge['key'], progress=progress)
     return questions, {**summary, 'answered_check': check}
 
 
@@ -471,7 +476,8 @@ def answered_check_enabled() -> bool:
 
 
 def check_answered(gateway, questions: list[dict], search: Search, *, judge_key: str = '',
-                   hits_per_question: int = 4, min_keep: int = 3) -> tuple[list[dict], dict]:
+                   hits_per_question: int = 4, min_keep: int = 3,
+                   progress: Callable[[int], None] | None = None) -> tuple[list[dict], dict]:
     """질문마다 제안서 전체 검색(PROPOSAL, top-k) → 한 번의 구조화 호출로 ANSWERED / PARTIAL / OPEN 판정.
 
     ANSWERED 이거나 질문의 사실 전제가 확인되지 않은 질문(premise_ok=false)은 뺀다(최소 min_keep개는 남김).
@@ -494,6 +500,8 @@ def check_answered(gateway, questions: list[dict], search: Search, *, judge_key:
                       'rfp_evidence': [ref['quote'][:300] for ref in q.get('evidence_refs', [])
                                        if ref.get('source_type') == 'RFP'][:2],
                       'proposal_hits': [pool.brief(n, 500) for n in ids]})
+        if progress:
+            progress(60 + 15 * len(items) // len(questions))
     if not pool.items:
         return questions, {'mode': 'skipped', 'reason': 'no proposal hits'}
     try:

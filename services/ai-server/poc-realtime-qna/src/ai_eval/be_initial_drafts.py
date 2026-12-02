@@ -551,7 +551,7 @@ def run_draft_job(job_id: str) -> dict:
         project_id = row.get('poc_project_id') or resolve_project(body)
         file_map = build_file_map(body['files'], lab_store.list_project_files(project_id))
         _set(job_id, poc_project_id=project_id)
-        bundle = build_drafts_bundle(_wait_ready(project_id), body['options'])
+        bundle = build_drafts_bundle(_wait_ready(project_id, draft_job_id=job_id), body['options'])
         drafts = bundle['personas']
         tech_specs = bundle['technologySpecialties']
         callback = {'jobId': job_id, 'technologySpecialties': tech_specs, 'personas': drafts}
