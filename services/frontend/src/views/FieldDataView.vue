@@ -83,7 +83,7 @@ import { store, toast, fmtMD, trashFieldData } from '../lib/store'
 import { fieldDataRow, mockFieldData, recountFieldData, RESULT_TEXT } from '../lib/fieldData'
 import { fieldData } from '../lib/api'
 import { LIVE } from '../lib/mode'
-import { personaOptionsData } from '../lib/personaOptions'
+import { personaOptionsData, prefetchPersonaOptions } from '../lib/personaOptions'
 import AppShell from '../components/AppShell.vue'
 import FieldDataModal from '../components/FieldDataModal.vue'
 import Confirm from '../components/Confirm.vue'
@@ -136,7 +136,8 @@ async function loadList() {
     listLoading.value = false
   }
 }
-onMounted(() => { if (LIVE) loadList() })
+// 분야 이름(코드 → '사업' 등)은 심사위원 선택지에서 옴: 이 화면으로 바로 들어와도 받아 두기
+onMounted(() => { if (LIVE) { loadList(); Promise.resolve(prefetchPersonaOptions()).catch(() => {}) } })
 watch([() => cur.value?.id, detailRetry], async ([id], _, onCleanup) => {
   if (!LIVE) return
   detail.value = null

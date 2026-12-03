@@ -106,7 +106,7 @@ export function seatName(panel, seat) {
   const same = panel.filter((j) => j.key === seat.key)
   return `${seat.key} 위원${same.length > 1 ? ' ' + (same.indexOf(seat) + 1) : ''}`
 }
-// 화면 표기: '재무 위원 (대학교수)' (세부분야는 따로 적지 않음)
+// 화면 표기: '재무 위원 (대학교수)' (세부분야는 그 아래 줄에 따로)
 export const withRank = (name, j) => (j?.rank ? `${name} (${j.rank})` : name)
 // 질문하는 자리: 그 분야 위원(여럿이면 첫 번째). 없으면 첫 자리가 대신 묻습니다.
 export const askerIndex = (panel, key) => Math.max(0, panel.findIndex((j) => j.key === key))

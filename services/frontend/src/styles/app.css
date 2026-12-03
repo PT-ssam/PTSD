@@ -196,3 +196,4 @@ select option { background: var(--panel); color: var(--ink) }
 .stb2 { padding: 3.5px 10px 2.5px }
 /* 큰 카드는 살짝 비쳐서 뒤 그러데이션이 보이게 (글자는 그대로 또렷) */
 .main .card, .main .db-card, .main .ov-card { background: color-mix(in srgb, var(--card) 84%, transparent); backdrop-filter: blur(10px) }
+.uchip { white-space: nowrap; flex: none } /* 창이 좁아도 이름이 두 줄로 깨지지 않게 */

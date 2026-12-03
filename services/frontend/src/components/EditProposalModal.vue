@@ -6,7 +6,8 @@
     <div v-else-if="locked" class="infobar" style="margin-bottom:14px"><Icon n="info" :s="16" />연습 기록이 있어 이름과 발표 예정일만 바꿀 수 있습니다.</div>
     <div class="nrow">
       <div><span class="lab">제안 이름<em>*</em></span>
-        <label class="fld" :class="{ err: !name.trim() }"><input v-model="name" maxlength="60" /></label></div>
+        <label class="fld" :class="{ err: !name.trim() || dupName }"><input v-model="name" maxlength="60" /></label>
+        <p v-if="dupName" class="ferr">같은 이름의 제안이 이미 있습니다.</p></div>
       <div><span class="lab">발표 예정일</span>
         <DatePicker v-model="date" :min="todayYmd()" :err="dateBad" />
         <p v-if="dateBad" class="ferr">오늘 이후 날짜를 골라 주세요.</p></div>
@@ -23,7 +24,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { updateProposal, registerFiles, toast, todayYmd, isPast, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
+import { updateProposal, nameTaken, registerFiles, toast, todayYmd, isPast, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
 import Modal from './Modal.vue'
@@ -66,7 +67,8 @@ async function beforeRemove(f) {
   if (msg) { err.value = msg; return false }
   return true
 }
-const ok = computed(() => LIVE ? name.value.trim() && !dateBad.value && !bad.value && !restoring.value : name.value.trim() && !dateBad.value && !bad.value && SLOTS.every((s) => !s.req || files[s.key].length || props.p.status === 'nofiles'))
+const dupName = computed(() => nameTaken(name.value, props.p.id))
+const ok = computed(() => !dupName.value && (LIVE ? name.value.trim() && !dateBad.value && !bad.value && !restoring.value : name.value.trim() && !dateBad.value && !bad.value && SLOTS.every((s) => !s.req || files[s.key].length || props.p.status === 'nofiles')))
 
 async function save() {
   if (LIVE) {

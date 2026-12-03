@@ -59,7 +59,7 @@
               <button type="button" class="rw" @click="toggleRep(r.title)"><span :title="r.title">{{ r.title }}</span><em :class="r.cnt >= 2 ? 'rep' : 'cnt'">{{ r.cnt >= 2 ? `${r.asked}회 중 ${r.cnt}회 낮음` : `${r.asked}회 받음` }}</em><b :class="{ lo: r.avg < LOW }">{{ r.avg.toFixed(1) }}</b><Icon n="down" :s="14" class="dn" /></button>
               <div v-if="openRep.has(r.title) && r.q" class="rd">
                 <p><i>질문</i>{{ r.q.text }}</p>
-                <p v-if="r.q.answer"><i>내 답</i>{{ r.q.answer }}</p>
+                <p v-if="r.q.answer"><i>내 답변</i>{{ r.q.answer }}</p>
                 <p v-if="r.q.fb" class="fb"><i>피드백</i>{{ r.q.fb }}</p>
               </div>
             </li>
@@ -147,7 +147,7 @@ const tpl = computed(() => TEMPLATES[props.p.template])
 const res = computed(() => (isLive.value ? liveRes.value : props.p.sessions.filter((s) => s.report >= 100).map((s) => ({ ...s, ...sessionResult(props.p, s.no) }))))
 const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10)
 const avg = (xs) => { xs = nn(xs); return xs.length ? r1(xs.reduce((a, b) => a + b, 0) / xs.length) : null }
-const f1 = (v) => (v == null ? '–' : v.toFixed(1)) // 점수는 늘 소수 한 자리
+const f1 = (v) => (v == null ? '-' : v.toFixed(1)) // 점수는 늘 소수 한 자리
 
 // 질문 하나 = 점수 평균 + 그 분야 자리의 우호도
 const qs = computed(() => res.value.flatMap((r) => r.questions.map((q) => ({ ...q, avg: meanOf(q.scores), stance: affinityOf(r.setup.panel.find((j) => j.key === q.judge)).key }))))
@@ -217,25 +217,26 @@ const repeatAll = computed(() => {
 const bands = computed(() => { const qn = FIELD_KEYS.map((k) => qs.value.filter((q) => q.judge === k).length); const mx = Math.max(1, ...qn); return qn.map((n) => n / mx) })
 const notes = computed(() => FIELD_KEYS.map((k) => ({ q: qs.value.filter((q) => q.judge === k).length, weak: repeatAll.value.filter((r) => r.judge === k).length })))
 // 처음 열 때와 분야를 바꿀 때는 모두 접힌 상태로 시작 (누르면 펼침)
-watch(() => fd.value?.k, () => { openRep.value = new Set() }, { immediate: true })
+// 분야를 바꾸면(또는 처음 열 때) 가장 위 주제 하나만 펼친 채로 시작
+watch(() => `${fd.value?.k}|${fd.value?.reps?.[0]?.title || ''}`, () => { const top = fd.value?.reps?.[0]; openRep.value = new Set(top?.q ? [top.title] : []) }, { immediate: true })
 </script>
 
 <style scoped>
 .ov-empty { padding: 48px 24px; text-align: center; font-size: 14px; color: var(--ink3) }
-.ov-card.ov-hero { height: max(520px, calc(100vh - 260px)); display: grid; grid-template-columns: minmax(370px, 1fr) minmax(0, 1.45fr); gap: 36px; align-items: stretch; overflow: hidden } /* 왼쪽(오각형 · 막대)이 답답하지 않게 약 45 : 55 */ /* 다른 화면처럼 아래 여백 32px까지 */
-.ov-vol { flex: 1; min-height: 120px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px }
+.ov-card.ov-hero { min-height: max(560px, calc(100vh - 260px)); /* 화면에 맞추되 왼쪽 내용(오각형 + 막대)이 더 길면 카드가 늘어남 → 아래로 눌리지 않음 */ display: grid; grid-template-columns: minmax(370px, 1fr) minmax(0, 1.45fr); gap: 36px; align-items: stretch; overflow: hidden } /* 왼쪽(오각형 · 막대)이 답답하지 않게 약 45 : 55 */ /* 다른 화면처럼 아래 여백 32px까지 */
+.ov-vol { flex: 1; min-height: 150px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px }
 .ov-vol button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 0; border: 0; border-radius: 10px; background: none; font: inherit; cursor: pointer }
 .ov-vol button:hover, .ov-vol button.on { background: var(--soft) }
 .ov-vol em { font-style: normal; font-size: 13px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums } .ov-vol em small { font-size: 11px; font-weight: 600; color: var(--ink3); margin-left: 1px }
 .ov-vol > button > small { font-size: 11px; color: var(--ink3); font-variant-numeric: tabular-nums }
 .vol-t { font-size: 12px; font-weight: 600; color: var(--ink3) }
-.ov-vol .bar { flex: 1; width: 28px; border-radius: 7px; background: var(--seg); display: flex; align-items: flex-end; overflow: hidden }
+.ov-vol .bar { flex: 1; min-height: 50px; width: 28px; border-radius: 7px; background: var(--seg); display: flex; align-items: flex-end; overflow: hidden }
 .ov-vol .bar i { width: 100%; border-radius: 7px; background: color-mix(in srgb, var(--pri) 45%, var(--card)); transition: height .5s }
 .ov-vol button.on .bar i { background: var(--pri) }
 .ov-vol span { font-size: 12.5px; font-weight: 600; color: var(--ink2) } .ov-vol button.on span { color: var(--pri) }
 .vol-h { justify-content: space-between; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line) }
 .fd-sec { display: flex; align-items: center; gap: 6px; margin-bottom: -8px }
-.fd-sec b { font-size: 13.5px; font-weight: 700; color: var(--ink) }
+.fd-sec b { font-size: 15px; font-weight: 700; color: var(--ink) } /* 구역 제목은 왼쪽(분야별 점수 · 분야별 받은 질문)과 같은 크기 */
 .fd-sec em { font-style: normal; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center }
 .fd-m { list-style: none; margin: 0; padding: 4px 14px; border-radius: 12px; background: var(--soft) }
 .fd-m li { display: grid; grid-template-columns: 58px 34px minmax(0, 1fr); align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line) }
@@ -250,7 +251,7 @@ watch(() => fd.value?.k, () => { openRep.value = new Set() }, { immediate: true 
 .fd-w .rw:hover { background: var(--soft) }
 .fd-w .dn { color: var(--ink4); transition: transform .2s } .fd-w li.open .dn { transform: rotate(180deg) }
 .fd-w .rd { margin: 0 6px 10px; padding: 12px 14px; border-radius: 10px; background: var(--soft); display: flex; flex-direction: column; gap: 6px }
-.fd-w .rd p { margin: 0; display: grid; grid-template-columns: 46px minmax(0, 1fr); column-gap: 8px; font-size: 12.5px; line-height: 1.6; color: var(--ink2) } /* 이름표(질문 · 내 답 · 피드백) 칸을 고정 → 두 번째 줄도 글 시작에 맞춤 */
+.fd-w .rd p { margin: 0; display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 8px; font-size: 12.5px; line-height: 1.6; color: var(--ink2) } /* 이름표(질문 · 내 답 · 피드백) 칸을 고정 → 두 번째 줄도 글 시작에 맞춤 */
 .fd-w .rd i { font-style: normal; font-weight: 700; color: var(--ink) }
 .fd-w .rd p.fb, .fd-w .rd p.fb i { color: var(--ok) } /* 피드백은 어디서나 초록 글자 (상자 없음) */
 .fd-w li:first-child { border-top: 0 }
@@ -259,8 +260,8 @@ watch(() => fd.value?.k, () => { openRep.value = new Set() }, { immediate: true 
 .fd-w em.cnt { color: var(--ink3); background: var(--seg) }
 .fd-w b { font-size: 14px; font-weight: 800; line-height: 1; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums } .fd-w b.lo { color: var(--bad) }
 .fd-none { margin: 0; font-size: 13px; color: var(--ink3) }
-.hero-l { --rd-max: 330px; min-width: 0; display: flex; flex-direction: column }
-.hero-r { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 18px; padding-left: 28px; padding-bottom: 16px; border-left: 1px solid var(--line) }
+.hero-l { --rd-max: clamp(240px, calc(100vh - 580px), 320px); min-width: 0; display: flex; flex-direction: column } /* 오각형 크기는 화면 높이에 비례: 낮은 화면에서는 작아져서 아래 막대 그래프가 잘리지 않음 */
+.hero-r { contain: size; /* 오른쪽은 카드 높이를 늘리지 않고 그 안에서 스크롤 (높이는 왼쪽이 정함) */ min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 18px; padding-left: 28px; padding-bottom: 16px; border-left: 1px solid var(--line) }
 .fd-enter-active, .fd-leave-active { transition: transform .28s cubic-bezier(.2, .7, .2, 1), opacity .2s }
 .fd-enter-from { transform: translateX(28px); opacity: 0 } .fd-leave-to { transform: translateX(-12px); opacity: 0 }
 .fd-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap }
@@ -293,5 +294,25 @@ watch(() => fd.value?.k, () => { openRep.value = new Set() }, { immediate: true 
 .ov-rl i.fill { height: 10px; border: 2px solid #5b2ee6; border-radius: 2px; background: rgba(91, 46, 230, .18) }
 
 /* 표 */
-@container (max-width: 820px) { .ov-hero, .ov-row2 { grid-template-columns: 1fr } .hero-r { padding-left: 0; border-left: 0 } }
+@container (max-width: 820px) { .ov-hero, .ov-row2 { grid-template-columns: 1fr } .hero-r { padding-left: 0; border-left: 0; contain: none; overflow: visible } }
+/* 반응형: 화면이 좁거나 낮으면 높이를 고정하지 않고 내용만큼 (오각형 · 막대 그래프가 잘리지 않게) */
+@media (max-width: 1100px), (max-height: 640px) {
+  .ov-card.ov-hero { height: auto; overflow: visible }
+  .hero-r { overflow: visible; contain: none }
+  .ov-vol { flex: none; height: 170px }
+}
+@media (max-width: 1100px) {
+  .hero-l { --rd-max: clamp(220px, 46vw, 330px) } /* 위아래로 쌓이면 폭에 비례 */
+  .ov-card.ov-hero { grid-template-columns: 1fr; gap: 24px }
+  .hero-r { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); padding-top: 20px }
+}
+@media (max-width: 700px) {
+  .ov-card { padding: 16px 14px }
+  .fd-two { grid-template-columns: 1fr }
+  .ov-vol { gap: 4px }
+  .ov-vol .bar { width: 20px }
+  .fd-w .rw { grid-template-columns: minmax(0, 1fr) auto 32px 14px; gap: 8px }
+  .fd-w .rd p { grid-template-columns: 1fr }
+  .fd-m li { grid-template-columns: 58px 34px; } .fd-m p { grid-column: 1 / -1 }
+}
 </style>

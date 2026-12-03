@@ -20,13 +20,13 @@
       </div>
 
       <!-- 카드 세 개: 이번 회차 점수 · RFP 평가 항목 · 심사위원 구성. 위원이 7명 이상이면 심사위원 카드는 아래 줄 전체 폭(여러 칸) -->
-      <div class="rs-cards" :class="{ many: judges.length > 6 }">
+      <div class="rs-cards">
         <section class="card rs-c">
           <div class="ct"><b>이번 회차 점수</b><span>10점 만점</span></div>
           <ul class="rs-mets">
             <li v-for="(v, i) in res.metrics" :key="i" :class="{ lo: i === lowIdx }">
               <button type="button" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">{{ METRICS[i] }}</button>
-              <b>{{ v ?? '–' }}</b>
+              <b>{{ v ?? '-' }}</b>
               <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''" :title="`직전 회차 ${prev.metrics[i]}`">{{ v > prev.metrics[i] ? `▲${round1(v - prev.metrics[i])}` : v < prev.metrics[i] ? `▼${round1(prev.metrics[i] - v)}` : '-' }}</em>
               <em v-else />
             </li>
@@ -51,43 +51,61 @@
           <p v-else class="rs-empty">항목별 평가 데이터가 없습니다.</p>
         </section>
         <section class="card rs-c rs-jd">
-          <div class="ct"><b>심사위원 구성</b><span>{{ judges.length }}인<template v-if="judges.length > 6"> · {{ stanceSum }}</template></span></div>
-          <!-- 7인 이상: 분야마다 한 칸으로 묶어 보여 줌 (같은 분야 위원끼리 위아래로) -->
-          <div v-if="judges.length > 6" class="rs-jg">
-            <div v-for="g in judgeGroups" :key="g.key">
-              <b class="rs-jgh">{{ g.key }} 위원 <em>{{ g.list.length }}인</em></b>
-              <ul><li v-for="j in g.list" :key="j.id" :title="`우호도 ${affinityOf(j).k}`"><i class="sdot" :class="affinityOf(j).key" /><small>{{ [j.sub || '분야 전체', j.rank].join(' · ') }}</small></li></ul>
-            </div>
-          </div>
-          <ul v-else>
-            <li v-for="j in judges" :key="j.id" :title="`우호도 ${affinityOf(j).k}`">
+          <div class="ct"><b>심사위원 구성</b><span>{{ judges.length }}인</span></div>
+          <!-- 카드 모양은 그대로, 위원이 많으면 앞의 JMAX명만 보이고 '전체 보기'를 누르면 팝업으로 모두 -->
+          <ul>
+            <li v-for="j in judges.slice(0, JMAX)" :key="j.id" :title="`우호도 ${affinityOf(j).k}`">
               <i class="sdot" :class="affinityOf(j).key" />
               <b>{{ j.key }} 위원</b>
-              <small>{{ [j.sub || '분야 전체', j.rank].join(' · ') }}</small>
+              <small :title="[j.sub || '분야 전체', j.rank].join(' · ')">{{ [j.sub || '분야 전체', j.rank].join(' · ') }}</small>
             </li>
           </ul>
+          <button v-if="judges.length > JMAX" type="button" class="rs-jmore" @click="jAll = true">전체 {{ judges.length }}인 보기<Icon n="right" :s="13" /></button>
           <p class="rs-lg"><span><i class="sdot friendly" />우호</span><span><i class="sdot neutral" />중립</span><span><i class="sdot hostile" />공격</span></p>
         </section>
       </div>
 
+      <!-- 질문 목록: 큰 질문(주 질문)마다 한 줄. 꼬리질문 · 끼어들기는 펼치면 큰 질문 안에서 실제 순서대로 -->
       <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
-      <!-- 낮은 점수 순 · 질문 순 모두 닫힌 목록으로 시작 -->
       <div class="card">
-        <template v-for="q in list" :key="q.rowKey || q.no">
-          <div class="qr" :class="{ open: openNo === (q.rowKey || q.no) }" @click="openNo = openNo === (q.rowKey || q.no) ? null : (q.rowKey || q.no)">
-            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span v-if="q.tail || q.tails?.length" class="qtag">(꼬리질문)</span><span v-if="q.intr || q.intrs?.length" class="qtag ir">(끼어들기)</span>{{ q.text }}<Icon v-if="!LIVE && qRate(p, q.title)" :n="qRate(p, q.title).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, q.title).v" /></p>
+        <template v-for="q in list" :key="q.rowKey ?? q.no">
+          <div class="qr" :class="{ open: openNo === (q.rowKey ?? q.no) }" @click="openNo = openNo === (q.rowKey ?? q.no) ? null : (q.rowKey ?? q.no)">
+            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span class="qtx">{{ q.text }}</span><Icon v-if="!LIVE && qRate(p, q.title)" :n="qRate(p, q.title).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, q.title).v" /></p>
             <ScoreChips :scores="q.scores" />
             <button v-if="!LIVE || q.canBookmark" class="bm" :class="{ on: isBookmarked(q) }" :disabled="LIVE && pendingBookmarks.has(q.questionRef)" :aria-label="isBookmarked(q) ? '북마크 빼기' : '북마크'" @click.stop="onToggleBookmark(q)"><Icon n="bookmark" :s="16" /></button>
+            <span v-else />
             <span class="ex"><Icon n="down" :s="16" /></span>
           </div>
-          <div v-if="openNo === (q.rowKey || q.no)" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
+          <div v-if="openNo === (q.rowKey ?? q.no)" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" hide-main @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
         </template>
       </div>
     </template>
 
     <template #overlay>
       <RubricModal v-if="rubric" :m="rubric.m" :v="rubric.v" @close="rubric = null" />
-      <Modal v-if="src" :title="`${src.file} · ${src.page}쪽`" :sub="`RFP · ${srcQ.item} (${itemPts(srcQ.item)}점)`" :width="660" body-class="src" @close="src = null">
+      <!-- 실서버 근거 원문: 제목 · 글 · 표를 그대로 읽기 좋게 (쪽은 서버가 줄 때만) -->
+      <!-- 심사위원 전체 (위원이 많을 때): 분야마다 묶어서 -->
+      <Modal v-if="jAll" title="심사위원 구성" :sub="`${judges.length}인 · ${stanceSum}`" icon="users" :width="560" @close="jAll = false">
+        <div class="rs-jall">
+          <div v-for="g in judgeGroups" :key="g.key" class="rs-jgp">
+            <b class="rs-jgh">{{ g.key }} 위원 <em>{{ g.list.length }}인</em></b>
+            <ul><li v-for="j in g.list" :key="j.id"><i class="sdot" :class="affinityOf(j).key" /><span>{{ [j.sub || '분야 전체', j.rank].join(' · ') }}</span></li></ul>
+          </div>
+          <p class="rs-lg"><span><i class="sdot friendly" />우호</span><span><i class="sdot neutral" />중립</span><span><i class="sdot hostile" />공격</span></p>
+        </div>
+      </Modal>
+      <Modal v-if="src && src.live" :title="[src.file, src.page != null ? `${src.page}쪽` : ''].filter(Boolean).join(' · ')" :sub="src.section || '근거 원문'" :width="700" body-class="src" @close="src = null">
+        <div class="pg qsrc">
+          <template v-for="(b, bi) in keyLines(src.quote, srcQ ? [srcQ.text, srcQ.fb, srcQ.better].join(' ') : '')" :key="bi">
+            <!-- 핵심(질문 · 피드백과 가장 맞닿은 문장 · 표 줄)만 노란 형광펜 -->
+            <h4 v-if="b.type === 'h'">{{ b.text }}</h4>
+            <p v-else-if="b.type === 'p'"><template v-for="(seg, si) in b.segs" :key="si"><mark v-if="seg.key">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></p>
+            <div v-else class="qsrc-tw"><table><tr v-for="(row, ri) in b.rows" :key="ri" :class="{ key: b.keyRows.includes(ri) }"><component :is="ri === 0 ? 'th' : 'td'" v-for="(c, ci) in row" :key="ci"><mark v-if="c && b.keyRows.includes(ri)">{{ c }}</mark><template v-else>{{ c }}</template></component></tr></table></div>
+          </template>
+          <p class="qsrc-cut">문서 전체는 제안 자료에서 확인하세요.</p>
+        </div>
+      </Modal>
+      <Modal v-else-if="src" :title="`${src.file} · ${src.page}쪽`" :sub="`RFP · ${srcQ.item} (${itemPts(srcQ.item)}점)`" :width="660" body-class="src" @close="src = null">
         <div class="pg">
           <h4>{{ src.source.h }}</h4>
           <p>{{ src.source.before }}</p>
@@ -107,7 +125,7 @@ import { getProposal, dday, openAdd, prepStep, genLabel, openStart, isMarked, to
 import { LIVE } from '../lib/mode'
 import { bookmarks, projects as projectApi, request, sessions as sessionApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
-import { mapServerReport } from '../lib/sessionReportData'
+import { mapServerReport, personaNameMap, keyLines } from '../lib/sessionReportData'
 import { seatFromServer } from '../lib/livePanel'
 import { MODES, affinityOf } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
@@ -162,7 +180,8 @@ watch(() => (LIVE && p.value?.id ? `${p.value.id}:${sessionId.value}:${retry.val
       liveError.value = '회차 보고서를 찾을 수 없습니다.'
       return
     }
-    const rep = mapServerReport(reportRes)
+    // 보고서엔 위원 번호만 옴 → 회차 위원 구성으로 '재무 위원'처럼 (못 받으면 아래에서 분야로)
+    const rep = mapServerReport(reportRes, { personaNames: personaRes ? personaNameMap(personaRes) : null })
     const scores = Array.isArray(scoreRes?.rows) ? scoreRes.rows : []
     const curScore = scores.find((x) => String(x.sessionId) === sid)
     const modeKey = curScore?.mode || (rep.mode === 'REAL' ? 'real' : 'practice')
@@ -179,7 +198,7 @@ watch(() => (LIVE && p.value?.id ? `${p.value.id}:${sessionId.value}:${retry.val
       const seat = byId.get(String(q.personaId))
       return {
         ...q,
-        who: q.who || (seat?.key ? `${seat.key} 위원` : '심사위원'),
+        who: seat?.key && /^심사위원( \d+)?$/.test(q.who || '') ? `${seat.key} 위원` : (q.who || '심사위원'),
       }
     })
 
@@ -225,19 +244,21 @@ const prevS = computed(() => (LIVE ? null : p.value.sessions.filter((x) => x.mod
 const prev = computed(() => (LIVE ? livePrev.value : (prevS.value && sessionResult(p.value, prevS.value.no))))
 const lowIdx = computed(() => (res.value ? minIdx(res.value.metrics) : -1))
 // 질문 정렬 (홈의 정렬 상자와 같은 모양)
-const qSorts = [{ v: 'no', t: '질문 순' }, { v: 'low', t: '낮은 점수 순' }]
+const qSorts = [{ v: 'no', t: '질문 순' }, { v: 'low', t: '낮은 점수 순' }, { v: 'high', t: '높은 점수 순' }]
 const qSort = ref('no')
 const list = computed(() => {
   if (!res.value) return []
-  if (qSort.value === 'no') return [...res.value.questions].sort((a, b) => a.no - b.no)
-  return [...res.value.ordered].sort((a, b) => (meanOf(a.scores) ?? 99) - (meanOf(b.scores) ?? 99) || a.no - b.no)
+  const gs = [...res.value.questions].sort((a, b) => a.no - b.no)
+  if (qSort.value === 'no') return gs
+  if (qSort.value === 'high') return gs.sort((a, b) => (meanOf(b.scores) ?? -1) - (meanOf(a.scores) ?? -1) || a.no - b.no)
+  return gs.sort((a, b) => (meanOf(a.scores) ?? 99) - (meanOf(b.scores) ?? 99) || a.no - b.no)
 })
 const openNo = ref(null)
 const src = ref(null)
 const srcQ = ref(null) // 근거 원문을 연 질문
 const rubric = ref(null) // 채점 기준 보기 { m: 지표, v: 점수 }
 const itemPts = (name) => tpl.value?.items.find((i) => i.name === name)?.pts
-const judgeLabel = (q) => (LIVE ? (q.who || '심사위원') : judgeOf(tpl.value, q.judge).name)
+const judgeLabel = (q) => (LIVE ? (q.who || '심사위원').replace(/ \(.*\)$/, '') : judgeOf(tpl.value, q.judge).name) // 목록 칸이 좁아 직급은 뺌
 const round1 = (x) => Math.round(x * 10) / 10
 
 const isBookmarked = (q) => (LIVE ? bookmarkedRefs.value.has(q.questionRef) : isMarked(p.value, q.title))
@@ -279,6 +300,8 @@ const lowestMin = computed(() => itemBars.value.reduce((lo, it) => (!lo || it.mi
 // 이 회차에 참여한 심사위원 (연습에서 일부만 골랐으면 고른 위원만)
 const judges = computed(() => res.value?.setup?.panel || [])
 // 위원이 많을 때: 분야별 묶음(처음 나온 순서) · 우호도 수 요약
+const JMAX = 5 // 카드에 보이는 위원 수 (넘으면 '전체 보기' 팝업)
+const jAll = ref(false)
 const judgeGroups = computed(() => {
   const m = new Map()
   for (const j of judges.value) { if (!m.has(j.key)) m.set(j.key, []); m.get(j.key).push(j) }
@@ -297,8 +320,6 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-back :deep(svg) { transform: scaleX(-1) } /* 왼쪽 화살표 */
 .rs-back:hover { background: var(--seg); color: var(--ink) }
 .rs-cards { display: grid; grid-template-columns: 210px minmax(0, 1fr) 300px; gap: 16px; align-items: stretch }
-.rs-cards.many { grid-template-columns: 210px minmax(0, 1fr) }
-.rs-cards.many .rs-jd { grid-column: 1 / -1 }
 .rs-c { min-width: 0; margin: 0; display: flex; flex-direction: column }
 .rs-c .ct { margin-bottom: 8px }
 /* 지표 4개 */
@@ -313,20 +334,20 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-mets li:last-child, .rs-jd li:last-child { border-bottom: 1px solid var(--line) }
 /* 심사위원: 글자만 + 우호도는 색 점 (아래 범례) */
 .rs-jd ul { flex: 1; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column } /* 카드 높이에 맞춰 줄이 고르게 늘어남 */
-.rs-cards.many .rs-jd ul { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); column-gap: 24px }
 /* 7인 이상: 분야별 칸 */
-.rs-jg { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 20px }
-.rs-jg > div { min-width: 0; border-top: 1px solid var(--line); padding-top: 10px }
+.rs-jmore { align-self: flex-start; margin-top: 10px; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--pri); cursor: pointer; display: inline-flex; align-items: center; gap: 2px }
+.rs-jmore:hover { text-decoration: underline }
+.rs-jall { display: flex; flex-direction: column; gap: 14px }
+.rs-jgp ul { list-style: none; margin: 6px 0 0; padding: 0 }
+.rs-jgp li { display: grid; grid-template-columns: 9px minmax(0, 1fr); align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink2) }
+.rs-jall .rs-lg { margin-top: 0 }
 .rs-jgh { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; font-size: 13px; color: var(--ink) } .rs-jgh em { font-style: normal; font-size: 12px; font-weight: 600; color: var(--ink3) }
-.rs-jg ul { display: flex; flex-direction: column }
-.rs-jg li { flex: none; min-height: 28px; display: grid; grid-template-columns: 9px minmax(0, 1fr); align-items: center; gap: 8px; border-top: 0 !important; border-bottom: 0 !important }
-.rs-jg li small { font-size: 12px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .rs-jd li { flex: 1; min-height: 40px; display: grid; grid-template-columns: 9px auto minmax(0, 1fr); align-items: center; gap: 8px; border-top: 1px solid var(--line) }
-.rs-jd li b { font-size: 13px; color: var(--ink); white-space: nowrap }
-.rs-jd li small { min-width: 0; font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.rs-jd li b { font-size: 13px; line-height: 20px; color: var(--ink); white-space: nowrap }
+.rs-jd li small { min-width: 0; font-size: 12px; line-height: 20px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis } /* 한 줄: 길면 … (마우스를 올리면 전체) · 이름과 같은 줄 높이로 가운데 */
 .sdot { display: block; flex: none; width: 9px; height: 9px; padding: 0; border-radius: 50%; background: var(--ink4) } /* 우호도 점: 늘 동그라미 (다른 .st 규칙과 겹치지 않게 이름 따로) */
 .sdot.friendly { background: var(--ok) } .sdot.hostile { background: var(--bad) }
-.rs-lg { margin: 10px 0 0; display: flex; gap: 12px; font-size: 11.5px; color: var(--ink3) }
+.rs-lg { margin: 18px 0 0; display: flex; gap: 12px; font-size: 11.5px; line-height: 1; color: var(--ink3) } /* 위 가로선과의 간격 = 카드 아래 여백(18px) */
 .rs-lg span { display: inline-flex; align-items: center; gap: 5px }
 .rs-wk { margin-top: 12px }
 /* RFP 표도 카드 높이를 채움: 남는 높이를 줄마다 고르게 */
@@ -360,8 +381,19 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 /* 나머지 질문 줄: 칸 위치를 모든 줄에서 같게 */
 .qr { display: grid !important; grid-template-columns: 34px 84px minmax(0, 1fr) auto 30px 18px; /* 평가 항목 칩 · 재생 버튼은 빼고(재생은 펼치면 있음) 남는 폭은 질문 글에 */ align-items: center; column-gap: 10px }
 .qr .qi { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.qtag { font-size: 12px; font-weight: 700; color: var(--pri); margin-right: 6px; white-space: nowrap }
-.qtag.ir { color: #c9733a } /* 끼어들기 = 차분한 주황 */
+.qsrc h4 { margin: 4px 0 8px; font-size: 14px }
+.qsrc mark { background: #fff1a8; color: inherit; padding: 1px 2px; border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone }
+:global([data-theme=dark] .qsrc mark) { background: rgba(255, 221, 87, .28) }
+.qsrc p { margin: 0 0 8px; line-height: 1.65 }
+.qsrc-tw { overflow-x: auto; margin: 4px 0 12px }
+.qsrc table { border-collapse: collapse; width: 100%; font-size: 12.5px }
+.qsrc th, .qsrc td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; line-height: 1.5 }
+.qsrc th { background: var(--soft); font-weight: 700; white-space: nowrap }
+.qsrc .qsrc-cut { margin-top: 10px; font-size: 12px; color: var(--ink3) }
+.qr > p { display: flex; align-items: baseline; gap: 8px; min-width: 0 }
+.qr .qtx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.qr.open p { white-space: normal; overflow: visible }
+.qr.open .qtx { white-space: normal; overflow: visible; font-weight: 600; color: var(--ink); line-height: 1.6 } /* 펼치면 질문 전문을 줄에서 보여 주고, 아래 단계에는 다시 쓰지 않음 */
 /* 지표 칩은 점수가 한 자리든 두 자리든 같은 폭 */
 .qr :deep(.sc4 span), .qh :deep(.sc4 span) { display: inline-block; width: 82px; text-align: center; font-variant-numeric: tabular-nums }
 .qr :deep(.sc4) { justify-self: start }
@@ -388,6 +420,12 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-it td.bad { color: var(--bad); font-weight: 700 }
 .rs-it .sc { display: inline-block; min-width: 44px; padding: 3px 8px; border-radius: 6px; font-size: 14px; font-variant-numeric: tabular-nums }
 @media (max-width: 1180px) { .rs-top { grid-template-columns: 1fr } }
+/* 좁은 화면: 질문 줄을 두 줄로 - 위(번호 · 위원 · 질문 글 · 북마크 · 펼치기), 아래(지표 점수 칩) */
+@media (max-width: 1100px) {
+  .qr { grid-template-columns: 34px 76px minmax(0, 1fr) 30px 18px; row-gap: 8px }
+  .qr :deep(.sc4) { grid-column: 3 / -1; grid-row: 2 }
+  .qr :deep(.sc4 span) { width: auto; min-width: 72px; padding: 0 8px }
+}
 /* 질문 북마크: 누르면 보라색으로 채워짐 */
 .bm { flex: none; width: 30px; height: 30px; margin-left: 6px; border: 0; border-radius: 8px; background: none; color: var(--ink4); cursor: pointer; display: inline-flex; align-items: center; justify-content: center }
 .bm:hover { background: var(--seg); color: var(--ink2) }

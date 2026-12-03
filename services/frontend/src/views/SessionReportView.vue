@@ -44,24 +44,25 @@
         <div class="rp-top">
           <div class="rp-total">
             <span>평균 점수</span>
-            <b>{{ serverVm.total ?? '해당 없음' }}<small v-if="serverVm.total != null">/10</small></b>
+            <b>{{ serverVm.total ?? '-' }}<small v-if="serverVm.total != null">/10</small></b>
           </div>
           <div class="rp-kpis">
             <div v-for="(m, i) in METRICS" :key="m" class="rp-kpi" :class="{ lo: serverVm.metrics[i] != null && serverVm.metrics[i] < LOW }">
               <span>{{ m }}</span>
               <b v-if="serverVm.metrics[i] != null">{{ serverVm.metrics[i] }}<small>/10</small></b>
-              <b v-else class="t">해당 없음</b>
+              <b v-else class="t">-</b>
             </div>
           </div>
         </div>
         <div v-if="serverVm.good.length || serverVm.bad.length" class="rp-two gap">
           <div class="rp-box ok">
             <b>잘한 점</b>
-            <ol><li v-for="q in serverVm.good" :key="q.rowKey">{{ q.title }} <small><template v-if="q.item">· {{ q.item }} </template>· 평균 {{ q.avg }}</small></li></ol>
+            <!-- 한 줄 요약, 명사형으로 끝맺음 ('…제시함', '…빠짐') -->
+            <ol><li v-for="q in serverVm.good" :key="q.rowKey"><span>{{ nounEnd(firstSentence(q.praise)) || `평균 ${q.avg}점으로 안정적으로 답함` }}</span></li></ol>
           </div>
           <div class="rp-box bad">
             <b>고칠 점</b>
-            <ol><li v-for="q in serverVm.bad" :key="q.rowKey">{{ q.title }} <small>· {{ serverLowLabel(q) }}</small></li></ol>
+            <ol><li v-for="q in serverVm.bad" :key="q.rowKey"><span>{{ nounEnd(firstSentence(q.improve)) || serverLowLabel(q) }}</span></li></ol>
           </div>
         </div>
       </section>
@@ -77,26 +78,27 @@
               <td class="n">{{ it.pts != null ? `${it.pts}점` : '-' }}</td>
               <td class="n">{{ it.count }}개</td>
               <template v-if="it.scores">
-                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '해당 없음' }}</td>
-                <td class="n b" :class="heatCls(it.avg)">{{ it.avg ?? '해당 없음' }}</td>
+                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '-' }}</td>
+                <td class="n b" :class="heatCls(it.avg)">{{ it.avg ?? '-' }}</td>
               </template>
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
             </tr>
           </tbody>
         </table>
+        <p v-if="serverVm.items.some((it) => it.name === '항목 외')" class="rp-note">항목 외: RFP 평가 항목과 연결되지 않은 질문입니다. 질문을 만들 때 평가 항목이 정해지지 않으면 여기로 모입니다.</p>
       </section>
 
       <!-- 3. 위원별 -->
       <section v-if="serverVm.judges.length">
         <h2><i>3</i>심사위원별 결과</h2>
         <table class="rp-t ctr">
-          <thead><tr><th>위원</th><th>질문</th><th>받은 평균</th><th>가장 어려웠던 질문</th></tr></thead>
+          <thead><tr><th>위원</th><th>질문</th><th>평균</th><th>점수가 가장 낮은 질문</th></tr></thead>
           <tbody>
             <tr v-for="j in serverVm.judges" :key="j.id">
-              <td class="b">{{ j.name }}</td>
+              <td class="b lt nm">{{ j.name }}</td>
               <td class="n">{{ j.qs.length }}개</td>
-              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '해당 없음' }}</td>
-              <td>{{ j.hard?.title || '-' }}</td>
+              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '-' }}</td>
+              <td class="lt"><div v-if="j.hard" class="hqw"><span class="hq">Q{{ j.hard.no }}</span><span>{{ j.hard.title }}</span></div><template v-else>-</template></td>
             </tr>
           </tbody>
         </table>
@@ -108,48 +110,37 @@
         <div class="rp-kpis">
           <div class="rp-kpi"><span>전체 시간</span><b class="t">{{ fmtDur(serverVm.durSec) }}</b></div>
           <div class="rp-kpi"><span>질문당 평균</span><b class="t">{{ fmtDur(Math.round(serverVm.durSec / Math.max(1, serverVm.counts.q))) }}</b></div>
-          <div class="rp-kpi"><span>꼬리질문 받음</span><b class="t">{{ serverVm.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
-          <div class="rp-kpi"><span>끼어들기 받음</span><b class="t">{{ serverVm.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
+          <div class="rp-kpi"><span>꼬리질문</span><b class="t">{{ serverVm.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
+          <div class="rp-kpi"><span>끼어들기</span><b class="t">{{ serverVm.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
         </div>
       </section>
 
       <!-- 5. 질문별 기록 -->
       <section v-if="serverVm.ordered.length" class="rp-qs">
-        <h2><i>5</i>질문별 기록 <small>이번 회차 질문 {{ serverVm.counts.q }}개 전부 · 점수 낮은 순</small></h2>
-        <p v-if="bookmarkError" class="rp-bookmark-error" role="alert">{{ bookmarkError }}</p>
+        <h2><i>5</i>질문별 기록 <small>이번 회차 질문 {{ serverVm.counts.q }}개 전부 · 질문 순</small></h2>
+        <!-- 큰 질문마다: 질문 → 내 답변 → 꼬리질문 · 끼어들기(실제 순서) → 피드백 · 모범 답안 -->
         <div v-for="q in serverVm.ordered" :key="q.rowKey" class="rp-q">
           <div class="rp-qh">
             <span class="qn">Q{{ q.no }}</span>
             <b>{{ q.title }}</b>
             <span class="who">{{ q.who }}<template v-if="q.item"> · {{ q.item }}</template></span>
-            <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '해당 없음' }}</i></span>
-            <button v-if="q.canBookmark" type="button" class="rp-bookmark"
-              :class="{ on: bookmarkedRefs.has(q.questionRef) }"
-              :aria-label="bookmarkedRefs.has(q.questionRef) ? '북마크 해제' : '북마크 등록'"
-              :aria-pressed="bookmarkedRefs.has(q.questionRef)" :disabled="pendingBookmarks.has(q.questionRef)"
-              @click="toggleBookmark(q.questionRef)"><Icon n="bookmark" :s="15" /></button>
+            <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '-' }}</i></span>
           </div>
-          <dl>
-            <dt>질문</dt><dd>{{ q.text }}</dd>
-            <dt>내 답변</dt><dd>{{ q.answer }}</dd>
-            <template v-for="(t, ti) in q.tails" :key="`t-${ti}`">
-              <dt class="tl">꼬리질문</dt><dd class="tl"><b>{{ t.text }}</b></dd>
-              <dt class="tla">꼬리 답변</dt><dd class="tla">{{ t.answer }}</dd>
-            </template>
-            <template v-for="(ir, ii) in q.intrs" :key="`i-${ii}`">
-              <dt class="ir">끼어들기</dt><dd class="ir">{{ ir.text }}<template v-if="ir.why"> <span class="mut">({{ ir.why }})</span></template><br><span class="mut">답변: </span>{{ ir.answer }}</dd>
-            </template>
-            <template v-if="q.fb"><dt class="fb">피드백</dt><dd class="fb">{{ q.fb }}</dd></template>
-            <template v-if="q.better"><dt class="hl">모범 답안</dt><dd class="hl">{{ q.better }}</dd></template>
-            <template v-if="q.refs.length">
-              <dt>근거</dt>
-              <dd>
-                <div v-for="(r, ri) in q.refs" :key="ri" class="rp-ref">
-                  <!-- 원문을 그대로 붙이지 않음: 문서 · 쪽 · 절 + 어디를 보면 되는지 한 줄 -->
-                  <b>{{ r.label }}</b><template v-if="r.hint"> — {{ r.hint }}</template>
-                </div>
-              </dd>
-            </template>
+          <!-- 질문(이름표 + 진한 글씨) / 내 답변(왼쪽 회색 줄 · 한 칸 들여) 번갈아 -->
+          <div v-for="(t, ti) in q.flow" :key="ti" class="rp-turn">
+            <div class="rp-tq"><span class="tk" :class="`k-${t.kind}`">{{ t.kind === 'main' ? '질문' : t.label }}</span><p>{{ t.text }}<span v-if="t.why" class="why"> · 끼어든 사유: {{ t.why }}</span></p></div>
+            <div class="rp-ta"><span>내 답변</span><p>{{ t.answer || '-' }}</p></div>
+          </div>
+          <!-- 가장 중요한 두 가지는 연한 색 상자로 -->
+          <div v-if="q.fb" class="rp-fbx fb"><b>피드백</b><p>{{ q.fb }}</p></div>
+          <div v-if="q.better" class="rp-fbx hl"><b>모범 답안</b><p>{{ q.better }}</p></div>
+          <!-- 근거: AI가 이 질문을 만들고 채점할 때 참고한 제안서 · RFP 위치 -->
+          <dl class="rp-evl">
+            <dt>근거</dt>
+            <dd v-if="q.refs.length">
+              {{ q.refs.map((r) => r.label).join(' / ') }}
+            </dd>
+            <dd v-else class="mut">-</dd>
           </dl>
         </div>
       </section>
@@ -165,7 +156,7 @@
         <b>PTSD · 제안 발표 질의응답 모의심사</b>
         <ul>
           <li>점수: 지표 4개(정확성 · 논리성 · 설득력 · 대응태도)의 평균, 10점 만점</li>
-          <li>지표 점수: 심사위원 채점에서 최고 · 최저를 뺀 평균</li>
+          <li>지표 점수: 심사위원 채점의 평균</li>
           <li>빨간 점수: {{ LOW }}점 미만</li>
         </ul>
       </footer>
@@ -233,7 +224,7 @@
             <tr v-for="it in items" :key="it.name">
               <td class="b">{{ it.name }}</td><td class="n">{{ it.pts }}점</td><td class="n">{{ it.count }}개</td>
               <template v-if="it.scores">
-                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '–' }}</td>
+                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '-' }}</td>
                 <td class="n b" :class="heatCls(avgOf(it.scores))">{{ avgOf(it.scores) }}</td>
               </template>
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
@@ -246,15 +237,15 @@
       <section>
         <h2><i>3</i>심사위원별 결과</h2>
         <table class="rp-t ctr">
-          <thead><tr><th>위원</th><th>우호도</th><th>세부분야 · 직책</th><th>질문</th><th>받은 평균</th><th>가장 어려웠던 질문</th></tr></thead>
+          <thead><tr><th>위원</th><th>우호도</th><th>세부분야 · 직책</th><th>질문</th><th>평균</th><th>점수가 가장 낮은 질문</th></tr></thead>
           <tbody>
             <tr v-for="j in judges" :key="j.id">
-              <td class="b">{{ j.name }}</td>
+              <td class="b lt nm">{{ j.name }}</td>
               <td><span class="rp-st" :class="j.stKey">{{ affinityOf(j).k }}</span></td>
               <td>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</td>
               <td class="n">{{ j.qs.length }}개</td>
               <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '-' }}</td>
-              <td>{{ j.hard?.title || '-' }}</td>
+              <td class="lt">{{ j.hard?.title || '-' }}</td>
             </tr>
           </tbody>
         </table>
@@ -266,8 +257,8 @@
           <div class="rp-kpis">
             <div class="rp-kpi"><span>전체 시간</span><b class="t">{{ fmtDur(s.dur) }}</b></div>
             <div class="rp-kpi"><span>질문당 평균</span><b class="t">{{ fmtDur(Math.round(s.dur / Math.max(1, res.counts.q))) }}</b></div>
-            <div class="rp-kpi"><span>꼬리질문 받음</span><b class="t">{{ res.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
-            <div class="rp-kpi"><span>끼어들기 받음</span><b class="t">{{ res.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
+            <div class="rp-kpi"><span>꼬리질문</span><b class="t">{{ res.counts.tail }}회</b><em>첫 답이 부족하면 늘어남</em></div>
+            <div class="rp-kpi"><span>끼어들기</span><b class="t">{{ res.counts.intr }}회</b><em>답이 길거나 벗어나면 늘어남</em></div>
           </div>
         </section>
 
@@ -279,7 +270,7 @@
               
               <b>{{ q.title }}</b>
               <span class="who">{{ judgeOf(tpl, q.judge).name }} · {{ q.item }}</span>
-              <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '해당 없음' }}</i></span>
+              <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '-' }}</i></span>
             </div>
             <dl>
               <dt>질문</dt><dd>{{ q.text }}</dd>
@@ -304,7 +295,7 @@
         <b>PTSD · 제안 발표 질의응답 모의심사</b>
         <ul>
           <li>점수: 지표 4개(정확성 · 논리성 · 설득력 · 대응태도)의 평균, 10점 만점</li>
-          <li>지표 점수: 심사위원 채점에서 최고 · 최저를 뺀 평균</li>
+          <li>지표 점수: 심사위원 채점의 평균</li>
           <li>빨간 점수: {{ LOW }}점 미만</li>
         </ul>
       </footer>
@@ -321,10 +312,10 @@ import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
-import { bookmarks, sessions } from '../lib/api'
-import { mapServerReport, minScoreInfo, personaNameMap } from '../lib/sessionReportData'
+import { sessions } from '../lib/api'
+import { mapServerReport, minScoreInfo, personaNameMap, firstSentence } from '../lib/sessionReportData'
+import { nounEnd } from '../lib/questionText'
 import { request } from '../lib/api'
-import Icon from '../components/Icon.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -334,15 +325,10 @@ const isServerRoute = computed(() => Boolean(serverSessionId.value))
 const serverResult = ref(null)
 const serverError = ref('')
 const retry = ref(0)
-const bookmarkError = ref('')
-const pendingBookmarks = ref(new Set())
-const bookmarkedRefs = computed(() => new Set(serverResult.value?.bookmarkedQuestionRefs ?? []))
 
 watch([serverSessionId, retry], ([sessionId], _, onCleanup) => {
   serverResult.value = null
   serverError.value = ''
-  bookmarkError.value = ''
-  pendingBookmarks.value = new Set()
   if (!sessionId) return
   let active = true
   let timer
@@ -385,28 +371,6 @@ watch([serverSessionId, () => store.proposals.length], async ([sessionId], _, on
   }
 }, { immediate: true })
 
-async function toggleBookmark(questionRef) {
-  const report = serverResult.value
-  const pending = pendingBookmarks.value
-  if (!report || pending.has(questionRef)) return
-  const marked = bookmarkedRefs.value.has(questionRef)
-  pending.add(questionRef)
-  bookmarkError.value = ''
-  try {
-    const update = marked ? bookmarks.remove : bookmarks.save
-    await update(report.sessionId, questionRef)
-    if (report !== serverResult.value) return
-    const refs = new Set(report.bookmarkedQuestionRefs ?? [])
-    if (marked) refs.delete(questionRef)
-    else refs.add(questionRef)
-    report.bookmarkedQuestionRefs = [...refs]
-  } catch (error) {
-    if (report === serverResult.value) bookmarkError.value = error.message || '북마크 변경에 실패했습니다.'
-  } finally {
-    pending.delete(questionRef)
-  }
-}
-
 const serverVm = computed(() => {
   if (!isServerRoute.value || !serverResult.value?.report) return null
   return mapServerReport(serverResult.value, {
@@ -418,7 +382,7 @@ const serverVm = computed(() => {
 
 const serverLowLabel = (q) => {
   const low = minScoreInfo(q.scores)
-  return low.label ? `${low.label} ${low.value}점` : `평균 ${q.avg}점`
+  return low.label ? `${low.label} ${low.value}점으로 낮음` : `평균 ${q.avg}점으로 낮음`
 }
 
 const p = computed(() => (!isServerRoute.value ? getProposal(route.params.id) : null))
@@ -467,7 +431,7 @@ const todo = computed(() => {
   if (w) out.push({ h: `${w.item} ${METRICS[w.m]} 보완`, d: `가장 낮음(${w.v}점) · 근거 자료와 숫자 미리 준비` })
   for (const q of bad.value.slice(0, 2)) out.push({ h: `'${q.title}' 답변 다시 정리`, d: `${lowMetric(q)} ${minScore(q.scores)}점` })
   const weakJ = [...judges.value].filter((j) => j.avg != null).sort((a, b) => a.avg - b.avg)[0]
-  if (weakJ) out.push({ h: `${weakJ.name}을 '공격'으로 두고 다시 연습`, d: `받은 평균 ${weakJ.avg}점으로 가장 낮음` })
+  if (weakJ) out.push({ h: `${weakJ.name}을 '공격'으로 두고 다시 연습`, d: `평균 ${weakJ.avg}점으로 가장 낮음` })
   return out
 })
 
@@ -475,11 +439,6 @@ const print = () => window.print()
 </script>
 
 <style scoped>
-.rp-bookmark { display: inline-flex; align-items: center; padding: 5px; border: 0; border-radius: 5px; background: transparent; color: #77708e; cursor: pointer }
-.rp-bookmark.on { color: #5b2ee6; background: #ebe5fb }
-.rp-bookmark:disabled { opacity: .55; cursor: default }
-.rp-bookmark-error { color: #b91c1c }
-@media print { .rp-bookmark, .rp-bookmark-error { display: none } }
 .rp-wrap { min-height: 100vh; background: #e9e8ef; padding: 0 0 40px }
 .rp-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 10px 20px; background: #1c1a33; color: #fff }
 .rp-hint { margin-left: auto; font-size: 12px; color: #c3c1dc }
@@ -522,13 +481,18 @@ h2 small { font-size: 12px; font-weight: 500; color: #55536e }
 .rp-box { border-radius: 8px; padding: 8px 12px }
 .rp-box.ok { background: #eaf7ef } .rp-box.ok > b { color: #16924f }
 .rp-box.bad { background: #fdecef } .rp-box.bad > b { color: #d92d4b }
-.rp-box ol { margin: 4px 0 0; padding-left: 18px }
+.rp-box ol { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px }
 .rp-box small { color: #55536e }
+.rp-box li { margin-top: 4px; line-height: 1.5 }
+.rp-box li > span { display: block; font-size: 11.5px; line-height: 1.5 }
+.rp-box li > span { color: #55536e } /* 잘한 점 · 고칠 점은 회색 글씨 한 문장 */
+.rp-note { margin: 6px 0 0; font-size: 11px; color: #6c6a85 }
+
 .rp-t { width: 100%; border-collapse: collapse; font-size: 12px }
 .rp-t th { background: #f4f3f9; color: #4a4866; font-weight: 700; padding: 5px 6px; border-top: 1px solid #d6d3e4; border-bottom: 1px solid #d6d3e4; text-align: left; white-space: nowrap }
 .rp-t td { padding: 5px 6px; border-bottom: 1px solid #ecebf3; vertical-align: top }
 .rp-t tr.cur td { background: #f4f0ff; font-weight: 700 }
-.rp-t.ctr th, .rp-t.ctr td, .rp-t.ctr .n { text-align: center }
+.rp-t.ctr th, .rp-t.ctr td, .rp-t.ctr .n, .rp-t.ctr td.n { text-align: center }
 .rp-t .n { text-align: right; font-variant-numeric: tabular-nums }
 .rp-t .b { font-weight: 700 }
 .rp-t .lo { color: #d92d4b; font-weight: 700; background: #fdecef }
@@ -544,8 +508,8 @@ h2 small { font-size: 12px; font-weight: 500; color: #55536e }
 .rp-todo li b { font-weight: 700 }
 .rp-todo li small { color: #55536e; font-size: 12px } /* 제목 옆 한 줄로 */
 .rp-qs { break-inside: auto }
-.rp-q { border: 1px solid #e6e4ef; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; break-inside: avoid }
-.rp-qh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid #ecebf3; margin-bottom: 6px }
+.rp-q { border: 1px solid #e6e4ef; border-radius: 8px; padding: 12px 16px 14px; margin-bottom: 12px; break-inside: avoid }
+.rp-qh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid #ecebf3; margin-bottom: 12px }
 .rp-qh .qn { font-weight: 800; color: #5b2ee6 }
 .rp-qh .who { color: #55536e; font-size: 11.5px }
 .rp-qh .sc { margin-left: auto; display: flex; gap: 4px }
@@ -563,8 +527,35 @@ h2 small { font-size: 12px; font-weight: 500; color: #55536e }
 /* 피드백 = 초록, 꼬리질문 = 남색 (한눈에 구분) */
 .rp-q dt.fb { color: #16924f }
 .rp-q dd.fb { color: #11703c }
-.rp-q dt.tl { color: #2741a8 }
-.rp-q dd.tl b { color: #2741a8; font-weight: 700 }
+/* 꼬리질문은 색 없이 다른 줄과 같게 */
+.rp-q dt.key, .rp-q dd.key { padding-top: 6px; padding-bottom: 6px; margin-top: 4px }
+.rp-q dt.key { font-size: 12.5px; font-weight: 800; border-left: 3px solid; padding-left: 7px }
+.rp-q dd.key { color: #1c1a33; font-weight: 500; line-height: 1.6; background: none; border-radius: 0 }
+.rp-q dt.key.fb { color: #11703c; border-color: #16924f }
+.rp-q dt.key.hl { color: #4a22c9; border-color: #5b2ee6 }
+.rp-q dd.mut { color: #8a87a3 }
+/* 질문별 기록: 질문(진한 글씨 · Q 번호) / 내 답변(들여 쓰고 왼쪽 회색 줄) 번갈아, 피드백 · 모범 답안은 연한 색 상자 */
+.rp-turn + .rp-turn { margin-top: 12px }
+.rp-tq { display: flex; align-items: baseline; gap: 6px }
+.rp-tq .tk { flex: none; width: 50px; font-size: 11.5px; font-weight: 800 } /* 이름표는 상자 없이 색 글자 */
+.rp-tq .tk.k-main { color: #4a22c9 } .rp-tq .tk.k-tail { color: #2741a8 } .rp-tq .tk.k-intr { color: #b8652f } /* 전역 .main(본문 영역)과 겹치지 않게 k- 이름 */
+.rp-tq p { margin: 0; color: #1c1a33; font-weight: 600; line-height: 1.55 }
+.rp-tq .why { font-weight: 400; color: #6c6a85 }
+.rp-ta { display: flex; align-items: baseline; gap: 6px; margin-top: 6px } /* 이름표 칸(50px)은 질문과 같은 자리, 회색 줄은 답변 글에만 */
+.rp-ta span { flex: none; width: 50px; font-size: 11.5px; font-weight: 700; color: #8a87a3 }
+.rp-ta p { flex: 1; min-width: 0; margin: 0; padding: 1px 0 1px 10px; border-left: 2px solid #dedbe9; color: #4a4866; line-height: 1.6 }
+.rp-fbx { margin-top: 10px; padding: 10px 14px; border-radius: 8px; border: 1px solid }
+.rp-turn + .rp-fbx { margin-top: 16px } /* 대화 흐름과 피드백 사이는 한 칸 더 */
+.rp-fbx b { display: block; font-size: 11.5px; font-weight: 800; margin-bottom: 4px }
+.rp-fbx p { margin: 0; color: #1c1a33; line-height: 1.65 }
+.rp-fbx.fb { background: #eef8f1; border-color: #cfe9d8 } .rp-fbx.fb b { color: #11703c }
+.rp-fbx.hl { background: #f4f0ff; border-color: #e2d9ff } .rp-fbx.hl b { color: #4a22c9 }
+.rp-evl { display: grid; grid-template-columns: 50px 1fr; align-items: baseline; gap: 3px 6px; margin: 18px 0 0; padding-top: 12px; border-top: 1px dashed #e6e4ef } /* 근거도 질문 · 내 답변과 같은 이름표 칸, 모범 답안과 간격 */
+.rp-evl dt { color: #55536e; font-weight: 700; font-size: 11.5px } .rp-evl dd { margin: 0; color: #4a4866; line-height: 1.6 } .rp-evl dd.mut { color: #8a87a3 }
+.rp-t td .hq { margin-right: 6px; font-size: 11px; font-weight: 800; color: #5b2ee6 }
+.rp-t td.lt { text-align: left !important }
+.rp-t td.nm { white-space: nowrap; width: 1% } /* 위원 이름 · (직책) 한 줄: 가장 긴 이름에 맞춰 칸 폭 */
+.rp-t td .hqw { display: flex; gap: 6px } .rp-t td .hqw .hq { flex: none; min-width: 24px; margin-right: 0 } /* 줄이 넘어가면 Q 번호 아래가 아니라 글 시작에 맞춤 */
 /* 꼬리 답변: 피드백처럼 굵지 않은 파란 글자만 */
 .rp-q dt.tla { color: #2741a8 }
 .rp-q dt.ir, .rp-q dd.ir { color: #b8652f } .rp-q dd.ir .mut { color: #6c6a85 } /* 끼어들기 = 차분한 주황, 사유는 회색 (회차 결과 화면과 같게) */

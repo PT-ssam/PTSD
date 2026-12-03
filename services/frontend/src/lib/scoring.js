@@ -8,15 +8,8 @@ import { defaultPanel, intensity, affinityOf, askerIndex } from './panel.js'
 export const MAX = 10
 export const LOW = 7 // 이 점수 미만이면 약점으로 표시 (12/2: 6 → 7. 10점 만점에 과반을 조금 넘는 선)
 
-export function trimmed(scores) {
-  // 심사위원이 3명보다 적으면(분야를 골라 연습한 경우) 빼지 않고 평균만 냅니다.
-  if (scores.length < 3) return { value: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length), hi: -1, lo: -1 }
-  const hi = scores.indexOf(Math.max(...scores))
-  let lo = scores.indexOf(Math.min(...scores))
-  if (lo === hi) lo = hi === 0 ? 1 : 0
-  const mid = scores.filter((_, i) => i !== hi && i !== lo)
-  return { value: Math.round(mid.reduce((a, b) => a + b, 0) / mid.length), hi, lo }
-}
+// 위원 점수 단순 평균 (빼는 점수 없음)
+export const plainAvg = (scores) => ({ value: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length), hi: -1, lo: -1 })
 
 // 점수가 없는 칸(null) = '해당 없음'(N/A). 평가표: 정확성은 답변에 사실 주장이 전혀 없을 때만 N/A
 export const nn = (xs) => xs.filter((v) => v != null)
@@ -57,7 +50,7 @@ export function sessionResult(p, no) {
   // 연습할수록 오름: 첫 회차는 기본보다 2점 낮게 시작해 회차마다 지표별로 조금씩 오름(최대 +2).
   //   지표마다 오르는 빠르기가 달라 선이 서로 겹치지 않게
   const trend = METRICS.map((_, m) => Math.min(2, Math.floor(-2 + (no - 1) * SLOPE[m])))
-  // 대부분은 ±1 안에서 비슷하게 주고, 가끔 한 명이 크게 벗어납니다. 이런 극단값을 빼려고 최고·최저를 제외합니다.
+  // 대부분은 ±1 안에서 비슷하게 주고, 가끔 한 명이 크게 벗어납니다.
   const noise = () => (r() < 0.15 ? (r() < 0.5 ? -1 : 1) * (2 + Math.floor(r() * 2)) : Math.floor(r() * 3) - 1)
   const judgeKeys = setup.panel.map((j) => j.key)
   // 질문을 한 자리의 우호도 (그 분야 위원이 없으면 중립)
@@ -72,7 +65,8 @@ export function sessionResult(p, no) {
     const judges = judgeKeys.map(() =>
       base.map((b, m) => Math.max(1, Math.min(MAX, b + trend[m] + noise() - (q.focus ? 1 : 0) + scoreShift(q.judge)))),
     )
-    const per = METRICS.map((_, m) => trimmed(judges.map((js) => js[m])))
+    // 점수 집계: 연습 · 실전 모두 위원 점수의 단순 평균 (최고 · 최저를 빼지 않음, 2026-12-03 확정)
+    const per = METRICS.map((_, m) => plainAvg(judges.map((js) => js[m])))
     if (q.noFact) per[0] = { value: null, hi: -1, lo: -1 } // 사실 주장이 없는 답변: 정확성 N/A
     // 끼어들기는 이번 회차에 앉은 위원만 할 수 있음 (연습에서 고른 분야 밖 위원은 끼어들지 않음)
     const intr = q.intr && (!setup.cats.length || setup.cats.includes(q.intr.judge)) ? q.intr : undefined

@@ -11,6 +11,8 @@
         <line v-if="hover >= 0" :x1="X(hover)" :x2="X(hover)" :y1="T" :y2="H - B" class="tc-cross" />
         <line v-if="fitLine" :x1="fitLine[0]" :y1="fitLine[1]" :x2="fitLine[2]" :y2="fitLine[3]" :stroke="series[0].color" class="tc-fit" />
         <g :key="drawKey">
+          <!-- 빈 값(예: 정확성 해당 없음) 회차를 건너뛰어 앞뒤 점을 점선으로 이음 -->
+          <path v-for="(s, si) in series" :key="'gap' + s.label" :d="gapPath(si)" fill="none" :stroke="s.color" stroke-width="1.6" stroke-dasharray="5 5" opacity=".55" class="tc-gap" />
           <path v-for="(s, si) in series" :key="s.label" :d="path(si)" fill="none" :stroke="s.color" stroke-width="2.2"
             stroke-linejoin="round" stroke-linecap="round" pathLength="1" class="tc-line" :style="{ animationDelay: si * 90 + 'ms' }" />
         </g>
@@ -30,7 +32,7 @@
       <div v-if="hover >= 0" class="tc-tip" :style="tipStyle">
         <b>{{ xs[hover].full }}</b>
         <small v-if="xs[hover].sub">{{ xs[hover].sub }}</small>
-        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b>{{ s.values[hover] ?? '–' }}</b></div>
+        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b :class="{ na: s.values[hover] == null }">{{ s.values[hover] ?? '-' }}</b></div>
       </div>
     </div>
   </div>
@@ -90,6 +92,17 @@ function path(si) {
   })
   return d
 }
+// 빈 값 구간: 바로 앞 점 → 다음 점을 잇는 점선 (빈 값이 처음 · 끝이면 잇지 않음)
+function gapPath(si) {
+  const vs = props.series[si].values
+  let d = '', last = -1
+  vs.forEach((v, i) => {
+    if (v == null) return
+    if (last >= 0 && i - last > 1) d += `M${X(last)},${py(si, last)} L${X(i)},${py(si, i)} `
+    last = i
+  })
+  return d
+}
 // 회차가 maxLabels보다 많으면 아래 글자는 건너뛰며(처음 · 끝 · 마우스 올린 회차는 항상)
 const showX = (i) => { if (n.value <= props.maxLabels) return true; const step = Math.ceil(n.value / props.maxLabels); return i === 0 || i === n.value - 1 || hover.value === i || (i % step === 0 && n.value - 1 - i >= step / 2) }
 
@@ -135,4 +148,6 @@ const tipStyle = computed(() => {
 .tc-row { display: flex; align-items: center; gap: 6px; color: var(--ink2); padding: 2px 0 }
 .tc-row i { width: 8px; height: 8px; border-radius: 2px }
 .tc-row b { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums }
+.tc-row b.na { color: var(--ink4); font-weight: 600; font-size: 11.5px }
+.tc-gap { animation: fadeGap .4s ease 1s backwards } @keyframes fadeGap { from { opacity: 0 } }
 </style>

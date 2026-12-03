@@ -85,7 +85,7 @@
                   <!-- 그 회차의 구성: 위원 우호도 점 + 고른 분야 (연습은 회차마다 달라서 점수와 같이 봐야 함) -->
                   <span v-if="r.setup?.panel?.length" class="cond" :title="r.setup.panel.map((j) => `${j.key} · ${affinityOf(j).k}`).join('\n')"><i v-for="j in r.setup.panel" :key="j.id || j.key" :class="affinityOf(j).key" /></span>
                 </div>
-                <em :class="{ lo: avg4(r) != null && avg4(r) < LOW }">{{ avg4(r)?.toFixed(1) ?? '해당 없음' }}</em>
+                <em :class="{ lo: avg4(r) != null && avg4(r) < LOW }">{{ avg4(r)?.toFixed(1) ?? '-' }}</em>
               </li>
             </ul>
           </section>
@@ -107,6 +107,7 @@ import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
 import { METRICS, TEMPLATES } from '../lib/templates'
 import { sessionResult, LOW, meanOf, nn } from '../lib/scoring'
 import { MODES, affinityOf } from '../lib/panel'
+import { seatFromServer } from '../lib/livePanel'
 import AppShell from '../components/AppShell.vue'
 import TrendChart from '../components/TrendChart.vue'
 import BookmarkList from '../components/BookmarkList.vue'
@@ -219,8 +220,24 @@ const mode = computed(() => (['practice', 'real'].includes(route.query.mode) ? r
 // 대시보드를 그냥 열면(?mode 없음) 종합 탭
 const setMode = (m) => router.replace({ query: { mode: m } })
 
+// 실서버: 회차 점수 목록엔 위원 구성이 없음 → 종합 API에서 회차별 참여 위원(우호도 점)을 받아 붙임
+const livePanels = ref(new Map())
+watch(() => (LIVE && p.value?.id && liveScores.value.length ? `${p.value.id}:${liveScores.value.map((x) => x.sessionId).join(',')}` : ''), async (key, _, onCleanup) => {
+  if (!key) { livePanels.value = new Map(); return }
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const data = await projectApi.dashboardOverview(key.split(':')[0])
+    if (!active) return
+    livePanels.value = new Map((data?.sessions || []).map((x) => {
+      const joined = new Set((x.participantPersonaIds || []).map(String))
+      const seats = (x.personas || []).map(seatFromServer)
+      return [String(x.sessionId), joined.size ? seats.filter((j) => joined.has(String(j.personaId))) : seats]
+    }))
+  } catch { /* 못 받으면 점 없이 */ }
+}, { immediate: true })
 const allRes = computed(() => (LIVE
-  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber }))
+  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber, setup: livePanels.value.has(String(s.sessionId)) ? { panel: livePanels.value.get(String(s.sessionId)) } : s.setup }))
   : modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) }))))
 const openSessionReport = (r) => {
   if (LIVE && r.sessionId) return router.push(`/proposals/${p.value.id}/sessions/${r.sessionId}`)
@@ -288,7 +305,8 @@ function print() {
 .db-wrap { container-type: inline-size }
 .db-dl { font-weight: 650; color: var(--ink) } /* 발표 예정일: 날짜 · 미정과 구분 */
 @container (max-width: 900px) {
-  .db-row { grid-template-columns: 1fr }
+  .db-wrap .db-row { grid-template-columns: 1fr } /* 아래쪽 기본 규칙보다 우선하게 한 단계 더 구체적으로 */
+  .db-wrap .db-recs ul { contain: none; max-height: 320px }
   .db-tw { overflow-x: auto }
   .db-tw > table { min-width: 940px }
 }
@@ -313,7 +331,7 @@ function print() {
 
 .db-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 18px 20px; margin-bottom: 16px }
 .db-ch { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px }
-.db-ch b { display: block; font-size: 15px; font-weight: 700; color: var(--ink) }
+.db-ch b { display: block; font-size: 15px; font-weight: 700; color: var(--ink); white-space: nowrap }
 .db-ch small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3) }
 .db-tools { display: flex; align-items: center; gap: 8px }
 .seg span { cursor: pointer }

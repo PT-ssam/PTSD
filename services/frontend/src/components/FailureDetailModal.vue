@@ -8,8 +8,11 @@
       <p v-if="loading">실패 상세를 불러오는 중입니다.</p>
       <p v-else-if="error" role="alert">{{ error }}</p>
       <template v-else-if="detail">
-        <p>실패 단계 · {{ failureStageLabel(detail.failureStage) }}</p>
-        <p>실패 이유 · {{ failureReason(detail) }}</p>
+        <!-- 실패 단계 · 이유: 이름표(굵게) + 내용, 빨간 띠로 눈에 띄게 -->
+        <dl class="fail-key">
+          <dt>실패 단계</dt><dd>{{ failureStageLabel(detail.failureStage) }}</dd>
+          <dt>실패 이유</dt><dd>{{ failureReason(detail) }}</dd>
+        </dl>
         <p v-if="completed">{{ completed }}</p>
         <section v-if="files.length" class="failed-files" aria-label="실패 파일">
           <h3>실패 파일</h3>
@@ -91,6 +94,9 @@ async function retry() {
 <style scoped>
 p { margin-bottom: 8px; overflow-wrap: anywhere }
 .failure-body { max-height: 48vh; overflow-y: auto }
+.fail-key { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; margin: 4px 0 12px; padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--bad) 8%, transparent); border-left: 4px solid var(--bad); text-align: left }
+.fail-key dt { font-weight: 800; color: var(--bad); white-space: nowrap }
+.fail-key dd { margin: 0; font-weight: 700; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere }
 .failed-files { margin: 12px 0; text-align: left; overflow-wrap: anywhere }
 .failed-files h3 { font-size: 14px }
 .failed-files ul { list-style: none; padding: 0 }

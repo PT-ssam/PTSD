@@ -21,7 +21,7 @@
     <template v-if="pickable"><polygon v-for="(a, i) in axes" :key="'h' + i" :points="wedge(i, 13)" class="rd-hit" @click="emit('pick', i)" /></template>
     <g v-for="(a, i) in axes" :key="'t' + i" class="rd-lab" :class="{ on: selected === i, pk: pickable }" @click="pickable && emit('pick', i)">
       <text :x="lab(i)[0]" :y="lab(i)[1]" :text-anchor="anchor(i)">{{ a }}</text>
-      <text :x="lab(i)[0]" :y="lab(i)[1] + 15" :text-anchor="anchor(i)" class="rd-v" :class="{ lo: low(main?.values[i]) }">{{ main?.values[i] ?? '–' }}</text>
+      <text :x="lab(i)[0]" :y="lab(i)[1] + 15" :text-anchor="anchor(i)" class="rd-v" :class="{ lo: low(main?.values[i]) }">{{ main?.values[i] ?? '-' }}</text>
       <!-- 연습량(질문 수) · 반복해서 낮은 주제 수 -->
       <text v-if="notes" :x="lab(i)[0]" :y="lab(i)[1] + 28" :text-anchor="anchor(i)" class="rd-n">{{ notes[i].q }}문항<tspan v-if="notes[i].weak" class="w"> · 약점 {{ notes[i].weak }}</tspan></text>
     </g>

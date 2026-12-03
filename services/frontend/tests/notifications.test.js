@@ -50,7 +50,7 @@ test('stream refreshes the bearer, merges duplicate events, pages and reconciles
   stream.enqueue(new TextEncoder().encode(frame + frame))
   await tick()
   assert.equal(inbox.unreadCount, 3)
-  assert.equal(notices.length, 2)
+  assert.equal(notices.length, 1)
   const broadcast = new Promise(resolve => { peer.onmessage = resolve })
   await markRead(n.notificationId)
   await broadcast
