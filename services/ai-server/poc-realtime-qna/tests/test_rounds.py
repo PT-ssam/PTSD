@@ -119,6 +119,7 @@ class FakeGateway:
     def _ptssam_round_coaching(self, payload, schema):
         ref = payload['source_evidence'][0]
         return {'headline': '망분리 LLM 호출 경로', 'feedback': '결론은 좋았지만 근거 수치가 부족합니다.',
+                'praise_short': '결론을 명확히 제시함', 'improve_short': '근거 수치 보완 필요',
                 'model_answer': '저희는 온프레미스로 처리합니다.', 'claims': ['온프레미스 처리'],
                 'evidence_refs': [{**ref, 'quote': ref['quote'][:12]}]}
 
