@@ -57,6 +57,10 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
             'sessionId': '123', 'projectId': '42', 'mode': 'REAL', 'roundNo': 1, 'personaSetId': '7',
             'participantPersonaIds': [str(p) for p in PERSONAS.values()]})
 
+    async def asyncTearDown(self):
+        # 임시 DB를 지우기 전에 용어 사전 로딩과 판정 결과 전송을 마친다.
+        await self.logic.drain()
+
     def assert_valid(self):
         for entry in self.transport.log:
             if entry[0] == 'question':
@@ -226,7 +230,7 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_poc_project_without_registry(self):
         ctx = SessionContext.from_message({'sessionId': '10', 'projectId': self.project_id, 'mode': 'REAL'})
-        ready = await TurnLogic(self.transport).on_session_start(ctx)
+        ready = await self.logic.on_session_start(ctx)
         self.assertEqual(len(ready['personas']), 5)
         self.assertIn(self.transport.questions()[0]['personaId'], PERSONAS)   # judge key when unmapped
         self.assert_valid()
