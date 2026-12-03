@@ -363,14 +363,17 @@ class TurnLogic:
         participant_judges: list[dict] = []
         judge_key_by_persona: dict[str, str] = {}
         used_keys: set[str] = set()
+        missing_personas: list[str] = []
         for pid in ctx.participant_persona_ids:
             pid_str = str(pid)
             info = mapped.get(pid_str)
             if not info:
+                missing_personas.append(pid_str)
                 continue
             base_key = info['judge_key']
             base = base_by_key.get(base_key)
             if base is None:
+                missing_personas.append(pid_str)
                 continue
             key = base_key if base_key not in used_keys else f'{base_key}#{pid_str}'
             used_keys.add(key)
@@ -382,6 +385,11 @@ class TurnLogic:
             self.persona_by_judge[key] = _persona_id(pid)
             judge_key_by_persona[pid_str] = key
             seated.append(key)
+        if ctx.participant_persona_ids and (
+            missing_personas or set(judge_key_by_persona.keys()) != {str(p) for p in ctx.participant_persona_ids}
+        ):
+            raise SessionError('CONTEXT_LOAD_FAILED',
+                               f'참여 심사위원 정보를 찾을 수 없습니다: {", ".join(missing_personas)}')
         options: dict = {'mode': 'practice' if ctx.mode == 'PRACTICE' else 'real'}
         if seated:
             options['judge_keys'] = seated

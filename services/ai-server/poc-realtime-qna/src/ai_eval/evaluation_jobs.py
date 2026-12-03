@@ -280,7 +280,7 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
     out = {'sessionId': str(be_session_id), 'mode': mode,
            'durationMs': int(round(float(report.get('duration_sec') or 0) * 1000)),
            'scale': {'min': 1, 'max': int(report.get('scale') or 10), 'criteria': list(CRITERIA.values()),
-                     'aggregation': 'POC_TRIMMED_MEAN_EXPERT_PROTECTED'},
+                     'aggregation': 'PLAIN_MEAN'},
            'summary': summary, 'summaryRounded': summary,
            'weakestCriterion': CRITERIA.get(report.get('lowest_indicator')),
            'questions': questions, 'weaknessesByRfpItem': weaknesses,

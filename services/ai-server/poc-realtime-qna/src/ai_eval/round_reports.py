@@ -495,9 +495,8 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
     with ThreadPoolExecutor(max_workers=max(1, len(judges)), thread_name_prefix='round-judge') as pool:
         raw = dict(pool.map(bind(one), judges))
     scored = {key: _off_topic_guard(value) for key, value in raw.items() if value is not None}
-    min_required = min(3, max(1, len(judges)))
-    if len(scored) < min_required:
-        raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(심사위원 {len(scored)}명만 응답).")
+    if not judges or len(scored) < len(judges):
+        raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(참여 심사위원 {len(judges)}명 중 {len(scored)}명만 응답).")
     scores, avg, exact = {}, {}, {}
     all_deferred = has_deferred and not scoreable_checks
     for ind in INDICATORS:
