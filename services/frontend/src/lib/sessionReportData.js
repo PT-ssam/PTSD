@@ -57,6 +57,8 @@ export function formatEvidenceRef(ref) {
     section: ref.section || '',
     where: ref.section || '',
     quote: ref.quote || '',
+    fileId: ref.fileId != null ? String(ref.fileId) : '',
+    elementId: ref.elementId != null ? String(ref.elementId) : '',
     hint: evidenceHint(ref.quote, ref.section),
     label: parts.join(' · '),
   }
@@ -139,9 +141,12 @@ export function splitFeedback(text, fine = false) {
   return { praise: s.slice(0, at).trim(), improve: s.slice(at + m[1].length).replace(/^[,\s]+/, '').trim() }
 }
 
+// 녹음 길이(ms → 초). 없거나 잘못된 값이면 0 (재생 버튼이 파일을 받아 길이를 알아냄)
+const secOf = (ms) => (Number.isFinite(Number(ms)) && Number(ms) > 0 ? Math.round(Number(ms) / 1000) : 0)
+
 // 큰 질문 하나 안의 흐름(실제 순서): 주 질문 → 꼬리질문 · 끼어들기. 줄마다 질문 · 내 답변
 export function flowOf(q) {
-  const main = { kind: 'main', label: '', turnId: q.turnId || null, text: q.text, answer: q.answer, why: '' }
+  const main = { kind: 'main', label: '', turnId: q.turnId || null, sec: q.sec || 0, text: q.text, answer: q.answer, why: '' }
   if (Array.isArray(q.follows)) return [main, ...q.follows]
   // 목업: intr · tail 하나씩 (끼어들기가 먼저)
   const intr = q.intrs || (q.intr ? [q.intr] : [])
@@ -223,14 +228,14 @@ export function mapServerReport(payload, context = {}) {
     const isIntr = (t) => ['INTERRUPTION', 'INTERRUPT'].includes(kindOf(t))
     const tails = turns
       .filter((t) => kindOf(t) === 'FOLLOWUP')
-      .map((t) => ({ turnId: t.turnId || null, text: stripCushion(t.question), answer: t.transcript || '답변 없음' }))
+      .map((t) => ({ turnId: t.turnId || null, sec: secOf(t.audioDurationMs), text: stripCushion(t.question), answer: t.transcript || '답변 없음' }))
     const intrs = turns
       .filter(isIntr)
-      .map((t) => ({ turnId: t.turnId || null, text: stripCushion(t.question), answer: t.transcript || '답변 없음', why: t.reason || '' }))
+      .map((t) => ({ turnId: t.turnId || null, sec: secOf(t.audioDurationMs), text: stripCushion(t.question), answer: t.transcript || '답변 없음', why: t.reason || '' }))
     // 주 질문 뒤에 이어진 말을 실제 순서대로: 꼬리질문 · 끼어들기 + 그때 내 답변
     const follows = turns
       .filter((t) => t !== mainTurn && (kindOf(t) === 'FOLLOWUP' || isIntr(t)))
-      .map((t) => ({ kind: isIntr(t) ? 'intr' : 'tail', label: isIntr(t) ? '끼어들기' : '꼬리질문', turnId: t.turnId || null, text: stripCushion(t.question), answer: t.transcript || '답변 없음', why: t.reason || '' }))
+      .map((t) => ({ kind: isIntr(t) ? 'intr' : 'tail', label: isIntr(t) ? '끼어들기' : '꼬리질문', turnId: t.turnId || null, sec: secOf(t.audioDurationMs), text: stripCushion(t.question), answer: t.transcript || '답변 없음', why: t.reason || '' }))
 
     tailCount += tails.length
     intrCount += intrs.length
@@ -247,13 +252,14 @@ export function mapServerReport(payload, context = {}) {
       rowKey: idx,
       questionRef,
       canBookmark,
-      title: topicOf(mainTurn?.question) || shortTitle(mainTurn?.question, `질문 ${q.no ?? idx + 1}`), // 질문 주제(묻는 말 앞부분)
+      title: (typeof q.topic === 'string' && q.topic.trim()) || topicOf(mainTurn?.question) || shortTitle(mainTurn?.question, `질문 ${q.no ?? idx + 1}`), // 질문 주제(묻는 말 앞부분)
       who,
       personaId: q.askedByPersonaId ? String(q.askedByPersonaId) : who,
       item: itemName,
       scores,
       avg,
       turnId: mainTurn?.turnId || null,
+      sec: secOf(mainTurn?.audioDurationMs),
       text: stripCushion(mainTurn?.question),
       answer: mainTurn?.transcript || '답변 없음',
       turns,
@@ -262,6 +268,9 @@ export function mapServerReport(payload, context = {}) {
       follows,
       fb: q.feedback || '',
       ...splitFeedback(q.feedback, avg != null && avg >= LOW),
+      // AI가 준 한 줄 요약(잘한 점 · 고칠 점). 없으면 화면이 피드백 문단에서 첫 문장을 뽑아 씀
+      praiseShort: String(q.answerFeedback?.praiseShort || '').trim(),
+      improveShort: String(q.answerFeedback?.improveShort || '').trim(),
       better: q.improvedAnswer || '',
       refs,
     }

@@ -13,6 +13,12 @@ export const plainAvg = (scores) => ({ value: Math.round(scores.reduce((a, b) =>
 
 // 점수가 없는 칸(null) = '해당 없음'(N/A). 평가표: 정확성은 답변에 사실 주장이 전혀 없을 때만 N/A
 export const nn = (xs) => xs.filter((v) => v != null)
+// 점수 표시: 늘 소수 한 자리 (3 → '3.0'), 없으면 '-'
+// 질문 하나의 지표 점수: 서버가 정수로 주므로 '8'처럼 .0 없이 (소수면 한 자리). 평균 · 합계는 f1(.0 붙임)
+export const qs = (v) => { if (v == null || v === '' || Number.isNaN(Number(v))) return '-'; const r = Math.round(Number(v) * 10) / 10; return Number.isInteger(r) ? String(r) : r.toFixed(1) }
+export const f1 = (v) => (v == null || v === '' || Number.isNaN(Number(v)) ? '-' : (Math.round(Number(v) * 10) / 10).toFixed(1))
+// 변화량: +1.0 / -0.5. 변화 없으면 '-' (0.0 오름 · ±0.0 처럼 쓰지 않음)
+export const signed1 = (x) => { const v = Math.round(x * 10) / 10; return v === 0 ? '-' : (v > 0 ? '+' : '') + v.toFixed(1) }
 export const meanOf = (xs) => { const v = nn(xs); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null }
 export const minScore = (xs) => Math.min(...nn(xs))
 export const minIdx = (xs) => xs.indexOf(minScore(xs))

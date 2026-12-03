@@ -142,6 +142,12 @@ const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCod
 .vc-chip { position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(255, 255, 255, .94); color: var(--chipT); font-size: 12px; font-weight: 800 }
 .vc-chip .wv2 { height: 14px; gap: 2px } .vc-chip .wv2 i { width: 3px }
 .vc-chip.o { color: #c2410c } .vc-chip.g { color: var(--ok); background: color-mix(in srgb, var(--okBg) 90%, #fff) }
+/* 다크: 흰 바탕에 연보라 글자라 거의 안 보였음 → 어두운 바탕 + 밝은 글자 · 진한 음파 */
+:global([data-theme=dark] .vc-chip) { background: rgba(18, 14, 36, .9); color: #e6deff; box-shadow: 0 0 0 1px rgba(155, 128, 255, .55) }
+:global([data-theme=dark] .vc-chip .wv2 i) { background: #b8a2ff }
+:global([data-theme=dark] .vc-chip.o) { color: #ffb27a; box-shadow: 0 0 0 1px rgba(255, 122, 48, .6) }
+:global([data-theme=dark] .vc-chip.o .wv2 i) { background: #ff8a45 }
+:global([data-theme=dark] .vc-chip.g) { background: rgba(10, 30, 22, .9); color: #6fe3b0; box-shadow: 0 0 0 1px rgba(79, 211, 154, .45) }
 .vc-name { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px; padding: 22px 12px 10px; background: linear-gradient(transparent, rgba(20, 12, 50, .72)); color: #fff }
 .vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .vc-name small { font-size: 12px; line-height: 1.45; color: rgba(255, 255, 255, .85); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }

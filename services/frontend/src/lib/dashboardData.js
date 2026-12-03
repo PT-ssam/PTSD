@@ -18,6 +18,8 @@ export function normalizeSessionScores(rows) {
   return rows
     .filter((r) => r && r.sessionId != null)
     .map((r) => {
+      // 이미 정규화된 행(캐시 · 로더 결과)은 그대로 둠. 다시 돌리면 날짜 · 시간 · 지표가 사라짐(누적 보고서 '기간 NaN')
+      if (Array.isArray(r.metrics) && 'at' in r) return r
       const m = r.metrics || {}
       const metrics = METRIC_KEYS.map((k) => toNum(m[k]))
       const valid = metrics.filter((v) => v != null)

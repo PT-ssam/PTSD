@@ -10,7 +10,7 @@
     <polygon v-if="selected != null" :points="wedge(selected)" class="rd-sel" />
     <line v-for="(a, i) in axes" :key="'l' + i" :x1="C" :y1="C" :x2="pt(i, 10)[0]" :y2="pt(i, 10)[1]" class="rd-grid" :class="{ on: selected === i }" />
     <g :key="drawKey">
-      <polygon v-for="s in series" :key="s.label" :points="shape(s.values)" :fill="s.fill ? s.color : 'none'" :fill-opacity="s.fill ? 0.18 : 0"
+      <polygon v-for="s in series" :key="s.label" :points="shape(s.values)" :fill="s.fill ? s.color : 'none'" :class="{ fl: s.fill }"
         :stroke="s.color" :stroke-width="s.fill ? 2.2 : 1.6" :stroke-dasharray="s.dashed ? '4 3' : null" stroke-linejoin="round" class="rd-shape" />
       <template v-for="s in series.filter((x) => x.fill)" :key="'p' + s.label">
         <circle v-for="(v, i) in s.values" :key="i" :cx="pt(i, v ?? 0)[0]" :cy="pt(i, v ?? 0)[1]" :r="selected === i ? 5.5 : 3.2" :fill="s.color" class="rd-dot" :class="{ on: selected === i }" />
@@ -21,7 +21,7 @@
     <template v-if="pickable"><polygon v-for="(a, i) in axes" :key="'h' + i" :points="wedge(i, 13)" class="rd-hit" @click="emit('pick', i)" /></template>
     <g v-for="(a, i) in axes" :key="'t' + i" class="rd-lab" :class="{ on: selected === i, pk: pickable }" @click="pickable && emit('pick', i)">
       <text :x="lab(i)[0]" :y="lab(i)[1]" :text-anchor="anchor(i)">{{ a }}</text>
-      <text :x="lab(i)[0]" :y="lab(i)[1] + 15" :text-anchor="anchor(i)" class="rd-v" :class="{ lo: low(main?.values[i]) }">{{ main?.values[i] ?? '-' }}</text>
+      <text :x="lab(i)[0]" :y="lab(i)[1] + 15" :text-anchor="anchor(i)" class="rd-v" :class="{ lo: low(main?.values[i]) }">{{ f1(main?.values[i]) }}</text>
       <!-- 연습량(질문 수) · 반복해서 낮은 주제 수 -->
       <text v-if="notes" :x="lab(i)[0]" :y="lab(i)[1] + 28" :text-anchor="anchor(i)" class="rd-n">{{ notes[i].q }}문항<tspan v-if="notes[i].weak" class="w"> · 약점 {{ notes[i].weak }}</tspan></text>
     </g>
@@ -30,7 +30,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { LOW } from '../lib/scoring'
+import { LOW, f1 } from '../lib/scoring'
 
 // axes: 꼭짓점 이름 / series: [{ label, color, values(축 순서), dashed, fill }] / 점수는 0~10
 // selected: 고른 꼭짓점(강조) / pickable: 누르면 pick 이벤트
@@ -63,7 +63,7 @@ const band = (i, b) => {
 const vb = computed(() => { const m = props.bands ? 56 : 0; return `${-m} ${-m * 0.6} ${S + m * 2} ${S + m * 1.2}` })
 const main = computed(() => props.series.find((s) => s.fill) || props.series.at(-1))
 const low = (v) => v != null && v < LOW
-const aria = computed(() => props.axes.map((a, i) => `${a} ${main.value?.values[i] ?? '없음'}`).join(', '))
+const aria = computed(() => props.axes.map((a, i) => `${a} ${main.value?.values[i] == null ? '없음' : f1(main.value.values[i])}`).join(', '))
 </script>
 
 <style scoped>
@@ -77,7 +77,11 @@ const aria = computed(() => props.axes.map((a, i) => `${a} ${main.value?.values[
 .rd-lab text { font-size: 12.5px; font-weight: 700; fill: var(--ink2) }
 .rd-lab .rd-v { font-size: 13px; font-weight: 800; fill: var(--ink); font-variant-numeric: tabular-nums }
 .rd-lab .rd-v.lo { fill: var(--bad) }
-.rd-sel { fill: var(--pri); opacity: .08 }
+/* 고른 분야 부채꼴 · 누적 평균 채움: 너무 옅어서 잘 안 보였음 → 진하게 (다크는 배경이 어두워 조금 더) */
+.rd-sel { fill: var(--pri); opacity: .16 }
+.rd-shape.fl { fill-opacity: .26 }
+:global([data-theme=dark] .rd-sel) { opacity: .3 }
+:global([data-theme=dark] .rd-shape.fl) { fill-opacity: .38 }
 .rd-band { fill: var(--pri); opacity: .22; transition: opacity .2s } .rd-band.on { opacity: .55 }
 .rd-lab .rd-n { font-size: 9.5px; font-weight: 600; fill: var(--ink3) } .rd-lab .rd-n .w { fill: var(--bad) }
 .rd-grid.on { stroke: var(--pri); stroke-width: 1.5 }

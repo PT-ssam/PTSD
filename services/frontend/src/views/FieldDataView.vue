@@ -47,8 +47,11 @@
           <div><span>연결된 위원</span><b :class="{ mut: !linkedSeats }">{{ linkedSeats ? `${linkedSeats}인` : '없음' }}</b></div>
         </div>
         <div class="fd-qa">
-          <span class="fd-cap">현장 Q&amp;A</span>
-          <button v-if="LIVE" type="button" class="btn sm" :disabled="saving || detailLoading || !detail || qa.length >= 24" @click="openEdit('qa')">질문 추가</button>
+          <!-- 제목 줄: 왼쪽 '현장 Q&A', 오른쪽 '질문 추가' -->
+          <div class="fd-qh">
+            <span class="fd-cap">현장 Q&amp;A</span>
+            <button v-if="LIVE" type="button" class="btn sm" :disabled="saving || detailLoading || !detail || qa.length >= 24" @click="openEdit('qa')"><Icon n="plus" :s="13" />질문 추가</button>
+          </div>
           <p v-if="detailLoading" class="none" role="status">질문을 불러오는 중입니다.</p>
           <div v-else-if="detailError" role="status"><p>{{ detailError }}</p><button class="btn sm" @click="detailRetry++">다시 시도</button></div>
           <ol v-else-if="qa.length">
@@ -69,7 +72,7 @@
     </div>
 
     <template #overlay>
-      <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing.item" :mode="editing === 'new' ? 'new' : editing.mode" :qa-index="editing.qaIndex" :busy="saving" @close="editing = null" @save="save" />
+      <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing.item" :mode="editing === 'new' ? 'new' : editing.mode" :qa-index="editing.qaIndex" :names="otherNames" :busy="saving" @close="editing = null" @save="save" />
       <Confirm v-if="removing" title="현장데이터를 지울까요?" icon="trash" tone="red" danger :ok="deleting ? undefined : '삭제'" :cancel="deleting ? undefined : '취소'" :dismissable="!deleting" @ok="remove" @cancel="removing = null">
         <p class="fd-cm">'{{ removing.name }}'을(를) 지웁니다.<br>연결된 심사위원에서도 함께 빠집니다.<br>내 정보 &gt; 삭제 내역에서 되돌릴 수 있습니다.</p>
       </Confirm>
@@ -104,6 +107,8 @@ const route = useRoute()
 watch(() => route.query.item, (v) => { if (v) openId.value = v }, { immediate: true })
 const cur = computed(() => list.value.find((d) => d.id === openId.value) || list.value[0])
 const editing = ref(null)
+// 이름 중복 막기: 등록은 모든 자료, 수정은 지금 자료 빼고
+const otherNames = computed(() => list.value.filter((x) => editing.value === 'new' || String(x.id) !== String(editing.value?.item?.id)).map((x) => x.name))
 const removing = ref(null)
 const saving = ref(false)
 const deleting = ref(false)
@@ -316,7 +321,8 @@ watch(() => route.query.new, (v) => { if (v) { editing.value = 'new'; router.rep
 .fd-sum.two { grid-template-columns: 110px minmax(0, 1fr) }
 .fd-sum b.res.win { color: var(--ok) } .fd-sum b.res.lose { color: var(--bad) } .fd-sum b.res.unknown { color: var(--ink3) } /* 제안 결과: 수주 초록 · 탈락 빨강 · 모름 회색 */
 .fd-sum b small { font-size: 12px; font-weight: 600; color: var(--ink3); margin-left: 2px }
-.fd-cap { display: block; margin-bottom: 8px; font-size: 12px; font-weight: 700; color: var(--ink3) }
+.fd-qh { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px }
+.fd-cap { display: block; font-size: 15px; font-weight: 700; color: var(--ink2) }
 .none { color: var(--ink4) !important; font-size: 12.5px !important }
 .fd-qa ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column }
 .fd-qa li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line) }

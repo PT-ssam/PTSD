@@ -139,6 +139,8 @@ export const projects = {
   // 보낸 항목만 바뀜. presentationAt 를 빼면 유지, null 이면 해제
   update: (id, patch) => request('PATCH', `/project/${id}`, { body: patch }),
   files: (id) => request('GET', `/project/${id}/files`),
+  // 보고서 근거의 원문 요소 + 앞뒤 한 요소씩 (fileId · elementId는 보고서 evidence 값 그대로)
+  elementContext: (id, fileId, elementId) => request('GET', `/project/${id}/files/${encodeURIComponent(fileId)}/elements/${encodeURIComponent(elementId)}?context=1`),
   // 파일 하나씩. FormData 필드 이름은 file, Content-Type 은 브라우저가 정함(boundary)
   upload(id, fileType, file) {
     const form = new FormData()

@@ -20,7 +20,7 @@
         <p v-if="LIVE && inbox.error" class="nb-err" role="alert">{{ inbox.error }} <button type="button" @click="refreshInbox()">다시 시도</button></p>
         <ul v-if="list.length">
           <li v-for="n in list" :key="n.id" :class="{ new: !n.read }" @click="go(n)">
-            <span class="nb-ic" :class="kind(n).tone"><Icon :n="kind(n).icon" :s="17" :w="1.8" /></span>
+            <span class="nb-ic" :class="kind(n).tone"><Icon :n="kind(n).icon" :s="18" :w="2" /></span>
             <!-- 첫 줄: 대상 이름(길면 …), 둘째 줄: 무슨 일인지 · 시간. 제안 이름 길이와 상관없이 같은 모양 -->
             <div class="nb-t"><b :title="n.pname">{{ n.pname }}</b><p>{{ text(n) }}</p><small>{{ ago(n.at) }}</small></div>
             <i v-if="!n.read" class="nb-dot" aria-label="안 읽음" />
@@ -87,7 +87,7 @@ watch(unread, (v, o) => { if (v > o) shake() })
 // 문구 · 아이콘은 type으로 프론트가 만듦 (서버는 type + 대상 id + 이름만)
 const KIND = {
   PROJECT_ANALYSIS_DONE: { icon: 'n-doc', tone: 'pri', t: () => '심사 준비가 끝났습니다.' }, // 자료 분석 → 심사위원 → 질문까지 끝난 알림
-  PROJECT_ANALYSIS_FAILED: { icon: 'n-alert', tone: 'bad', t: () => '자료 분석에 실패했습니다. 실패 상세를 확인해 주세요.' },
+  PROJECT_ANALYSIS_FAILED: { icon: 'n-alert', tone: 'bad', t: () => '자료 분석에 실패했습니다.' },
   QUESTIONS_READY: { icon: 'n-user', tone: 'pri', t: (n) => (n.regen ? '바꾼 심사위원 구성에 맞춰 질문을 다시 만들었습니다.' : '질문을 다 만들었습니다.') },
   SESSION_REPORT_READY: { icon: 'n-chart', tone: 'ok', t: (n) => `${n.slabel} 결과가 나왔습니다.` },
   SESSION_REPORT_FAILED: { icon: 'n-alert', tone: 'bad', t: (n) => `${n.slabel} 결과를 만들지 못했습니다.` },

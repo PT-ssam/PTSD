@@ -29,7 +29,7 @@
           <div class="fd-h">
             <b>{{ fd.k }}</b>
             <span class="fd-avg" :class="{ lo: fd.avg != null && fd.avg < LOW }">{{ f1(fd.avg) }}</span>
-            <span v-if="fd.first != null && fd.avg != null" class="fd-from" :class="fd.avg >= fd.first ? 'up' : 'dn'">{{ fd.avg >= fd.first ? '▲' : '▼' }} {{ Math.abs(fd.avg - fd.first).toFixed(1) }}</span>
+            <span v-if="fd.first != null && fd.avg != null" class="fd-from" :class="Math.round(fd.avg * 10) === Math.round(fd.first * 10) ? 'eq' : fd.avg > fd.first ? 'up' : 'dn'">{{ Math.round(fd.avg * 10) === Math.round(fd.first * 10) ? '-' : `${fd.avg > fd.first ? '▲' : '▼'} ${Math.abs(fd.avg - fd.first).toFixed(1)}` }}</span>
             <span class="fd-q">질문 {{ fd.q }}개</span>
           </div>
           <!-- 지표 4개: 숫자 칸 (가장 낮은 지표 빨강) -->
@@ -267,7 +267,7 @@ watch(() => `${fd.value?.k}|${fd.value?.reps?.[0]?.title || ''}`, () => { const 
 .fd-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap }
 .fd-h b { font-size: 20px; font-weight: 800; color: var(--ink) }
 .fd-avg { font-size: 30px; font-weight: 800; color: var(--pri); font-variant-numeric: tabular-nums } .fd-avg.lo { color: var(--bad) }
-.fd-from { font-size: 13px; font-weight: 700 } .fd-from.up { color: var(--ok) } .fd-from.dn { color: var(--bad) }
+.fd-from { font-size: 13px; font-weight: 700 } .fd-from.up { color: var(--ok) } .fd-from.dn { color: var(--bad) } .fd-from.eq { color: var(--ink3) }
 .fd-q { margin-left: auto; font-size: 12.5px; color: var(--ink3) }
 .fd-two { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(190px, 1fr); gap: 22px; align-items: start }
 .fd-two > div { display: flex; flex-direction: column; gap: 18px; min-width: 0 }
