@@ -222,7 +222,7 @@ class FieldDataIntegrationTest {
                 .collect(Collectors.joining(",", "[", "]"));
         var registration = transactions.execute(status -> {
             status.setRollbackOnly();
-            return repository.insert(userId, "분야 잠금 테스트", null)
+            return repository.insert(userId, "분야 잠금 테스트", null, "UNKNOWN")
                     .flatMap(id -> repository.insertItem(id,
                             new QaInput(technology, "잠금 테스트 질문", null, FieldQuestionSource.REVIEW, null), MODEL, vector))
                     .doOnNext(rowsInserted::complete).doOnError(rowsInserted::completeExceptionally)

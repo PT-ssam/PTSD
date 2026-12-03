@@ -63,6 +63,20 @@ public class PersonaResultRepository {
                         row.get("field_data_id", Long.class))).all();
     }
 
+    // 자료 편집이 끝난 뒤 확인하고, 결과를 공개하는 동안 같은 버전을 유지한다.
+    public Mono<Boolean> fieldDataCurrent(long setId) {
+        String linked = """
+                FROM persona_set_members m JOIN personas p USING (persona_id)
+                JOIN field_data d ON d.id = p.field_data_id
+                WHERE m.persona_set_id = :set
+                """;
+        return db.sql("SELECT d.id " + linked + " ORDER BY d.id FOR SHARE OF d")
+                .bind("set", setId).mapValue(Long.class).all()
+                .then(db.sql("SELECT NOT EXISTS (SELECT 1 " + linked + """
+                        AND (d.deleted_at IS NOT NULL OR d.question_version <> p.field_data_question_version))
+                        """).bind("set", setId).mapValue(Boolean.class).one());
+    }
+
     public Mono<Void> savePrompt(long persona, String prompt) {
         return db.sql("UPDATE personas SET prompt=:prompt WHERE persona_id=:id")
                 .bind("prompt", prompt).bind("id", persona).then();
