@@ -6,7 +6,7 @@ const toNum = (v) => (v == null || v === '' || Number.isNaN(Number(v)) ? null : 
 const round1 = (v) => (v == null ? null : Math.round(v * 10) / 10)
 
 export function formatMetric(v) {
-  return v == null ? '해당 없음' : round1(v).toFixed(1)
+  return v == null ? '-' : round1(v).toFixed(1)
 }
 
 export function normalizeMode(mode) {
