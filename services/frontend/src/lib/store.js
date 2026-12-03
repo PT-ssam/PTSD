@@ -270,7 +270,7 @@ function migrate(st) {
   for (const p of st.proposals) {
     p.panels ||= []
     p.marks ||= []
-    for (const r of Object.values(p.qrate || {})) r.reason = null // 세부 이유는 없앰 (좋아요 · 별로예요만)
+    for (const r of Object.values(p.qrate || {})) delete r.reason
     if (!p.panels.length && p.sessions.length) p.panels = panelsFrom(p.sessions) // 연습 기록이 있으면 구성 기록도 보이게
     // 예전 구성 기록엔 모드가 없어서 '연습 3회차' 같은 이름으로 채움
     for (const k of p.panels) k.mode ||= k.from?.startsWith('실전') ? 'real' : 'practice'
@@ -863,55 +863,14 @@ export function deleteEvent(id) { store.events = store.events.filter((e) => e.id
 export function toggleDone(id) { const e = store.events.find((x) => x.id === id); if (e) e.done = !e.done }
 // 질문 북마크: 제안마다 따로 모읍니다. 같은 질문(제목)은 하나만. { title, no(북마크한 회차), at }
 export const isMarked = (p, title) => !!p.marks?.some((m) => m.title === title)
-// ───────── 질문 평가 (사용자가 받은 질문에 좋아요 · 별로예요 + 이유 하나)
-//   p.qrate[질문 제목] = { v: 'up' | 'down', reason: 이유 | null, at }
-//   다음 회차 반영은 '좋아요 · 별로예요'가 아니라 고른 이유로 정합니다. (이유가 없으면 기록만)
-//   skip: 회차를 시작할 때 setup.skip 으로 넘겨 그 질문을 뺌 (시안에서 바로 동작)
-//   include · more · deeper · easier · harder · reword: 질문 생성(서버)에 넘김
-//   너무 쉬워요(harder): 이 질문을 어려운 질문으로 바꿈 / 더 깊게(deeper): 이 질문은 두고 꼬리질문을 깊게
-export const QRATE = {
-  up: [
-    { r: '실전에 나올 법해요.', act: 'more', say: '이 질문과 관련된 질문을 더 냅니다.' },
-    { r: '다시 연습하고 싶어요.', act: 'include', say: '다음 회차에 이 질문을 포함합니다.' },
-    { r: '더 깊게 물어봐 주세요.', act: 'deeper', say: '(꼬리)질문을 더 깊게 합니다.' },
-  ],
-  down: [
-    { r: '실전에 안 나올 것 같아요.', act: 'skip', say: '다음 회차부터 이 질문을 뺍니다.' },
-    { r: '이미 충분히 준비했어요.', act: 'skip', say: '다음 회차부터 이 질문을 뺍니다.' },
-    { r: '너무 어려워요.', act: 'easier', say: '같은 주제의 쉬운 질문을 냅니다.' },
-    { r: '너무 쉬워요.', act: 'harder', say: '같은 주제의 어려운 질문을 냅니다.' },
-    { r: '질문이 이해하기 어려워요.', act: 'reword', say: '같은 내용을 다른 표현으로 묻습니다.' },
-  ],
-}
-// 실서버: 질문 평가는 서버에 보내지 않고 화면에만 (이 브라우저에 남겨 새로고침해도 유지). 키 = 회차 id:질문 ref
-const LIVE_RATE_KEY = 'ptsd-qrate-live'
-const liveRates = reactive((() => { try { return JSON.parse(localStorage.getItem(LIVE_RATE_KEY) || '{}') } catch { return {} } })())
-if (LIVE) watch(liveRates, (v) => { try { localStorage.setItem(LIVE_RATE_KEY, JSON.stringify(v)) } catch { /* noop */ } }, { deep: true })
-const rateBag = (p, make) => (LIVE ? (make ? (liveRates[p.id] ||= {}) : liveRates[p.id]) : (make ? (p.qrate ||= {}) : p.qrate))
-export const qRate = (p, title) => rateBag(p)?.[title]
-// 실서버 평가 키: 회차:질문 ref. 한 회차에 같은 ref가 두 번 오면(북마크도 막힌 질문) 줄 번호까지 붙여 따로
-export const liveRateKey = (sessionId, q) => `${sessionId}:${q.questionRef || q.title}${q.canBookmark === false ? `:${q.rowKey}` : ''}`
-export const rateInfo = (x) => (x?.reason ? QRATE[x.v].find((o) => o.r === x.reason) : null)
+// 질문 평가 (좋아요 · 별로예요)
+export const qRate = (p, title) => p.qrate?.[title]
 export function rateQuestion(p, title, v, no) {
-  const bag = rateBag(p, true)
+  const bag = (p.qrate ||= {})
   if (bag[title]?.v === v) return delete bag[title] // 같은 버튼을 다시 누르면 취소
-  bag[title] = { v, reason: null, at: Date.now(), no } // no: 평가한 회차
+  bag[title] = { v, at: Date.now(), no } // no: 평가한 회차
 }
 export function unrate(p, title) { if (p.qrate) delete p.qrate[title] }
-export function pickRateReason(p, title, r) {
-  const x = p.qrate?.[title]
-  if (x) x.reason = x.reason === r ? null : r
-}
-const titlesBy = (p, act) => Object.entries(p.qrate || {}).filter(([, x]) => rateInfo(x)?.act === act).map(([t]) => t)
-export const skipTitles = (p) => titlesBy(p, 'skip')
-// 시작 창 요약: 다음 회차에 바뀌는 것만
-export function rateSummary(p) {
-  const n = (...acts) => acts.reduce((t, a) => t + titlesBy(p, a).length, 0)
-  return [
-    n('skip') && `빼기 ${n('skip')}개`, n('include') && `포함 ${n('include')}개`, n('more') && `관련 질문 더 ${n('more')}개`,
-    n('deeper') && `더 깊게 ${n('deeper')}개`, n('easier', 'harder', 'reword') && `바꿔 묻기 ${n('easier', 'harder', 'reword')}개`,
-  ].filter(Boolean).join(' · ')
-}
 export function toggleMark(p, title, no) {
   p.marks ||= []
   if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 해제했습니다.') }
