@@ -17,12 +17,19 @@
     <template v-if="showInfo">
       <div class="row">
         <span class="lab">자료 이름<em>*</em></span>
-        <label class="fld" :class="{ err: tried1 && !d.name.trim() }"><input v-model="d.name" maxlength="100" placeholder="예: ○○공사 통합 데이터 허브 구축" @keyup.enter="mode === 'new' ? next() : save()" /></label>
+        <label class="fld" :class="{ err: (tried1 && !d.name.trim()) || dupName }"><input v-model="d.name" maxlength="100" placeholder="예: ○○공사 통합 데이터 허브 구축" @keyup.enter="mode === 'new' ? next() : save()" /></label>
         <p v-if="tried1 && !d.name.trim()" class="ferr">자료 이름을 입력해 주세요.</p>
+        <p v-else-if="dupName" class="ferr">같은 이름의 현장데이터가 이미 있습니다.</p>
       </div>
       <div v-if="!LIVE || mode === 'new'" class="row">
         <span class="lab">출처 프로젝트</span>
         <SelectBox v-model="sourceProjectId" :options="sourceProjects" clearable />
+      </div>
+      <!-- 실서버 수정: 서버가 출처 프로젝트 변경을 아직 받지 않아 보여 주기만 -->
+      <div v-else class="row">
+        <span class="lab">출처 프로젝트</span>
+        <div class="fld fdm-ro">{{ sourceName }}</div>
+        <p class="fdm-hint">출처 프로젝트는 등록할 때만 정할 수 있습니다.</p>
       </div>
       <div class="row">
         <span class="lab">제안 결과</span>
@@ -72,7 +79,7 @@ import { LIVE } from '../lib/mode'
 import { personaOptionsData, usePersonaOptions } from '../lib/personaOptions'
 
 // item: 고칠 자료 (목업) · mode: 'new' | 'info' | 'qa' · qaIndex: 고칠 질문 번호(0부터, 없으면 새 질문)
-const props = defineProps({ busy: Boolean, item: Object, mode: { type: String, default: 'new' }, qaIndex: Number })
+const props = defineProps({ busy: Boolean, item: Object, mode: { type: String, default: 'new' }, qaIndex: Number, names: { type: Array, default: () => [] } }) // names: 다른 현장데이터 이름(중복 막기)
 const editingQuestion = LIVE && props.mode === 'qa' && props.qaIndex != null
 const emit = defineEmits(['close', 'save'])
 const TITLE = { new: '현장데이터 등록', info: '현장데이터 수정', qa: '질문 수정' }
@@ -110,11 +117,21 @@ function missOf(x) {
 }
 const sourceProjectId = ref(props.item?.sourceProjectId ? String(props.item.sourceProjectId) : '')
 const sourceProjects = computed(() => store.proposals.filter((p) => (LIVE ? p.live : true)).map((p) => ({ v: String(p.id), t: p.name })))
+const sourceName = computed(() => {
+  const id = props.item?.sourceProjectId
+  if (!id) return '없음'
+  return store.proposals.find((p) => String(p.id) === String(id))?.name || '삭제된 제안'
+})
+// 이름 중복: 공백 · 대소문자 무시, 지금 고치는 자료 자신은 빼고
+// 제안 이름(#177)과 같은 규칙: 앞뒤 공백만 빼고 글자가 똑같으면 중복
+const norm = (x) => String(x || '').trim()
+// 수정은 이름을 바꿨을 때만 검사 (이미 겹쳐 있던 예전 자료도 결과 · 다른 칸은 저장할 수 있게)
+const dupName = computed(() => props.mode !== 'qa' && !!d.name.trim() && !(props.mode === 'info' && norm(d.name) === norm(props.item?.name)) && props.names.some((n) => norm(n) === norm(d.name)))
 const ok2 = computed(() => d.qa.every((x) => !missOf(x)))
-const okNow = computed(() => (props.mode === 'info' ? !!d.name.trim() && ok2.value : ok2.value))
+const okNow = computed(() => (props.mode === 'info' ? !!d.name.trim() && !dupName.value && ok2.value : ok2.value))
 function next() {
   tried1.value = true
-  if (d.name.trim()) step.value = 2
+  if (d.name.trim() && !dupName.value) step.value = 2
 }
 const qaOut = (x) => ({ personaFieldId: x.personaFieldId, question: x.q.trim(), answer: x.a.trim() || null, sourceType: x.sourceType })
 // 저장: 등록은 요청 본문 그대로, 수정은 { info } 또는 { qa, qaIndex }
@@ -122,13 +139,13 @@ function save() {
   if (props.mode === 'info') {
     tried1.value = true
     tried2.value = true
-    if (!d.name.trim() || !ok2.value) return
+    if (!d.name.trim() || dupName.value || !ok2.value) return
     return emit('save', { info: { title: d.name.trim(), sourceProjectId: sourceProjectId.value || null, result: d.result }, added: d.qa.map(qaOut) })
   }
   tried2.value = true
   if (!ok2.value) return
   if (props.mode === 'qa') return emit('save', { qa: qaOut(d.qa[0]), qaIndex: props.qaIndex })
-  if (!d.name.trim()) return
+  if (!d.name.trim() || dupName.value) return
   const body = { title: d.name.trim(), qaItems: d.qa.map(qaOut) }
   if (sourceProjectId.value) body.sourceProjectId = sourceProjectId.value
   body.result = LIVE ? d.result.toUpperCase() : d.result
@@ -138,6 +155,8 @@ function save() {
 
 <style scoped>
 .row { display: flex; flex-direction: column }
+.fdm-ro { display: flex; align-items: center; color: var(--ink2); background: var(--soft); cursor: default }
+.fdm-hint { margin: 6px 0 0; font-size: 12px; color: var(--ink3) }
 .fld input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; color: var(--ink) }
 .fld:focus-within { border-color: var(--pri) }
 /* 고르기 상자: 입력 칸(.fld)과 같은 높이 · 굵기 */
