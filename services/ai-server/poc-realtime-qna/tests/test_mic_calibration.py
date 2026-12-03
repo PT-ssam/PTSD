@@ -120,7 +120,7 @@ class CalibrationSessionTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.engines = Engines()
         app = FastAPI()
-        app.include_router(SA.create_router(handler_factory=lambda t: FakeTurns(t), engines_factory=self.engines.build))
+        app.include_router(SA.create_router(handler_factory=lambda t: FakeTurns(t, n=1), engines_factory=self.engines.build))
         self.client = TestClient(app)
 
     def connect(self):
@@ -150,10 +150,13 @@ class CalibrationSessionTest(unittest.TestCase):
                 ws.send_bytes(noise(-55, seed=200 + i))
             for i in range(15):
                 ws.send_bytes(tone(160, -22, phase=320 * i))
-            for _ in range(12):
+            silence_frames = int(self.env['PTSSAM_VAD_SILENCE_MS']) // SA.FRAME_MS
+            for _ in range(M.SpeechGate.HANGOVER_FRAMES + silence_frames):
                 ws.send_bytes(bytes(640))
             end = ws.receive_json()
             self.assertEqual((end['type'], end['data']['reason']), ('turn.end', 'VAD'))
+            self.assertEqual(ws.receive_json()['type'], 'session.ended')
+            self.assertEqual(ws.receive()['type'], 'websocket.close')
 
     def test_skip_finishes_with_noise_only(self):
         with self.connect() as ws:

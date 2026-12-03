@@ -451,6 +451,9 @@ class SessionAudioTest(unittest.TestCase):
             self.assertEqual((end['turnId'], end['reason'], end['speechEndMs']), ('t1', 'INTERRUPTED', None))
             ask, _ = self.recv_question(ws)
             self.assertEqual((ask['data']['turnId'], ask['data']['kind']), ('t9', 'INTERRUPTION'))
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.end', 'data': {}}))
+            self.assertEqual(ws.receive_json()['type'], 'session.ended')
+            self.assertEqual(ws.receive()['type'], 'websocket.close')
         turns = FakeTurns.instances[-1]
         self.assertEqual(turns.interrupted, ['t9'])
         self.assertEqual(turns.turns, [])             # 끼어든 턴은 전사·on_turn_end 없이 끝난다
