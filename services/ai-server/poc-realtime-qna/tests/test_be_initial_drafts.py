@@ -297,3 +297,22 @@ class InitialDraftTest(BeJobsBase):
                                              {'type': 'figure', 'caption': '차량 단면도'}]})
         self.assertEqual(md, '[p.3]\n\n## 사업 개요\n152량\n\n[p.4]\n- 옵션 58량\n[그림] 차량 단면도\n')
 
+
+
+def test_report_paragraph_resolves_unique_quote_across_rfp_files():
+    """합본 RFP의 원문 파일을 복원하고 두 파일에 겹치는 문구는 임의로 연결하지 않는다."""
+    unique = {'elementId': 'paragraph:11', 'quote': '복구 시간은 4시간', 'fileId': '9', 'fileType': 'RFP'}
+    repeated = {**unique, 'elementId': 'paragraph:1', 'quote': '공통 제목'}
+    direct = {**unique, 'elementId': 'e00002'}
+    report = {'questions': [{'evidence': [direct, repeated], 'claimChecks': [{'evidence': unique}]}]}
+    files = [{'fileId': i, 'fileType': 'RFP', 'docJsonKey': f'retry/{i}'} for i in ('9', '10')]
+    first = {'elements': [{'id': 'e00001', 'text': '공통 제목'}]}
+    second = {'elements': [*first['elements'], {'id': 'e00030', 'text': '복구 시간은 4시간 이내', 'loc': {'page': 3}}]}
+    with patch.object(D.be_registry.PROJECTS, 'get', return_value={'project_id': 'local', 'draft_job_id': 'd'}), \
+            patch.object(D, '_row', return_value={'body_json': json.dumps({'files': files})}), \
+            patch.object(D, 'fetch_doc_json', side_effect=[first, second]) as fetch:
+        D.resolve_report_paragraphs(report, '6', 'local')
+    assert [call.args for call in fetch.call_args_list] == [('6', '9', 'retry/9'), ('6', '10', 'retry/10')]
+    assert (unique['fileId'], unique['elementId'], unique['page']) == ('10', 'e00030', 3)
+    assert repeated['elementId'] == 'paragraph:1'
+    assert direct['elementId'] == 'e00002'

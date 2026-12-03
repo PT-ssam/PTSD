@@ -79,6 +79,35 @@ class ProjectFileElementIntegrationTest {
     }
 
     @Test
+    @DisplayName("보고서 문단 번호는 같은 파일의 유일한 인용 요소로 복원하고 중복 문구는 거절한다")
+    void resolvesLegacyParagraphByReportQuote() {
+        long file = file(project, "문단.pdf");
+        parsing(file, "SUCCEEDED", null);
+        serve(parsedKey(project, file), DOCUMENT);
+        String report = """
+                {"questions":[{"evidence":[{"fileId":"%1$d","elementId":"paragraph:11","quote":"복구한다."}],
+                    "claimChecks":[{"evidence":{"fileId":"%1$d","elementId":"paragraph:1","quote":"운영 계획"}}]}]}
+                """.formatted(file);
+        db.sql("""
+                WITH s AS (
+                    INSERT INTO sessions(project_id,user_id,status) VALUES (:project,:owner,'EVALUATED') RETURNING id
+                ), j AS (
+                    INSERT INTO evaluation_jobs(session_id,status,completed_at)
+                    SELECT id,'SUCCEEDED',CURRENT_TIMESTAMP FROM s RETURNING session_id
+                )
+                INSERT INTO session_reports(session_id,report_version,report)
+                SELECT session_id,'v1',CAST(:report AS jsonb) FROM j
+                """).bind("project", project).bind("owner", owner).bind("report", report)
+                .fetch().rowsUpdated().block(TIMEOUT);
+        get(owner, project, file, "paragraph:11", "?context=1").expectStatus().isOk().expectBody()
+                .jsonPath("$.data.current.elementId").isEqualTo("e00003")
+                .jsonPath("$.data.before[0].elementId").isEqualTo("e00008")
+                .jsonPath("$.data.after[0].elementId").isEqualTo("e00001");
+        get(owner, project, file, "paragraph:1", "").expectStatus().isNotFound();
+        get(owner, project, file, "paragraph:3", "").expectStatus().isNotFound();
+    }
+
+    @Test
     @DisplayName("문서 중간의 인용 요소와 앞뒤 요소를 파싱 순서대로 반환한다")
     void returnsMiddleWithRepeatedQuote() {
         long file = file(project, "중간.pdf");
@@ -315,8 +344,8 @@ class ProjectFileElementIntegrationTest {
     }
 
     private long project(long user) {
-        return db.sql("INSERT INTO projects(user_id, title) VALUES (:user, '원문 조회') RETURNING id")
-                .bind("user", user).mapValue(Long.class).one().block(TIMEOUT);
+        return db.sql("INSERT INTO projects(user_id, title) VALUES (:user, :title) RETURNING id")
+                .bind("user", user).bind("title", "원문 조회 " + UUID.randomUUID()).mapValue(Long.class).one().block(TIMEOUT);
     }
 
     private long file(long projectId, String name) {
