@@ -289,12 +289,12 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
                 base['asker'] = jkey
                 if jkey not in (base.get('expert_roles') or []):
                     base['expert_roles'] = [jkey, *(base.get('expert_roles') or [])]
-            if not evidence4(base.get('evidence_refs')):
-                raw_ev = nested.get('evidenceRefs') or meta.get('evidenceRefs') or meta.get('evidence')
-                restored_ev = _restore_be_evidence_refs(raw_ev)
-                if restored_ev:
-                    base['evidence_refs'] = restored_ev
-            if not evidence4(base.get('evidence_refs')):
+            raw_ev = nested.get('evidenceRefs') or meta.get('evidenceRefs') or meta.get('evidence')
+            restored_ev = _restore_be_evidence_refs(raw_ev)
+            if restored_ev:
+                # 같은 questionRef가 기존 analysis 풀에 있더라도 BE에 저장된 검증 근거(fileId·elementId·page)를 우선한다.
+                base['evidence_refs'] = restored_ev
+            elif not evidence4(base.get('evidence_refs')):
                 base['evidence_refs'] = [{'source': 'be_questions', 'quote': text[:120]}]
             merged.append(base)
         raw_questions = merged
