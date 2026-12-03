@@ -28,6 +28,6 @@ public record UpdateProjectRequest(String title, boolean hasPresentationAt, Offs
             throw new IllegalArgumentException("발표 예정일은 시간대를 포함한 날짜여야 합니다.");
         }
         OffsetDateTime presentationAt = date == null || date.isNull() ? null : OffsetDateTime.parse(date.asString());
-        return new UpdateProjectRequest(title == null ? null : title.asString(), date != null, presentationAt);
+        return new UpdateProjectRequest(title == null ? null : title.asString().strip(), date != null, presentationAt);
     }
 }

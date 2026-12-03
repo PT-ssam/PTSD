@@ -64,7 +64,7 @@ public class ProjectService {
 
     // 프로젝트를 UPLOADING 상태로 만든다. 발표일이 있으면 한국시간 기준 해당 날짜의 정오를 저장한다.
     public Mono<Long> create(long userId, String title, OffsetDateTime presentationAt) {
-        return projectRepository.insert(userId, title, presentationNoon(presentationAt))
+        return projectRepository.insert(userId, title.strip(), presentationNoon(presentationAt))
                 .onErrorMap(ProjectTitleConflictException.class, ProjectService::mapTitleConflict)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.UNAUTHORIZED,"활성 사용자 계정이 필요합니다.")

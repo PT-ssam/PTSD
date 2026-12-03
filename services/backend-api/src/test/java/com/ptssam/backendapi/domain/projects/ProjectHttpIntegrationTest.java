@@ -95,12 +95,12 @@ class ProjectHttpIntegrationTest {
     class ProjectCreation {
 
         @Test
-        @DisplayName("같은 사용자의 정확히 같은 제목만 거절하고 공백과 대소문자를 보존한다")
-        void rejectsOnlyExactTitleForTheSameOwner() {
-            List<String> titles = List.of("Plan A", "plan A", "PlanA", "Plan  A", " Plan A", "Plan A ");
-            titles.forEach(title -> create(Map.of("title", title)));
+        @DisplayName("제목의 앞뒤 공백을 제거하고 중복을 검사한다")
+        void rejectsEquivalentTitleForTheSameOwner() {
+            List<String> titles = List.of("Plan A", "plan A", "PlanA", "Plan  A");
+            titles.forEach(title -> create(Map.of("title", "\t " + title + " ")));
 
-            assertTitleConflict(mutate(HttpMethod.POST, PROJECT).bodyValue(Map.of("title", "Plan A")).exchange());
+            assertTitleConflict(mutate(HttpMethod.POST, PROJECT).bodyValue(Map.of("title", " Plan A ")).exchange());
             long otherOwner = createUser();
             mutate(HttpMethod.POST, PROJECT).headers(h -> h.setBearerAuth(jwt.createAccessToken(otherOwner, 0)))
                     .bodyValue(Map.of("title", "Plan A")).exchange().expectStatus().isCreated();
@@ -1061,16 +1061,16 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        @DisplayName("자기 제목은 유지하거나 공백을 포함해 바꿀 수 있으며 중복 수정 시 날짜도 유지한다")
-        void keepsStoredInfoOnExactTitleConflict() {
+        @DisplayName("제목 수정 시 앞뒤 공백을 제거하고 이름 충돌 시 발표일을 유지한다")
+        void keepsStoredInfoOnEquivalentTitleConflict() {
             create(Map.of("title", "중복 제목"));
             mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", "기존 제목")).exchange().expectStatus().isOk();
             assertTitleConflict(mutate(HttpMethod.PATCH, path)
-                    .bodyValue(Map.of("title", "중복 제목", "presentationAt", "2027-01-01T03:00:00Z")).exchange());
+                    .bodyValue(Map.of("title", " 중복 제목 ", "presentationAt", "2027-01-01T03:00:00Z")).exchange());
             assertStoredInfo("기존 제목", "2026-06-01T03:00:00Z");
 
-            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", " 중복 제목 ")).exchange().expectStatus().isOk();
-            assertStoredInfo(" 중복 제목 ", "2026-06-01T03:00:00Z");
+            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", "\t새  제목 ")).exchange().expectStatus().isOk();
+            assertStoredInfo("새  제목", "2026-06-01T03:00:00Z");
         }
 
         @Test
