@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from src.ai_eval import evaluation_jobs, lab_store, round_reports, rounds, session_turns, turn_audio
+from src.ai_eval import be_registry, evaluation_jobs, lab_store, round_reports, rounds, session_turns, turn_audio
 from src.ai_eval.interfaces import SessionContext
 
 
@@ -177,15 +177,21 @@ class ReportTurnMetadataTest(unittest.TestCase):
             'ended_at': None,
             'duration_sec': None,
             'questions': [{'id': 'q-1', 'question_text': '질문 1', 'asker': 'J1'}],
+            'current_turn_id': 't-2',
             'turns': [{'id': 't-1', 'seq': 1, 'question_id': 'q-1', 'question_no': 1, 'kind': 'QUESTION',
                        'judge_key': 'J1', 'text': '질문 1',
-                       'answer': {'transcript': '답변 1', 'parts': [{'seq': 1, 'transcript': '답변 1'}]}}],
+                       'answer': {'transcript': '답변 1', 'parts': [{'seq': 1, 'transcript': '답변 1'}]}},
+                      {'id': 't-2', 'seq': 2, 'question_id': 'q-1', 'question_no': 2, 'kind': 'QUESTION',
+                       'judge_key': 'J1', 'text': '질문 2'}],
         }
         rounds._insert_round(round_id, 'proj-288', None, state)
 
         class _FakeTransport:
             def __init__(self):
                 self.events = []
+
+            async def send_question(self, question, audio):
+                self.events.append(('question.ask', question))
 
             async def send_event(self, type_, data):
                 self.events.append((type_, data))
@@ -195,6 +201,8 @@ class ReportTurnMetadataTest(unittest.TestCase):
         handler.round_id = round_id
         handler.project_id = 'proj-288'
         handler.ctx = SessionContext(session_id='s-ws-288', mode='PRACTICE')
+
+        be_registry.link_session(handler.ctx.session_id, round_id, handler.project_id, handler.ctx.mode)
 
         async def run():
             snap = await handler.on_session_pause(elapsed_sec=120)

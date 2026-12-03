@@ -196,6 +196,18 @@ class SessionDrainTest(unittest.IsolatedAsyncioTestCase):
         watchdog.cancel.assert_not_called()
         self.assertEqual(error.await_args.args[0], 'PAUSE_FAILED')
 
+    async def test_disconnect_preserves_round_for_resume(self):
+        session, logic = self.owners()
+        session.handler = logic
+        session.started = True
+        logic.round_id = 'round-1'
+        logic.current_turn_id = 'turn-2'
+        snapshot = logic.recovery_snapshot(elapsed_sec=9)
+        with mock.patch.object(logic, 'on_session_end', new_callable=mock.AsyncMock) as end:
+            await session.close()
+        end.assert_not_awaited()
+        self.assertEqual((snapshot['roundId'], snapshot['currentTurnId']), ('round-1', 'turn-2'))
+
     async def test_finished_round_cannot_be_resumed(self):
         """종료된 라운드를 가리키는 체크포인트로는 진행 상태를 복원하지 않는다."""
         _, logic = self.owners()

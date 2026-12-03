@@ -23,8 +23,8 @@ import static org.mockito.Mockito.*;
 class SessionWebSocketCancellationTest {
 
     @Test
-    @DisplayName("세션 시작 결과 대기 중 연결 취소 → 시작 성공 확인 후 세션 종료")
-    void endsAnOwnedSessionWhenTheBrowserDisconnectsWhileStartIsCommitting() {
+    @DisplayName("세션 시작 결과 대기 중 연결 취소 → 시작 성공 확인 후 체크포인트 기준으로 단절 처리")
+    void handlesAnOwnedSessionWhenTheBrowserDisconnectsWhileStartIsCommitting() {
         var sessions = mock(SessionService.class);
         var browser = mock(WebSocketSession.class);
         var handshake = mock(HandshakeInfo.class);
@@ -33,16 +33,16 @@ class SessionWebSocketCancellationTest {
         when(handshake.getPrincipal()).thenReturn(Mono.just(principal));
         var startResult = Sinks.<SessionStartData>one();
         when(sessions.start(3L, 7L, 2)).thenReturn(startResult.asMono());
-        when(sessions.end(3L)).thenReturn(Mono.empty());
+        when(sessions.disconnectInitial(3L)).thenReturn(Mono.empty());
         var handler = new SessionWebSocketHandler(sessions, new ObjectMapper(), URI.create("ws://127.0.0.1:1"), "");
 
         var subscription = handler.handle(browser).subscribe();
         verify(sessions).start(3L, 7L, 2);
         subscription.dispose();
-        verify(sessions, never()).end(3L);
+        verify(sessions, never()).disconnectInitial(3L);
 
         startResult.tryEmitValue(new SessionStartData("3", "5", SessionMode.PRACTICE, 1, "8", List.of("11")));
-        verify(sessions).end(3L);
+        verify(sessions).disconnectInitial(3L);
         verifyNoMoreInteractions(sessions);
     }
 }
