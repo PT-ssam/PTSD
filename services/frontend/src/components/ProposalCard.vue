@@ -44,8 +44,8 @@
 
     <!-- 백엔드: 회차 결과 분석 중 (점수가 아직 없을 때) -->
     <template v-else-if="scoring && !hasRecord">
-      <div class="cp"><i class="spin" /><div><b>{{ scoring.sessionNo }}회차 결과를 분석하고 있습니다.</b><small>{{ scoringPct(scoring) }}% · 끝나면 지표와 피드백을 볼 수 있습니다.</small></div></div>
-      <div class="pb"><i :style="{ width: scoringPct(scoring) + '%' }" /></div>
+      <div class="cp"><i class="spin" /><div><b>{{ scoring.sessionNo }}회차 결과를 분석하고 있습니다.</b><small><template v-if="scoring.progress != null">{{ scoring.progress }}% · </template>끝나면 지표와 피드백을 볼 수 있습니다.</small></div></div>
+      <div v-if="scoring.progress != null" class="pb"><i :style="{ width: scoring.progress + '%' }" /></div>
       <div class="pcb"><button class="btn" @click="router.push(reportLocation(scoring.sessionId, p.id))">진행 상황 보기</button></div>
     </template>
 
@@ -70,7 +70,7 @@
           <template v-if="prev && v != null && prev.metrics[i] != null"><em v-if="v - prev.metrics[i] > 0" class="up">▲ {{ r1(v - prev.metrics[i]) }}</em><em v-else-if="v - prev.metrics[i] < 0" style="color:var(--bad)">▼ {{ r1(prev.metrics[i] - v) }}</em><em v-else class="mut">-</em></template>
         </div>
       </div>
-      <div v-if="scoring" class="pcw"><i class="spin" />{{ scoring.sessionNo }}회차 결과를 분석하고 있습니다. {{ scoringPct(scoring) }}%</div>
+      <div v-if="scoring" class="pcw"><i class="spin" />{{ scoring.sessionNo }}회차 결과를 분석하고 있습니다. <template v-if="scoring.progress != null">{{ scoring.progress }}%</template></div>
       <div v-else-if="p.sessions.length > 1 && weak" class="pcw"><Icon n="alert" :s="14" />{{ weak.item }} 항목 질문의 {{ iga(METRICS[weak.m]) }} 가장 낮습니다.</div>
       <div v-else class="pcw mute"><Icon n="chart" :s="14" />{{ nextNo(p) }}회차를 시작해서 지표 추이를 확인해 보세요.</div>
       <div class="pcb"><button class="btn" @click="dash">기록 보기</button><PrepButton v-if="p.live && prepStep(p) === 'gen'" :p="p" /><button v-else class="btn pri" @click="start">{{ nextNo(p) }}회차 시작</button></div>
@@ -92,7 +92,6 @@ import { sessionResult, weakest, iga, LOW } from '../lib/scoring'
 import { METRICS } from '../lib/templates'
 import Icon from './Icon.vue'
 import PrepButton from './PrepButton.vue'
-import { scoringPct } from '../lib/prepProgress'
 
 const props = defineProps({ p: Object })
 const emit = defineEmits(['edit', 'remove', 'resume'])

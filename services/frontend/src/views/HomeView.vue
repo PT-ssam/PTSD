@@ -65,7 +65,7 @@
               <PrepButton v-else-if="r.p.status === 'analyzing' && (!r.p.live || !r.scoringTo)" :p="r.p" sm class="hm-wide" />
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
-                  결과 분석 중 {{ scoringPct(r.p.scoringSession) }}%
+                  결과 분석 중 <template v-if="r.p.scoringSession.progress != null">{{ r.p.scoringSession.progress }}%</template>
                 </RouterLink>
                 <small v-if="r.step === 'gen'" class="hm-question-status">{{ genLabel(r.p) }}</small>
               </template>
@@ -158,7 +158,6 @@ import EditProposalModal from '../components/EditProposalModal.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 import PrepButton from '../components/PrepButton.vue'
-import { scoringPct } from '../lib/prepProgress'
 import FailureDetailModal from '../components/FailureDetailModal.vue'
 import EmptyArt from '../components/EmptyArt.vue'
 
@@ -170,8 +169,8 @@ let poll = 0
 let mounted = false
 const controller = new AbortController()
 function pollDelay() {
-  const preparing = store.proposals.some(p => prepStep(p) === 'gen')
-  return inbox.connected && !preparing ? 30000 : 5000
+  const processing = store.proposals.some(p => p.scoringSession || prepStep(p) === 'gen')
+  return inbox.connected && !processing ? 30000 : 5000
 }
 async function pollProjects() {
   await pollHomeProjects(controller.signal)

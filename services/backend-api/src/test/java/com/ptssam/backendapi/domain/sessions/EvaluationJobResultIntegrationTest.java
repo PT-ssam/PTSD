@@ -365,6 +365,7 @@ class EvaluationJobResultIntegrationTest {
         Sinks.Empty<Void> requested = Sinks.empty();
         Sinks.Empty<Void> reply = Sinks.empty();
         var body = lookupResult(job, success(1, job.sessionId(), "이전 시도"));
+        body.put("progress", Map.of("done", 4, "total", 4));
         var reconciler = startLookupAi((request, response) -> {
             requested.tryEmitEmpty();
             return reply.asMono().then(Mono.defer(() -> respond(response, 200, body)));
@@ -379,6 +380,60 @@ class EvaluationJobResultIntegrationTest {
             Mono.fromFuture(waiting).block(TIMEOUT);
         }
         assertThat(state(job.id())).containsEntry("job_status", "DISPATCHED").containsEntry("session_status", "EVALUATING");
+        assertThat(reportCount(job.sessionId())).isZero();
+        assertThat(savedProgress(job)).isNull();
+    }
+
+    @Test
+    @DisplayName("현재 시도의 유효한 진행률만 저장하고 같은 시도에서는 후퇴시키지 않는다")
+    void keepsProgressWithinTheCurrentAttempt() {
+        var job = createJob(1, 1);
+        var sample = new AtomicReference<>(Map.of("done", 0, "total", 0));
+        var attempt = new AtomicInteger(1);
+        var reconciler = startLookupAi((request, response) -> respond(response, 200, Map.of(
+                "jobId", job.id().toString(), "attemptNo", attempt.get(), "status", "RUNNING", "progress", sample.get())));
+
+        markLookupDue(job, "DISPATCHED");
+        reconciler.recover().block(TIMEOUT);
+        assertThat(savedProgress(job)).isNull();
+
+        for (int completed : new int[]{0, 2, 1, 4}) {
+            sample.set(Map.of("done", completed, "total", 4));
+            markLookupDue(job, "DISPATCHED");
+            reconciler.recover().block(TIMEOUT);
+            assertThat(savedProgress(job)).isEqualTo(switch (completed) {
+                case 0 -> 0;
+                case 4 -> 99;
+                default -> 50;
+            });
+        }
+        assertThat(state(job.id())).containsEntry("session_status", "EVALUATING");
+        assertThat(reportCount(job.sessionId())).isZero();
+
+        database.sql("UPDATE evaluation_jobs SET attempt_no = 2 WHERE job_id = :jobId")
+                .bind("jobId", job.id()).fetch().rowsUpdated().block(TIMEOUT);
+        assertThat(savedProgress(job)).isNull();
+        attempt.set(2);
+        sample.set(Map.of("done", 1, "total", 4));
+        markLookupDue(job, "DISPATCHED");
+        reconciler.recover().block(TIMEOUT);
+        assertThat(savedProgress(job)).isEqualTo(25);
+    }
+
+    @Test
+    @DisplayName("AI 채점 완료 후 보고서가 저장될 때까지는 99%를 유지한다")
+    void keepsCompletedAiProgressWhileReportCannotBeSaved() {
+        var job = createJob(1, 1);
+        var invalid = lookupResult(job, success(1, job.sessionId(), "report"));
+        invalid.put("reportVersion", "invalid");
+        invalid.put("progress", Map.of("done", 4, "total", 4));
+        var reconciler = startLookupAi((request, response) -> respond(response, 200, invalid));
+
+        markLookupDue(job, "DISPATCHED");
+        reconciler.recover().block(TIMEOUT);
+
+        assertThat(savedProgress(job)).isEqualTo(99);
+        assertThat(state(job.id())).containsEntry("session_status", "EVALUATING");
         assertThat(reportCount(job.sessionId())).isZero();
     }
 
@@ -641,6 +696,13 @@ class EvaluationJobResultIntegrationTest {
                        j.error_code, j.completed_at IS NOT NULL AS completed, j.dispatch_attempts, j.last_heartbeat_at
                 FROM evaluation_jobs j JOIN sessions s ON s.id = j.session_id WHERE j.job_id = :jobId
                 """).bind("jobId", jobId).fetch().one().block(TIMEOUT);
+    }
+
+    private Integer savedProgress(Job job) {
+        return database.sql("""
+                SELECT progress_percent FROM evaluation_jobs
+                WHERE job_id = :jobId AND progress_attempt_no = attempt_no
+                """).bind("jobId", job.id()).mapValue(Integer.class).one().block(TIMEOUT);
     }
 
     private long reportCount(long sessionId) {

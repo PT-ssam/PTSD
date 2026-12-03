@@ -8,7 +8,7 @@ import { LIVE } from './mode.js'
 import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
 import { prepView } from './prepProgress.js'
 import { loadLivePrep } from './livePanel.js'
-import { auth as authApi, clearAuth, projects as projectApi, sessions } from './api.js'
+import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
@@ -647,14 +647,14 @@ function fromServer(sp) {
 // 홈 · 왼쪽 목록이 쓰는 제안 목록을 서버에서 다시 받음. 실패하면 문구
 // 요청이 겹치면(5초 새로고침 · 등록 완료 뒤 새로고침) 가장 나중에 보낸 요청의 응답만 반영
 let loadSeq = 0
-export async function loadProjects() {
-  if (!LIVE || !store.user) return null
+export async function loadProjects(signal) {
+  if (!LIVE || !store.user || signal?.aborted) return null
   const seq = ++loadSeq
   const user = store.user
   try {
-    const list = (await projectApi.list()).map(fromServer)
+    const list = (await projectApi.list(signal)).map(fromServer)
     // 받아 둔 심사위원 구성(prep · base)은 목록을 새로 받아도 이어서 씀 (질문 생성 상태 확인이 같은 객체를 봄)
-    if (seq !== loadSeq || user !== store.user) return null
+    if (signal?.aborted || seq !== loadSeq || user !== store.user) return null
     const existing = new Map(store.proposals.map(project => [project.id, project]))
     store.proposals = list.map(project => {
       const old = existing.get(project.id)
@@ -667,17 +667,17 @@ export async function loadProjects() {
       return Object.assign(old, project)
     })
     return null
-  } catch (e) { return seq === loadSeq ? e.message : null }
+  } catch (e) { return !signal?.aborted && seq === loadSeq ? e.message : null }
 }
 export async function pollHomeProjects(signal) {
   if (!store.user || signal.aborted) return
   const seq = loadSeq
   const user = store.user
   const current = () => !signal.aborted && user === store.user && seq === loadSeq
-  const preparing = store.proposals.filter(p => p.status === 'analyzing' || prepStep(p) === 'gen')
+  const active = store.proposals.filter(p => p.scoringSession || p.status === 'analyzing' || prepStep(p) === 'gen')
   const tasks = []
-  for (let start = 0; start < preparing.length; start += 50) {
-    const batch = preparing.slice(start, start + 50)
+  for (let start = 0; start < active.length; start += 50) {
+    const batch = active.slice(start, start + 50)
     tasks.push(projectApi.preparationProgress(batch.map(p => p.id), signal).then(rows => {
       if (!current()) return false
       const byId = new Map(rows.map(row => [String(row.projectId), row]))
@@ -686,26 +686,24 @@ export async function pollHomeProjects(signal) {
         if (getProposal(project.id) !== project) continue
         project.homeRevision = (project.homeRevision ?? 0) + 1
         const row = byId.get(String(project.id))
-        if (!row || row.status !== project.server ||
+        const scoring = row?.scoringSession
+        const scoringChanged = scoring !== undefined && project.scoringSession &&
+          project.scoringSession.sessionId !== scoring?.sessionId
+        if (!row || row.status !== project.server || scoringChanged ||
             (project.preparationProgress?.stage !== row.preparationProgress?.stage &&
               (!row.preparationProgress || row.preparationProgress.stage === 'READY'))) {
           changed = true
         } else {
+          if (scoring !== undefined) project.scoringSession = scoring
           project.preparationProgress = rememberProgress(user.id, project.id, project.preparationProgress, row.preparationProgress)
         }
       }
       return changed
     }))
   }
-  for (const project of store.proposals) {
-    const id = project.scoringSession?.sessionId
-    if (id) tasks.push(sessions.report(id, signal).then(report =>
-      report.status === 'EVALUATED' || report.status === 'EVALUATION_FAILED',
-      error => error.status === 404))
-  }
   const results = await Promise.allSettled(tasks)
   if (current() && results.some(result => result.status === 'fulfilled' && result.value)) {
-    await loadProjects()
+    await loadProjects(signal)
   }
 }
 

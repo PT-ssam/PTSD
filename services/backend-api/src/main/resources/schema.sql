@@ -432,6 +432,8 @@ CREATE TABLE evaluation_jobs (
     dispatch_attempts INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_attempts >= 0),
     next_dispatch_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_heartbeat_at TIMESTAMPTZ,
+    progress_attempt_no INTEGER CHECK (progress_attempt_no >= 1),
+    progress_percent INTEGER CHECK (progress_percent BETWEEN 0 AND 99),
     error_code VARCHAR(64),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMPTZ,

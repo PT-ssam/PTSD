@@ -28,7 +28,8 @@ import java.util.concurrent.TimeoutException;
 public class EvaluationJobDispatcher {
     private static final int CONCURRENCY = 4;
     private static final Duration LEASE = Duration.ofSeconds(15);
-    private static final Duration LOOKUP_DELAY = Duration.ofMinutes(1);
+    static final Duration ACTIVE_LOOKUP_DELAY = Duration.ofSeconds(15);
+    static final Duration UNCERTAIN_LOOKUP_DELAY = Duration.ofMinutes(1);
     private static final String DISPATCH_REJECTED = "AI_DISPATCH_REJECTED";
     private static final List<Duration> RETRY_DELAYS = List.of(
             Duration.ofSeconds(10), Duration.ofSeconds(30), Duration.ofSeconds(60));
@@ -63,7 +64,7 @@ public class EvaluationJobDispatcher {
             var reserved = new EvaluationJobClaim(claim.jobId(), claim.sessionId(), claim.projectId(), claim.mode(),
                     claim.attemptNo(), dispatchAttempts, claim.leaseUntil());
             return post(reserved).flatMap(status -> switch (status) {
-                case 202 -> jobs.markFound(reserved, null);
+                case 202 -> jobs.markFound(reserved, null, null);
                 case 422 -> jobs.reject(reserved, DISPATCH_REJECTED).then();
                 // 접수 여부가 불명확하면 다음 GET에서 다시 확인한다.
                 default -> Mono.empty();
@@ -84,7 +85,7 @@ public class EvaluationJobDispatcher {
 
     private Mono<Long> recordOutcome(EvaluationJobClaim claim, int status) {
         if (status == 202) {
-            return jobs.accept(claim, LOOKUP_DELAY);
+            return jobs.accept(claim, ACTIVE_LOOKUP_DELAY);
         }
         log.warn("평가 작업 접수 미확인 jobId={} dispatchAttempt={} httpStatus={}",
                 claim.jobId(), claim.dispatchAttempts(), status);
@@ -94,6 +95,6 @@ public class EvaluationJobDispatcher {
         }
         int delayIndex = claim.dispatchAttempts() - 1;
         // 마지막 응답도 유실될 수 있으므로 PENDING을 유지해 결과 조회에서 복구한다.
-        return jobs.scheduleRetry(claim, delayIndex < RETRY_DELAYS.size() ? RETRY_DELAYS.get(delayIndex) : LOOKUP_DELAY);
+        return jobs.scheduleRetry(claim, delayIndex < RETRY_DELAYS.size() ? RETRY_DELAYS.get(delayIndex) : UNCERTAIN_LOOKUP_DELAY);
     }
 }
