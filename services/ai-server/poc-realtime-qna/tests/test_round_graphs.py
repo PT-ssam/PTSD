@@ -86,7 +86,8 @@ class JudgeRoutingTest(unittest.TestCase):
 class QuestionGraphTest(unittest.TestCase):
     def run_question(self, audit_plan):
         plan = list(audit_plan)
-        draft = {'headline': '제목', 'feedback': '피드백', 'model_answer': '모범', 'claims': [], 'evidence_refs': []}
+        draft = {'headline': '제목', 'feedback': '피드백', 'praise_short': '', 'improve_short': '',
+                 'model_answer': '모범', 'claims': [], 'evidence_refs': []}
 
         def fake_audit(gateway, ctx, current, revision):
             status = plan.pop(0) if plan else AuditStatus.REWRITE

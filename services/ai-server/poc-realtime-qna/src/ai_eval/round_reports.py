@@ -73,8 +73,9 @@ JUDGE_INDICATOR_SCHEMA = {
 COACHING_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     # NB: a property literally named "title" would be stripped by bedrock_schema_subset (keyword list).
-    'required': ['headline', 'feedback', 'model_answer', 'claims', 'evidence_refs'],
+    'required': ['headline', 'feedback', 'praise_short', 'improve_short', 'model_answer', 'claims', 'evidence_refs'],
     'properties': {'headline': {'type': 'string', 'minLength': 1}, 'feedback': {'type': 'string', 'minLength': 1},
+                   'praise_short': _STR, 'improve_short': _STR,
                    'model_answer': {'type': 'string', 'minLength': 1}, 'claims': {'type': 'array', 'items': _STR},
                    'evidence_refs': {'type': 'array', 'items': _EVIDENCE_REF}}}
 COACHING_AUDIT_SCHEMA = {
@@ -605,13 +606,16 @@ def coaching_result(current: dict, status: str, reason: str | None, revision: in
     if status != AuditStatus.PASS.value:
         audit_out['reason'] = reason
     return {'title': current['headline'].strip(), 'feedback': current['feedback'].strip(),
+            'praise_short': str(current.get('praise_short') or '').strip(),
+            'improve_short': str(current.get('improve_short') or '').strip(),
             'model_answer': current['model_answer'].strip(),
             'evidence_refs': _ground_refs(current['evidence_refs'], evidence), 'audit': audit_out}
 
 
 def coaching_failure(question_id: str, exc: Exception) -> dict:
     logger.error('coaching failed for %s: %s: %s', question_id, type(exc).__name__, exc)
-    return {'title': None, 'feedback': None, 'model_answer': None, 'evidence_refs': [],
+    return {'title': None, 'feedback': None, 'praise_short': '', 'improve_short': '',
+            'model_answer': None, 'evidence_refs': [],
             'audit': {'status': 'HUMAN_REVIEW', 'revisions': 0, 'reason': f'피드백 생성 실패: {type(exc).__name__}'}}
 
 
@@ -887,11 +891,15 @@ def compose_report(ctx: dict, owner: str | None, results: dict[str, dict]) -> di
                                if ref in (root.get('evidence_refs') or [])][:3])
         questions.append({
             'question_id': root['id'], 'no': thread['no'], 'title': coaching['title'] or detail,
+            'topic': root.get('topic') or None,
             'judge_key': root['asker'], 'item_key': root.get('item_key') if root.get('item_key') in items else None,
             'followup_count': kinds.count('FOLLOWUP'), 'interruption_count': kinds.count('INTERRUPTION'),
             'thread': thread['entries'], 'scores': result['scores'], 'avg': result['avg'],
             'evidence': _evidence_out(evidence_refs, names, ctx['project_id']),
-            'feedback': coaching['feedback'], 'model_answer': coaching['model_answer'], 'audit': coaching['audit']})
+            'feedback': coaching['feedback'],
+            'praise_short': str(coaching.get('praise_short') or '').strip(),
+            'improve_short': str(coaching.get('improve_short') or '').strip(),
+            'model_answer': coaching['model_answer'], 'audit': coaching['audit']})
         claims = results[root['id']].get('claims') or []
         questions[-1]['claim_checks'] = [
             {'claim': item['claim'], 'verdict': item['verdict'], 'reason': item['reason'],

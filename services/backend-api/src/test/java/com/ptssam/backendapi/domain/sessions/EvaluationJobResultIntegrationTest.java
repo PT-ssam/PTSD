@@ -257,6 +257,65 @@ class EvaluationJobResultIntegrationTest {
     }
 
     @Test
+    @DisplayName("구버전 4필드와 신버전 6필드(praiseShort·improveShort) answerFeedback을 모두 저장·조회하고 비정상 타입·미허용 키는 거절한다")
+    void acceptsLegacyFourFieldAndNewSixFieldAnswerFeedback() {
+        var job = createJob(1, 1);
+
+        var badType = new HashMap<String, Object>(Map.of("questionRef", "q-bad-type", "grade", "YELLOW",
+                "resolution", "UNVERIFIABLE", "updateStatus", "hold", "feedback", "피드백",
+                "answerFeedback", Map.of("summary", "요약", "weakLogic", List.of(), "suggestions", List.of(),
+                        "numericIssues", List.of(), "praiseShort", 123, "improveShort", "")));
+        assertThat(post(job.id(), success(job.sessionId(), VERSION, List.of(badType), ""), TOKEN)
+                .block(TIMEOUT)).isEqualTo(400);
+
+        var unknownKey = new HashMap<String, Object>(Map.of("questionRef", "q-extra", "grade", "YELLOW",
+                "resolution", "UNVERIFIABLE", "updateStatus", "hold", "feedback", "피드백",
+                "answerFeedback", Map.of("summary", "요약", "weakLogic", List.of(), "suggestions", List.of(),
+                        "numericIssues", List.of(), "praiseShort", "명확함", "extra", "nope")));
+        assertThat(post(job.id(), success(job.sessionId(), VERSION, List.of(unknownKey), ""), TOKEN)
+                .block(TIMEOUT)).isEqualTo(400);
+        assertThat(reportCount(job.sessionId())).isZero();
+
+        var legacy4 = Map.of("questionRef", "q-legacy-4", "grade", "BLUE", "resolution", "RESOLVED",
+                "updateStatus", "complete", "feedback", "구버전 장문 피드백",
+                "answerFeedback", Map.of("summary", "구버전 요약", "weakLogic", List.of(),
+                        "suggestions", List.of(), "numericIssues", List.of()));
+        var modern6 = Map.of("questionRef", "q-modern-6", "topic", "예산 산출 근거",
+                "grade", "YELLOW", "resolution", "UNVERIFIABLE", "updateStatus", "hold",
+                "feedback", "신버전 장문 피드백",
+                "answerFeedback", Map.of("summary", "신버전 요약", "weakLogic", List.of("근거 부족"),
+                        "suggestions", List.of("수치 보강"), "numericIssues", List.of(),
+                        "praiseShort", "핵심 예산 구조를 제시함", "improveShort", "항목별 단가 근거 보강 필요"));
+        var modernEmptyShort = new HashMap<String, Object>();
+        modernEmptyShort.put("questionRef", "q-modern-empty");
+        modernEmptyShort.put("topic", null);
+        modernEmptyShort.put("grade", "RED");
+        modernEmptyShort.put("resolution", "UNRESOLVED");
+        modernEmptyShort.put("updateStatus", "incomplete");
+        modernEmptyShort.put("feedback", "미흡 피드백");
+        modernEmptyShort.put("answerFeedback", Map.of("summary", "요약", "weakLogic", List.of(),
+                "suggestions", List.of(), "numericIssues", List.of(),
+                "praiseShort", "", "improveShort", ""));
+
+        var payload = success(job.sessionId(), VERSION, List.of(legacy4, modern6, modernEmptyShort), "");
+        assertThat(post(job.id(), payload, TOKEN).block(TIMEOUT)).isEqualTo(204);
+
+        var savedJson = database.sql("SELECT report::text AS report FROM session_reports WHERE session_id = :id")
+                .bind("id", job.sessionId()).mapValue(String.class).one().block(TIMEOUT);
+        var savedQuestions = mapper.readTree(savedJson).path("questions");
+        assertThat(savedQuestions).hasSize(3);
+        assertThat(savedQuestions.get(0).path("answerFeedback").size()).isEqualTo(4);
+        assertThat(savedQuestions.get(1).path("topic").asString()).isEqualTo("예산 산출 근거");
+        assertThat(savedQuestions.get(1).path("answerFeedback").path("praiseShort").asString())
+                .isEqualTo("핵심 예산 구조를 제시함");
+        assertThat(savedQuestions.get(1).path("answerFeedback").path("improveShort").asString())
+                .isEqualTo("항목별 단가 근거 보강 필요");
+        assertThat(savedQuestions.get(2).path("topic").isNull()).isTrue();
+        assertThat(savedQuestions.get(2).path("answerFeedback").path("praiseShort").asString()).isEmpty();
+        assertThat(savedQuestions.get(2).path("answerFeedback").path("improveShort").asString()).isEmpty();
+    }
+
+    @Test
     @DisplayName("콜백 원문에 중복 키가 있으면 400으로 거절한다")
     void rejectsDuplicateJsonKeysBeforeApplyingTheResult() {
         var job = createJob(1, 1);

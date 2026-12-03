@@ -382,8 +382,9 @@ def _questions_from_batch(batch: dict, pool: EvidencePool, judge: dict, crosswal
         item_key = item_key if item_key in item_keys else (row.get('item_key') if row else None)
         answer, stripped = clean_model_answer(str(raw.get('model_answer') or ''))
         basis = 'UNCONFIRMED' if stripped or not answer else (raw.get('answer_basis') or 'SUPPORTED')
+        topic = str(raw.get('topic') or '').strip()[:25] or None
         question = {
-            'id': str(uuid.uuid4()), 'question_text': text, 'model_answer': answer, 'answer_basis': basis,
+            'id': str(uuid.uuid4()), 'question_text': text, 'topic': topic, 'model_answer': answer, 'answer_basis': basis,
             'rationale': str(raw.get('rationale') or '').strip(), 'purpose': str(raw.get('rationale') or '').strip()[:200],
             'question_type': raw.get('question_type'), 'criterion_key': criterion, 'item_key': item_key or None,
             'crosswalk_id': row['id'] if row else None, 'business_element': element, 'importance': int(raw.get('importance') or 3),

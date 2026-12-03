@@ -253,17 +253,26 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
         status = be_contract.update_status(judgment) if judgment else 'hold'   # unjudged = 확인 불가
         grade, resolution = be_contract.STATUS_GRADE[status]
         feedback = (judgment or {}).get('feedback')
+        praise_short = str(q.get('praise_short') or '').strip()
+        improve_short = str(q.get('improve_short') or '').strip()
+        if feedback or praise_short or improve_short:
+            merged_feedback = {**(feedback or {}), 'praise_short': praise_short, 'improve_short': improve_short}
+            answer_feedback = be_contract.feedback_body(merged_feedback)
+        else:
+            answer_feedback = None
+        topic = root.get('topic') or q.get('topic') or None
         asked_by = root.get('be_persona_id')
         if asked_by is None:
             asked_by = judge_persona.get(q.get('judge_key'), q.get('judge_key'))
         questions.append({
             'questionId': root.get('be_question_id'),
             'questionRef': be_contract.question_ref(root), 'no': q.get('no'),
+            'topic': topic,
             'askedByPersonaId': asked_by,
             'itemKey': q.get('item_key'), 'grade': grade, 'resolution': resolution, 'updateStatus': status,
             'turns': _thread_turns(state, q['question_id']), 'scores': _scores(q, judge_persona),
             'feedback': str(q.get('feedback') or ''), 'improvedAnswer': str(q.get('model_answer') or ''),
-            'answerFeedback': be_contract.feedback_body(feedback) if feedback else None,
+            'answerFeedback': answer_feedback,
             'evidence': _evidence(q.get('evidence'), reverse_files, kinds),
             'claimChecks': [{'claim': c.get('claim'), 'verdict': str(c.get('verdict') or 'UNCLEAR').upper(),
                              'reason': c.get('reason'),
