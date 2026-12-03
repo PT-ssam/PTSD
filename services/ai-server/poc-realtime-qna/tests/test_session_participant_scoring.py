@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 
 from src.ai_eval import be_registry, evaluation_jobs, lab_store, round_reports, rounds  # noqa: E402
 from src.ai_eval.interfaces import SessionContext  # noqa: E402
-from src.ai_eval.session_turns import TurnLogic  # noqa: E402
+from src.ai_eval.session_turns import SessionError, TurnLogic  # noqa: E402
 
 
 def _make_analysis():
@@ -217,6 +217,75 @@ class SessionParticipantScoringTest(unittest.TestCase):
         self.assertEqual(q['scores']['LOGIC']['excludedPersonaIds'], [])
         self.assertEqual(q['scores']['LOGIC']['protectedPersonaIds'], [])
         self.assertEqual(q['scores']['LOGIC']['value'], 6)
+        self.assertEqual(v1['scale']['aggregation'], 'PLAIN_MEAN')
+
+    def test_5_missing_participant_in_seven_rejects_session_start(self):
+        # 7명 중 1명(999) 미등록 → 세션 시작 거부 및 라운드 미생성
+        logic = TurnLogic(DummyTransport(), owner='owner-1')
+        ctx = SessionContext(
+            session_id='s-miss-7',
+            project_id='100',
+            mode='PRACTICE',
+            participant_persona_ids=['28', '29', '31', '33', '34', '35', '999'],
+        )
+        with patch('src.ai_eval.session_turns.be_session_questions', return_value=(self.project_id, [], [])), \
+             patch('src.ai_eval.be_jobs.persona_profiles', return_value={}):
+            with self.assertRaises(SessionError) as cm:
+                logic._start(ctx)
+        self.assertEqual(cm.exception.code, 'CONTEXT_LOAD_FAILED')
+        self.assertEqual(rounds.list_rounds(self.project_id, 'owner-1'), [])
+
+    def test_6_missing_single_participant_rejects_session_start(self):
+        # 1명 선택 후 그 1명 미등록 → 기본 위원 경로로 폴백하지 않고 세션 시작 거부
+        logic = TurnLogic(DummyTransport(), owner='owner-1')
+        ctx = SessionContext(
+            session_id='s-miss-1',
+            project_id='100',
+            mode='PRACTICE',
+            participant_persona_ids=['999'],
+        )
+        with patch('src.ai_eval.session_turns.be_session_questions', return_value=(self.project_id, [], [])), \
+             patch('src.ai_eval.be_jobs.persona_profiles', return_value={}):
+            with self.assertRaises(SessionError) as cm:
+                logic._start(ctx)
+        self.assertEqual(cm.exception.code, 'CONTEXT_LOAD_FAILED')
+        self.assertEqual(rounds.list_rounds(self.project_id, 'owner-1'), [])
+
+    def test_7_scoring_failure_of_one_in_seven_fails_and_does_not_save_report(self):
+        # 7명 중 1명(J5#36) 채점 호출 실패 → 평균 확정·저장 없이 RuntimeError 발생
+        participants = ['28', '29', '31', '33', '34', '35', '36']
+        be_qs = [{'questionId': '4001', 'personaId': '33', 'text': '기술 위원 33 질문', 'priority': 5, 'metadata': {}}]
+        logic = TurnLogic(DummyTransport(), owner='owner-1')
+        ctx = SessionContext(session_id='s-fail-7', project_id='100', mode='PRACTICE', participant_persona_ids=participants)
+        with patch('src.ai_eval.session_turns.be_session_questions', return_value=(self.project_id, participants, be_qs)), \
+             patch('src.ai_eval.rounds.prefetch_audio'), \
+             patch('src.ai_eval.rounds._prefetch_queue'), \
+             patch('src.ai_eval.rounds._schedule_next_select'), \
+             patch('src.ai_eval.be_jobs.persona_profiles', return_value={}), \
+             patch('src.ai_eval.be_jobs.persona_affinities', return_value={}):
+            started, _, _ = logic._start(ctx)
+        round_id = started['round_id']
+        with patch('src.ai_eval.rounds.prefetch_audio'), \
+             patch('src.ai_eval.rounds._prefetch_queue'), \
+             patch('src.ai_eval.rounds._schedule_next_select'), \
+             patch('src.ai_eval.rounds._run_jobs'):
+            rounds.answer_turn(round_id, 'owner-1', turn_id=started['turn']['turn_id'], transcript='답변입니다.', duration_sec=5.0)
+        ctx_report = round_reports.prepare_report(round_id, 'owner-1', settle=False)
+
+        class FailingOneGateway(FakeGateway):
+            def generate_json(self, *, task, schema_name, schema, system_prompt, payload):
+                if schema_name == 'ptssam_round_judge_scores':
+                    jkey = system_prompt.rsplit('당신은 ', 1)[1].split(' ', 1)[0]
+                    if jkey == 'J5#36':
+                        raise RuntimeError('LLM timeout')
+                return super().generate_json(task=task, schema_name=schema_name, schema=schema,
+                                             system_prompt=system_prompt, payload=payload)
+
+        thread = ctx_report['threads'][0]
+        with self.assertRaises(RuntimeError):
+            round_reports._score_thread(FailingOneGateway(), thread, ctx_report['judges'], ctx_report['items'],
+                                        ctx_report['evidence'][thread['root']['id']], claim_checks=[])
+        self.assertIsNone(rounds.get_report(round_id))
 
 
 if __name__ == '__main__':
