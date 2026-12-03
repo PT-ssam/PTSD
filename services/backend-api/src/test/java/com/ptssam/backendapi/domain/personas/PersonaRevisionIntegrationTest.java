@@ -1005,6 +1005,131 @@ class PersonaRevisionIntegrationTest {
         }
 
         @Test
+        @DisplayName("현장 질문을 편집하면 이전 위원 질문은 재사용하지 않고 새 위원만 생성한다")
+        void regeneratesAfterFieldQuestionsChange() {
+            var settings = draft(members(source).getFirst().id());
+            long dataId = fieldData("편집할 자료", settings.fieldId(), "처음 질문", true);
+            long firstSet = responseSet(save(source, withData(source, dataId)), 201);
+            long oldPersona = members(firstSet).getFirst().id();
+            exec("INSERT INTO project_document_jobs(project_id,status,files) VALUES (1,'SUCCEEDED','[]')");
+            finishGeneration(firstSet, oldPersona, dataId, "처음 질문");
+            long oldQuestion = id("SELECT id FROM questions WHERE persona_id=" + oldPersona);
+            var original = send(http.post().uri("/api/sessions"), ownerToken, true, Map.of(
+                    "projectId", PROJECT, "personaSetId", firstSet, "participantPersonaIds", List.of(oldPersona)))
+                    .expectStatus().isCreated().expectBody().returnResult();
+            long originalSession = mapper.readTree(original.getResponseBody()).path("data").path("sessionId").asLong();
+
+            long qaId = id("SELECT id FROM field_data_qa_items WHERE field_data_id=" + dataId);
+            send(http.patch().uri("/api/field-data/" + dataId + "/qa/" + qaId), ownerToken, true,
+                    Map.of("answer", "수정한 답변")).expectStatus().isOk();
+            assertReadiness(settings, dataId, false);
+            send(http.post().uri("/api/sessions"), ownerToken, true,
+                    Map.of("projectId", PROJECT, "personaSetId", firstSet)).expectStatus().isEqualTo(409);
+
+            long revised = responseSet(save(firstSet, withData(firstSet, dataId)), 201);
+            long revisedPersona = members(revised).getFirst().id();
+            assertThat(revisedPersona).isNotEqualTo(oldPersona);
+            assertThat(responseSet(save(firstSet, withData(firstSet, dataId)), 200)).isEqualTo(revised);
+            finishGeneration(revised, revisedPersona, dataId, "처음 질문");
+            long version = id("SELECT question_version FROM field_data WHERE id=" + dataId);
+            // 같은 PATCH를 공백만 다르게 재전송해도 새로 준비한 질문을 계속 쓸 수 있다.
+            send(http.patch().uri("/api/field-data/" + dataId + "/qa/" + qaId), ownerToken, true,
+                    Map.of("personaFieldId", settings.fieldId(), "answer", "  수정한 답변  "))
+                    .expectStatus().isOk();
+            assertThat(id("SELECT question_version FROM field_data WHERE id=" + dataId)).isEqualTo(version);
+            assertReadiness(settings, dataId, true);
+            send(http.post().uri("/api/sessions"), ownerToken, true,
+                    Map.of("projectId", PROJECT, "personaSetId", revised)).expectStatus().isCreated();
+            assertThat(id("SELECT id FROM questions WHERE persona_id=" + oldPersona)).isEqualTo(oldQuestion);
+            assertThat(id("SELECT persona_set_id FROM sessions WHERE id=" + originalSession)).isEqualTo(firstSet);
+        }
+
+        @Test
+        @DisplayName("복사할 위원의 자료가 바뀌면 개별 위원 추가·수정은 새 구성을 만들지 않는다")
+        void rejectsIndividualChangesWhenCopiedMemberIsStale() {
+            var original = members(source).getFirst();
+            var settings = draft(original.id());
+            long dataId = fieldData("편집한 현장자료", settings.fieldId(), "원래 질문", true);
+            long set = responseSet(save(source, withData(source, dataId)), 201);
+            long linked = members(set).getFirst().id();
+            long other = members(set).get(1).id();
+            exec("INSERT INTO project_document_jobs(project_id,status,files) VALUES (1,'SUCCEEDED','[]')");
+            finishGeneration(set, linked, dataId, "원래 질문");
+
+            // 먼저 같은 개별 추가가 성공해도, 자료가 바뀐 뒤 이전 결과 ID를 다시 반환하면 안 된다.
+            var add = http.post().uri("/api/project/" + PROJECT + "/persona-sets/" + set + "/members");
+            responseSet(send(add, ownerToken, true, newDraft()), 201);
+            long qaId = id("SELECT id FROM field_data_qa_items WHERE field_data_id=" + dataId);
+            send(http.patch().uri("/api/field-data/" + dataId + "/qa/" + qaId), ownerToken, true,
+                    Map.of("answer", "바뀐 답변")).expectStatus().isOk();
+            var before = snapshot();
+
+            send(http.post().uri("/api/project/" + PROJECT + "/persona-sets/" + set + "/members"),
+                    ownerToken, true, newDraft()).expectStatus().isEqualTo(409)
+                    .expectBody().jsonPath("$.message").value(message ->
+                            assertThat(message.toString()).contains("심사위원 구성을 한 번에"));
+            send(http.post().uri("/api/project/" + PROJECT + "/persona-sets/" + set + "/members"),
+                    ownerToken, true, changed).expectStatus().isEqualTo(409);
+            post(PROJECT, set, other, ownerToken, true, draft(other)).expectStatus().isEqualTo(409);
+            post(PROJECT, set, Long.MAX_VALUE, ownerToken, true, draft(other)).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(before);
+
+            // 자료를 연결한 위원 자체를 교체할 때는 최신 버전으로 다시 생성할 수 있다.
+            long revised = responseSet(post(PROJECT, set, linked, ownerToken, true, settings), 201);
+            assertThat(members(revised).getFirst().id()).isNotEqualTo(linked);
+            assertThat(responseSet(post(PROJECT, set, linked, ownerToken, true, settings), 200)).isEqualTo(revised);
+        }
+
+        @Test
+        @DisplayName("질문 생성 도중 자료를 바꾸면 이전 작업이 질문을 공개하지 않는다")
+        void rejectsResultForChangedFieldData() {
+            var settings = draft(members(source).getFirst().id());
+            long dataId = fieldData("생성 도중 편집할 자료", settings.fieldId(), "생성 입력 질문", true);
+            long set = responseSet(save(source, withData(source, dataId)), 201);
+            long persona = members(set).getFirst().id();
+            exec("INSERT INTO project_document_jobs(project_id,status,files) VALUES (1,'SUCCEEDED','[]')");
+            var claim = dispatcher.claimDue(1, 4, Duration.ofSeconds(30), Duration.ofMinutes(2)).single().block(WAIT);
+            long qaId = id("SELECT id FROM field_data_qa_items WHERE field_data_id=" + dataId);
+            send(http.patch().uri("/api/field-data/" + dataId + "/qa/" + qaId), ownerToken, true,
+                    Map.of("answer", "새 답변")).expectStatus().isOk();
+
+            http.get().uri(JOB_PATH + claim.jobId() + "/field-data?attemptNo=" + claim.attemptNo() + "&personaId=" + persona)
+                    .headers(h -> h.setBearerAuth(SERVICE_TOKEN)).exchange().expectStatus().isNotFound();
+            var person = mapper.createObjectNode().put("personaId", persona).put("prompt", "이전 프롬프트")
+                    .put("fieldDataId", Long.toString(dataId));
+            person.putArray("questions").add("이전 질문");
+            var result = mapper.createObjectNode().put("attemptNo", claim.attemptNo())
+                    .put("status", "SUCCEEDED").put("basePromptVersion", "field-data-test");
+            result.putArray("personas").add(person);
+            for (int retry = 0; retry < 2; retry++) {
+                http.post().uri(JOB_PATH + claim.jobId() + "/result").headers(h -> h.setBearerAuth(SERVICE_TOKEN))
+                        .bodyValue(result).exchange().expectStatus().isNoContent();
+            }
+            assertThat(id("SELECT count(*) FROM questions WHERE persona_id=" + persona)).isZero();
+            assertThat(id("SELECT count(*) FROM persona_generation_jobs WHERE persona_set_id=" + set
+                    + " AND status='FAILED' AND error_code='FIELD_DATA_CHANGED'")).isOne();
+            assertThat(responseSet(save(source, withData(source, dataId)), 201)).isNotEqualTo(set);
+        }
+
+        @Test
+        @DisplayName("위원 연결 요청이 자료 편집 잠금을 기다린 뒤 삭제된 분야를 다시 검증한다")
+        void rechecksCategoryAfterDataEditLock() {
+            var settings = draft(members(source).getFirst().id());
+            long dataId = fieldData("연결 경합 자료", settings.fieldId(), "삭제할 기술 질문", true);
+            long otherField = id("SELECT persona_field_id FROM persona_fields WHERE is_active AND persona_field_id <> "
+                    + settings.fieldId() + " LIMIT 1");
+            addFieldQuestion(dataId, otherField, "남은 질문");
+            var lock = db.sql("SELECT id FROM field_data WHERE id=:id FOR UPDATE")
+                    .bind("id", dataId).mapValue(Long.class).one().then();
+            var removeCategory = db.sql("DELETE FROM field_data_qa_items WHERE field_data_id=:id AND persona_field_id=:field")
+                    .bind("id", dataId).bind("field", settings.fieldId()).then()
+                    .then(db.sql("UPDATE field_data SET question_version=question_version+1 WHERE id=:id")
+                            .bind("id", dataId).then());
+            assertThat(contend(lock, 1, removeCategory, () -> save(source, withData(source, dataId))))
+                    .extracting(Reply::status).containsExactly(400);
+        }
+
+        @Test
         @DisplayName("타인의 자료와 다른 분야 자료를 미리보기와 저장에서 거절한다")
         void rejectsIneligibleFieldData() {
             var settings = draft(members(source).getFirst().id());

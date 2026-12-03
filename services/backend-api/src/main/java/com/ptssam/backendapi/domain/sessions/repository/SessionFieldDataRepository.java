@@ -24,10 +24,32 @@ public class SessionFieldDataRepository {
                 """).bind("sessionId", sessionId).then();
     }
 
+    // 준비 질문이 현재 자료에 기반한 것인지 자료 행을 잠근 뒤 확인한다.
+    public Mono<Boolean> configuredLinksCurrent(long sessionId, long userId) {
+        String participants = """
+                FROM sessions s JOIN session_personas sp ON sp.session_id = s.id
+                JOIN personas p USING (persona_id)
+                JOIN field_data d ON d.id = p.field_data_id
+                WHERE s.id = :sessionId AND s.user_id = :userId AND s.status = 'READY'
+                """;
+        return database.sql("SELECT d.id " + participants + " ORDER BY d.id FOR SHARE OF d")
+                .bind("sessionId", sessionId).bind("userId", userId).mapValue(Long.class).all()
+                .then(database.sql("SELECT NOT EXISTS (SELECT 1 " + participants + """
+                        AND (d.deleted_at IS NOT NULL OR d.question_version <> p.field_data_question_version
+                             OR NOT EXISTS (SELECT 1 FROM field_data_qa_items q
+                                      WHERE q.field_data_id = d.id AND q.persona_field_id = p.persona_field_id)))
+                        """).bind("sessionId", sessionId).bind("userId", userId).mapValue(Boolean.class).one());
+    }
+
     // 세션 생성 트랜잭션에서 호출한다. 자료 삭제와 겹치면 공유 잠금으로 유효성을 다시 확인한다.
     public Mono<Long> insertLinks(long sessionId, long userId, Map<Long, Long> links) {
         var entries = List.copyOf(links.entrySet());
+        Long[] dataIds = entries.stream().map(Map.Entry::getValue).toArray(Long[]::new);
         return database.sql("""
+                SELECT id FROM field_data WHERE id = ANY(CAST(:dataIds AS bigint[])) AND user_id = :userId
+                ORDER BY id FOR SHARE
+                """).bind("dataIds", dataIds).bind("userId", userId).mapValue(Long.class).all()
+                .then(database.sql("""
                 INSERT INTO session_persona_field_data_links (session_id, persona_id, field_data_id)
                 SELECT sp.session_id, sp.persona_id, d.id
                 FROM unnest(CAST(:personaIds AS bigint[]), CAST(:dataIds AS bigint[])) AS requested(persona_id, data_id)
@@ -39,13 +61,12 @@ public class SessionFieldDataRepository {
                     SELECT 1 FROM field_data_qa_items q
                     WHERE q.field_data_id = d.id AND q.persona_field_id = p.persona_field_id
                 )
-                FOR SHARE OF d
                 """)
                 .bind("sessionId", sessionId)
                 .bind("userId", userId)
                 .bind("personaIds", entries.stream().map(Map.Entry::getKey).toArray(Long[]::new))
-                .bind("dataIds", entries.stream().map(Map.Entry::getValue).toArray(Long[]::new))
-                .fetch().rowsUpdated();
+                .bind("dataIds", dataIds)
+                .fetch().rowsUpdated());
     }
 
     // 링크만 저장하므로 삭제된 자료는 이후 조회에서 제외한다.

@@ -20,12 +20,11 @@
         <label class="fld" :class="{ err: tried1 && !d.name.trim() }"><input v-model="d.name" maxlength="100" placeholder="예: ○○공사 통합 데이터 허브 구축" @keyup.enter="mode === 'new' ? next() : save()" /></label>
         <p v-if="tried1 && !d.name.trim()" class="ferr">자료 이름을 입력해 주세요.</p>
       </div>
-      <div class="row">
+      <div v-if="!LIVE || mode === 'new'" class="row">
         <span class="lab">출처 프로젝트</span>
         <SelectBox v-model="sourceProjectId" :options="sourceProjects" clearable />
       </div>
-      <!-- 제안 결과: 수주 · 탈락 · 모름 (목업. 백엔드 항목이 생기면 연결) -->
-      <div v-if="!LIVE" class="row">
+      <div class="row">
         <span class="lab">제안 결과</span>
         <div class="fdm-res" role="radiogroup" aria-label="제안 결과">
           <button v-for="r in RESULTS" :key="r.v" type="button" role="radio" :aria-checked="d.result === r.v" :class="[r.v, { on: d.result === r.v }]" @click="d.result = r.v"><i><Icon :n="r.i" :s="13" :w="2.6" /></i>{{ r.t }}</button>
@@ -34,14 +33,14 @@
     </template>
 
     <!-- 질문 카드: 등록 2단계 · 질문 하나 수정 · (기본 정보 수정 창) 새로 추가하는 질문 -->
-    <template v-if="!showInfo || mode === 'info'">
+    <template v-if="!showInfo || (!LIVE && mode === 'info')">
       <p v-if="LIVE && fieldsFailed" class="ferr" role="alert">분야를 불러오지 못했습니다. <button type="button" class="btn sm" @click="reloadFields">다시 시도</button></p>
       <p v-if="mode === 'info' && d.qa.length" class="fdm-sub">새로 추가할 질문</p>
       <div v-for="(x, i) in d.qa" :key="x.k" class="fdm-qa">
         <div v-if="mode !== 'qa'" class="fdm-qt"><b>{{ mode === 'info' ? `새 질문 ${i + 1}` : `질문 ${i + 1}` }}</b><button v-if="mode === 'info' || d.qa.length > 1" type="button" class="fdm-x" aria-label="이 질문 빼기" @click="d.qa.splice(i, 1)"><Icon n="x" :s="15" /></button></div>
         <div class="fdm-g">
           <div><span class="lab">분야<em>*</em></span><SelectBox v-model="x.personaFieldId" :options="fieldOpts" :invalid="tried2 && !okField(x)" /></div>
-          <div><span class="lab">출처<em>*</em></span><SelectBox v-model="x.sourceType" :options="SOURCES" :invalid="tried2 && !x.sourceType" /></div>
+          <div v-if="!editingQuestion"><span class="lab">출처<em>*</em></span><SelectBox v-model="x.sourceType" :options="SOURCES" :invalid="tried2 && !x.sourceType" /></div>
         </div>
         <div><span class="lab">받은 질문<em>*</em></span><textarea v-model="x.q" :class="{ err: tried2 && !x.q.trim() }" maxlength="1500" :disabled="busy" rows="2" placeholder="예: 병행 운영 기간에 데이터 정합성은 어떻게 보장합니까?" /></div>
         <div><span class="lab">답변</span><textarea v-model="x.a" maxlength="3000" :disabled="busy" rows="3" /></div>
@@ -74,6 +73,7 @@ import { personaOptionsData, usePersonaOptions } from '../lib/personaOptions'
 
 // item: 고칠 자료 (목업) · mode: 'new' | 'info' | 'qa' · qaIndex: 고칠 질문 번호(0부터, 없으면 새 질문)
 const props = defineProps({ busy: Boolean, item: Object, mode: { type: String, default: 'new' }, qaIndex: Number })
+const editingQuestion = LIVE && props.mode === 'qa' && props.qaIndex != null
 const emit = defineEmits(['close', 'save'])
 const TITLE = { new: '현장데이터 등록', info: '현장데이터 수정', qa: '질문 수정' }
 if (props.mode === 'qa' && props.qaIndex == null) TITLE.qa = '질문 추가'
@@ -85,18 +85,25 @@ const tried1 = ref(false) // '다음' · '저장'을 누른 뒤에만 빠진 칸
 const tried2 = ref(false)
 let qk = 0
 const d = reactive({ name: props.item?.name || '', result: props.item?.result || 'unknown', qa: [] })
-const addQa = (x = {}) => d.qa.push({ k: ++qk, q: x.q || '', a: x.a || '', personaFieldId: x.field || '', sourceType: x.sourceType || '' })
+const addQa = (x = {}) => d.qa.push({ k: ++qk, q: x.q || '', a: x.a || '', personaFieldId: String(x.personaFieldId ?? x.field ?? ''), sourceType: x.sourceType || '' })
 if (props.mode === 'qa') addQa(props.qaIndex != null ? props.item?.qa?.[props.qaIndex] : {})
 else if (props.mode === 'new') addQa()
 const { failed: fieldsFailed, reload: reloadFields } = usePersonaOptions()
 // 분야 목록: 백엔드는 서버 분야(id · 이름), 목업은 5개 고정 분야(id = 이름)
 const MOCK_FIELDS = ['사업', '기술', '수행', '재무', '운영'].map((name) => ({ id: name, name }))
 const fields = computed(() => (LIVE ? personaOptionsData()?.fields ?? [] : MOCK_FIELDS))
-const fieldOpts = computed(() => fields.value.map((f) => ({ v: String(f.id), t: `${f.name} 위원` }))) // 심사위원 설정처럼 '사업 위원'
-const okField = (x) => fields.value.some((f) => String(f.id) === x.personaFieldId)
+const originalField = editingQuestion ? props.item?.qa?.[props.qaIndex] : null
+const fieldOpts = computed(() => {
+  const options = fields.value.map(f => ({ v: String(f.id), t: `${f.name} 위원` }))
+  if (originalField && !options.some(option => option.v === originalField.personaFieldId)) {
+    options.push({ v: originalField.personaFieldId, t: originalField.field })
+  }
+  return options
+})
+const okField = (x) => fieldOpts.value.some(option => option.v === x.personaFieldId)
 // 빠진 칸 안내 (분야 · 출처 · 받은 질문)
 function missOf(x) {
-  const m = [!okField(x) && '분야', !x.sourceType && '출처', !x.q.trim() && '받은 질문'].filter(Boolean)
+  const m = [!okField(x) && '분야', !editingQuestion && !x.sourceType && '출처', !x.q.trim() && '받은 질문'].filter(Boolean)
   if (!m.length) return ''
   const w = m.at(-1), jong = (w.charCodeAt(w.length - 1) - 0xac00) % 28 // 받침 있으면 '을'
   return `${m.join(' · ')}${jong ? '을' : '를'} 입력해 주세요.`
@@ -124,7 +131,7 @@ function save() {
   if (!d.name.trim()) return
   const body = { title: d.name.trim(), qaItems: d.qa.map(qaOut) }
   if (sourceProjectId.value) body.sourceProjectId = sourceProjectId.value
-  if (!LIVE) body.result = d.result
+  body.result = LIVE ? d.result.toUpperCase() : d.result
   emit('save', body)
 }
 </script>

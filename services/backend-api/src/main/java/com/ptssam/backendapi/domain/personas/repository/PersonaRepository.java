@@ -14,7 +14,7 @@ public class PersonaRepository {
 
     public record LockedProject(Long initialSetId) {}
     public record ExistingSet(long id, String jobStatus) {}
-    public record Member(long projectId, long personaId, int displayOrder, boolean ready, String avatarId, PersonaDraft draft, Long fieldDataId) {}
+    public record Member(long projectId, long personaId, int displayOrder, boolean ready, String avatarId, PersonaDraft draft, Long fieldDataId, long fieldDataQuestionVersion) {}
 
     public Mono<LockedProject> lockProject(long projectId) {
         return lockProject(projectId, null);
@@ -102,7 +102,7 @@ public class PersonaRepository {
                            CASE WHEN p.project_persona_specialty_id IS NULL THEN ARRAY[]::bigint[]
                                 ELSE ARRAY[p.project_persona_specialty_id] END
                        ) AS specialty_ids,
-                       p.persona_gender_id, p.persona_affinity_id, p.field_data_id,
+                       p.persona_gender_id, p.persona_affinity_id, p.field_data_id, p.field_data_question_version,
                        COALESCE(p.prompt, '') ~ '[^[:space:]]' AND EXISTS (
                            SELECT 1 FROM prepared_questions q WHERE q.persona_id = p.persona_id FOR SHARE OF q
                        ) AS ready
@@ -120,7 +120,7 @@ public class PersonaRepository {
                                     row.get("persona_field_id", Long.class), row.get("project_persona_specialty_id", Long.class),
                                     ids, null,
                                     row.get("persona_gender_id", Long.class), row.get("persona_affinity_id", Long.class)).canonical(),
-                            row.get("field_data_id", Long.class));
+                            row.get("field_data_id", Long.class), row.get("field_data_question_version", Long.class));
                 }).all();
     }
 
@@ -176,15 +176,28 @@ public class PersonaRepository {
                 .map(locked -> fieldId));
     }
 
-    // 자료가 본인 소유이며 위원과 같은 분야의 Q&A를 포함하는지 확인한다.
+    // 자료 잠금 뒤 새 SQL 스냅샷에서 분야와 최신 질문 버전을 확인한다.
     public Mono<Long> lockFieldData(long userId, long fieldId, long fieldDataId) {
         return database.sql("""
-                SELECT d.id FROM field_data d
-                WHERE d.id = :data AND d.user_id = :user AND d.deleted_at IS NULL
-                  AND EXISTS (SELECT 1 FROM field_data_qa_items q
-                              WHERE q.field_data_id = d.id AND q.persona_field_id = :field)
+                SELECT id FROM field_data
+                WHERE id = :data AND user_id = :user AND deleted_at IS NULL FOR SHARE
+                """).bind("user", userId).bind("data", fieldDataId).mapValue(Long.class).one()
+                .flatMap(id -> database.sql("""
+                        SELECT d.question_version FROM field_data d
+                        WHERE d.id = :data AND EXISTS (SELECT 1 FROM field_data_qa_items q
+                            WHERE q.field_data_id = d.id AND q.persona_field_id = :field)
+                        """).bind("data", id).bind("field", fieldId).mapValue(Long.class).one());
+    }
+
+    // 기존 개별 수정 요청도 같은 자료의 버전마다 별도의 결과를 갖는다.
+    public Mono<Long> lockRevisionFieldDataVersion(long setId, long personaId, long fieldId) {
+        return database.sql("""
+                SELECT d.question_version FROM persona_set_members m
+                JOIN personas p USING (persona_id)
+                JOIN field_data d ON d.id = p.field_data_id
+                WHERE m.persona_set_id = :set AND p.persona_id = :persona AND p.persona_field_id = :field
                 FOR SHARE OF d
-                """).bind("user", userId).bind("field", fieldId).bind("data", fieldDataId)
+                """).bind("set", setId).bind("persona", personaId).bind("field", fieldId)
                 .mapValue(Long.class).one();
     }
 
@@ -205,6 +218,9 @@ public class PersonaRepository {
                   ) = CAST(:specialties AS bigint[])
                   AND p.persona_gender_id = :gender AND p.persona_affinity_id = :affinity
                   AND p.field_data_id IS NOT DISTINCT FROM :data
+                  AND (p.field_data_id IS NULL OR EXISTS (
+                      SELECT 1 FROM field_data d WHERE d.id = p.field_data_id AND d.deleted_at IS NULL
+                        AND d.question_version = p.field_data_question_version))
                   AND p.prompt ~ '[^[:space:]]'
                   AND NOT (p.persona_id = ANY(CAST(:used AS bigint[])))
                   AND EXISTS (SELECT 1 FROM prepared_questions q WHERE q.persona_id = p.persona_id)
@@ -226,8 +242,9 @@ public class PersonaRepository {
         java.util.List<Long> specialtyIds = canonical.resolvedSpecialtyIds();
         var query = database.sql("""
                 INSERT INTO personas (project_id, name, persona_position_id, persona_field_id,
-                    project_persona_specialty_id, persona_gender_id, persona_affinity_id, field_data_id)
-                VALUES (:project, :name, :position, :field, :specialty, :gender, :affinity, :data)
+                    project_persona_specialty_id, persona_gender_id, persona_affinity_id, field_data_id, field_data_question_version)
+                VALUES (:project, :name, :position, :field, :specialty, :gender, :affinity, :data,
+                    COALESCE((SELECT question_version FROM field_data WHERE id = :data), 0))
                 RETURNING persona_id
                 """).bind("project", projectId).bind("name", canonical.name()).bind("position", canonical.positionId())
                 .bind("field", canonical.fieldId()).bind("gender", canonical.genderId()).bind("affinity", canonical.affinityId());
