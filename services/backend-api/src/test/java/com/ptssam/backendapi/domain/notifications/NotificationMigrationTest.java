@@ -31,6 +31,7 @@ class NotificationMigrationTest {
                 sql.execute("SET search_path TO " + schema);
                 sql.execute("CREATE TABLE users (id bigint PRIMARY KEY)");
                 sql.execute("CREATE TABLE projects (id bigint PRIMARY KEY)");
+                sql.execute("CREATE TABLE evaluation_jobs (job_id uuid PRIMARY KEY)");
                 Flyway flyway = Flyway.configure().dataSource(url, user, password)
                         .schemas(schema).baselineVersion("3").load();
                 flyway.baseline();

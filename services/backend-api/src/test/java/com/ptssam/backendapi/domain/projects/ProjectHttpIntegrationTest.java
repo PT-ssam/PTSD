@@ -41,6 +41,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -345,6 +346,10 @@ class ProjectHttpIntegrationTest {
             insertEvaluation(project, "REAL", "2026-11-20T05:00:00Z", null, "{}");
             String scoring = insertEvaluation(project, "PRACTICE", "2026-11-21T05:00:00Z", null,
                     "{\"LOGIC\":10}");
+            database.sql("""
+                    UPDATE evaluation_jobs SET progress_attempt_no = attempt_no, progress_percent = 48
+                    WHERE session_id = :id
+                    """).bind("id", Long.parseLong(scoring)).fetch().rowsUpdated().block(TIMEOUT);
 
             client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
                     .exchange().expectStatus().isOk().expectBody()
@@ -355,6 +360,12 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].scoringSession.sessionId").isEqualTo(scoring)
                     .jsonPath("$.data[0].scoringSession.sessionNo").isEqualTo(2)
                     .jsonPath("$.data[0].scoringSession.mode").isEqualTo("PRACTICE")
+                    .jsonPath("$.data[0].scoringSession.progress").isEqualTo(48);
+
+            database.sql("UPDATE evaluation_jobs SET attempt_no = attempt_no + 1 WHERE session_id = :id")
+                    .bind("id", Long.parseLong(scoring)).fetch().rowsUpdated().block(TIMEOUT);
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.data[0].scoringSession.progress").hasJsonPath()
                     .jsonPath("$.data[0].scoringSession.progress").isEqualTo(null);
         }
@@ -376,6 +387,41 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].scoringSession.mode").isEqualTo("REAL")
                     .jsonPath("$.data[0].scoringSession.progress").hasJsonPath()
                     .jsonPath("$.data[0].scoringSession.progress").isEqualTo(null);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        @DisplayName("채점 성공이나 실패가 확정되면 목록에서 진행 중 회차가 사라진다")
+        void hidesScoringSessionAfterEvaluation(boolean succeeded) {
+            String project = create(Map.of("title", "채점 종료"));
+            String session = insertSession(project, "REAL", "EVALUATING", "2026-11-21T05:00:00Z");
+            UUID jobId = database.sql("""
+                    INSERT INTO evaluation_jobs (session_id, status, dispatch_attempts, progress_attempt_no, progress_percent)
+                    VALUES (:id, 'DISPATCHED', 1, 1, 99) RETURNING job_id
+                    """).bind("id", Long.parseLong(session)).mapValue(UUID.class).one().block(TIMEOUT);
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].scoringSession.progress").isEqualTo(99);
+
+            var result = succeeded
+                    ? Map.of("attemptNo", 1, "status", "SUCCEEDED", "reportVersion", "ptssam.report/v1",
+                            "report", Map.of("sessionId", session, "questions", List.of(), "summary", Map.of("LOGIC", 8)))
+                    : Map.of("attemptNo", 1, "status", "FAILED", "errorCode", "EVALUATION_LLM_FAILED");
+            client.post().uri("/api/internal/evaluation-jobs/{jobId}/result", jobId)
+                    .headers(h -> h.setBearerAuth(DocumentJobHttpIntegrationTest.WORKER_TOKEN))
+                    .contentType(MediaType.APPLICATION_JSON).bodyValue(result)
+                    .exchange().expectStatus().isNoContent();
+
+            var body = client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].scoringSession").hasJsonPath()
+                    .jsonPath("$.data[0].scoringSession").isEqualTo(null);
+            if (succeeded) {
+                body.jsonPath("$.data[0].latestScore.sessionId").isEqualTo(session);
+            } else {
+                body.jsonPath("$.data[0].latestScore").hasJsonPath()
+                        .jsonPath("$.data[0].latestScore").isEqualTo(null);
+            }
         }
 
         @Test
