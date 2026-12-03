@@ -1,4 +1,4 @@
-import { reactive, ref } from 'vue'
+import { reactive } from 'vue'
 import { store } from './store.js'
 import { livePreparation } from './livePreparation.js'
 
@@ -20,25 +20,6 @@ function mockPrep(p) {
     return { stage: 'regen', overall: v, cap: Math.min(99, v + 9) }
   }
   return null
-}
-
-// 회차 결과 분석 진행률: 서버 값이 있으면 그 값, 없으면 처음 본 때부터 천천히 오르는 추정값 (95%에서 멈춤)
-const scoreSeen = {}
-const scoreClock = ref(Date.now())
-let scoreT = 0
-export function scoringPct(s) {
-  if (!s) return null
-  if (s.progress != null) return Math.round(s.progress)
-  const k = s.sessionId ?? 'x'
-  if (scoreSeen[k] == null) { // 새로고침해도 0%로 돌아가지 않게 처음 본 시각을 저장
-    let t = 0
-    try { t = Number(sessionStorage.getItem('ptsd-scoring-' + k)) || 0 } catch { /* 저장소 없음 */ }
-    if (!t) { t = Date.now(); try { sessionStorage.setItem('ptsd-scoring-' + k, String(t)) } catch { /* 저장 못 해도 됨 */ } }
-    scoreSeen[k] = t
-  }
-  if (!scoreT) scoreT = setInterval(() => { scoreClock.value = Date.now() }, 1000)
-  const sec = Math.max(0, (scoreClock.value - scoreSeen[k]) / 1000)
-  return Math.min(95, Math.round(95 * (1 - Math.exp(-sec / 50))))
 }
 
 // 보여 주는 진행률 (제안 id별). 0.4초마다 실제 값 쪽으로

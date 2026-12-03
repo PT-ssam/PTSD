@@ -129,15 +129,13 @@ test('same attempt retains confirmed phase and percent across detail, list, and 
   assert.equal(prepView(project).label, '심사위원 생성 중')
 })
 
-test('Home batches narrow requests, preserves evaluation and reconciles only on summary changes', async t => {
+test('Home batches preparation requests and reconciles only on summary changes', async t => {
   store.user = { id: 'u' }
   const active = { stage: 'QUESTION_GENERATION', percent: 87, trackingKey: 'a' }
   const rows = Array.from({ length: 52 }, (_, i) => ({
     projectId: String(i + 1), status: 'PROCESSING', preparationProgress: active,
   }))
-  rows.push({ projectId: '53', status: 'READY', scoringSession: { sessionId: 's' } })
   const list = t.mock.method(projects, 'list', async () => rows)
-  const scoring = t.mock.method(sessions, 'report', async () => ({ status: 'EVALUATING' }))
   await loadProjects()
   const paths = []
   let omit = false
@@ -152,7 +150,6 @@ test('Home batches narrow requests, preserves evaluation and reconciles only on 
   assert.deepEqual(paths, [rows.slice(0, 50), rows.slice(50, 52)].map(group =>
     '/api/projects/preparation-progress?ids=' + group.map(p => p.projectId).join(',')))
   assert.equal(list.mock.callCount(), 1)
-  assert.equal(scoring.mock.callCount(), 1)
   omit = true
   await poll()
   assert.equal(list.mock.callCount(), 2)
@@ -163,6 +160,70 @@ test('Home batches narrow requests, preserves evaluation and reconciles only on 
   assert.equal(prepStep(store.proposals[0]), 'ready')
   await poll()
   assert.equal(list.mock.callCount(), 3)
+})
+
+test('Home polls scoring and question generation together and reloads the list on scoring completion', async t => {
+  store.user = { id: 'u' }
+  const signal = new AbortController().signal
+  const done = { sessionId: 's1', sessionNo: 1, mode: 'REAL' }
+  const failed = { sessionId: 's2', sessionNo: 1, mode: 'REAL' }
+  let rows = [
+    { projectId: '1', status: 'READY', scoringSession: { ...done, progress: null } },
+    { projectId: '2', status: 'READY', scoringSession: { ...failed, progress: 0 } },
+    { projectId: '3', status: 'PROCESSING', preparationProgress: { stage: 'QUESTION_GENERATION', percent: 75, trackingKey: 'q:1' } },
+    { projectId: '4', status: 'READY' },
+  ]
+  const list = t.mock.method(projects, 'list', async () => rows)
+  const batch = t.mock.method(projects, 'preparationProgress', async ids => rows
+    .filter(row => ids.includes(row.projectId))
+    .map(({ projectId, status, preparationProgress, scoringSession }) => ({
+      projectId, status, preparationProgress, scoringSession: scoringSession ?? null,
+    })))
+  const report = t.mock.method(sessions, 'report', async () => ({ status: 'EVALUATING' }))
+  await loadProjects()
+  assert.deepEqual(store.proposals.slice(0, 2).map(p => p.scoringSession.progress), [null, 0])
+
+  rows[0] = { ...rows[0], scoringSession: { ...done, progress: 40 } }
+  rows[1] = { ...rows[1], scoringSession: { ...failed, progress: 41 } }
+  rows[2] = { ...rows[2], preparationProgress: { ...rows[2].preparationProgress, percent: 82 } }
+  await pollHomeProjects(signal)
+  assert.equal(list.mock.callCount(), 1)
+  assert.equal(batch.mock.callCount(), 1)
+  assert.deepEqual(batch.mock.calls[0].arguments, [['1', '2', '3'], signal])
+  assert.equal(report.mock.callCount(), 0)
+  assert.deepEqual(store.proposals.slice(0, 2).map(p => p.scoringSession.progress), [40, 41])
+  assert.equal(store.proposals[2].preparationProgress.percent, 82)
+
+  rows[0] = { ...rows[0], scoringSession: null, latestScore: { ...done, average: 8 } }
+  rows[1] = { ...rows[1], scoringSession: null }
+  await pollHomeProjects(signal)
+  assert.equal(list.mock.callCount(), 2)
+  assert.equal(list.mock.calls[1].arguments[0], signal)
+  assert.deepEqual(store.proposals.slice(0, 2).map(p => p.scoringSession), [null, null])
+  assert.equal(store.proposals[0].latestScore.sessionId, done.sessionId)
+  assert.equal(store.proposals[1].latestScore, null)
+
+  rows[2] = { ...rows[2], preparationProgress: { ...rows[2].preparationProgress, percent: 87 } }
+  await pollHomeProjects(signal)
+  assert.equal(list.mock.callCount(), 2)
+  assert.deepEqual(batch.mock.calls[2].arguments, [['3'], signal])
+  assert.equal(store.proposals[2].preparationProgress.percent, 87)
+})
+
+test('Home reloads the scores when a different active round becomes visible', async t => {
+  store.user = { id: 'u' }
+  const first = { sessionId: 's1', sessionNo: 1, mode: 'REAL', progress: 60 }
+  const second = { sessionId: 's2', sessionNo: 2, mode: 'REAL', progress: 35 }
+  let row = { projectId: '1', status: 'READY', scoringSession: first }
+  const list = t.mock.method(projects, 'list', async () => [row])
+  t.mock.method(projects, 'preparationProgress', async () => [row])
+  await loadProjects()
+
+  row = { ...row, scoringSession: second, latestScore: { ...first, average: 8 } }
+  await pollHomeProjects(new AbortController().signal)
+  assert.equal(list.mock.callCount(), 2)
+  assert.equal(store.proposals[0].latestScore.sessionId, first.sessionId)
+  assert.deepEqual(store.proposals[0].scoringSession, second)
 })
 
 test('selected set retains the reported high-water mark only within its tracking key', async t => {

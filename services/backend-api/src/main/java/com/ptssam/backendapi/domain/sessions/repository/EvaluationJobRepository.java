@@ -47,7 +47,8 @@ public class EvaluationJobRepository {
     }
 
     // 접수됐거나 POST 재시도를 소진한 행만 가져오고 다음 조회 시간을 선점한다.
-    public Flux<EvaluationJobClaim> claimLookups(int limit, int maxDispatchAttempts, Duration delay) {
+    public Flux<EvaluationJobClaim> claimLookups(int limit, int maxDispatchAttempts,
+                                                 Duration activeDelay, Duration uncertainDelay) {
         return database.sql("""
                 WITH due AS (
                     SELECT j.job_id, s.project_id, s.mode::text AS mode
@@ -59,12 +60,14 @@ public class EvaluationJobRepository {
                     LIMIT :limit FOR UPDATE OF j SKIP LOCKED
                 )
                 UPDATE evaluation_jobs j
-                SET next_dispatch_at = statement_timestamp() + :delayMs * interval '1 millisecond'
+                SET next_dispatch_at = statement_timestamp()
+                    + CASE WHEN j.status = 'DISPATCHED' THEN :activeMs ELSE :uncertainMs END * interval '1 millisecond'
                 FROM due WHERE j.job_id = due.job_id
                 RETURNING j.job_id, j.session_id, due.project_id, due.mode, j.attempt_no,
                           j.dispatch_attempts, j.next_dispatch_at
                 """).bind("limit", limit).bind("maxDispatchAttempts", maxDispatchAttempts)
-                .bind("delayMs", delay.toMillis()).map((row, metadata) -> mapClaim(row)).all();
+                .bind("activeMs", activeDelay.toMillis()).bind("uncertainMs", uncertainDelay.toMillis())
+                .map((row, metadata) -> mapClaim(row)).all();
     }
 
     private static EvaluationJobClaim mapClaim(Row row) {
@@ -74,14 +77,18 @@ public class EvaluationJobRepository {
                 row.get("dispatch_attempts", Integer.class), row.get("next_dispatch_at", OffsetDateTime.class));
     }
 
-    public Mono<Void> markFound(EvaluationJobClaim claim, OffsetDateTime heartbeatAt) {
+    public Mono<Void> markFound(EvaluationJobClaim claim, OffsetDateTime heartbeatAt, Integer percent) {
         var sql = bindClaim(database.sql("""
                 UPDATE evaluation_jobs SET status = 'DISPATCHED',
-                    last_heartbeat_at = GREATEST(last_heartbeat_at, :heartbeatAt)
+                    last_heartbeat_at = GREATEST(last_heartbeat_at, :heartbeatAt),
+                    progress_attempt_no = CASE WHEN :percent IS NULL THEN progress_attempt_no ELSE attempt_no END,
+                    progress_percent = CASE WHEN :percent IS NULL THEN progress_percent
+                        ELSE GREATEST(CASE WHEN progress_attempt_no = attempt_no THEN progress_percent END, :percent) END
                 WHERE job_id = :jobId AND status IN ('PENDING', 'DISPATCHED') AND attempt_no = :attemptNo
                   AND dispatch_attempts = :dispatchAttempts AND next_dispatch_at = :leaseUntil
                 """), claim);
         sql = heartbeatAt == null ? sql.bindNull("heartbeatAt", OffsetDateTime.class) : sql.bind("heartbeatAt", heartbeatAt);
+        sql = percent == null ? sql.bindNull("percent", Integer.class) : sql.bind("percent", percent);
         return sql.fetch().rowsUpdated().then();
     }
 

@@ -131,7 +131,7 @@ export function clearAuth() {
 // ───────── 프로젝트 · 파일
 // 목록은 복수형 /projects, 생성 · 상세 · 수정 · 파일은 단수형 /project (경로를 통일하면 404)
 export const projects = {
-  list: () => request('GET', '/projects'),
+  list: signal => request('GET', '/projects', { signal }),
   preparationProgress: (ids, signal) => request('GET', `/projects/preparation-progress?ids=${ids.map(encodeURIComponent).join(',')}`, { signal }),
   detail: (id, signal) => request('GET', `/project/${id}`, { signal }),
   // presentationAt: 시간대가 들어간 ISO 문자열 또는 null
