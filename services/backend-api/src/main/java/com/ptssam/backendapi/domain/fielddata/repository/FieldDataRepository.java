@@ -180,6 +180,11 @@ public class FieldDataRepository {
                 .bind("id", id).mapValue(Long.class).one();
     }
 
+    public Mono<String> findQuestionText(long id, long questionId) {
+        return db.sql("SELECT question_text FROM field_data_qa_items WHERE field_data_id = :id AND id = :questionId")
+                .bind("id", id).bind("questionId", questionId).mapValue(String.class).one();
+    }
+
     // 자료 행을 잠근 트랜잭션에서 입력을 비교하고, 실제로 바뀐 질문만 갱신한다.
     public Mono<Boolean> updateItem(long id, long questionId, QaUpdateRequest input, boolean hasAnswer,
                                  String model, String embedding) {

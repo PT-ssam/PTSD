@@ -111,13 +111,23 @@ public class FieldDataService {
                 || (input.personaFieldId() == null && input.question() == null && !hasAnswer)) {
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "수정할 질문 정보를 확인해 주세요."));
         }
-        Mono<List<String>> vectors = input.question() == null ? Mono.just(List.of())
-                : Mono.defer(() -> embedding.embed(List.of(input.question().strip())));
-        return requireOwnedQuestion(userId, id, questionId).then(vectors)
-                .flatMap(result -> transactions.transactional(lockActive(userId, id)
-                        .then(requireOwnedQuestion(userId, id, questionId))
-                        .then(repository.updateItem(id, questionId, input, hasAnswer,
-                                FieldQuestionEmbedding.MODEL, result.isEmpty() ? null : result.getFirst()))
+        String question = input.question() == null ? null : input.question().strip();
+        var withoutEmbedding = saveQuestionEdit(userId, id, questionId, input, hasAnswer, question, null);
+        if (question == null) return withoutEmbedding;
+
+        // 첫 트랜잭션에서 본문 변경이 필요할 때만 잠금을 풀고 임베딩을 요청한다.
+        return withoutEmbedding.switchIfEmpty(Mono.defer(() -> embedding.embed(List.of(question))
+                .flatMap(vectors -> saveQuestionEdit(userId, id, questionId, input, hasAnswer, question, vectors.getFirst()))));
+    }
+
+    private Mono<Detail> saveQuestionEdit(long userId, long id, long questionId, QaUpdateRequest input,
+                                          boolean hasAnswer, String question, String vector) {
+        return transactions.transactional(lockActive(userId, id)
+                .then(repository.findQuestionText(id, questionId))
+                .switchIfEmpty(Mono.error(notFound()))
+                .filter(current -> vector != null || question == null || current.equals(question))
+                .flatMap(current -> repository.updateItem(id, questionId, input, hasAnswer,
+                                FieldQuestionEmbedding.MODEL, vector)
                         .switchIfEmpty(Mono.error(new ResponseStatusException(
                                 HttpStatus.BAD_REQUEST, "사용할 수 없는 심사 분야입니다.")))
                         .flatMap(changed -> changed ? repository.bumpQuestionVersion(id) : Mono.empty())
