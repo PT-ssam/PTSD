@@ -13,9 +13,11 @@
 """
 from __future__ import annotations
 
+import io
 import logging
 import os
 import threading
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +42,31 @@ def object_key(round_id: str, seq: int, turn_id: str) -> str:
     return f'{prefix()}/{round_id}/{int(seq):03d}-{turn_id}.wav'
 
 
-def describe(round_id: str, seq: int, turn_id: str, size: int) -> dict | None:
+def wav_duration_ms(wav: bytes | None) -> int | None:
+    """WAV 헤더에서 실제 재생 길이(ms)를 계산한다. 유효한 WAV가 아니면 None."""
+    if not wav:
+        return None
+    try:
+        with wave.open(io.BytesIO(wav), 'rb') as reader:
+            rate = reader.getframerate()
+            frames = reader.getnframes()
+        if rate <= 0 or frames < 0:
+            return None
+        return int(round(frames * 1000 / rate))
+    except Exception:
+        return None
+
+
+def describe(round_id: str, seq: int, turn_id: str, size: int, *, duration_ms: int | None = None) -> dict | None:
     """part.audio 에 넣을 기록(아직 저장 전: status=pending). 저장을 끈 경우 None."""
     kind = store_kind()
     if kind == 'off':
         return None
-    return {'store': kind, 'key': object_key(round_id, seq, turn_id), 'bytes': int(size), 'status': 'pending'}
+    meta: dict[str, Any] = {'store': kind, 'key': object_key(round_id, seq, turn_id), 'bytes': int(size),
+                            'status': 'pending'}
+    if duration_ms is not None and not isinstance(duration_ms, bool) and duration_ms >= 0:
+        meta['duration_ms'] = int(duration_ms)
+    return meta
 
 
 # ---------------------------------------------------------------- 저장소

@@ -191,18 +191,42 @@ def _last_judgment(state: dict, root_id: str) -> dict | None:
     return judged[-1]['judgment'] if judged else None
 
 
+def _nonneg_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)) and value >= 0:
+        return int(round(value))
+    return None
+
+
+def _turn_audio_duration_ms(turn: dict) -> int | None:
+    """저장된 턴 음성 메타데이터에서 실제 WAV 길이(ms)를 읽는다(WAV 다운로드 없음, 미기록·실패·텍스트 턴은 None)."""
+    parts = ((turn.get('answer') or {}).get('parts') or [])
+    for part in reversed(parts):
+        meta = part.get('audio')
+        if isinstance(meta, dict):
+            if meta.get('status') == 'failed':
+                continue
+            return _nonneg_int(meta.get('duration_ms'))
+        if part.get('audio_file'):
+            return _nonneg_int(part.get('audio_duration_ms'))
+    return None
+
+
 def _thread_turns(state: dict, root_id: str) -> list[dict]:
     from . import rounds as R
     by_id = {item['id']: item for item in state.get('questions', [])}
     turns = []
     for turn in sorted(state.get('turns', []), key=lambda t: t.get('seq') or 0):
         question = by_id.get(turn['question_id'])
-        if question is None or R.thread_root(question) != root_id or not turn.get('answer'):
+        if question is None or R.thread_root(question) != root_id or not R.turn_answered(turn):
             continue
         turns.append({'turnId': turn['id'], 'kind': TURN_KIND.get(turn['kind'], turn['kind']),
                       # 원래 질문(쿠션어 없이). 쿠션어는 실시간 음성 · 자막에만 쓴다(cushions.py)
                       'question': turn.get('text') or turn.get('spoken_text'),
-                      'transcript': (turn.get('answer') or {}).get('transcript') or '', 'audioStorageKey': None})
+                      'transcript': (turn.get('answer') or {}).get('transcript') or '',
+                      'audioStorageKey': None,
+                      'audioDurationMs': _turn_audio_duration_ms(turn)})
     return turns
 
 
@@ -286,6 +310,11 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
                    'avg': {code: row.get(ind) for ind, code in CRITERIA.items()},
                    'questionRefs': [qq['questionRef'] for qq in questions if qq['itemKey'] == row.get('item_key')]}
                   for row in report.get('item_table') or [] if row.get('question_count')]
+    returned_turns = [turn for item in questions for turn in (item.get('turns') or [])]
+    returned_kinds = [turn.get('kind') for turn in returned_turns]
+    counts = {'questions': returned_kinds.count('MAIN'),
+              'followups': returned_kinds.count('FOLLOWUP'),
+              'interruptions': returned_kinds.count('INTERRUPTION')}
     out = {'sessionId': str(be_session_id), 'mode': mode,
            'durationMs': int(round(float(report.get('duration_sec') or 0) * 1000)),
            'scale': {'min': 1, 'max': int(report.get('scale') or 10), 'criteria': list(CRITERIA.values()),
@@ -293,7 +322,7 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
            'summary': summary, 'summaryRounded': summary,
            'weakestCriterion': CRITERIA.get(report.get('lowest_indicator')),
            'questions': questions, 'weaknessesByRfpItem': weaknesses,
-           'counts': report.get('counts'), 'endReason': report.get('end_reason')}
+           'counts': counts, 'endReason': report.get('end_reason')}
     if report.get('rfp_score') is not None:
         out['rfpConvertedScore'] = {
             'total': report['rfp_score'], 'max': 100,
