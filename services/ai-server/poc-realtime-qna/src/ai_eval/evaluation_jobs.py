@@ -165,9 +165,17 @@ def _persona_id(value):
     return int(text) if text.isdigit() else text
 
 
-def _persona_by_judge(project_id: str) -> dict[str, Any]:
-    """judge key → BE personaId (first linked persona per judge)."""
+def _persona_by_judge(project_id: str, state: dict | None = None) -> dict[str, Any]:
+    """judge key → BE personaId. 세션 state에 기록된 실제 참여 위원 매핑을 최우선 사용하고,
+    구버전 라운드(state에 매핑 없음)만 프로젝트 전체 첫 페르소나로 폴백한다."""
     out: dict[str, Any] = {}
+    if isinstance(state, dict):
+        for j in state.get('judges') or []:
+            if isinstance(j, dict) and j.get('key') and j.get('persona_id') is not None:
+                out[str(j['key'])] = _persona_id(j['persona_id'])
+        for jkey, pid in (state.get('persona_by_judge') or {}).items():
+            if pid is not None:
+                out[str(jkey)] = _persona_id(pid)
     for be_id, info in sorted(be_registry.personas_for(project_id).items()):
         out.setdefault(info['judge_key'], _persona_id(be_id))
     return out
@@ -234,7 +242,7 @@ def _evidence(refs: list[dict], file_ids: dict[str, str], kinds: dict[str, str])
 def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, project_id: str,
                  file_ids: dict[str, str] | None = None) -> dict:
     """PoC round report → 02 7.3 `report` (only what the PoC actually computes; no invented numbers)."""
-    judge_persona = _persona_by_judge(project_id)
+    judge_persona = _persona_by_judge(project_id, state)
     by_id = {item['id']: item for item in state.get('questions', [])}
     reverse_files = {poc: be for be, poc in (file_ids or {}).items()}
     kinds = _file_kinds(project_id)
@@ -245,10 +253,13 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
         status = be_contract.update_status(judgment) if judgment else 'hold'   # unjudged = 확인 불가
         grade, resolution = be_contract.STATUS_GRADE[status]
         feedback = (judgment or {}).get('feedback')
+        asked_by = root.get('be_persona_id')
+        if asked_by is None:
+            asked_by = judge_persona.get(q.get('judge_key'), q.get('judge_key'))
         questions.append({
             'questionId': root.get('be_question_id'),
             'questionRef': be_contract.question_ref(root), 'no': q.get('no'),
-            'askedByPersonaId': judge_persona.get(q.get('judge_key'), q.get('judge_key')),
+            'askedByPersonaId': asked_by,
             'itemKey': q.get('item_key'), 'grade': grade, 'resolution': resolution, 'updateStatus': status,
             'turns': _thread_turns(state, q['question_id']), 'scores': _scores(q, judge_persona),
             'feedback': str(q.get('feedback') or ''), 'improvedAnswer': str(q.get('model_answer') or ''),
