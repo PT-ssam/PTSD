@@ -1,4 +1,6 @@
 // 서버 회차 보고서(GET /api/sessions/{sessionId}/report) 응답을 SessionReportView 표시 모델로 정규화한다.
+import { stripCushion, topicOf } from './questionText.js'
+import { LOW } from './scoring.js'
 
 const METRIC_KEYS = ['ACCURACY', 'LOGIC', 'PERSUASIVENESS', 'ATTITUDE']
 const METRIC_LABELS = ['정확성', '논리성', '설득력', '대응태도']
@@ -49,29 +51,109 @@ export function formatEvidenceRef(ref) {
   if (page != null) parts.push(`${page}쪽`)
   if (ref.section) parts.push(ref.section)
   return {
+    live: true,
     file,
     page: page ?? null,
     section: ref.section || '',
+    where: ref.section || '',
     quote: ref.quote || '',
-    hint: evidenceHint(ref.quote),
+    hint: evidenceHint(ref.quote, ref.section),
     label: parts.join(' · '),
   }
 }
 
-// 근거 원문을 그대로 붙이지 않고 '어디를 보면 되는지'만 짧게.
-//   표(| 칸 | 칸 |)면 첫 줄 머리글로 '표: 항목 · 배점'처럼, 글이면 첫 문장을 40자 안으로
-export function evidenceHint(quote) {
-  const text = String(quote || '').trim()
-  if (!text) return ''
-  const rows = text.split('\n').map((l) => l.trim()).filter(Boolean)
-  const tableRows = rows.filter((l) => (l.match(/\|/g) || []).length >= 2)
-  if (tableRows.length && tableRows.length >= rows.length / 2) {
-    const cells = tableRows[0].split('|').map((c) => c.trim()).filter((c) => c && !/^[-:\s]+$/.test(c))
-    return cells.length ? `표: ${cells.slice(0, 4).join(' · ')}${cells.length > 4 ? ' 외' : ''}` : '표'
+// 근거 원문을 2~3줄 분량으로 풀어 씀 (화면에서 3줄까지 보이고 넘치면 '…', 전체는 '원문 보기').
+//   표는 '|' 없이 줄마다 '칸 · 칸', 줄 사이는 ' / '. 제목 · 글은 그대로 이어 붙임
+const HINT_MAX = 180
+export function evidenceHint(quote, section = '') {
+  // 위에 이미 보이는 절 이름('1.4 용어 정의')과 같은 제목 · 바로 앞과 같은 줄은 빼고
+  const same = (a, b) => String(a || '').replace(/\s+/g, '') === String(b || '').replace(/\s+/g, '')
+  const blocks = quoteBlocks(quote).filter((b, i, all) => !(b.type !== 'table' && (same(b.text, section) || (i > 0 && all[i - 1].type !== 'table' && same(b.text, all[i - 1].text)))))
+  const parts = blocks.map((b) => (b.type === 'table'
+    ? b.rows.map((r) => r.filter(Boolean).join(' · ')).filter(Boolean).join(' / ')
+    : b.text.replace(/[#*>]/g, ' ')))
+  const flat = parts.join(' ').replace(/\s+/g, ' ').trim()
+  if (flat.length <= HINT_MAX) return flat
+  const cut = flat.slice(0, HINT_MAX)
+  return cut.slice(0, Math.max(cut.lastIndexOf(' '), HINT_MAX - 20)).trim() + '…'
+}
+
+// 원문 보기 창: 근거 원문(마크다운 조각)을 제목 · 글 · 표 덩어리로 나눔. 표는 칸으로 그림('|' 그대로 보이지 않게)
+export function quoteBlocks(quote) {
+  const out = []
+  for (const raw of String(quote || '').split('\n')) {
+    const line = raw.trim()
+    if (!line || /^[|\s-]+$/.test(line)) continue // 빈 줄 · 잘린 표 끝('|')
+    if ((line.match(/\|/g) || []).length >= 2) {
+      const cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c) || !c)) continue // 머리글 아래 구분선
+      const last = out.at(-1)
+      if (last?.type === 'table') last.rows.push(cells)
+      else out.push({ type: 'table', rows: [cells] })
+    } else if (/^#{1,6}\s/.test(line)) out.push({ type: 'h', text: line.replace(/^#+\s*/, '') })
+    else out.push({ type: 'p', text: line.replace(/\*\*/g, '') })
   }
-  const flat = text.replace(/[|#*>]/g, ' ').replace(/\s+/g, ' ').trim()
-  const first = (flat.match(/^.*?[.!?다](?=\s|$)/) || [flat])[0]
-  return first.length > 40 ? first.slice(0, 40).trim() + '…' : first
+  return out
+}
+
+// 원문 보기: 근거 조각 안에서 '핵심'만 형광펜.
+//   질문 · 피드백 · 모범 답안(context)과 글자 묶음(2글자)이 가장 많이 겹치는 문장 · 표 줄을 고름 (최고 점수의 70% 이상, 최대 2곳).
+//   제목은 칠하지 않음. 표 머리글 줄도 칠하지 않음
+const bigrams = (t) => {
+  const out = new Set()
+  for (const w of String(t || '').toLowerCase().split(/[^0-9a-z가-힣]+/)) for (let i = 0; i + 1 < w.length; i++) out.add(w.slice(i, i + 2))
+  return out
+}
+const STOP = new Set(['합니', '니다', '습니', '하는', '있는', '하여', '에서', '으로', '대한', '하고', '해야', '제안', '시오'])
+export function keyLines(quote, context) {
+  const ctx = new Set([...bigrams(context)].filter((g) => !STOP.has(g)))
+  const blocks = quoteBlocks(quote).map((b) => (b.type === 'p'
+    ? { ...b, segs: (b.text.match(/[^.!?。]+[.!?。]?\s*/g) || [b.text]).map((text) => ({ text, key: false })) }
+    : b.type === 'table' ? { ...b, keyRows: [] } : b))
+  const cands = []
+  for (const b of blocks) {
+    if (b.type === 'p') b.segs.forEach((seg) => cands.push({ seg, text: seg.text }))
+    if (b.type === 'table') b.rows.forEach((r, ri) => ri > 0 && cands.push({ b, ri, text: r.join(' ') }))
+  }
+  const scored = cands.map((c) => {
+    const g = [...bigrams(c.text)]
+    const hit = g.filter((x) => ctx.has(x)).length
+    return { ...c, score: g.length ? hit / Math.sqrt(g.length) : 0 }
+  }).filter((c) => c.score > 0).sort((a, b) => b.score - a.score)
+  const top = scored[0]?.score || 0
+  for (const c of scored.filter((c) => c.score >= top * 0.7).slice(0, 2)) {
+    if (c.seg) c.seg.key = true
+    else c.b.keyRows.push(c.ri)
+  }
+  return blocks
+}
+
+// 피드백 한 문단을 잘한 점 / 고칠 점으로: '…점은 좋습니다. 다만 …' 처럼 '다만 · 하지만 · 그러나' 앞뒤로 나눔
+// 대비 말(다만 · 하지만 …)이 없으면 점수로 나눔: 점수가 괜찮으면 칭찬, 아니면 고칠 점
+export function splitFeedback(text, fine = false) {
+  const s = String(text || '').trim()
+  if (!s) return { praise: '', improve: '' }
+  const m = s.match(/(?:^|[.!?。]\s*)(다만|하지만|그러나|반면)[,\s]/)
+  if (!m) return fine ? { praise: s, improve: '' } : { praise: '', improve: s }
+  const at = m.index + m[0].indexOf(m[1])
+  return { praise: s.slice(0, at).trim(), improve: s.slice(at + m[1].length).replace(/^[,\s]+/, '').trim() }
+}
+
+// 큰 질문 하나 안의 흐름(실제 순서): 주 질문 → 꼬리질문 · 끼어들기. 줄마다 질문 · 내 답변
+export function flowOf(q) {
+  const main = { kind: 'main', label: '', turnId: q.turnId || null, text: q.text, answer: q.answer, why: '' }
+  if (Array.isArray(q.follows)) return [main, ...q.follows]
+  // 목업: intr · tail 하나씩 (끼어들기가 먼저)
+  const intr = q.intrs || (q.intr ? [q.intr] : [])
+  const tail = q.tails || (q.tail ? [q.tail] : [])
+  return [main,
+    ...intr.map((t) => ({ kind: 'intr', label: '끼어들기', turnId: t.turnId || null, text: t.text, answer: t.answer, why: t.why || '', judge: t.judge })),
+    ...tail.map((t) => ({ kind: 'tail', label: '꼬리질문', turnId: t.turnId || null, text: t.text, answer: t.answer, why: '' }))]
+}
+// 요약 칸에 넣을 첫 문장만 (잘한 점 · 고칠 점은 짧게)
+export function firstSentence(text) {
+  const s = String(text || '').trim()
+  return (s.match(/^[\s\S]*?[.!?。](?=\s|$)/)?.[0] || s).trim()
 }
 
 function shortTitle(text, fallback) {
@@ -136,12 +218,19 @@ export function mapServerReport(payload, context = {}) {
     const ambiguousRef = duplicatedRefs.has(questionRef)
     const canBookmark = Boolean(questionRef) && !ambiguousRef && turns.some((t) => t.kind === 'MAIN'
       && typeof t.transcript === 'string' && Boolean(t.transcript.trim()))
+    // 질문 문장은 쿠션어(첫마디)를 빼고 씀. 끼어들기는 서버가 INTERRUPTION으로 줌(예전 INTERRUPT도 받음)
+    const kindOf = (t) => String(t.kind || '').toUpperCase()
+    const isIntr = (t) => ['INTERRUPTION', 'INTERRUPT'].includes(kindOf(t))
     const tails = turns
-      .filter((t) => String(t.kind || '').toUpperCase() === 'FOLLOWUP')
-      .map((t) => ({ turnId: t.turnId || null, text: t.question || '', answer: t.transcript || '답변 없음' }))
+      .filter((t) => kindOf(t) === 'FOLLOWUP')
+      .map((t) => ({ turnId: t.turnId || null, text: stripCushion(t.question), answer: t.transcript || '답변 없음' }))
     const intrs = turns
-      .filter((t) => String(t.kind || '').toUpperCase() === 'INTERRUPT')
-      .map((t) => ({ turnId: t.turnId || null, text: t.question || '', answer: t.transcript || '답변 없음', why: t.reason || '' }))
+      .filter(isIntr)
+      .map((t) => ({ turnId: t.turnId || null, text: stripCushion(t.question), answer: t.transcript || '답변 없음', why: t.reason || '' }))
+    // 주 질문 뒤에 이어진 말을 실제 순서대로: 꼬리질문 · 끼어들기 + 그때 내 답변
+    const follows = turns
+      .filter((t) => t !== mainTurn && (kindOf(t) === 'FOLLOWUP' || isIntr(t)))
+      .map((t) => ({ kind: isIntr(t) ? 'intr' : 'tail', label: isIntr(t) ? '끼어들기' : '꼬리질문', turnId: t.turnId || null, text: stripCushion(t.question), answer: t.transcript || '답변 없음', why: t.reason || '' }))
 
     tailCount += tails.length
     intrCount += intrs.length
@@ -158,19 +247,21 @@ export function mapServerReport(payload, context = {}) {
       rowKey: idx,
       questionRef,
       canBookmark,
-      title: shortTitle(mainTurn?.question, `질문 ${q.no ?? idx + 1}`),
+      title: topicOf(mainTurn?.question) || shortTitle(mainTurn?.question, `질문 ${q.no ?? idx + 1}`), // 질문 주제(묻는 말 앞부분)
       who,
       personaId: q.askedByPersonaId ? String(q.askedByPersonaId) : who,
       item: itemName,
       scores,
       avg,
       turnId: mainTurn?.turnId || null,
-      text: mainTurn?.question || '',
+      text: stripCushion(mainTurn?.question),
       answer: mainTurn?.transcript || '답변 없음',
       turns,
       tails,
       intrs,
+      follows,
       fb: q.feedback || '',
+      ...splitFeedback(q.feedback, avg != null && avg >= LOW),
       better: q.improvedAnswer || '',
       refs,
     }
@@ -183,12 +274,20 @@ export function mapServerReport(payload, context = {}) {
   }
 
   const ordered = [...questions].sort((a, b) => a.no - b.no)
+  // 화면 번호는 1부터 차례로 (서버 번호는 답하지 않은 질문을 건너뛰어 Q2, Q5 …처럼 비어 보임)
+  ordered.forEach((q, i) => {
+    if (q.title === `질문 ${q.no}`) q.title = `질문 ${i + 1}` // 질문 글이 없을 때 쓰는 기본 제목도 새 번호로
+    q.serverNo = q.no
+    q.no = i + 1
+  })
+  for (const q of ordered) q.flow = flowOf(q)
 
   const scoredQuestions = [...questions]
     .filter((q) => q.avg != null)
     .sort((a, b) => (a.avg !== b.avg ? a.avg - b.avg : a.no - b.no))
-  const good = [...scoredQuestions].reverse().slice(0, 3)
-  const bad = scoredQuestions.slice(0, 3)
+  // 잘한 점: 낮은 점수(LOW 미만) 질문은 넣지 않음 (질문이 적은 회차에서 3점짜리가 '안정적으로 답함'으로 나오지 않게)
+  const good = [...scoredQuestions].reverse().filter((q) => q.avg >= LOW).slice(0, 3)
+  const bad = scoredQuestions.slice(0, 3).filter((q) => !good.includes(q) || q.avg < LOW)
 
   const judgeMap = new Map()
   for (const q of questions) {
@@ -245,16 +344,21 @@ export function mapServerReport(payload, context = {}) {
 // 회차 위원 구성(GET /project/{id}/sessions/{sessionId}/personas) → personaId별 표기 '재무 위원 (대학교수)'
 //   같은 분야가 여럿이면 '재무 위원 1 (대학교수)'처럼 번호를 붙임
 export function personaNameMap(set) {
-  const joined = set?.participantPersonaIds?.length ? new Set(set.participantPersonaIds.map(String)) : null // 실제로 참여한 위원만 번호를 셈
-  const list = [...(set?.personas || [])].filter((m) => !joined || joined.has(String(m.personaId))).sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
-  const total = {}
-  for (const m of list) { const f = m.field?.name || ''; total[f] = (total[f] || 0) + 1 }
+  // 참여한 위원부터 번호를 셈. 참여 명단 밖 위원도 보고서에 나올 수 있어(서버가 고르지 않은 위원으로 묻거나 채점한 경우) 이름은 모두 만들어 둠 — 번호('심사위원 27')로 보이지 않게
+  const joined = set?.participantPersonaIds?.length ? new Set(set.participantPersonaIds.map(String)) : null
+  const ord = (a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)
+  const all = [...(set?.personas || [])].sort(ord)
+  const list = joined ? [...all.filter((m) => joined.has(String(m.personaId))), ...all.filter((m) => !joined.has(String(m.personaId)))] : all
+  const isIn = (m) => !joined || joined.has(String(m.personaId))
+  const total = {} // 같은 분야가 몇 명인지는 참여한 위원끼리만 셈 (명단 밖 위원은 뒤에 이어서 번호)
+  for (const m of list) if (isIn(m)) { const f = m.field?.name || ''; total[f] = (total[f] || 0) + 1 }
   const seen = {}
   const out = new Map()
   for (const m of list) {
     const f = m.field?.name || ''
     seen[f] = (seen[f] || 0) + 1
-    const base = f ? `${f} 위원${total[f] > 1 ? ' ' + seen[f] : ''}` : m.name || '심사위원'
+    const num = isIn(m) ? total[f] > 1 : seen[f] > 1
+    const base = f ? `${f} 위원${num ? ' ' + seen[f] : ''}` : m.name || '심사위원'
     const rank = m.position?.name
     out.set(String(m.personaId), rank ? `${base} (${rank})` : base)
   }
