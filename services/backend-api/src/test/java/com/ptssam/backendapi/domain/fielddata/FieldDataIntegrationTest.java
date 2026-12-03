@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -61,6 +62,7 @@ class FieldDataIntegrationTest {
     private static final String FINANCE_QUESTION = "재무 검증 질문";
     private static final String PAUSED_QUESTION = "출처 삭제 경합 질문";
     private static final int DIMENSIONS = 1024;
+    private static final AtomicBoolean EMBEDDING_UNAVAILABLE = new AtomicBoolean();
     private static final AtomicInteger EMBEDDING_REQUESTS = new AtomicInteger();
     private static final AtomicReference<EmbeddingPause> EMBEDDING_PAUSE = new AtomicReference<>();
     private static DisposableServer embeddingServer;
@@ -91,6 +93,7 @@ class FieldDataIntegrationTest {
                             if (!("Bearer " + TOKEN).equals(request.requestHeaders().get("Authorization"))) {
                                 return response.status(401).send().then();
                             }
+                            if (EMBEDDING_UNAVAILABLE.get()) return response.status(503).send().then();
                             JsonNode texts = json.readTree(body).path("texts");
                             String reply = texts.values().stream()
                                     .map(text -> FINANCE_QUESTION.equals(text.asString()) ? financeItem : defaultItem)
@@ -418,7 +421,7 @@ class FieldDataIntegrationTest {
     }
 
     @Test
-    @DisplayName("같은 질문 수정 요청을 재전송해도 정규화한 값과 자료 버전을 그대로 둔다")
+    @DisplayName("같은 본문 재전송은 임베딩 장애 중에도 성공하며 자료 버전을 유지한다")
     void keepsVersionOnQuestionPatchReplay() {
         String id = createData(ownerToken, null, "질문 중복 수정 자료", List.of(qa(technology, TECH_QUESTION)));
         String base = "/api/field-data/" + id;
@@ -426,17 +429,61 @@ class FieldDataIntegrationTest {
                 .path("fieldQuestionId").asString();
         String path = base + "/qa/" + question;
         long initial = number("SELECT question_version FROM field_data WHERE id=" + id);
+        int before = EMBEDDING_REQUESTS.get();
         mutate("PATCH", path, ownerToken,
                 Map.of("personaFieldId", finance, "question", FINANCE_QUESTION, "answer", "수정한 답변"))
                 .expectStatus().isOk();
-        mutate("PATCH", path, ownerToken,
-                Map.of("personaFieldId", finance, "question", " " + FINANCE_QUESTION + " ", "answer", " 수정한 답변 "))
-                .expectStatus().isOk().expectBody()
-                .jsonPath("$.data.qaItems[0].question").isEqualTo(FINANCE_QUESTION)
-                .jsonPath("$.data.qaItems[0].answer").isEqualTo("수정한 답변");
+        assertThat(EMBEDDING_REQUESTS.get()).isEqualTo(before + 1);
+
+        EMBEDDING_UNAVAILABLE.set(true);
+        try {
+            mutate("PATCH", path, ownerToken,
+                    Map.of("personaFieldId", finance, "question", " " + FINANCE_QUESTION + " ", "answer", " 수정한 답변 "))
+                    .expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.qaItems[0].question").isEqualTo(FINANCE_QUESTION)
+                    .jsonPath("$.data.qaItems[0].answer").isEqualTo("수정한 답변");
+            assertThat(EMBEDDING_REQUESTS.get()).isEqualTo(before + 1);
+            mutate("PATCH", path, ownerToken, Map.of("question", "본문을 실제로 바꾸는 요청"))
+                    .expectStatus().isEqualTo(503);
+            assertThat(EMBEDDING_REQUESTS.get()).isEqualTo(before + 2);
+        } finally {
+            EMBEDDING_UNAVAILABLE.set(false);
+        }
         assertThat(number("SELECT question_version FROM field_data WHERE id=" + id)).isEqualTo(initial + 1);
         mutate("PATCH", path, ownerToken, Map.of("personaFieldId", Long.MAX_VALUE)).expectStatus().isBadRequest();
         assertThat(number("SELECT question_version FROM field_data WHERE id=" + id)).isEqualTo(initial + 1);
+    }
+
+    @Test
+    @DisplayName("임베딩을 기다리는 동안 자료 잠금을 풀고 다른 답변 수정을 보존한다")
+    void doesNotHoldDataLockWhileEmbedding() throws Exception {
+        String id = createData(ownerToken, null, "임베딩 대기 자료", List.of(qa(technology, TECH_QUESTION)));
+        String base = "/api/field-data/" + id;
+        String questionId = data(get(base, ownerToken).expectStatus().isOk()).path("qaItems").get(0)
+                .path("fieldQuestionId").asString();
+        String path = base + "/qa/" + questionId;
+        long initial = number("SELECT question_version FROM field_data WHERE id=" + id);
+        var pause = new EmbeddingPause(new CompletableFuture<>(), Sinks.empty());
+        EMBEDDING_PAUSE.set(pause);
+        try (var tasks = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = tasks.submit(() -> mutate("PATCH", path, ownerToken, Map.of("question", PAUSED_QUESTION))
+                    .expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.qaItems[0].question").isEqualTo(PAUSED_QUESTION)
+                    .jsonPath("$.data.qaItems[0].answer").isEqualTo("대기 중 저장한 답변"));
+            try {
+                pause.received().get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                var concurrent = tasks.submit(() -> mutate("PATCH", path, ownerToken, Map.of("answer", "대기 중 저장한 답변"))
+                        .expectStatus().isOk().expectBody().jsonPath("$.data.qaItems[0].question").isEqualTo(TECH_QUESTION));
+                concurrent.get(5, TimeUnit.SECONDS);
+                assertThat(number("SELECT question_version FROM field_data WHERE id=" + id)).isEqualTo(initial + 1);
+            } finally {
+                pause.resume().tryEmitEmpty();
+            }
+            pending.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        } finally {
+            EMBEDDING_PAUSE.compareAndSet(pause, null);
+        }
+        assertThat(number("SELECT question_version FROM field_data WHERE id=" + id)).isEqualTo(initial + 2);
     }
 
     // 다음 생성 요청에서 새 위원에 고정하는 자료 버전을 테스트 작업에 반영한다.
