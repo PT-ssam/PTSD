@@ -279,6 +279,9 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             criterion_key = base.get('criterion_key') or meta.get('criterionKey') or nested.get('criterionKey')
             if isinstance(criterion_key, str) and criterion_key.strip():
                 base['criterion_key'] = criterion_key.strip()
+            topic = meta.get('topic') or nested.get('topic') or base.get('topic')
+            if isinstance(topic, str) and topic.strip():
+                base['topic'] = topic.strip()[:25]
             crosswalk_id = base.get('crosswalk_id') or meta.get('crosswalkId') or nested.get('crosswalkId')
             if isinstance(crosswalk_id, str) and crosswalk_id.strip():
                 base['crosswalk_id'] = crosswalk_id.strip()
