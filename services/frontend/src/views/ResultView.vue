@@ -15,7 +15,7 @@
         </div>
         <div class="mhr">
           <button class="btn" @click="print"><Icon n="pdf" :s="15" />{{ s.seq }}회차 보고서</button>
-          <button class="btn pri" @click="openStart(p)">{{ prepStep(p) === 'gen' ? genLabel(p) : '심사 시작' }}<Icon n="right" :s="15" /></button>
+          <button class="btn pri" @click="startNext">{{ startLabel(p) }}<Icon n="right" :s="15" /></button>
         </div>
       </div>
 
@@ -26,8 +26,8 @@
           <ul class="rs-mets">
             <li v-for="(v, i) in res.metrics" :key="i" :class="{ lo: i === lowIdx }">
               <button type="button" :title="`${METRICS[i]} 채점 기준 보기`" @click="rubric = { m: i, v }">{{ METRICS[i] }}</button>
-              <b>{{ v ?? '-' }}</b>
-              <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''" :title="`직전 회차 ${prev.metrics[i]}`">{{ v > prev.metrics[i] ? `▲${round1(v - prev.metrics[i])}` : v < prev.metrics[i] ? `▼${round1(prev.metrics[i] - v)}` : '-' }}</em>
+              <b>{{ qs(v) }}</b>
+              <em v-if="prev && v != null && prev.metrics[i] != null" :class="v > prev.metrics[i] ? 'up' : v < prev.metrics[i] ? 'dn' : ''" :title="`직전 회차 ${qs(prev.metrics[i])}`">{{ v > prev.metrics[i] ? `▲${qs(v - prev.metrics[i])}` : v < prev.metrics[i] ? `▼${qs(prev.metrics[i] - v)}` : '-' }}</em>
               <em v-else />
             </li>
           </ul>
@@ -42,9 +42,9 @@
             <tbody>
               <tr v-for="(it, k) in itemBars" :key="it.name">
                 <td class="nm">{{ it.name }}</td>
-                <td><b :class="{ bad: k === 0 }">{{ it.got.toFixed(1) }}</b><small> / {{ it.pts }}</small></td>
-                <td class="mt">{{ METRICS[it.maxI] }} {{ it.max }}</td>
-                <td class="mt" :class="{ bad: it === lowestMin }">{{ METRICS[it.minI] }} {{ it.min }}</td>
+                <td><b :class="{ bad: k === 0 }">{{ qs(it.got) }}</b><small> / {{ it.pts }}</small></td>
+                <td class="mt">{{ METRICS[it.maxI] }} {{ qs(it.max) }}</td>
+                <td class="mt" :class="{ bad: it === lowestMin }">{{ METRICS[it.minI] }} {{ qs(it.min) }}</td>
               </tr>
             </tbody>
           </table>
@@ -70,7 +70,7 @@
       <div class="card">
         <template v-for="q in list" :key="q.rowKey ?? q.no">
           <div class="qr" :class="{ open: openNo === (q.rowKey ?? q.no) }" @click="openNo = openNo === (q.rowKey ?? q.no) ? null : (q.rowKey ?? q.no)">
-            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span class="qtx">{{ q.text }}</span><Icon v-if="!LIVE && qRate(p, q.title)" :n="qRate(p, q.title).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, q.title).v" /></p>
+            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span class="qtx">{{ q.text }}</span><Icon v-if="qRate(p, rateKeyOf(q))" :n="qRate(p, rateKeyOf(q)).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, rateKeyOf(q)).v" /></p>
             <ScoreChips :scores="q.scores" />
             <button v-if="!LIVE || q.canBookmark" class="bm" :class="{ on: isBookmarked(q) }" :disabled="LIVE && pendingBookmarks.has(q.questionRef)" :aria-label="isBookmarked(q) ? '북마크 빼기' : '북마크'" @click.stop="onToggleBookmark(q)"><Icon n="bookmark" :s="16" /></button>
             <span v-else />
@@ -96,12 +96,17 @@
       </Modal>
       <Modal v-if="src && src.live" :title="[src.file, src.page != null ? `${src.page}쪽` : ''].filter(Boolean).join(' · ')" :sub="src.section || '근거 원문'" :width="700" body-class="src" @close="src = null">
         <div class="pg qsrc">
+          <!-- 앞뒤 문맥(원문 문맥 API): 흐리게, 근거 부분만 또렷하게 -->
+          <div v-for="(e, ei) in srcCtx?.before || []" :key="'b' + ei" class="qsrc-ctx"><div v-if="e.rows" class="qsrc-tw"><table><tr v-for="(row, ri) in e.rows" :key="ri"><td v-for="c in row" :key="c.k" :rowspan="c.rs > 1 ? c.rs : null" :colspan="c.cs > 1 ? c.cs : null">{{ c.text }}</td></tr></table></div><p v-else>{{ e.text }}</p></div>
           <template v-for="(b, bi) in keyLines(src.quote, srcQ ? [srcQ.text, srcQ.fb, srcQ.better].join(' ') : '')" :key="bi">
             <!-- 핵심(질문 · 피드백과 가장 맞닿은 문장 · 표 줄)만 노란 형광펜 -->
             <h4 v-if="b.type === 'h'">{{ b.text }}</h4>
             <p v-else-if="b.type === 'p'"><template v-for="(seg, si) in b.segs" :key="si"><mark v-if="seg.key">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></p>
             <div v-else class="qsrc-tw"><table><tr v-for="(row, ri) in b.rows" :key="ri" :class="{ key: b.keyRows.includes(ri) }"><component :is="ri === 0 ? 'th' : 'td'" v-for="(c, ci) in row" :key="ci"><mark v-if="c && b.keyRows.includes(ri)">{{ c }}</mark><template v-else>{{ c }}</template></component></tr></table></div>
           </template>
+          <div v-for="(e, ei) in srcCtx?.after || []" :key="'a' + ei" class="qsrc-ctx"><div v-if="e.rows" class="qsrc-tw"><table><tr v-for="(row, ri) in e.rows" :key="ri"><td v-for="c in row" :key="c.k" :rowspan="c.rs > 1 ? c.rs : null" :colspan="c.cs > 1 ? c.cs : null">{{ c.text }}</td></tr></table></div><p v-else>{{ e.text }}</p></div>
+          <p v-if="srcCtxBusy" class="qsrc-cut">앞뒤 문맥을 불러오는 중…</p>
+          <p v-else-if="srcCtxFail && !src.quote" class="qsrc-cut">원문을 불러오지 못했습니다. 잠시 뒤 다시 열어 주세요.</p>
           <p class="qsrc-cut">문서 전체는 제안 자료에서 확인하세요.</p>
         </div>
       </Modal>
@@ -121,7 +126,7 @@
 import { difficulty, LEVELS } from '../lib/difficulty'
 import { computed, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getProposal, dday, openAdd, prepStep, genLabel, openStart, isMarked, toggleMark, qRate, toast } from '../lib/store'
+import { ui, getProposal, dday, openAdd, prepStep, genLabel, openStart, startLabel, isMarked, toggleMark, qRate, liveRateKey, toast } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { bookmarks, projects as projectApi, request, sessions as sessionApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
@@ -129,7 +134,7 @@ import { mapServerReport, personaNameMap, keyLines } from '../lib/sessionReportD
 import { seatFromServer } from '../lib/livePanel'
 import { MODES, affinityOf } from '../lib/panel'
 import { TEMPLATES, METRICS, judgeOf } from '../lib/templates'
-import { sessionResult, meanOf, minScore, minIdx } from '../lib/scoring'
+import { sessionResult, meanOf, minScore, minIdx, qs } from '../lib/scoring'
 import { fmtFull } from '../lib/format'
 import AppShell from '../components/AppShell.vue'
 import SelectBox from '../components/SelectBox.vue'
@@ -256,11 +261,40 @@ const list = computed(() => {
 const openNo = ref(null)
 const src = ref(null)
 const srcQ = ref(null) // 근거 원문을 연 질문
+// 원문 문맥: 근거 앞뒤 요소(문단 · 표). 못 받으면 근거 글만 보여 줌
+const srcCtx = ref(null)
+const srcCtxBusy = ref(false)
+function ctxElement(e) {
+  if (!e) return null
+  const cells = Array.isArray(e.table?.cells) ? e.table.cells : []
+  if (!cells.length) return String(e.text || '').trim() ? { text: String(e.text).trim() } : null
+  const rows = []
+  cells.forEach((c, i) => { (rows[c.r] ||= []).push({ k: i, text: c.text || '', rs: c.rs || 1, cs: c.cs || 1, c: c.c }) })
+  return { rows: rows.filter(Boolean).map((r) => r.sort((a, b) => a.c - b.c)) }
+}
+const srcCtxFail = ref(false) // 문맥 요청 실패 (근거 글도 없으면 '불러오지 못했습니다')
+watch(src, async (r) => {
+  srcCtx.value = null
+  srcCtxBusy.value = false // 앞 근거의 요청이 아직 안 끝났어도 새로 연 창은 처음 상태로
+  srcCtxFail.value = false
+  if (!LIVE || !r?.live || !r.fileId || !r.elementId || !p.value?.id) return
+  srcCtxBusy.value = true
+  try {
+    const d = await projectApi.elementContext(p.value.id, r.fileId, r.elementId)
+    if (src.value !== r) return
+    // 근거 글에 이미 들어 있는 줄(쪽 번호 '4 / 7' 등)은 두 번 보이지 않게 뺌
+    const sq = String(r.quote || '').replace(/\s+/g, '')
+    const fresh = (e) => e && (e.rows || !sq.includes(e.text.replace(/\s+/g, '')))
+    srcCtx.value = { before: (d?.before || []).map(ctxElement).filter(fresh), after: (d?.after || []).map(ctxElement).filter(fresh) }
+  } catch { if (src.value === r) srcCtxFail.value = true /* 근거 글이 있으면 그것만 보임 */ } finally { if (src.value === r) srcCtxBusy.value = false }
+})
 const rubric = ref(null) // 채점 기준 보기 { m: 지표, v: 점수 }
 const itemPts = (name) => tpl.value?.items.find((i) => i.name === name)?.pts
 const judgeLabel = (q) => (LIVE ? (q.who || '심사위원').replace(/ \(.*\)$/, '') : judgeOf(tpl.value, q.judge).name) // 목록 칸이 좁아 직급은 뺌
-const round1 = (x) => Math.round(x * 10) / 10
 
+// 멈춘 회차가 있으면 '이어서 시작' = 이어서 하기 확인 창 (대시보드와 같게), 없으면 새 회차 시작 창
+const startNext = () => (p.value.run ? (ui.resume = p.value.id) : openStart(p.value))
+const rateKeyOf = (q) => (LIVE ? liveRateKey(s.value?.no, q) : q.title) // QDetail과 같은 키
 const isBookmarked = (q) => (LIVE ? bookmarkedRefs.value.has(q.questionRef) : isMarked(p.value, q.title))
 async function onToggleBookmark(q) {
   if (!LIVE) return toggleMark(p.value, q.title, s.value.no)
@@ -382,6 +416,8 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .qr { display: grid !important; grid-template-columns: 34px 84px minmax(0, 1fr) auto 30px 18px; /* 평가 항목 칩 · 재생 버튼은 빼고(재생은 펼치면 있음) 남는 폭은 질문 글에 */ align-items: center; column-gap: 10px }
 .qr .qi { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .qsrc h4 { margin: 4px 0 8px; font-size: 14px }
+.qsrc-ctx { color: var(--ink3); font-size: 13px }
+.qsrc-ctx p { white-space: pre-line }
 .qsrc mark { background: #fff1a8; color: inherit; padding: 1px 2px; border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone }
 :global([data-theme=dark] .qsrc mark) { background: rgba(255, 221, 87, .28) }
 .qsrc p { margin: 0 0 8px; line-height: 1.65 }

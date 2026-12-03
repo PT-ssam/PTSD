@@ -49,7 +49,7 @@
           <div class="rp-kpis">
             <div v-for="(m, i) in METRICS" :key="m" class="rp-kpi" :class="{ lo: serverVm.metrics[i] != null && serverVm.metrics[i] < LOW }">
               <span>{{ m }}</span>
-              <b v-if="serverVm.metrics[i] != null">{{ serverVm.metrics[i] }}<small>/10</small></b>
+              <b v-if="serverVm.metrics[i] != null">{{ f1(serverVm.metrics[i]) }}<small>/10</small></b>
               <b v-else class="t">-</b>
             </div>
           </div>
@@ -58,11 +58,11 @@
           <div class="rp-box ok">
             <b>잘한 점</b>
             <!-- 한 줄 요약, 명사형으로 끝맺음 ('…제시함', '…빠짐') -->
-            <ol><li v-for="q in serverVm.good" :key="q.rowKey"><span>{{ nounEnd(firstSentence(q.praise)) || `평균 ${q.avg}점으로 안정적으로 답함` }}</span></li></ol>
+            <ol><li v-for="q in serverVm.good" :key="q.rowKey"><span>{{ q.praiseShort || nounEnd(firstSentence(q.praise)) || `평균 ${f1(q.avg)}점으로 안정적으로 답함` }}</span></li></ol>
           </div>
           <div class="rp-box bad">
             <b>고칠 점</b>
-            <ol><li v-for="q in serverVm.bad" :key="q.rowKey"><span>{{ nounEnd(firstSentence(q.improve)) || serverLowLabel(q) }}</span></li></ol>
+            <ol><li v-for="q in serverVm.bad" :key="q.rowKey"><span>{{ q.improveShort || nounEnd(firstSentence(q.improve)) || serverLowLabel(q) }}</span></li></ol>
           </div>
         </div>
       </section>
@@ -78,8 +78,8 @@
               <td class="n">{{ it.pts != null ? `${it.pts}점` : '-' }}</td>
               <td class="n">{{ it.count }}개</td>
               <template v-if="it.scores">
-                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '-' }}</td>
-                <td class="n b" :class="heatCls(it.avg)">{{ it.avg ?? '-' }}</td>
+                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ f1(v) }}</td>
+                <td class="n b" :class="heatCls(it.avg)">{{ f1(it.avg) }}</td>
               </template>
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
             </tr>
@@ -97,7 +97,7 @@
             <tr v-for="j in serverVm.judges" :key="j.id">
               <td class="b lt nm">{{ j.name }}</td>
               <td class="n">{{ j.qs.length }}개</td>
-              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '-' }}</td>
+              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ f1(j.avg) }}</td>
               <td class="lt"><div v-if="j.hard" class="hqw"><span class="hq">Q{{ j.hard.no }}</span><span>{{ j.hard.title }}</span></div><template v-else>-</template></td>
             </tr>
           </tbody>
@@ -124,7 +124,7 @@
             <span class="qn">Q{{ q.no }}</span>
             <b>{{ q.title }}</b>
             <span class="who">{{ q.who }}<template v-if="q.item"> · {{ q.item }}</template></span>
-            <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '-' }}</i></span>
+            <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ qs(v) }}</i></span>
           </div>
           <!-- 질문(이름표 + 진한 글씨) / 내 답변(왼쪽 회색 줄 · 한 칸 들여) 번갈아 -->
           <div v-for="(t, ti) in q.flow" :key="ti" class="rp-turn">
@@ -198,7 +198,7 @@
           <div class="rp-kpis">
             <div v-for="(m, i) in METRICS" :key="m" class="rp-kpi" :class="{ lo: res.metrics[i] < LOW }">
               <span>{{ m }}</span>
-              <b>{{ res.metrics[i] }}<small>/10</small></b>
+              <b>{{ f1(res.metrics[i]) }}<small>/10</small></b>
               <em v-if="prev" :class="cls(res.metrics[i] - prev.metrics[i])">{{ signed(res.metrics[i] - prev.metrics[i]) }}</em>
             </div>
           </div>
@@ -206,11 +206,11 @@
         <div class="rp-two gap">
           <div class="rp-box ok">
             <b>잘한 점</b>
-            <ol><li v-for="q in good" :key="q.no">{{ q.title }} <small>· {{ q.item }} · 평균 {{ avgOf(q.scores) }}</small></li></ol>
+            <ol><li v-for="q in good" :key="q.no">{{ q.title }} <small>· {{ q.item }} · 평균 {{ f1(avgOf(q.scores)) }}</small></li></ol>
           </div>
           <div class="rp-box bad">
             <b>고칠 점</b>
-            <ol><li v-for="q in bad" :key="q.no">{{ q.title }} <small>· {{ lowMetric(q) }} {{ minScore(q.scores) }}점</small></li></ol>
+            <ol><li v-for="q in bad" :key="q.no">{{ q.title }} <small>· {{ lowMetric(q) }} {{ qs(minScore(q.scores)) }}점</small></li></ol>
           </div>
         </div>
       </section>
@@ -224,8 +224,8 @@
             <tr v-for="it in items" :key="it.name">
               <td class="b">{{ it.name }}</td><td class="n">{{ it.pts }}점</td><td class="n">{{ it.count }}개</td>
               <template v-if="it.scores">
-                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ v ?? '-' }}</td>
-                <td class="n b" :class="heatCls(avgOf(it.scores))">{{ avgOf(it.scores) }}</td>
+                <td v-for="(v, i) in it.scores" :key="i" class="n" :class="heatCls(v)">{{ f1(v) }}</td>
+                <td class="n b" :class="heatCls(avgOf(it.scores))">{{ f1(avgOf(it.scores)) }}</td>
               </template>
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
             </tr>
@@ -244,7 +244,7 @@
               <td><span class="rp-st" :class="j.stKey">{{ affinityOf(j).k }}</span></td>
               <td>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</td>
               <td class="n">{{ j.qs.length }}개</td>
-              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ j.avg ?? '-' }}</td>
+              <td class="n" :class="j.avg != null && heatCls(j.avg)">{{ f1(j.avg) }}</td>
               <td class="lt">{{ j.hard?.title || '-' }}</td>
             </tr>
           </tbody>
@@ -270,7 +270,7 @@
               
               <b>{{ q.title }}</b>
               <span class="who">{{ judgeOf(tpl, q.judge).name }} · {{ q.item }}</span>
-              <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ v ?? '-' }}</i></span>
+              <span class="sc"><i v-for="(v, i) in q.scores" :key="i" :class="{ lo: v != null && v < LOW }">{{ METRICS[i] }} {{ qs(v) }}</i></span>
             </div>
             <dl>
               <dt>질문</dt><dd>{{ q.text }}</dd>
@@ -310,7 +310,7 @@ import { store, getProposal, dday, fmtDate, fmtMD, fmtMDHM, fmtDur } from '../li
 import { LIVE } from '../lib/mode'
 import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
-import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
+import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn, f1, qs, signed1 } from '../lib/scoring'
 import { difficulty } from '../lib/difficulty'
 import { sessions } from '../lib/api'
 import { mapServerReport, minScoreInfo, personaNameMap, firstSentence } from '../lib/sessionReportData'
@@ -382,7 +382,7 @@ const serverVm = computed(() => {
 
 const serverLowLabel = (q) => {
   const low = minScoreInfo(q.scores)
-  return low.label ? `${low.label} ${low.value}점으로 낮음` : `평균 ${q.avg}점으로 낮음`
+  return low.label ? `${low.label} ${qs(low.value)}점으로 낮음` : `평균 ${f1(q.avg)}점으로 낮음`
 }
 
 const p = computed(() => (!isServerRoute.value ? getProposal(route.params.id) : null))
@@ -397,7 +397,7 @@ const res = computed(() => s.value && s.value.report >= 100 && sessionResult(p.v
 
 const round1 = (x) => Math.round(x * 10) / 10
 const avgOf = (xs) => round1(meanOf(xs))
-const signed = (x) => (round1(x) === 0 ? '±0' : (x > 0 ? '+' : '') + round1(x))
+const signed = signed1
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'dn' : '')
 const heatCls = (v) => (v == null ? 'na' : v < LOW ? 'lo' : v >= 8 ? 'hi' : '')
 const lowMetric = (q) => METRICS[minIdx(q.scores)]
@@ -429,9 +429,9 @@ const todo = computed(() => {
   const w = weakest(res.value)
   const out = []
   if (w) out.push({ h: `${w.item} ${METRICS[w.m]} 보완`, d: `가장 낮음(${w.v}점) · 근거 자료와 숫자 미리 준비` })
-  for (const q of bad.value.slice(0, 2)) out.push({ h: `'${q.title}' 답변 다시 정리`, d: `${lowMetric(q)} ${minScore(q.scores)}점` })
+  for (const q of bad.value.slice(0, 2)) out.push({ h: `'${q.title}' 답변 다시 정리`, d: `${lowMetric(q)} ${qs(minScore(q.scores))}점` })
   const weakJ = [...judges.value].filter((j) => j.avg != null).sort((a, b) => a.avg - b.avg)[0]
-  if (weakJ) out.push({ h: `${weakJ.name}을 '공격'으로 두고 다시 연습`, d: `평균 ${weakJ.avg}점으로 가장 낮음` })
+  if (weakJ) out.push({ h: `${weakJ.name}을 '공격'으로 두고 다시 연습`, d: `평균 ${f1(weakJ.avg)}점으로 가장 낮음` })
   return out
 })
 

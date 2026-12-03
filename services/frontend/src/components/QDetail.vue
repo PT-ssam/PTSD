@@ -12,7 +12,7 @@
           <div v-if="t.why" class="why"><b>끼어든 사유</b>{{ t.why }}</div><p>{{ t.text }}</p></div></div>
         <div v-else class="st r tl"><span class="stn">{{ num(ti, 0) }}</span><div class="stb"><div class="sth"><b>꼬리질문</b></div><p>{{ t.text }}</p></div></div>
       </template>
-      <div class="st a"><span class="stn">{{ num(ti, 1) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip v-if="!LIVE || t.turnId" :sec="LIVE ? 0 : t.kind === 'main' ? 24 : 9" :session-id="LIVE ? sno : ''" :turn-id="LIVE ? t.turnId : ''" /></div><p>{{ t.answer }}</p></div></div>
+      <div class="st a"><span class="stn">{{ num(ti, 1) }}</span><div class="stb"><div class="sth"><b>내 답변</b><PlayChip v-if="!LIVE || t.turnId" :sec="LIVE ? (t.sec || 0) : t.kind === 'main' ? 24 : 9" :session-id="LIVE ? sno : ''" :turn-id="LIVE ? t.turnId : ''" /></div><p>{{ t.answer }}</p></div></div>
     </template>
     <!-- 피드백 · 모범 답안: 같은 크기 · 굵기의 단계 두 개 -->
     <div v-if="q.fb" class="st f"><span class="stn">{{ tailNo }}</span><div class="stb"><div class="sth"><b>피드백</b></div><p>{{ q.fb }}</p></div></div>
@@ -23,7 +23,7 @@
       <div v-if="mxOpen" class="qd-mx">
         <div v-for="(name, m) in METRICS" :key="m" class="qd-m" :class="{ lo: q.scores[m] != null && q.scores[m] < LOW, na: q.scores[m] == null }">
           <button type="button" class="qd-mn" :title="`${name} 채점 기준 보기`" @click="emit('rubric', { m, v: q.scores[m] })">{{ name }}</button>
-          <b class="qd-mv">{{ q.scores[m] ?? '-' }}</b>
+          <b class="qd-mv">{{ qs(q.scores[m]) }}</b>
           <p class="qd-mr">{{ reason(m) }}</p>
         </div>
       </div>
@@ -35,7 +35,7 @@
         <div v-for="(r, ri) in q.refs" :key="r.label || (r.file + r.page) || ri" class="refc">
           <!-- 실서버 근거: 문서 · 쪽(있을 때) · 절 + 한 줄 요약(표면 표 제목). 원문(표 포함)은 '원문 보기'에서 -->
           <template v-if="r.live">
-            <div class="rfh"><Icon n="file" :s="15" /><b>{{ r.file }}</b><span>{{ [r.page != null ? `${r.page}쪽` : '', r.section].filter(Boolean).join(' · ') }}</span><span v-if="r.quote" class="lk" @click="emit('source', r)">원문 보기<Icon n="ext" :s="13" /></span></div>
+            <div class="rfh"><Icon n="file" :s="15" /><b>{{ r.file }}</b><span>{{ [r.page != null ? `${r.page}쪽` : '', r.section].filter(Boolean).join(' · ') }}</span><span v-if="r.quote || (r.fileId && r.elementId)" class="lk" @click="emit('source', r)">원문 보기<Icon n="ext" :s="13" /></span></div>
             <p v-if="r.hint" class="rf-hint" :title="r.hint">{{ r.hint }}</p>
           </template>
           <template v-else-if="r.file">
@@ -50,11 +50,11 @@
       </div>
     </div>
     <!-- 질문 평가: 좋아요 · 별로예요만 (2026-11-20 세부 이유 없앰). 평가는 저장만 하고, 다음 회차 반영은 질문 생성 서버에서 -->
-    <div v-if="p && !LIVE" class="qd-rate">
+    <div v-if="p" class="qd-rate">
       <div class="qd-rr">
         <b>이 질문 어땠나요?</b>
-        <button type="button" class="qd-rv up" :class="{ on: rate?.v === 'up' }" aria-label="좋아요" @click="rateQuestion(p, q.title, 'up', sno)"><Icon n="thumbup" :s="16" /></button>
-        <button type="button" class="qd-rv down" :class="{ on: rate?.v === 'down' }" aria-label="별로예요" @click="rateQuestion(p, q.title, 'down', sno)"><Icon n="thumbdown" :s="16" /></button>
+        <button type="button" class="qd-rv up" :class="{ on: rate?.v === 'up', lift: anim === 'up' }" aria-label="좋아요" @click="onRate('up')"><Icon n="thumbup" :s="16" /></button>
+        <button type="button" class="qd-rv down" :class="{ on: rate?.v === 'down', droop: anim === 'down' }" aria-label="별로예요" @click="onRate('down')"><Icon n="thumbdown" :s="16" /></button>
       </div>
     </div>
   </div>
@@ -63,12 +63,12 @@
 <script setup>
 import { seatName } from '../lib/panel'
 import { flowOf } from '../lib/sessionReportData'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { LIVE } from '../lib/mode'
 import { METRICS, judgeOf } from '../lib/templates'
-import { LOW } from '../lib/scoring'
+import { LOW, qs } from '../lib/scoring'
 import { RUBRIC } from '../lib/rubric'
-import { qRate, rateQuestion } from '../lib/store'
+import { qRate, rateQuestion, liveRateKey } from '../lib/store'
 import PlayChip from './PlayChip.vue'
 import Icon from './Icon.vue'
 const props = defineProps({ q: Object, tpl: Object, seats: Array, p: Object, sno: [Number, String], hideMain: Boolean })
@@ -83,7 +83,20 @@ const num = (ti, part) => ti * 2 + 1 + part - skip.value
 const tailNo = computed(() => flow.value.length * 2 + 1 - skip.value)
 const refOpen = ref(false)
 const mxOpen = ref(false)
-const rate = computed(() => (props.p ? qRate(props.p, props.q.title) : null))
+// 실서버는 같은 제목이 회차마다 나올 수 있어 회차 · 질문 ref로 구분
+const rateKey = computed(() => (LIVE ? liveRateKey(props.sno, props.q) : props.q.title))
+const rate = computed(() => (props.p ? qRate(props.p, rateKey.value) : null))
+// 누를 때 반응 (취소할 때는 없음)
+//   메신저 리액션처럼 엄지가 크게 튀어 올랐다 제자리로: 좋아요는 위로 젖히며, 별로예요는 아래로 숙이며
+const anim = ref('')
+let animT = 0
+function onRate(v) {
+  const turningOn = rate.value?.v !== v
+  rateQuestion(props.p, rateKey.value, v, props.sno)
+  if (!turningOn || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  anim.value = ''
+  nextTick(() => { anim.value = v; clearTimeout(animT); animT = setTimeout(() => { anim.value = '' }, 700) })
+}
 // 지표별 판단 근거: AI가 준 근거(q.reasons[m])가 있으면 그것, 없으면(목업) 받은 점수의 기준 문장. 정확성 해당 없음은 그 이유
 function reason(m) {
   const v = props.q.scores[m]
@@ -129,6 +142,10 @@ function reason(m) {
 .qd-rv:hover { border-color: var(--ink3) }
 .qd-rv.up.on { border-color: var(--ok); background: var(--okBg); color: var(--ok) }
 .qd-rv.down.on { border-color: var(--bad); background: var(--badBg); color: var(--bad) }
+.qd-rv.lift :deep(svg) { animation: qd-react-up .35s ease-out }
+.qd-rv.droop :deep(svg) { animation: qd-react-down .35s ease-out }
+@keyframes qd-react-up { 0% { transform: scale(1) } 40% { transform: translateY(-2px) rotate(-10deg) scale(1.18) } 100% { transform: none } }
+@keyframes qd-react-down { 0% { transform: scale(1) } 40% { transform: translateY(2px) rotate(10deg) scale(1.18) } 100% { transform: none } }
 .qd-rn { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; font-size: 12.5px; font-weight: 700; color: var(--ink) }
 .qd-rs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px }
 .qd-rs button { height: 28px; padding: 0 11px; border: 1px solid var(--line2); border-radius: 14px; background: var(--card); font: inherit; font-size: 12px; font-weight: 700; color: var(--ink2); cursor: pointer } /* 고르기 전후 굵기 같게: 글자 폭이 안 바뀜 */
