@@ -1,5 +1,5 @@
 <!-- 시작: 모드를 고르고 심사위원을 확인한 뒤 장치 점검 후 시작.
-     연습: 내가 꾸린 구성 중 일부 위원만 골라서 / 실전(시안 · 목업): 늘 RFP 기본 구성 위원 전원 → 회차마다 조건이 같아 실전 추이로 실력을 비교할 수 있음.
+     연습: 내가 꾸린 구성 중 일부 위원만 골라서 / 실전: RFP 기본 위원(분야 고정) + 추가한 위원 전원 (5~10명).
      백엔드 연결 모드의 실전은 아직 저장된 구성 그대로 (기본 구성으로 회차를 만드는 백엔드 규칙이 필요) -->
 <template>
   <Modal v-if="!check && !confirm" title="심사 시작" :sub="p.name" icon="play" :width="720" @close="emit('close')">
@@ -16,11 +16,11 @@
     </div>
 
     <div class="sm-pick">
-      <b class="sm-lab">심사위원 정보<em>{{ mode === 'practice' ? '연습할 위원을 골라 주세요.' : fixedReal ? 'RFP 기본 구성 위원이 모두 참여합니다.' : '모든 위원이 참여합니다.' }}</em></b>
+      <b class="sm-lab">심사위원 정보</b>
       <div class="sm-js" :class="{ ro: mode !== 'practice' }">
         <button v-for="j in panel" :key="j.id" :class="{ on: mode !== 'practice' || picked.includes(j.id) }" :tabindex="mode === 'practice' ? 0 : -1" @click="mode === 'practice' && toggle(j.id)">
           <span class="sm-f" v-html="faceSvg(j)" /><span class="sm-ck"><Icon n="check" :s="8" :w="3.4" /></span>
-          <div><b>{{ seatName(panel, j) }}<i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small>
+          <div><b><span class="sm-nm">{{ withRank(seatName(panel, j), j) }}</span><i :class="affinityOf(j).key">{{ affinityOf(j).k }}</i></b><small>{{ j.sub || (j.key ? '분야 전체' : '') }}</small>
             <small v-if="dataName(j)" class="sm-data-indicator" :title="dataName(j)"><Icon n="db" :s="12" />{{ dataName(j) }}</small>
           </div>
         </button>
@@ -37,9 +37,8 @@
     </dl>
 
     <template #foot>
-      <!-- 실전은 기본 구성으로 고정이라 연습에서만 설정 -->
-      <button v-if="!fixedReal" class="btn sm-re" @click="emit('resetup')">심사위원 설정</button>
-      <button class="btn pri" :class="{ off: !canStart }" :style="fixedReal ? 'margin-left: auto' : null" :disabled="!canStart" @click="check = true">장치 점검 후 시작<Icon n="right" :s="15" /></button>
+      <button class="btn sm-re" @click="emit('resetup')">심사위원 설정</button>
+      <button class="btn pri" :class="{ off: !canStart }" :disabled="!canStart" @click="check = true">장치 점검 후 시작<Icon n="right" :s="15" /></button>
     </template>
   </Modal>
   <MicCheckModal v-if="check" @close="check = false" :keep-input="p.live" @done="checked" />
@@ -53,7 +52,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePersonaOptions } from '../lib/personaOptions'
 import { useRouter } from 'vue-router'
 import { store, nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
-import { MODES, affinityOf, faceSvg, seatName, panelText, defaultPanel } from '../lib/panel'
+import { MODES, affinityOf, faceSvg, seatName, withRank, panelText, defaultPanel } from '../lib/panel'
 import { TEMPLATES } from '../lib/templates'
 import { handOffInput, takeInput } from '../lib/audio'
 import { sessions } from '../lib/api'
@@ -68,21 +67,22 @@ const emit = defineEmits(['close', 'resetup', 'started'])
 const router = useRouter()
 const MODE_CARDS = [
   { key: 'practice', icon: 'target', desc: '원하는 위원만 골라 연습' },
-  { key: 'real', icon: 'flag', desc: 'RFP 평가 항목에 적합한 위원 5인을 기본값으로 진행' },
+  // 실전: 구성한 위원 전원 (RFP 기본 위원 + 추가한 위원)
+  { key: 'real', icon: 'flag', desc: 'RFP 기본 위원 + 추가한 위원 모두 참여' },
 ]
 // 실전은 위원 5명 이상일 때만
 const REAL_MIN = 5
-const mode = ref(props.mode === 'real' && LIVE && props.p.prep.panel.length < REAL_MIN ? 'practice' : props.mode || startMode(props.p))
+const mode = ref(props.mode === 'real' && props.p.prep.panel.length < REAL_MIN ? 'practice' : props.mode || startMode(props.p))
 const check = ref(false)
 const confirm = ref(false)
-// 실전(목업): 늘 RFP 기본 구성(p.base). 없으면 한 번 만들어 둠
+// 목업: RFP 기본 구성(p.base)이 없으면 한 번 만들어 둠 (심사위원 설정의 기본 위원 기준)
 if (!LIVE && !props.p.base) props.p.base = JSON.parse(JSON.stringify(defaultPanel(TEMPLATES[props.p.template])))
-const fixedReal = computed(() => !LIVE && mode.value === 'real')
-const panel = computed(() => (fixedReal.value ? props.p.base : props.p.prep.panel))
+// 실전 · 연습 모두 심사위원 설정의 구성(RFP 기본 위원 + 추가한 위원)을 씀. 실전은 전원, 연습은 고른 위원만
+const panel = computed(() => props.p.prep.panel)
 const realShort = computed(() => mode.value === 'real' && panel.value.length < REAL_MIN)
 const realWarn = ref(false)
 function pickMode(m) {
-  realWarn.value = m === 'real' && LIVE && props.p.prep.panel.length < REAL_MIN // 목업 실전은 기본 구성(5명)이라 모자랄 일 없음
+  realWarn.value = m === 'real' && props.p.prep.panel.length < REAL_MIN // 목업 · 실서버 모두: 5명이 안 되면 안내
   if (!realWarn.value) mode.value = m
 }
 // 경고 밖을 누르면 닫힘
@@ -192,8 +192,9 @@ const dataName = (j) => j.fieldDataTitle || (store.fieldData || []).find((d) => 
 .sm-js button.on { border-color: color-mix(in srgb, var(--pri) 30%, var(--line2)); background: var(--chip) } /* 선은 연하게, 바탕 연보라로 고른 것 표시 */
 .sm-js div { min-width: 0 }
 .sm-js div { flex: 1 }
-.sm-js b { display: flex; align-items: center; gap: 6px; font-size: 14px }
-.sm-js b i { font-style: normal; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: var(--seg); color: var(--ink3) }
+.sm-js b { display: flex; align-items: center; gap: 6px; font-size: 14px; min-width: 0 }
+.sm-nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.sm-js b i { flex: none; white-space: nowrap; font-style: normal; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: var(--seg); color: var(--ink3) }
 .sm-js b i.friendly { background: var(--okBg); color: var(--ok) }
 .sm-js b i.hostile { background: var(--badBg); color: var(--bad) }
 .sm-js .sm-data-indicator { display: flex; align-items: center; gap: 4px; color: var(--chipT) }

@@ -975,7 +975,7 @@ export function libraryFor(tab) {
 export function saveToLibrary({ name, panel, projectName = '' }) {
   const me = store.user
   const k = { id: 'L' + Date.now().toString(36), name: name.trim(), projectName, ownerEmail: me.email, ownerName: me.name, at: Date.now(),
-    panel: JSON.parse(JSON.stringify(panel.map(({ id, added, personaId, ...j }) => j))) }
+    panel: JSON.parse(JSON.stringify(panel.map(({ id, added, fixed, personaId, ...j }) => j))) }
   store.library = [k, ...(store.library || [])]
   return k
 }
