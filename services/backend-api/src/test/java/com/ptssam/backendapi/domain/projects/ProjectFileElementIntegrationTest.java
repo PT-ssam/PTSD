@@ -1,5 +1,9 @@
 package com.ptssam.backendapi.domain.projects;
 
+import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
+import com.ptssam.backendapi.domain.projects.entity.DocumentFormat;
+import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
+import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
 import com.ptssam.backendapi.global.security.JwtService;
 import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +63,7 @@ class ProjectFileElementIntegrationTest {
 
     @LocalServerPort int port;
     @Autowired DatabaseClient db;
+    @Autowired ProjectFileRepository files;
     @Autowired JwtService jwt;
     @MockitoBean S3AsyncClient s3;
 
@@ -89,6 +94,35 @@ class ProjectFileElementIntegrationTest {
                 .jsonPath("$.data.after[0].elementId").isEqualTo("e00001")
                 .jsonPath("$.data.storageKey").doesNotHaveJsonPath()
                 .jsonPath("$.data.assets").doesNotHaveJsonPath();
+    }
+
+    @Test
+    @DisplayName("HWP 파싱 요소의 줄 위치를 반환한다")
+    void returnsHwpLineLocator() {
+        long file = parsedFile(DocumentFormat.HWP);
+        serve(parsedKey(project, file), """
+                {"elements":[{"id":"e00001","type":"paragraph","text":"운영 계획",
+                              "loc":{"locator":"line:12"}}]}
+                """);
+
+        get(owner, project, file, "e00001", "").expectStatus().isOk().expectBody()
+                .jsonPath("$.data.current.loc.locator").isEqualTo("line:12")
+                .jsonPath("$.data.current.loc.page").doesNotHaveJsonPath();
+    }
+
+    @Test
+    @DisplayName("HWPX 파싱 요소의 문단 위치와 추정 쪽수 표시를 반환한다")
+    void returnsHwpxParagraphAndEstimatedPage() {
+        long file = parsedFile(DocumentFormat.HWPX);
+        serve(parsedKey(project, file), """
+                {"elements":[{"id":"e00001","type":"paragraph","text":"운영 계획",
+                              "loc":{"locator":"section:2:paragraph:7","page":3,"page_estimated":true}}]}
+                """);
+
+        get(owner, project, file, "e00001", "").expectStatus().isOk().expectBody()
+                .jsonPath("$.data.current.loc.locator").isEqualTo("section:2:paragraph:7")
+                .jsonPath("$.data.current.loc.page").isEqualTo(3)
+                .jsonPath("$.data.current.loc.page_estimated").isEqualTo(true);
     }
 
     @Test
@@ -289,6 +323,15 @@ class ProjectFileElementIntegrationTest {
         String key = ProjectFileFixtures.insertPdf(db, projectId, "RFP", name, "UPLOADED");
         return db.sql("SELECT id FROM project_files WHERE storage_key = :key")
                 .bind("key", key).mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private long parsedFile(DocumentFormat format) {
+        var reserved = files.reserve(project, owner, ProjectFileType.RFP, "문서." + format.extension(),
+                new InspectedFile(100, "a".repeat(64), format)).block(TIMEOUT);
+        files.markUploadedAndEnqueueParsing(reserved.fileId(), project, owner, reserved.storageKey()).block(TIMEOUT);
+        db.sql("UPDATE project_file_parsing_jobs SET status = 'SUCCEEDED' WHERE file_id = :file")
+                .bind("file", reserved.fileId()).fetch().rowsUpdated().block(TIMEOUT);
+        return reserved.fileId();
     }
 
     private void parsing(long file, String status, String key) {

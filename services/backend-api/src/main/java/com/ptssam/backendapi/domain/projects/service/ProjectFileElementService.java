@@ -42,7 +42,8 @@ public class ProjectFileElementService {
     private static final int STREAM_BUFFER_COUNT = 4;
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(30);
     private static final Set<String> LOCATION_FIELDS = Set.of(
-            "page", "logical_page", "bbox", "slide", "sheet", "cell", "cellRange", "section", "paragraph", "row", "half");
+            "page", "logical_page", "bbox", "slide", "sheet", "cell", "cellRange", "section", "paragraph", "row", "half",
+            "locator", "page_estimated");
 
     private final ProjectFileRepository files;
     private final S3AsyncClient s3;
