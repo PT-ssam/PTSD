@@ -20,7 +20,7 @@ public class SessionQuestionRatingService {
     // 본인 회차의 질문 하나에 평가와 이유를 함께 저장하거나 교체한다.
     public Mono<QuestionRatingResponse> save(long id, String ref, AccessClaims claims, QuestionRatingRequest request) {
         return checkTarget(ratings.save(id, ref, claims, request))
-                .thenReturn(new QuestionRatingResponse(ref, request.rating(), request.reason()));
+                .thenReturn(new QuestionRatingResponse(ref, request.rating()));
     }
 
     // 보고서에 존재하는 질문이면 이미 취소한 평가도 다시 취소할 수 있다.
