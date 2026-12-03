@@ -75,6 +75,13 @@
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
       <p class="note2">연결되면 멈춘 곳부터 이어서 진행합니다.<br>끊긴 동안에는 시간이 흐르지 않습니다.</p>
     </Confirm>
+    <Confirm v-if="st?.phase === 'blocked' && conflict" :title="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차가 있습니다.' : '다른 탭에서 진행 중입니다.'"
+      :ok="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차로 이동' : '내 제안으로'"
+      :cancel="conflict.reason === 'OTHER_SESSION_PAUSED' ? '내 제안으로' : ''" :dismissable="false"
+      @ok="conflict.reason === 'OTHER_SESSION_PAUSED' ? openPausedRound() : leave()" @cancel="leave">
+      <p v-if="conflict.reason === 'OTHER_SESSION_PAUSED'">「{{ conflict.projectTitle }}」의 일시정지한 회차를 이어서 종료하거나 취소한 뒤 새 회차를 시작하세요.</p>
+      <p v-else>「{{ conflict.projectTitle }}」의 이 회차가 이미 열려 있습니다. 진행 중인 탭에서 계속하세요.</p>
+    </Confirm>
     <Confirm v-if="modal === 'end' || st?.phase === 'ended'" title="질의응답이 끝났습니다." icon="check" tone="ok" ok="다음" :width="460" :dismissable="false" @ok="toReport">
       <div class="kv">
         <div><span>질문</span><b>{{ counts.q }}개</b></div><div><span>꼬리질문</span><b>{{ counts.tail }}개</b></div>
@@ -98,7 +105,7 @@ import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 
 const isLive = Boolean(useRoute().params.sessionId)
-const { ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
+const { conflict, openPausedRound, ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
   pause, resume, leave, recheckMic, counts, endCount, toReport, st, micOn, phaseText,
   canControl, showText, draft, sendText, cancelRound, cancelling, endNow, NOTICE, END_TEXT, stay, leaveNow,
 } = isLive ? useLiveSimulation() : useMockSimulation()

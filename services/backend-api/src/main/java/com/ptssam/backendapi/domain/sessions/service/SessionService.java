@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.service;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest.FieldDataSelection;
@@ -215,6 +216,10 @@ public class SessionService {
     }
 
     // 티켓 소비 후에도 사용자 행을 잠그고, 탈퇴나 비밀번호 변경이 먼저 반영됐으면 시작을 거부한다.
+    public Mono<SessionConnectionConflict> findConnectionConflict(long sessionId, long userId, int authVersion) {
+        return sessionRepository.findConnectionConflict(sessionId, userId, authVersion);
+    }
+
     @Transactional
     public Mono<Void> cancel(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)

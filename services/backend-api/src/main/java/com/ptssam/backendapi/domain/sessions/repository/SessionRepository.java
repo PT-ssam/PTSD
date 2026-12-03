@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
@@ -122,6 +123,31 @@ public class SessionRepository {
                 .mapValue(String.class)
                 .one()
                 .map(SessionStatus::valueOf);
+    }
+
+    public Mono<SessionConnectionConflict> findConnectionConflict(long sessionId, long userId, int authVersion) {
+        return databaseClient.sql("""
+                SELECT blocker.id::text AS session_id, project.id::text AS project_id, project.title,
+                       CASE WHEN blocker.id = target.id THEN 'SAME_SESSION_IN_USE'
+                            ELSE 'OTHER_SESSION_PAUSED' END AS reason
+                FROM sessions target
+                JOIN users u ON u.id = target.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
+                JOIN projects owner ON owner.id = target.project_id AND owner.user_id = u.id AND owner.deleted_at IS NULL
+                JOIN sessions blocker ON blocker.user_id = u.id
+                JOIN projects project ON project.id = blocker.project_id AND project.user_id = u.id AND project.deleted_at IS NULL
+                LEFT JOIN session_checkpoints ck ON ck.session_id = blocker.id
+                WHERE target.id = :sessionId AND u.id = :userId AND (
+                    (target.id = blocker.id AND (target.status = 'IN_PROGRESS'
+                        OR (target.status = 'PAUSED' AND ck.resume_until > statement_timestamp())))
+                    OR (target.status = 'READY' AND target.id <> blocker.id AND blocker.status = 'PAUSED')
+                )
+                ORDER BY (target.id = blocker.id) DESC, blocker.id DESC
+                LIMIT 1
+                """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
+                .map((row, meta) -> new SessionConnectionConflict(
+                        SessionConnectionConflict.Reason.valueOf(row.get("reason", String.class)),
+                        row.get("project_id", String.class), row.get("title", String.class), row.get("session_id", String.class)))
+                .one();
     }
 
     public Mono<Boolean> cancel(long sessionId, long userId) {
