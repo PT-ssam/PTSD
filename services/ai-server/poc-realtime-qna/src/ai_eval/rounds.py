@@ -883,7 +883,7 @@ def _prepare_voice_part(round_id: str, owner: str | None, part: dict, turn_id: s
     part['stt'] = {'live': dict(live_stt or {})}
     if not wav:
         return None
-    meta = turn_audio.describe(round_id, part['seq'], turn_id, len(wav))
+    meta = turn_audio.describe(round_id, part['seq'], turn_id, len(wav), duration_ms=turn_audio.wav_duration_ms(wav))
     if meta is not None:
         part['audio'] = meta
     if voice_final_stt() != 'off':
@@ -1676,6 +1676,11 @@ def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: s
         audio_file = None if voice else _save_audio(round_id, turn_id, audio)
         part = _record_answer(state, turn, transcript.strip(), duration_sec, audio_file)
         audio_bytes = audio[2] if audio_file else None
+        if audio_bytes:
+            from . import turn_audio
+            wav_ms = turn_audio.wav_duration_ms(audio_bytes)
+            if wav_ms is not None:
+                part['audio_duration_ms'] = wav_ms
         if audio_file and _final_stt_enabled():
             part['final_stt'] = 'pending'
         if voice:
@@ -1849,6 +1854,44 @@ def answered_count(state: dict) -> int:
     return sum(1 for turn in state['turns'] if turn['kind'] in ASKED_KINDS and turn_answered(turn))
 
 
+def pause_round(round_id: str, owner: str | None, *, elapsed_sec: float) -> None:
+    """일시정지 시점의 누적 진행 시간(초)을 라운드 상태에 기록해 종료 시 정지 시간이 합산되지 않게 한다."""
+    with round_lock(round_id):
+        row = get_round(round_id, owner)
+        if row is None or row['state'].get('status') != 'IN_PROGRESS':
+            return
+        state = row['state']
+        state['accumulated_elapsed_sec'] = round(max(0.0, float(elapsed_sec or 0.0)), 1)
+        state['paused_at'] = _now()
+        state['resumed_at'] = None
+        _write_state(round_id, owner, state)
+
+
+def resume_round(round_id: str, owner: str | None, *, elapsed_sec: float | None = None) -> None:
+    """이어하기 시점의 누적 진행 시간(초)과 재개 시각을 라운드 상태에 기록한다."""
+    with round_lock(round_id):
+        row = get_round(round_id, owner)
+        if row is None or row['state'].get('status') != 'IN_PROGRESS':
+            return
+        state = row['state']
+        if elapsed_sec is not None:
+            state['accumulated_elapsed_sec'] = round(max(0.0, float(elapsed_sec)), 1)
+        state['paused_at'] = None
+        state['resumed_at'] = _now()
+        _write_state(round_id, owner, state)
+
+
+def _active_elapsed_sec(state: dict, ended: datetime) -> float:
+    """일시정지·이탈 시간을 제외한 실제 진행 시간(초)을 계산한다."""
+    if state.get('paused_at'):
+        return max(0.0, float(state.get('accumulated_elapsed_sec') or 0.0))
+    if state.get('resumed_at'):
+        base = max(0.0, float(state.get('accumulated_elapsed_sec') or 0.0))
+        resumed = datetime.fromisoformat(state['resumed_at'])
+        return base + max(0.0, (ended - resumed).total_seconds())
+    return max(0.0, (ended - datetime.fromisoformat(state['started_at'])).total_seconds())
+
+
 def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, reason: str,
               report_runner: Callable[[str, str | None], None] | None = None) -> dict:
     with round_lock(round_id):
@@ -1862,10 +1905,10 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
                 # Nothing to evaluate: keep the round open (the user may continue or delete it).
                 raise RoundConflict('아직 답변한 질문이 없어 평가 보고서를 만들 수 없습니다. 질문에 한 번 이상 답변한 뒤 끝내 주세요.')
             ended = datetime.now(timezone.utc)
-            elapsed = (ended - datetime.fromisoformat(state['started_at'])).total_seconds()
+            elapsed = _active_elapsed_sec(state, ended)
             state.update({'ended_at': ended.isoformat(timespec='seconds'), 'end_reason': reason,
-                          'duration_sec': round(float(duration_sec if duration_sec is not None else elapsed), 1),
-                          'current_turn_id': None, 'pending_return': None})
+                          'duration_sec': round(max(0.0, float(duration_sec if duration_sec is not None else elapsed)), 1),
+                          'paused_at': None, 'current_turn_id': None, 'pending_return': None})
             start_job = True
         elif state['status'] in ('ENDED', 'REPORT_FAILED'):
             start_job = True  # retry a failed or never-started report

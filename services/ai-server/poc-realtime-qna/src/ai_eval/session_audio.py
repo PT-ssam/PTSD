@@ -830,7 +830,10 @@ class AudioSession:
         if end is None or self.ended:
             return
         try:
-            await end(reason)
+            try:
+                await end(reason, elapsed_sec=self._elapsed_sec())
+            except TypeError:
+                await end(reason)
         except Exception:
             logger.exception('on_session_end failed')
 
