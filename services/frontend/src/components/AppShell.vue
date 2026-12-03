@@ -18,6 +18,7 @@
 </template>
 
 <script setup>
+import { onBeforeUnmount, onMounted } from 'vue'
 import { store } from '../lib/store'
 import AppHeader from './AppHeader.vue'
 import SideList from './SideList.vue'
@@ -25,14 +26,21 @@ import Icon from './Icon.vue'
 import GuideBot from './GuideBot.vue'
 defineProps({ nav: { type: String, default: '홈' }, side: { type: Boolean, default: true }, active: { type: String, default: null } })
 const emit = defineEmits(['add'])
+// 화면이 좁아지면(1100px 이하) 내 제안 목록을 자동으로 접어 본문 폭을 확보. 넓어질 때 다시 펴지는 않음(사용자가 고른 상태 유지)
+// 처음 화면을 열 때 한 번만 접음(화면을 옮길 때마다 다시 접지 않음) + 창이 좁아지는 순간
+const narrow = globalThis.matchMedia?.('(max-width: 1100px)')
+const fold = () => { if (narrow?.matches) store.sideCollapsed = true }
+onMounted(() => {
+  if (!globalThis.__ptsdSideFolded) { globalThis.__ptsdSideFolded = true; fold() }
+  narrow?.addEventListener('change', fold)
+})
+onBeforeUnmount(() => narrow?.removeEventListener('change', fold))
 </script>
 
 <style scoped>
 .sw { position: relative; flex: none; width: 280px; overflow: hidden; background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(8px); /* 뒤 그러데이션이 살짝 비치게 */ border-right: 1px solid var(--line); transition: width .34s cubic-bezier(.4, 0, .2, 1) }
 .sw.c { width: 60px }
-/* 목록을 접으면 접힌 줄(60px)만큼 왼쪽 여백을 줄여, 본문이 홈 · 일정과 같은 위치 · 폭이 되게 */
-.main { transition: padding-left .34s cubic-bezier(.4, 0, .2, 1) }
-.main.fold { padding-left: max(16px, calc(var(--gut) - 60px)) }
+/* 목록을 접어도 본문 좌우 여백은 같게(접힌 줄 오른쪽 끝 ~ 본문 = 본문 ~ 화면 오른쪽 끝) */
 .sw :deep(.side) { width: 280px; height: 100%; border-right: 0; background: transparent; transition: opacity .2s ease .1s }
 .sw.c :deep(.side) { opacity: 0; transition-delay: 0s }
 .sw-rail { position: absolute; inset: 0 auto 0 0; width: 60px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 18px; opacity: 0; pointer-events: none; transition: opacity .15s ease }

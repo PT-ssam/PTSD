@@ -60,8 +60,6 @@ export async function refreshInbox(more = false) {
     inbox.unreadCount = page.unreadCount
     inbox.nextCursor = page.nextCursor
     inbox.error = ''
-    if (s.initial && page.unreadCount) s.notice('새 알림 ' + page.unreadCount + '개')
-    s.initial = false
   } catch (e) {
     if (s === session && version === s.version) inbox.error = e.message
   } finally {
@@ -80,7 +78,8 @@ export async function markRead(id) {
 }
 
 export function startInbox(user, notice, updateProjects) {
-  const s = { version: 0, initial: true, notice }
+  // 새로고침 · 재접속 때 이미 쌓여 있던 알림은 종(목록)에만 두고 화면 아래 알림으로 띄우지 않음
+  const s = { version: 0, notice, startedAt: Date.now() }
   session = s
   const doc = globalThis.document
   function onVisibilityChange() {
@@ -109,7 +108,8 @@ export function startInbox(user, notice, updateProjects) {
         if (n.readAt || inbox.items.some(item => item.notificationId === n.notificationId)) return
         inbox.items.unshift(n)
         inbox.unreadCount++
-        notice(message(n))
+        const at = Date.parse(n.createdAt)
+        if (!(at < s.startedAt - 60000)) notice(message(n)) // 접속 전에 생긴 알림(스트림이 다시 보내 준 것)은 조용히
         updateProjects()
         if (inbox.loading) refreshInbox()
       })
