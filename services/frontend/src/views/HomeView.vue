@@ -4,7 +4,7 @@
   <AppShell :side="false" @add="openAdd()">
     <div class="hm-wrap">
     <!-- 좌측: 내 제안(제안이 많아지면 이 상자 안만 스크롤) + 그 아래 '자주 하는 실수' -->
-    <div class="hm-left">
+    <div class="hm-left" :class="{ habit: habitCount }">
     <section class="hm-box">
       <header class="hm-hd">
         <div>
@@ -31,7 +31,7 @@
       <table class="hm-t">
         <colgroup><col /><col class="c-d" /><col class="c-r" /><col class="c-s" /><col class="c-a" /><col class="c-o" /></colgroup>
         <tbody>
-          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: String($route.query.project) === String(r.p.id) }"  @click="openProposal(router, r.p)">
+          <tr v-for="r in rows" :key="r.p.id" :class="{ highlighted: String($route.query.project) === String(r.p.id) }" @click="openProposal(router, r.p)">
             <td>
               <div class="hm-name">
                 <span class="hm-ic" :class="r.kind"><Icon :n="r.icon" :s="16" /></span>
@@ -61,15 +61,15 @@
               <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <!-- 분석 실패: 붉은 버튼. 누르면 실패 이유를 보여 주고 거기서 다시 시도 -->
-              <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" :disabled="retryingId === r.p.id" @click="failing = r.p"><Icon n="alert" :s="13" />{{ retryingId === r.p.id ? '재시도 중…' : '분석 재시도' }}</button>
-              <PrepButton v-else-if="r.p.status === 'analyzing'" :p="r.p" sm class="hm-wide" />
+              <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" @click="failingId = r.p.id"><Icon n="alert" :s="13" />실패 상세</button>
+              <PrepButton v-else-if="r.p.status === 'analyzing' && (!r.p.live || !r.scoringTo)" :p="r.p" sm class="hm-wide" />
               <template v-else-if="r.scoringTo">
                 <RouterLink class="btn sm hm-gen hm-wide" :to="r.scoringTo" aria-label="진행 중인 회차 평가 보기">
-                  {{ r.p.scoringSession?.progress == null ? '결과 분석 중' : `결과 분석 중 ${r.p.scoringSession.progress}%` }}
+                  결과 분석 중 <template v-if="r.p.scoringSession.progress != null">{{ r.p.scoringSession.progress }}%</template>
                 </RouterLink>
-                <small v-if="r.p.personaQuestionsGenerating" class="hm-question-status">질문 생성 중</small>
+                <small v-if="r.step === 'gen'" class="hm-question-status">{{ genLabel(r.p) }}</small>
               </template>
-              <PrepButton v-else-if="r.p.personaQuestionsGenerating || r.step === 'gen'" :p="r.p" sm class="hm-wide" />
+              <PrepButton v-else-if="r.step === 'gen'" :p="r.p" sm class="hm-wide" />
               <button v-else-if="r.p.live ? r.p.server === 'READY' : r.p.status === 'ready'" class="btn pri sm hm-wide" @click="openStart(r.p)">심사 시작</button>
             </td>
             <td class="hm-ops" @click.stop>
@@ -85,15 +85,20 @@
     </section>
 
     <!-- 자주 하는 실수: 최근 10회차(제안 상관없이)에서 되풀이되는 약점. 많이 나온 순서로 최대 3개 -->
-    <section v-if="!LIVE" class="hm-habit">
-      <div class="hm-ch"><b>자주 하는 실수</b><small v-if="habitList.length">최근 {{ habitN }}회차 기준</small></div>
-      <ul v-if="habitList.length">
+    <!-- 자주 하는 실수: 결과가 나온 기록이 있을 때만 (없으면 상자 자체가 없음). 많이 나온 순으로 3개. 높이는 최근 기록 상자와 같게 고정 -->
+    <!-- 결과가 나온 회차가 있으면 상자는 보이고, 비율은 회차가 HABIT_MIN개 이상 쌓였을 때부터 (1회차 100% 같은 숫자는 의미가 없어서).
+         기준 표기는 '회차 N개'로 ('최근 10회차'는 10번째 회차로 읽힐 수 있음) -->
+    <section v-if="habitCount" class="hm-habit">
+      <div class="hm-ch"><b>자주 하는 실수</b><small>{{ habitCount >= HABIT_N ? `최근 회차 ${HABIT_N}개 기준` : `지금까지 회차 ${habitCount}개 기준` }}</small></div>
+      <p v-if="habitCount < HABIT_MIN" class="hb-none">회차가 {{ HABIT_MIN }}개 이상 쌓이면 되풀이되는 실수를 보여 드립니다. (지금 {{ habitCount }}개)</p>
+      <p v-else-if="!habitList.length" class="hb-none">아직 되풀이되는 실수가 없습니다.</p>
+      <ul v-else>
         <li v-for="h in habitList" :key="h.k">
-          <div class="hb-top"><em>{{ Math.round(h.rate * 100) }}<small>%</small></em><small class="of">질문 {{ h.of }}개 중 {{ h.n }}개</small></div>
+          <!-- 비율(%) 대신 실제 개수 '질문 17/17': 회차가 적을 때 '100%'보다 가늠하기 쉬움 -->
+          <div class="hb-top"><small class="of">질문</small><em>{{ h.n }}<small>/{{ h.of }}</small></em></div>
           <b>{{ h.t }}</b><span>{{ h.tip }}</span>
         </li>
       </ul>
-      <div v-else class="hm-empty2"><b>아직 기록이 없습니다.</b><span>심사를 마치면 자주 하는 실수가 이곳에 모입니다.</span></div>
     </section>
     </div>
 
@@ -125,13 +130,9 @@
 
     <template #overlay>
       <EditProposalModal v-if="editing" :p="editing" @close="editing = null" />
-      <Confirm v-if="failing" title="자료 분석에 실패했습니다." icon="alert" tone="red" ok="분석 재시도" cancel="닫기" @ok="retryFailed(failing); failing = null" @cancel="failing = null">
-        <p><b>{{ failing.name }}</b></p>
-        <p class="hm-why"><b>실패 이유</b>{{ failReason(failing.failCode) }}</p>
-        <p class="hm-why-sub">파일에 문제가 있으면 제안 수정에서 파일을 바꾼 뒤 다시 시도해 주세요.</p>
-      </Confirm>
+      <FailureDetailModal v-if="failing" :key="failing.id" :p="failing" @close="failingId = null" />
       <Confirm v-if="removing" title="제안을 삭제할까요?" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
-        <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<template v-if="!LIVE"><br>계정 정보의 삭제 내역에서 되돌릴 수 있습니다.</template></p>
+        <p><b>{{ removing.name }}</b><br>{{ lossText(removing) }}<br>내 정보 &gt; 삭제 내역에서 되돌릴 수 있습니다.</p>
       </Confirm>
     </template>
   </AppShell>
@@ -140,13 +141,15 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, prepStep, openStart, ymd, todayYmd } from '../lib/store'
+import { store, ui, sorted, SORTS, openAdd, openProposal, deleteProject, getProposal, fmtDate, fmtMD, dday, toast, generating, sessLabel, modeSessions, catOf, lossText, genLabel, prepStep, openStart, ymd, todayYmd } from '../lib/store'
 import { MODES } from '../lib/panel'
 import { inbox } from '../lib/notifications'
 import { LIVE } from '../lib/mode'
-import { loadProjects, retryProposalAnalysis } from '../lib/store'
+import { loadProjects, pollHomeProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
 import { habits } from '../lib/habits'
+import { mapServerReport } from '../lib/sessionReportData'
+import { projects as projectApi } from '../lib/api'
 import { METRICS } from '../lib/templates'
 import { reportLocation } from '../lib/homeReports'
 import AppShell from '../components/AppShell.vue'
@@ -155,7 +158,7 @@ import EditProposalModal from '../components/EditProposalModal.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 import PrepButton from '../components/PrepButton.vue'
-import { failReason } from '../lib/failReasons'
+import FailureDetailModal from '../components/FailureDetailModal.vue'
 import EmptyArt from '../components/EmptyArt.vue'
 
 const sortOpts = SORTS.map(([v, t]) => ({ v, t }))
@@ -164,11 +167,14 @@ const editing = ref(null)
 // 이전 목록 응답이 끝나면 다음 폴링을 예약한다.
 let poll = 0
 let mounted = false
+const controller = new AbortController()
+function pollDelay() {
+  const processing = store.proposals.some(p => p.scoringSession || prepStep(p) === 'gen')
+  return inbox.connected && !processing ? 30000 : 5000
+}
 async function pollProjects() {
-  if (store.proposals.some((p) => p.status === 'analyzing' || p.personaQuestionsGenerating || p.scoringSession)) {
-    await loadProjects()
-  }
-  if (mounted) poll = setTimeout(pollProjects, inbox.connected ? 30000 : 5000)
+  await pollHomeProjects(controller.signal)
+  if (mounted) poll = setTimeout(pollProjects, pollDelay())
 }
 onMounted(async () => {
   if (!LIVE) return
@@ -176,30 +182,28 @@ onMounted(async () => {
   const err = await loadProjects()
   if (!mounted) return
   if (err) toast(err)
-  poll = setTimeout(pollProjects, inbox.connected ? 30000 : 5000)
+  poll = setTimeout(pollProjects, pollDelay())
 })
 onBeforeUnmount(() => {
   mounted = false
+  controller.abort()
   clearTimeout(poll)
 })
 const removing = ref(null)
-const retryingId = ref(null)
-const failing = ref(null) // 실패 이유를 보고 있는 제안
+const failingId = ref(null)
+const failing = computed(() => getProposal(failingId.value))
+watch(() => failing.value?.status, status => {
+  if (status !== 'failed') failingId.value = null
+})
 // 분석 실패 알림을 눌러 들어오면(?project=…&fail=1) 그 제안의 실패 이유 창을 바로 엶
 const route = useRoute()
-watch(() => [route.query.fail, route.query.project, store.proposals.length], () => {
+watch(() => [route.query.fail, route.query.project, getProposal(route.query.project)?.status], () => {
   if (route.query.fail !== '1') return
   const p = getProposal(route.query.project)
   if (!p) return
-  if (p.status === 'failed') failing.value = p
+  if (p.status === 'failed') failingId.value = p.id
   router.replace({ query: { project: route.query.project } })
 }, { immediate: true })
-async function retryFailed(p) {
-  if (retryingId.value) return
-  retryingId.value = p.id
-  try { await retryProposalAnalysis(p) } finally { retryingId.value = null }
-}
-
 // 제안 검색: 이름 · 올린 파일 이름으로 찾기
 const q = ref('')
 const hit = (p) => {
@@ -215,10 +219,10 @@ const rows = computed(() => sorted().filter(hit).map((p) => {
     mode: s.mode, average: avgScore(sessionResult(p, s.no)), to: `/proposals/${p.id}/sessions/${s.no}`,
   }))
   const latest = p.live ? p.latestScore && {
-    ...p.latestScore, mode: p.latestScore.mode.toLowerCase(), to: reportLocation(p.latestScore.sessionId),
+    ...p.latestScore, mode: p.latestScore.mode.toLowerCase(), to: reportLocation(p.latestScore.sessionId, p.id),
   } : mockScores.at(-1)
   const scoringTo = p.live
-    ? p.scoringSession && reportLocation(p.scoringSession.sessionId)
+    ? p.scoringSession && reportLocation(p.scoringSession.sessionId, p.id)
     : generating(p) && `/proposals/${p.id}/report`
   const icon = p.run ? 'pause' : p.status === 'nofiles' ? 'upload' : p.status === 'analyzing' ? 'clock' : counts.length ? 'chart' : 'file'
   return {
@@ -258,10 +262,33 @@ const recent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((
 
 // 자주 하는 실수: 최근 10회차
 const HABIT_N = 10
+const HABIT_MIN = 3 // 이보다 적으면 비율을 보여 주지 않음
 const habitSessions = computed(() => store.proposals.flatMap((p) => (p.live ? [] : p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s }))))
   .sort((a, b) => b.s.at - a.s.at).slice(0, HABIT_N))
-const habitN = computed(() => habitSessions.value.length)
-const habitList = computed(() => habits(habitSessions.value.map(({ p, s }) => sessionResult(p, s.no)), METRICS).slice(0, 3))
+// 실서버: 회차가 있는 제안마다 회차 보고서를 받아(제안별 최근 회차가 바뀔 때만 다시 받음) 완료 시각 순 최근 10회차
+const liveHabit = ref([])
+const liveHabitCache = new Map()
+watch(() => (LIVE ? store.proposals.filter((p) => p.live && p.latestScore).map((p) => `${p.id}:${p.latestScore.sessionId}`).join(',') : ''), async (key, _, onCleanup) => {
+  if (!key) { liveHabit.value = []; return }
+  let active = true
+  onCleanup(() => { active = false })
+  const lists = await Promise.all(key.split(',').map(async (k) => {
+    if (liveHabitCache.has(k)) return liveHabitCache.get(k)
+    try {
+      const data = await projectApi.dashboardOverview(k.split(':')[0])
+      const list = (data?.sessions || []).filter((x) => x.report).map((x) => {
+        const rep = mapServerReport({ status: 'EVALUATED', report: x.report, bookmarkedQuestionRefs: [] })
+        return { at: Date.parse(x.completedAt || x.endedAt || x.startedAt) || 0, questions: rep.ordered.map((q) => ({ scores: q.scores, tail: q.tails.length > 0 })) }
+      })
+      liveHabitCache.set(k, list)
+      return list
+    } catch { return [] } // 못 받은 제안은 빼고 계산 (다음 변경 때 다시 시도)
+  }))
+  if (active) liveHabit.value = lists.flat().sort((a, b) => b.at - a.at).slice(0, HABIT_N)
+}, { immediate: true })
+const habitResults = computed(() => (LIVE ? liveHabit.value : habitSessions.value.map(({ p, s }) => sessionResult(p, s.no))))
+const habitCount = computed(() => habitResults.value.length)
+const habitList = computed(() => habits(habitResults.value, METRICS).slice(0, 3))
 
 async function doRemove() {
   const { id, name: n } = removing.value
@@ -277,14 +304,20 @@ async function doRemove() {
 /* 화면 높이(헤더 64 + 위아래 여백 48 제외)를 꽉 채움. 오른쪽 두 칸은 같은 크기, 칸 안 5줄도 같은 높이 */
 .hm-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
 /* 내 제안 상자: 제안 수만큼 늘어나다가 화면 높이(--fullH)에 닿으면 상자 안의 표만 스크롤 (머리줄은 고정) */
-.hm-left { height: var(--fullH); display: flex; flex-direction: column; gap: 20px; min-width: 0 }
-.hm-box { flex: 1 1 auto; min-height: 260px; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); overflow: hidden }
+.hm-wrap { --cardH: calc((var(--fullH) - 20px) / 2) } /* 좌우 상자 높이를 같은 값으로 */
+/* 자주 하는 실수(기록이 있을 때): 3칸이 들어가는 원래 크기 그대로, 바닥을 최근 기록 끝선에 고정.
+   내 제안: 기본 높이 = 다가오는 일정 끝선(제안 3개까지). 4개부터는 제안 수에 맞춰 늘어나고,
+   자주 하는 실수 바로 위까지 닿으면 그 안에서 스크롤. 둘 사이는 비어 있어도 됨 */
+.hm-left { max-height: var(--fullH); display: flex; flex-direction: column; gap: 20px; min-width: 0 }
+.hm-left.habit { height: var(--fullH) }
+.hm-left.habit .hm-habit { margin-top: auto }
+.hm-box { flex: 0 1 auto; min-height: var(--cardH); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); overflow: hidden }
 .hm-hd { flex: none }
 .hm-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable } /* 스크롤 자리를 처음부터 비워 둬서, 스크롤이 생겨도 표가 옆으로 밀리지 않음 */
 .hm-head { flex: none; overflow-y: hidden; scrollbar-gutter: stable; background: var(--soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
 .hm-head .hm-t th { border: 0 }
 .hm-scroll .hm-nores { border-top: 0 }
-.hm-side { --cardH: calc((var(--fullH) - 20px) / 2); --rowH: calc((var(--cardH) - 64px) / 5); display: flex; flex-direction: column; gap: 20px; position: sticky; top: 0 }
+.hm-side { --rowH: calc((var(--cardH) - 64px) / 5); display: flex; flex-direction: column; gap: 20px; position: sticky; top: 0 }
 .hm-card { height: var(--cardH); display: flex; flex-direction: column; min-height: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 20px 22px 10px }
 .hm-card > ul { display: flex; flex-direction: column }
 .hm-card > ul > li { height: var(--rowH); flex: none }
@@ -325,9 +358,9 @@ async function doRemove() {
 .hm-tools :deep(.sb-btn) { height: 36px; font-size: 13px; padding: 0 10px 0 12px }
 
 /* 칸 너비: 화면 폭에 따라 줄여서 제안 이름 칸이 항상 넉넉하게 */
-.hm-t .c-d { width: 132px } .hm-t .c-r { width: 124px } .hm-t .c-s { width: 112px } .hm-t .c-a { width: 150px } .hm-t .c-o { width: 76px }
+.hm-t .c-d { width: 134px } .hm-t .c-r { width: 132px } .hm-t .c-s { width: 120px } .hm-t .c-a { width: 168px } .hm-t .c-o { width: 76px } /* 발표일 · 기록 · 최근 점수에 여유 (제안 칸을 조금 줄임) */
 @media (max-width: 1439px) {
-  .hm-t .c-d { width: 122px } .hm-t .c-r { width: 112px } .hm-t .c-s { width: 100px } .hm-t .c-a { width: 142px } .hm-t .c-o { width: 70px }
+  .hm-t .c-d { width: 140px } .hm-t .c-r { width: 140px } .hm-t .c-s { width: 118px } .hm-t .c-a { width: 168px } .hm-t .c-o { width: 70px }
   .hm-t th, .hm-t td { padding-left: 10px; padding-right: 10px }
 }
 @media (max-width: 1360px) {
@@ -337,7 +370,7 @@ async function doRemove() {
 }
 @media (max-width: 1180px) {
   .hm-wrap { grid-template-columns: minmax(0, 1fr) 270px }
-  .hm-t .c-d { width: 116px } .hm-t .c-s { width: 96px } .hm-t .c-a { width: 136px } .hm-t .c-o { width: 66px }
+  .hm-t .c-d { width: 116px } .hm-t .c-s { width: 96px } .hm-t .c-a { width: 160px } .hm-t .c-o { width: 66px }
 
   .hm-hd { flex-wrap: wrap } .hm-q { width: 200px }
 }
@@ -345,22 +378,25 @@ async function doRemove() {
 @media (max-width: 1100px) {
   .hm-wrap { grid-template-columns: 1fr }
   .hm-side { position: static; display: grid; grid-template-columns: 1fr 1fr }
-  .hm-left { height: auto } .hm-box { max-height: 70vh }
+  .hm-left, .hm-left.habit { max-height: none; height: auto } .hm-box { min-height: 0; max-height: 70vh }
 }
 /* 자주 하는 실수 */
-.hm-habit { flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 18px 22px 10px; min-height: 0 }
+.hm-habit { flex: none; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 18px 22px 10px; min-height: 0 }
 .hm-habit .hm-ch { justify-content: flex-start; gap: 10px; margin-bottom: 6px }
 .hm-habit .hm-ch small { font-size: 12px; color: var(--ink3) }
 /* 세 칸을 나란히 (가로로 길게 늘어지지 않게) */
-.hm-habit ul { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px }
-.hm-habit li { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line) }
-.hm-habit .hb-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.hm-habit ul { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto auto auto; column-gap: 12px }
+.hm-habit .hb-none { margin: 6px 0 14px; font-size: 13px; color: var(--ink3) }
+.hm-habit li { grid-row: span 3; display: grid; grid-template-rows: subgrid; row-gap: 6px; align-content: start; padding: 12px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line) }
+.hm-habit .hb-top { display: flex; align-items: baseline; gap: 6px }
 .hm-habit li em { font-style: normal; font-size: 22px; font-weight: 800; color: var(--bad); font-variant-numeric: tabular-nums; line-height: 1 }
-.hm-habit li em small { font-size: 13px; font-weight: 700; margin-left: 1px }
+.hm-habit li em small { font-size: 13px; font-weight: 700; margin-left: 1px; color: var(--ink3) } /* '/전체'는 회색, 받은 개수만 빨강 */
 .hm-habit li b { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.45; word-break: keep-all }
 .hm-habit li span { font-size: 12px; line-height: 1.45; color: var(--ink3); word-break: keep-all }
-.hm-habit li .of { font-size: 11.5px; color: var(--ink3); white-space: nowrap }
-@media (max-width: 900px) { .hm-habit ul { grid-template-columns: 1fr } }
+:global([data-theme=dark] .hm-habit li span) { color: var(--ink2) } /* 다크: 도움말이 너무 흐려 한 단계 밝게 */
+.hm-habit li .of { font-size: 12px; font-weight: 600; color: var(--ink2); white-space: nowrap }
+/* 세 칸의 숫자 · 제목 · 도움말이 같은 줄에 오도록 줄을 함께 씀(subgrid) */
+@media (max-width: 900px) { .hm-habit ul { grid-template-columns: 1fr; grid-template-rows: none; row-gap: 12px } .hm-habit li { grid-row: auto; display: flex; flex-direction: column } }
 .hm-habit .hm-empty2 { padding: 18px 0 14px }
 @media (max-width: 900px) {
   .hm-q { width: 150px }
@@ -419,9 +455,7 @@ async function doRemove() {
 .btn.sm { height: 32px; padding: 0 12px; font-size: 12px }
 .hm-act .btn.sm { gap: 6px }
 .hm-act .btn.hm-fail { color: var(--bad); border-color: var(--badLn); background: var(--badBg); gap: 4px } .hm-act .btn.hm-fail:hover { background: var(--bad); border-color: var(--bad); color: #fff }
-.hm-why { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--badBg); color: var(--ink); font-size: 13px; line-height: 1.6; text-align: left } .hm-why b { display: block; margin-bottom: 2px; color: var(--bad); font-size: 12px }
-.hm-why-sub { margin-top: 8px; font-size: 12.5px; color: var(--ink3) }
-.hm-act .btn.hm-wide { width: 100%; max-width: 132px; min-width: 0; padding: 0; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
+.hm-act .btn.hm-wide { width: 100%; max-width: 160px; min-width: 0; padding: 0 8px; justify-content: center; font-size: 13px; font-variant-numeric: tabular-nums }
 .hm-progress-label { white-space: normal; line-height: 1.15; text-align: center }
 .hm-question-status { display: block; margin-top: 4px; color: var(--ink3); font-size: 12px }
 .hm-gen { color: var(--chipT); background: var(--chip); border-color: transparent; gap: 7px }

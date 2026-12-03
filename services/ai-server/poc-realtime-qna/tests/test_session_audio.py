@@ -82,9 +82,12 @@ class InterruptingTurns(FakeTurns):
 
 
 class Engines:
-    def __init__(self, probabilities=None, tts=True, tts_fail=False, stream=None, directed=False, directed_fail=False):
+    def __init__(self, probabilities=None, tts=True, tts_fail=False, stream=None, directed=False, directed_fail=False,
+                 text_turn=None):
         self.probabilities = list(probabilities or [])
         self.voices, self.stt_inputs, self.streams, self.directed_calls = [], [], [], []
+        self.smart_turn_inputs, self.text_turn_inputs = [], []
+        self.text_turn = None if text_turn is None else list(text_turn)    # 가짜 Namo p(끝) 순서
         self.tts, self.tts_fail = tts, tts_fail
         self.stream = stream                    # None | 'ok' | 'fail': 가짜 스트리밍 전사
         self.directed, self.directed_fail = directed, directed_fail
@@ -101,8 +104,13 @@ class Engines:
             return f'답변 {len(self.stt_inputs)}'
 
         def probability(pcm):
+            self.smart_turn_inputs.append(len(pcm))
             time.sleep(0.05)                    # 판단 중에도 프레임이 계속 들어오는 상황을 일부러 만든다
             return self.probabilities.pop(0) if self.probabilities else 0.9
+
+        def text_probability(text):
+            self.text_turn_inputs.append(text)
+            return self.text_turn.pop(0) if self.text_turn else 0.9
 
         def stream_factory(on_partial):
             fake = FakeStream(on_partial, fail=self.stream == 'fail')
@@ -118,7 +126,8 @@ class Engines:
         return SA.AudioEngines(vad_factory=lambda: (lambda frame: any(frame)), transcribe=transcribe,
                                turn_probability=probability, synthesize=synthesize if self.tts else None,
                                synthesize_directed=synthesize_directed if self.directed else None,
-                               stream_factory=stream_factory if self.stream else None)
+                               stream_factory=stream_factory if self.stream else None,
+                               text_turn_probability=text_probability if self.text_turn is not None else None)
 
 class FakeStream:
     """engines.stream_factory 가짜: 받은 프레임 수를 세고, finish()에서 최종 글자를 돌려준다(또는 실패)."""
@@ -129,6 +138,8 @@ class FakeStream:
 
     def send(self, pcm):
         self.frames += 1
+        if self.frames == 1:                    # 말하는 동안 실시간 전사(①)가 들어온 상황
+            asyncio.get_running_loop().create_task(self.on_partial('답변을 마치겠습니다.'))
 
     async def finish(self):
         self.finished = True
@@ -151,6 +162,48 @@ class SessionDrainTest(unittest.IsolatedAsyncioTestCase):
         return (SA.AudioSession(mock.AsyncMock(), mock.AsyncMock(),
                                 handler_factory=FakeTurns, engines=Engines().build()),
                 TurnLogic(mock.AsyncMock()))
+
+    async def test_end_handler_internal_type_error_is_logged_once(self):
+        """종료 처리 내부 오류는 원래 예외를 기록하고 재호출하지 않는다."""
+        session, _ = self.owners()
+        end = mock.AsyncMock(side_effect=TypeError('종료 저장 실패'))
+        session.handler = mock.Mock(on_session_end=end)
+        with self.assertLogs(SA.logger, level='ERROR') as captured:
+            await session._call_session_end('USER')
+        end.assert_awaited_once_with('USER', elapsed_sec=0)
+        self.assertIn('종료 저장 실패', captured.output[0])
+
+    async def test_pause_write_failure_preserves_running_timer(self):
+        """정지 시간 저장이 실패해도 종료와 재시도에 필요한 진행 상태를 유지한다."""
+        _, logic = self.owners()
+        logic.round_id = 'r1'
+        logic._segment_started_at = 10
+        with mock.patch('src.ai_eval.rounds.pause_round', side_effect=RuntimeError('저장 실패')):
+            with self.assertRaisesRegex(RuntimeError, '저장 실패'):
+                await logic.on_session_pause(elapsed_sec=8)
+        self.assertFalse(logic.ended)
+        self.assertEqual(logic._segment_started_at, 10)
+
+    async def test_audio_pause_failure_keeps_listening(self):
+        """일시정지 실패 시 녹음 중인 턴과 무음 감시를 유지한다."""
+        session, _ = self.owners()
+        session.handler = mock.Mock(on_session_pause=mock.AsyncMock(side_effect=RuntimeError('저장 실패')))
+        session._listening = 'turn-1'
+        watchdog = session._watchdog = mock.Mock()
+        with mock.patch.object(session, 'send_error', new_callable=mock.AsyncMock) as error:
+            await session._on_pause()
+        self.assertEqual(session._listening, 'turn-1')
+        watchdog.cancel.assert_not_called()
+        self.assertEqual(error.await_args.args[0], 'PAUSE_FAILED')
+
+    async def test_finished_round_cannot_be_resumed(self):
+        """종료된 라운드를 가리키는 체크포인트로는 진행 상태를 복원하지 않는다."""
+        _, logic = self.owners()
+        with mock.patch('src.ai_eval.rounds.get_round', return_value={'state': {'status': 'ENDED'}}):
+            from src.ai_eval.rounds import RoundConflict
+            with self.assertRaises(RoundConflict):
+                await logic.on_session_resume(None, {'roundId': 'closed'})
+        self.assertIsNone(logic.round_id)
 
     def observe_gathers(self, observed):
         gather = asyncio.gather
@@ -398,6 +451,9 @@ class SessionAudioTest(unittest.TestCase):
             self.assertEqual((end['turnId'], end['reason'], end['speechEndMs']), ('t1', 'INTERRUPTED', None))
             ask, _ = self.recv_question(ws)
             self.assertEqual((ask['data']['turnId'], ask['data']['kind']), ('t9', 'INTERRUPTION'))
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.end', 'data': {}}))
+            self.assertEqual(ws.receive_json()['type'], 'session.ended')
+            self.assertEqual(ws.receive()['type'], 'websocket.close')
         turns = FakeTurns.instances[-1]
         self.assertEqual(turns.interrupted, ['t9'])
         self.assertEqual(turns.turns, [])             # 끼어든 턴은 전사·on_turn_end 없이 끝난다
@@ -513,6 +569,65 @@ class SessionAudioTest(unittest.TestCase):
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()
 
+    def test_pause_and_resume_round_trip(self):
+        class PausableTurns(FakeTurns):
+            async def on_session_pause(self, *, elapsed_sec=0, voices=None):
+                return {'roundId': 'r-1', 'elapsedSec': elapsed_sec, 'currentTurnId': 't1', 'voices': voices or {}}
+
+            async def on_session_resume(self, ctx, snapshot):
+                await self.transport.send_question(question(1), None)
+                return {'sessionId': ctx.session_id, 'mode': ctx.mode, 'personas': [], 'elapsedSec': snapshot['elapsedSec']}
+
+        app = FastAPI()
+        engines = Engines()
+        app.include_router(SA.create_router(handler_factory=lambda t: PausableTurns(t, n=2),
+                                            engines_factory=engines.build))
+        with TestClient(app) as client:
+            with self.connect(client) as ws:
+                self.start(ws)
+                ws.send_text(json.dumps({'v': 1, 'type': 'session.pause', 'data': {}}))
+                paused = ws.receive_json()
+                self.assertEqual(paused['type'], 'session.paused')
+                checkpoint = paused['data']['checkpoint']
+                self.assertEqual(checkpoint['schemaVersion'], 1)
+                self.assertEqual(checkpoint['snapshot']['currentTurnId'], 't1')
+                with self.assertRaises(WebSocketDisconnect):
+                    ws.receive_json()
+            self.assertIsNone(FakeTurns.instances[-1].ended_with)   # 일시정지는 on_session_end 를 호출하지 않는다
+
+            with self.connect(client) as ws:
+                resume_msg = json.loads(start_message())
+                resume_msg['type'] = 'session.resume'
+                resume_msg['data']['checkpoint'] = checkpoint
+                ws.send_text(json.dumps(resume_msg))
+                resumed = ws.receive_json()
+                self.assertEqual(resumed['type'], 'session.resumed')
+                ask, _ = self.recv_question(ws)
+                self.assertEqual(ask['data']['turnId'], 't1')
+                self.assertIn('1번 질문입니다', ask['data']['text'])
+
+    def test_interruption_pre_synthesizes_tts_before_turn_end(self):
+        os.environ['PTSSAM_INTERRUPT_CHECK_SEC'] = '0.1'
+        self.addCleanup(os.environ.pop, 'PTSSAM_INTERRUPT_CHECK_SEC', None)
+        app = FastAPI()
+        engines = Engines()
+        app.include_router(SA.create_router(handler_factory=lambda t: InterruptingTurns(t, n=2),
+                                            engines_factory=engines.build))
+        with TestClient(app) as client, self.connect(client) as ws:
+            self.start(ws)
+            self.assertEqual(len(engines.voices), 1)          # 첫 질문 TTS 1회
+            for _ in range(20):
+                ws.send_bytes(SPEECH)
+                time.sleep(0.02)
+            end = self.recv_turn_end(ws)
+            self.assertEqual((end['turnId'], end['reason']), ('t1', 'INTERRUPTED'))
+            self.assertEqual(len(engines.voices), 2)          # turn.end 직전에 이미 끼어들기 TTS 합성 완료
+            ask, _ = self.recv_question(ws)
+            self.assertEqual((ask['data']['turnId'], ask['data']['kind']), ('t9', 'INTERRUPTION'))
+            self.assertEqual(len(engines.voices), 2)          # question.ask 시 중복 합성 없음
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.end', 'data': {}}))
+            ws.receive_json()
+
     def test_turn_metrics_logged(self):
         with self.assertLogs('ptssam.turn_metrics', level='INFO') as logs:
             with self.client(n=1) as client, self.connect(client) as ws:
@@ -526,6 +641,59 @@ class SessionAudioTest(unittest.TestCase):
             self.assertIn(key, record)
 
 
+    def turn_metrics(self, engines, answer_frames, **env):
+        """한 턴을 답하고 turn.end 사유와 턴 지표(ptssam.turn_metrics)를 돌려준다."""
+        with mock.patch.dict(os.environ, env), self.assertLogs('ptssam.turn_metrics', level='INFO') as logs:
+            with self.client(engines, n=1) as client, self.connect(client) as ws:
+                self.start(ws)
+                self.answer(ws, *answer_frames)
+                reason = self.recv_turn_end(ws)['reason']
+                ws.receive_json()                   # session.ended
+        return reason, json.loads(logs.records[-1].getMessage())
+
+    def test_namo_ends_turn_from_live_transcript(self):
+        """스트리밍 전사가 열린 턴은 무음이 이어질 때 실시간 글자를 Namo 가 보고 끝낸다(Smart Turn 은 부르지 않는다)."""
+        engines = Engines(stream='ok', text_turn=[0.9])
+        reason, metrics = self.turn_metrics(engines, (15, 12))
+        self.assertEqual(reason, 'VAD')
+        self.assertEqual(engines.text_turn_inputs, ['답변을 마치겠습니다.'])
+        self.assertEqual(engines.smart_turn_inputs, [])
+        self.assertEqual((metrics['turn_model'], metrics['turn_decision'], metrics['turn_prob']), ('namo', 'END', 0.9))
+
+    def test_namo_not_finished_waits_until_silence_fallback(self):
+        """Namo 가 "아직"이면 같은 글자로는 다시 묻지 않고, 무음이 PTSSAM_TURN_FALLBACK_MS 에 닿으면 끝낸다."""
+        engines = Engines(stream='ok', text_turn=[0.1])
+        reason, metrics = self.turn_metrics(engines, (15, 22), PTSSAM_TURN_FALLBACK_MS='400')
+        self.assertEqual(reason, 'VAD')
+        self.assertEqual(engines.text_turn_inputs, ['답변을 마치겠습니다.'])
+        self.assertEqual((metrics['turn_model'], metrics['turn_decision']), ('namo', 'FALLBACK'))
+
+    def test_without_live_transcript_smart_turn_decides(self):
+        """스트리밍 전사가 없는 턴(SenseVoice 등)은 Namo 가 있어도 Smart Turn(음성)으로 판단한다."""
+        engines = Engines(text_turn=[0.9])
+        reason, metrics = self.turn_metrics(engines, (15, 12))
+        self.assertEqual(reason, 'VAD')
+        self.assertEqual(engines.text_turn_inputs, [])
+        self.assertEqual(len(engines.smart_turn_inputs), 1)
+        self.assertEqual(metrics['turn_model'], 'smart-turn')
+
+
+class TurnModelTest(unittest.TestCase):
+    def test_namo_when_model_files_exist_unless_smart_turn_is_forced(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as voice:
+            with mock.patch.dict(os.environ, {'PTSSAM_VOICE_MODELS_DIR': voice, 'PTSSAM_TURN_MODEL': ''}):
+                self.assertEqual(SA.turn_model(), 'smart-turn')            # 모델 파일 없음
+                folder = Path(voice) / 'namo-korean'
+                folder.mkdir()
+                (folder / 'model_quant.onnx').write_bytes(b'')
+                (folder / 'tokenizer.json').write_text('{}')
+                self.assertEqual(SA.turn_model(), 'namo')
+                with mock.patch.dict(os.environ, {'PTSSAM_TURN_MODEL': 'smart-turn'}):
+                    self.assertEqual(SA.turn_model(), 'smart-turn')
+
+
 class CollectorTest(unittest.TestCase):
     def test_pre_roll_and_silence_check_once(self):
         collector = SA.TurnCollector(silence_ms=100, max_answer_ms=10_000)
@@ -534,7 +702,7 @@ class CollectorTest(unittest.TestCase):
         events += [collector.feed(SPEECH, True) for _ in range(3)]
         events += [collector.feed(SILENCE, False) for _ in range(12)]
         self.assertEqual(events.count('CHECK'), 1)
-        self.assertEqual(len(collector.audio), (SA.PRE_ROLL_FRAMES + 3 + 12) * 640)
+        self.assertEqual(len(collector.audio), (min(15, SA.PRE_ROLL_FRAMES) + 3 + 12) * 640)
 
 
 if __name__ == '__main__':

@@ -127,13 +127,14 @@ class InitialDraftTest(BeJobsBase):
         self.assertEqual(sorted(d['fieldId'] for d in drafts), sorted(FIELD_IDS.values()))
         valid = {g: {o['id'] for o in request['options'][g]} for g in ('positions', 'genders', 'affinities')}
         for d in drafts:
-            self.assertEqual(set(d), {'name', 'positionId', 'fieldId', 'specialtyId', 'genderId', 'affinityId'})
+            self.assertEqual(set(d), {'name', 'positionId', 'fieldId', 'specialtyId',
+                                      'specialtyIds', 'technologySpecialtyRefs', 'genderId', 'affinityId'})
             self.assertIn(d['positionId'], valid['positions'])
             self.assertIn(d['genderId'], valid['genders'])
             self.assertIn(d['affinityId'], valid['affinities'])
         tec = next(d for d in drafts if d['fieldId'] == '2')
         self.assertEqual((tec['positionId'], tec['genderId'], tec['affinityId']), ('13', '21', '33'))  # 산업계·남·공격
-        callback = {'jobId': request['jobId'], 'personas': drafts}
+        callback = {'jobId': request['jobId'], 'technologySpecialties': got['technologySpecialties'], 'personas': drafts}
         self.assertEqual(be_contract.validate('registerInitialPersonaSetRequest', callback), [])
         # callback to BE personas/initial with the same body
         [(url, body, headers)] = self.callbacks('/personas/initial')
@@ -209,6 +210,20 @@ class InitialDraftTest(BeJobsBase):
         [(_, body, _)] = self.callbacks('persona-generation-jobs/0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10/result')
         self.assertEqual(body['status'], 'SUCCEEDED', body)
 
+    def test_invalid_expected_qa_reaches_draft_status_lookup(self):
+        request = draft_request(job='bad-format')
+        texts = {'101': P.RFP, '103': P.PROPOSAL, '104': 'PRIVATE_UNLABELED_CONTENT'}
+        with patch.object(D, 'fetch_doc_json', side_effect=lambda _, fid, key: doc_json(texts[fid])), \
+                self.assertLogs('ptssam', level='WARNING') as logs:
+            response = self.drafts.post('/internal/initial-persona-draft-jobs', json=request)
+        self.assertEqual(response.status_code, 202)
+        result = self.drafts.get('/internal/initial-persona-draft-jobs/bad-format').json()
+        self.assert_valid_result(result)
+        self.assertEqual((result['status'], result['errorCode'], result['personas']),
+                         ('FAILED', 'EXPECTED_QA_FORMAT_INVALID', None))
+        self.assertNotIn(texts['104'], str(logs.output))
+        self.assertFalse(self.callbacks('/personas/initial'))
+
     def test_versioned_artifacts_replace_the_mapping_for_a_reused_project_id(self):
         old_project = self.analyzed_project()
         request = draft_request()
@@ -282,3 +297,22 @@ class InitialDraftTest(BeJobsBase):
                                              {'type': 'figure', 'caption': '차량 단면도'}]})
         self.assertEqual(md, '[p.3]\n\n## 사업 개요\n152량\n\n[p.4]\n- 옵션 58량\n[그림] 차량 단면도\n')
 
+
+
+def test_report_paragraph_resolves_unique_quote_across_rfp_files():
+    """합본 RFP의 원문 파일을 복원하고 두 파일에 겹치는 문구는 임의로 연결하지 않는다."""
+    unique = {'elementId': 'paragraph:11', 'quote': '복구 시간은 4시간', 'fileId': '9', 'fileType': 'RFP'}
+    repeated = {**unique, 'elementId': 'paragraph:1', 'quote': '공통 제목'}
+    direct = {**unique, 'elementId': 'e00002'}
+    report = {'questions': [{'evidence': [direct, repeated], 'claimChecks': [{'evidence': unique}]}]}
+    files = [{'fileId': i, 'fileType': 'RFP', 'docJsonKey': f'retry/{i}'} for i in ('9', '10')]
+    first = {'elements': [{'id': 'e00001', 'text': '공통 제목'}]}
+    second = {'elements': [*first['elements'], {'id': 'e00030', 'text': '복구 시간은 4시간 이내', 'loc': {'page': 3}}]}
+    with patch.object(D.be_registry.PROJECTS, 'get', return_value={'project_id': 'local', 'draft_job_id': 'd'}), \
+            patch.object(D, '_row', return_value={'body_json': json.dumps({'files': files})}), \
+            patch.object(D, 'fetch_doc_json', side_effect=[first, second]) as fetch:
+        D.resolve_report_paragraphs(report, '6', 'local')
+    assert [call.args for call in fetch.call_args_list] == [('6', '9', 'retry/9'), ('6', '10', 'retry/10')]
+    assert (unique['fileId'], unique['elementId'], unique['page']) == ('10', 'e00030', 3)
+    assert repeated['elementId'] == 'paragraph:1'
+    assert direct['elementId'] == 'e00002'

@@ -10,7 +10,7 @@ export function message(n) {
   const round = (n.sessionMode === 'REAL' ? '실전' : '연습') + ' ' + n.sessionSeq + '회차'
   return ({
     PROJECT_ANALYSIS_DONE: project + ' 자료 분석이 끝났습니다.',
-    PROJECT_ANALYSIS_FAILED: project + ' 자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.',
+    PROJECT_ANALYSIS_FAILED: project + ' 자료 분석에 실패했습니다. 실패 상세를 확인해 주세요.',
     QUESTIONS_READY: project + ' 질문을 다 만들었습니다.',
     SESSION_REPORT_READY: project + ' ' + round + ' 결과가 나왔습니다.',
     SESSION_REPORT_FAILED: project + ' ' + round + ' 결과를 만들지 못했습니다.',
@@ -18,7 +18,7 @@ export function message(n) {
 }
 
 export function destination(n) {
-  if (n.type === 'SESSION_REPORT_READY') return { name: 'server-report', params: { sessionId: n.sessionId } }
+  if (n.type === 'SESSION_REPORT_READY') return { name: 'server-report', params: { sessionId: n.sessionId }, ...(n.projectId ? { query: { projectId: n.projectId } } : {}) }
   if (n.type === 'SESSION_REPORT_FAILED') return { name: 'dashboard', params: { id: n.projectId } }
   return { name: 'home', query: { project: n.projectId } }
 }
@@ -60,8 +60,6 @@ export async function refreshInbox(more = false) {
     inbox.unreadCount = page.unreadCount
     inbox.nextCursor = page.nextCursor
     inbox.error = ''
-    if (s.initial && page.unreadCount) s.notice('새 알림 ' + page.unreadCount + '개')
-    s.initial = false
   } catch (e) {
     if (s === session && version === s.version) inbox.error = e.message
   } finally {
@@ -80,7 +78,8 @@ export async function markRead(id) {
 }
 
 export function startInbox(user, notice, updateProjects) {
-  const s = { version: 0, initial: true, notice }
+  // 새로고침 · 재접속 때 이미 쌓여 있던 알림은 종(목록)에만 두고 화면 아래 알림으로 띄우지 않음
+  const s = { version: 0, notice, startedAt: Date.now() }
   session = s
   const doc = globalThis.document
   function onVisibilityChange() {
@@ -109,7 +108,8 @@ export function startInbox(user, notice, updateProjects) {
         if (n.readAt || inbox.items.some(item => item.notificationId === n.notificationId)) return
         inbox.items.unshift(n)
         inbox.unreadCount++
-        notice(message(n))
+        const at = Date.parse(n.createdAt)
+        if (!(at < s.startedAt - 60000)) notice(message(n)) // 접속 전에 생긴 알림(스트림이 다시 보내 준 것)은 조용히
         updateProjects()
         if (inbox.loading) refreshInbox()
       })

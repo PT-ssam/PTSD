@@ -1,34 +1,36 @@
-# Session 테스트용 더미 서버
+# PT쌤 로컬 풀스택 실행 환경 (`tools/mock-server`)
 
-## 실행
+팀원 각자의 PC에서 **FE + BE + AI + File Worker + PostgreSQL(pgvector) + Redis + S3(SeaweedFS)** 전체를 한 번에 띄워 테스트하기 위한 로컬 Docker Compose 환경입니다.
 
-Docker Desktop을 실행하고 `tools/mock-server/`에서 PostgreSQL, Redis, AI, FE를 띄운다.
+## 빠른 시작
 
 ```bash
-docker compose up -d --build
-docker compose ps
+cd tools/mock-server
+./up.sh
 ```
 
-기본 호스트 포트는 PostgreSQL `5432`, Redis `6379`다. 포트를 바꾸려면 이 폴더의 `.env`에 `PTSSAM_POSTGRES_PORT`, `PTSSAM_REDIS_PORT`를 지정하고 백엔드에도 같은 포트를 넣는다.
+최초 실행 시 자동으로 수행되는 작업:
+1. **대화형 `.env` 생성**: `OPENAI_API_KEY`(필수), `DEEPGRAM_API_KEY`(선택), `ELEVENLABS_API_KEY`(선택), 외부 임베딩 URL/토큰을 입력받고 내부 JWT/콜백 토큰은 랜덤 자동 생성(`.env`는 `.gitignore` 처리).
+2. **포트 충돌 자동 회피**: 기본 포트(`5173`, `8080`, `5001`, `5432`, `6379`, `8333`, `8888`)가 다른 프로세스에 점유돼 있으면 빈 포트로 자동 증가시켜 바인딩하고 `WS_ALLOWED_ORIGIN`까지 동기화.
+3. **음성 모델 자동 다운로드**: `voice/silero_vad.onnx`, `voice/smart-turn/smart-turn-v3.2-cpu.onnx`, `voice/namo-korean/`(Namo 턴 판정 `model_quant.onnx`·`tokenizer.json`, ~135MB) 최초 1회 다운로드 (`DEEPGRAM_API_KEY` 미입력 시 SenseVoice 로컬 STT 모델도 자동 다운로드). Namo 다운로드에 실패하면 턴 판정은 Smart Turn으로 동작하고 다음 실행 때 다시 받습니다.
+4. **BE / FE 빌드 및 기동**: `backend-api` JAR·`frontend` `dist` 빌드 후 8개 컨테이너 기동 (`ai-server/poc-realtime-qna/src`는 핫마운트).
 
-백엔드의 `application-local.properties`에 Compose 접속 정보를 넣고 IntelliJ에서 `ACTIVE=local`로 실행한다. [백엔드 실행 옵션](../../services/backend-api/readme.md#로컬-실행)
+## 자주 쓰는 옵션
 
-```properties
-spring.r2dbc.url=r2dbc:postgresql://localhost:5432/ptssam_ws_local
-spring.r2dbc.username=ptssam
-spring.r2dbc.password=ptssam-local-only
-spring.data.redis.host=localhost
-spring.data.redis.port=6379
-spring.sql.init.mode=always
+```bash
+./up.sh --changed       # 직전 기동 이후 git 변경분 기준 바뀐 서비스(FE/BE/AI)만 빌드·재기동
+./up.sh --only fe       # 프론트엔드만 빌드·반영 (be, ai, ai-api, worker 조합 가능: --only be,ai)
+./up.sh --no-build      # BE/FE 재빌드 생략, 컨테이너만 빠르게 재기동
+./up.sh --reconfigure   # API 키·임베딩 설정 다시 입력
+./up.sh --build-ai      # AI Docker 이미지 강제 재빌드 (pyproject.toml 변경 시)
+./up.sh --reset-db      # DB/S3/Redis 볼륨 초기화 후 재기동
+
+./down.sh               # 컨테이너 종료 (DB·업로드 파일 유지)
+./down.sh --clean       # 볼륨까지 전부 삭제
 ```
 
-DB 이름이나 비밀번호를 바꿔 새 DB를 초기화하려면 `.env`에 `PTSSAM_POSTGRES_DB`, `PTSSAM_POSTGRES_PASSWORD`와 새 `PTSSAM_POSTGRES_VOLUME` 이름을 지정한다. 기존 볼륨은 기존 DB 설정을 유지한다.
-
-`always`를 켜면 서버 시작 때마다 테스트 DB를 초기화하고 시드 데이터를 넣는다. AI는 첫 실행에 STT 모델을 받고 Docker 볼륨에 저장한다. 다운로드 진행은 `docker compose logs -f ai`로 본다.
-
-## 확인사항
-
-- [더미 FE](http://localhost:5173)에서 `session01@example.invalid` / `Test1234!` / 프로젝트 ID `1`을 입력한다.
-- **마이크 테스트 시작**을 누르고 브라우저에서 마이크를 허용한다. **마이크 전송 중**이 뜨면 말하고 **말하기 종료**를 누른다. 30초가 되면 자동으로 전송을 끝낸다.
-- 말하는 동안 **실시간 전사**가 갱신되고, 종료 후 **최종 전사**와 응답 시간이 표시된다. WAV 파일로 확인하려면 입력 방식을 **WAV 파일**로 바꾼다.
-- **AI 응답 방식**에서 **STT + 음성 되듣기**를 선택하면 AI가 한국어 전사를 음성으로 보내고 브라우저가 바로 재생한다. 두 번 연속 일치한 단어를 먼저 읽고, 종료하면 남은 전사를 읽는다. 마이크 테스트 중 재생음이 다시 들어가는 것을 줄이려면 이어폰을 사용한다.
+## 기본 정책
+- **임베딩**: 외부 원격 임베딩(`FILE_EMBEDDING_PROVIDER=remote`) 기본 사용 (로컬 PC에 2GB BGE-M3 모델 불필요).
+- **턴 판정**: `voice/namo-korean/`이 있고 Deepgram 실시간 전사가 열린 턴은 Namo(전사 글자 기준), 아니면 Smart Turn(음성 기준). `PTSSAM_TURN_MODEL=smart-turn`이면 Smart Turn 고정.
+- **음성 TTS/STT**: `ELEVENLABS_API_KEY` 입력 시 ElevenLabs v4 Turbo(미입력 시 OpenAI TTS 자동 폴백), `DEEPGRAM_API_KEY` 입력 시 Deepgram(미입력 시 로컬 SenseVoice 자동 폴백).
+- **주의**: `.env` 파일은 절대 커밋하지 마세요.

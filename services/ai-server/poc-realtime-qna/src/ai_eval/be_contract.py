@@ -23,8 +23,12 @@ CONTRACT_PATH = Path(__file__).resolve().parents[2] / 'contracts' / 'be_ai_v1_1.
 CONTRACT_VERSION = '1.2.1'
 BASE_PROMPT_VERSION = 'persona-prompt/v1+judge-agents-v1.1'
 
-# 02 8.2: PoC base_role / judge key → BE field code
-ROLE_FIELD = {'BIZ': 'FINANCE', 'TEC': 'TECHNOLOGY', 'OPS': 'OPERATIONS', 'QSS': 'SECURITY', 'PRF': 'DOMAIN'}
+# 02 8.2: PoC base_role / judge key → BE field code (신규 5대분야 + 구 보안/도메인 호환)
+ROLE_FIELD = {'BIZ': 'FINANCE', 'TEC': 'TECHNOLOGY', 'OPS': 'OPERATIONS', 'QSS': 'DELIVERY', 'PRF': 'BUSINESS'}
+FIELD_ROLE = {
+    'BUSINESS': 'PRF', 'TECHNOLOGY': 'TEC', 'DELIVERY': 'QSS', 'FINANCE': 'BIZ', 'OPERATIONS': 'OPS',
+    'SECURITY': 'QSS', 'DOMAIN': 'PRF',
+}
 # PoC 위원 키 순서 = agent_prompts.JUDGE_KEYS × BASE_ROLES (09 문서의 J번호와 다르다 — 분야는 base_role로 찾는 게 정답)
 JUDGE_ROLE = {'J1': 'BIZ', 'J2': 'TEC', 'J3': 'OPS', 'J4': 'QSS', 'J5': 'PRF'}
 # 02 8.6: PoC source_type → BE project_file_type
@@ -82,7 +86,7 @@ def evidence_ref(ref: dict, file_ids: dict[str, str] | None = None) -> dict:
     BE project_files ids when they differ (BE path); elementId is the doc.json element id, or the PoC locator."""
     locator = str(ref.get('locator') or ref.get('elementId') or 'unknown')
     file_id = str(ref.get('file_id') or ref.get('fileId') or '')
-    if ref.get('be_chunk_id'):          # BE 원문 근거(be_evidence): 이미 BE 파일 id
+    if ref.get('be_chunk_id') or ref.get('be_file_id'):  # BE 원문 근거: 이미 BE 파일 id
         file_ids = None
     out = {'fileId': (file_ids or {}).get(file_id, file_id) or 'unknown',
            'fileType': FILE_TYPE.get(str(ref.get('source_type') or ref.get('fileType') or '').upper(), 'ADDITIONAL'),
@@ -109,6 +113,11 @@ def _judge_key(item: dict) -> str:
     return key if key.startswith('J') and key[1:].isdigit() else 'J1'
 
 
+def _topic_or_none(value) -> str | None:
+    text = str(value or '').strip()
+    return text[:25] if text else None
+
+
 def question_meta(item: dict, files: dict | None = None, file_ids: dict[str, str] | None = None) -> dict:
     """계약 추가분 ①: one question-set row → questions[].meta (static columns only)."""
     refs = list(item.get('evidence_refs') or [])[:3]
@@ -121,6 +130,7 @@ def question_meta(item: dict, files: dict | None = None, file_ids: dict[str, str
     except (TypeError, ValueError):
         base = 3
     return {
+        'topic': _topic_or_none(item.get('topic')),
         'modelAnswer': str(item.get('model_answer') or ''),
         'rationale': str(item.get('rationale') or item.get('purpose') or ''),
         'evidenceRefs': [evidence_ref(ref, file_ids) for ref in refs],
@@ -165,6 +175,7 @@ def generated_question(item: dict, field_code: str, files: dict | None = None,
     except (TypeError, ValueError):
         priority = 3
     return {'questionRef': question_ref(item), 'text': str(item.get('question_text') or '')[:TEXT_MAX],
+            'topic': meta['topic'],
             'kind': 'MAIN', 'purposeType': meta['purposeType'], 'purpose': str(item.get('purpose') or '')[:200],
             'origin': _origin(item), 'criterionKey': meta['criterionKey'], 'itemKey': meta['itemKey'],
             'priority': priority, 'expertFieldCodes': [field_code], 'evidence': meta['evidenceRefs'],
@@ -176,6 +187,8 @@ def generated_question(item: dict, field_code: str, files: dict | None = None,
 def feedback_body(feedback: dict | None) -> dict:
     fb = feedback or {}
     return {'summary': str(fb.get('summary') or ''),
+            'praiseShort': str(fb.get('praise_short') or fb.get('praiseShort') or '').strip(),
+            'improveShort': str(fb.get('improve_short') or fb.get('improveShort') or '').strip(),
             'numericIssues': [{'claim': str(i.get('claim') or ''), 'correct': str(i.get('correct') or ''),
                                'locator': str(i.get('locator') or '')}
                               for i in (fb.get('numeric_issues') or fb.get('numericIssues') or []) if i],

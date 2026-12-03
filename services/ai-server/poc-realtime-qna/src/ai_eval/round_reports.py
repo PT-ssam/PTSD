@@ -73,8 +73,9 @@ JUDGE_INDICATOR_SCHEMA = {
 COACHING_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     # NB: a property literally named "title" would be stripped by bedrock_schema_subset (keyword list).
-    'required': ['headline', 'feedback', 'model_answer', 'claims', 'evidence_refs'],
+    'required': ['headline', 'feedback', 'praise_short', 'improve_short', 'model_answer', 'claims', 'evidence_refs'],
     'properties': {'headline': {'type': 'string', 'minLength': 1}, 'feedback': {'type': 'string', 'minLength': 1},
+                   'praise_short': _STR, 'improve_short': _STR,
                    'model_answer': {'type': 'string', 'minLength': 1}, 'claims': {'type': 'array', 'items': _STR},
                    'evidence_refs': {'type': 'array', 'items': _EVIDENCE_REF}}}
 COACHING_AUDIT_SCHEMA = {
@@ -492,12 +493,11 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
                 scores = {**scores, 'accuracy': {'applicable': False, 'reason': PARTIAL_CLAIM_REASON}}
         return judge['key'], scores
 
-    with ThreadPoolExecutor(max_workers=len(judges), thread_name_prefix='round-judge') as pool:
+    with ThreadPoolExecutor(max_workers=max(1, len(judges)), thread_name_prefix='round-judge') as pool:
         raw = dict(pool.map(bind(one), judges))
     scored = {key: _off_topic_guard(value) for key, value in raw.items() if value is not None}
-    if len(scored) < 3:
-        raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(심사위원 {len(scored)}명만 응답).")
-    experts = [key for key in root.get('expert_roles') or [] if key in scored]
+    if not judges or len(scored) < len(judges):
+        raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(참여 심사위원 {len(judges)}명 중 {len(scored)}명만 응답).")
     scores, avg, exact = {}, {}, {}
     all_deferred = has_deferred and not scoreable_checks
     for ind in INDICATORS:
@@ -513,13 +513,8 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
             exact[ind] = None
             continue
         by_judge = {key: int(value[ind]['score']) for key, value in voters.items()}
-        try:
-            agg = aggregate_indicator_scores(by_judge, expert_keys=[k for k in experts if k in by_judge],
-                                             score_min=SCORE_MIN, score_max=SCORE_MAX, decimals=6)
-        except InsufficientJudges:
-            # 06 D1은 응답 위원 3명 미만을 채점 실패로 본다. 연습 회차는 위원 1~2명으로도 진행하므로
-            # 보고서를 실패시키지 않고 제외 없이 단순 평균을 쓴다.
-            agg = plain_indicator_mean(by_judge, decimals=6)
+        # 인원 수·모드(연습/실전) 구분 없이 참여 위원 전원 단순 평균으로 집계한다.
+        agg = plain_indicator_mean(by_judge, decimals=6)
         value = round_half_up_int(agg.avg)   # stored/returned: integer 1–10; exact mean kept only internally
         reasons = {key: value_[ind]['reason'] for key, value_ in sorted(scored.items())}
         # The shown reason: the (first) protected expert's; otherwise the judge closest to the average.
@@ -611,13 +606,16 @@ def coaching_result(current: dict, status: str, reason: str | None, revision: in
     if status != AuditStatus.PASS.value:
         audit_out['reason'] = reason
     return {'title': current['headline'].strip(), 'feedback': current['feedback'].strip(),
+            'praise_short': str(current.get('praise_short') or '').strip(),
+            'improve_short': str(current.get('improve_short') or '').strip(),
             'model_answer': current['model_answer'].strip(),
             'evidence_refs': _ground_refs(current['evidence_refs'], evidence), 'audit': audit_out}
 
 
 def coaching_failure(question_id: str, exc: Exception) -> dict:
     logger.error('coaching failed for %s: %s: %s', question_id, type(exc).__name__, exc)
-    return {'title': None, 'feedback': None, 'model_answer': None, 'evidence_refs': [],
+    return {'title': None, 'feedback': None, 'praise_short': '', 'improve_short': '',
+            'model_answer': None, 'evidence_refs': [],
             'audit': {'status': 'HUMAN_REVIEW', 'revisions': 0, 'reason': f'피드백 생성 실패: {type(exc).__name__}'}}
 
 
@@ -639,6 +637,48 @@ def _coach_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
     return coaching_result(current, verdict.status.value, verdict.reason, revision, evidence)
 
 
+_RICH_EVIDENCE_KEYS = (
+    'element_id', 'page', 'logical_page', 'bbox', 'char_start', 'char_end',
+    'source_type', 'be_chunk_id', 'be_file_id', 'file_name',
+)
+
+
+def _rehydrate_evidence(picked: list[dict], pool: list[dict]) -> list[dict]:
+    """코칭 LLM이 4키(file_id, source_type, locator, quote)로 반환한 근거에 원본 pool의 위치 메타를 복원한다."""
+    by_exact: dict[tuple, dict] = {}
+    by_flq: dict[tuple, dict] = {}
+    by_fq: dict[tuple, list[dict]] = {}
+    for ref in pool or []:
+        if not isinstance(ref, dict):
+            continue
+        exact = tuple(str(ref.get(k) or '') for k in R.EVIDENCE_KEYS)
+        flq = (str(ref.get('file_id') or ''), str(ref.get('locator') or ''), str(ref.get('quote') or ''))
+        fq = (str(ref.get('file_id') or ''), str(ref.get('quote') or ''))
+        by_exact.setdefault(exact, ref)
+        by_flq.setdefault(flq, ref)
+        by_fq.setdefault(fq, []).append(ref)
+
+    out = []
+    for ref in picked or []:
+        if not isinstance(ref, dict):
+            continue
+        exact = tuple(str(ref.get(k) or '') for k in R.EVIDENCE_KEYS)
+        flq = (str(ref.get('file_id') or ''), str(ref.get('locator') or ''), str(ref.get('quote') or ''))
+        fq = (str(ref.get('file_id') or ''), str(ref.get('quote') or ''))
+        source = by_exact.get(exact) or by_flq.get(flq)
+        if source is None:
+            candidates = by_fq.get(fq) or []
+            if len(candidates) == 1:
+                source = candidates[0]
+        merged = dict(ref)
+        if source is not None:
+            for k in (*_RICH_EVIDENCE_KEYS, 'section'):
+                if merged.get(k) is None and source.get(k) is not None:
+                    merged[k] = source[k]
+        out.append(merged)
+    return out
+
+
 def _evidence_out(refs: list[dict], names: dict[str, str], project_id: str | None = None) -> list[dict]:
     def section(ref):
         if ref.get('section') or not project_id or not ref.get('file_id'):
@@ -646,10 +686,20 @@ def _evidence_out(refs: list[dict], names: dict[str, str], project_id: str | Non
         from .proposals import evidence_section  # lazy: proposals imports round_reports for list summaries
         return evidence_section(project_id, str(ref['file_id']), str(ref.get('locator') or ''))
     # BE 청크의 fileId와 위치는 이미 원본 ID 기준이다.
-    return [dict(ref) if ref.get('be_chunk_id') is not None else
-            {'file_id': ref.get('file_id'), 'file_name': names.get(str(ref.get('file_id'))) or ref.get('file_name'),
-             'locator': ref.get('locator'), 'section': section(ref), 'quote': ref.get('quote')}
-            for ref in refs]
+    out = []
+    for ref in refs:
+        if ref.get('be_chunk_id') is not None:
+            out.append(dict(ref))
+            continue
+        item = {'file_id': ref.get('file_id'), 'file_name': names.get(str(ref.get('file_id'))) or ref.get('file_name'),
+                'locator': ref.get('locator'), 'section': section(ref), 'quote': ref.get('quote')}
+        for k in _RICH_EVIDENCE_KEYS:
+            if k == 'source_type' and not ref.get('be_file_id'):
+                continue
+            if k not in item and ref.get(k) is not None:
+                item[k] = ref[k]
+        out.append(item)
+    return out
 
 
 # ---------------------------------------------------------------- aggregation
@@ -797,6 +847,18 @@ def settle_round(round_id: str, owner: str | None) -> None:
     R.ensure_final_transcripts(round_id, owner)
 
 
+def _active_judges(state: dict) -> list[dict]:
+    """실제 회차에 참여한 위원만 반환한다(연습 practice.judge_keys · 일부 제외 seated 반영)."""
+    judges = [j for j in state.get('judges') or [] if isinstance(j, dict) and j.get('key')]
+    picked = state.get('seated') or (state.get('practice') or {}).get('judge_keys')
+    if picked:
+        wanted = set(picked)
+        filtered = [j for j in judges if j['key'] in wanted]
+        if filtered:
+            return filtered
+    return judges
+
+
 def prepare_report(round_id: str, owner: str | None, *, settle: bool = True) -> dict:
     """Stage 1: (optionally settle the round, then) build question threads and their evidence from saved state."""
     if settle:
@@ -807,7 +869,7 @@ def prepare_report(round_id: str, owner: str | None, *, settle: bool = True) -> 
     state = row['state']
     threads = build_threads(state)
     return {'round_id': round_id, 'project_id': row['project_id'], 'state': state, 'threads': threads,
-            'judges': state['judges'], 'items': {item.get('key'): item for item in state.get('evaluation_items') or []},
+            'judges': _active_judges(state), 'items': {item.get('key'): item for item in state.get('evaluation_items') or []},
             'evidence': {thread['root']['id']: _thread_evidence(thread, state.get('doc_namespace')) for thread in threads}}
 
 
@@ -823,15 +885,21 @@ def compose_report(ctx: dict, owner: str | None, results: dict[str, dict]) -> di
         result, coaching = results[root['id']]['scored'], results[root['id']]['coaching']
         kinds = [turn['kind'] for turn in thread['turns']]
         detail = root['criterion_key'].split('/', 1)[-1].strip()
-        evidence_refs = coaching['evidence_refs'] or [ref for ref in ctx['evidence'][root['id']]
-                                                      if ref in (root.get('evidence_refs') or [])][:3]
+        evidence_refs = (_rehydrate_evidence(coaching['evidence_refs'], ctx['evidence'][root['id']])
+                         if coaching['evidence_refs']
+                         else [ref for ref in ctx['evidence'][root['id']]
+                               if ref in (root.get('evidence_refs') or [])][:3])
         questions.append({
             'question_id': root['id'], 'no': thread['no'], 'title': coaching['title'] or detail,
+            'topic': root.get('topic') or None,
             'judge_key': root['asker'], 'item_key': root.get('item_key') if root.get('item_key') in items else None,
             'followup_count': kinds.count('FOLLOWUP'), 'interruption_count': kinds.count('INTERRUPTION'),
             'thread': thread['entries'], 'scores': result['scores'], 'avg': result['avg'],
             'evidence': _evidence_out(evidence_refs, names, ctx['project_id']),
-            'feedback': coaching['feedback'], 'model_answer': coaching['model_answer'], 'audit': coaching['audit']})
+            'feedback': coaching['feedback'],
+            'praise_short': str(coaching.get('praise_short') or '').strip(),
+            'improve_short': str(coaching.get('improve_short') or '').strip(),
+            'model_answer': coaching['model_answer'], 'audit': coaching['audit']})
         claims = results[root['id']].get('claims') or []
         questions[-1]['claim_checks'] = [
             {'claim': item['claim'], 'verdict': item['verdict'], 'reason': item['reason'],

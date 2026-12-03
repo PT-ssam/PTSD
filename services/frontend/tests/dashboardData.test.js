@@ -35,12 +35,12 @@ test('빈 목록은 0건과 null 요약을 반환한다', () => {
   assert.equal(summary.all.delta, null)
 })
 
-test('지표가 null이면 해당 없음으로 표시하고 나머지 지표로 평균을 계산한다', () => {
+test('지표가 null이면 '-'로 표시하고 나머지 지표로 평균을 계산한다', () => {
   const rows = normalizeSessionScores([
     { sessionId: '5', mode: 'REAL', roundNumber: 1, completedAt: '2026-11-30T02:00:00Z', metrics: { accuracy: null, logic: 8.0, persuasiveness: 9.0, attitude: 7.0 } },
   ])
   assert.equal(rows[0].metrics[0], null)
-  assert.equal(formatMetric(rows[0].metrics[0]), '해당 없음')
+  assert.equal(formatMetric(rows[0].metrics[0]), '-')
   assert.equal(formatMetric(rows[0].metrics[1]), '8.0')
   assert.equal(rows[0].average, 8.0)
 })

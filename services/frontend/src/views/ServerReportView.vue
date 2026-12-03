@@ -11,7 +11,7 @@
         <h2>평가 지표</h2>
         <dl class="report-metrics">
           <div v-for="[code, label] in metrics" :key="code">
-            <dt>{{ label }}</dt><dd>{{ result.report.summary?.[code] ?? '해당 없음' }}</dd>
+            <dt>{{ label }}</dt><dd>{{ result.report.summary?.[code] ?? '-' }}</dd>
           </div>
         </dl>
         <template v-if="result.report.questions?.length">

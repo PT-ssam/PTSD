@@ -11,6 +11,7 @@ public record ProjectSearchResponse(
         String projectId,
         String title,
         ProjectStatus status,
+        long analysisAttempt,
         String createdAt,
         String presentationAt,
         Map<ProjectFileType, Long> fileCounts,
@@ -25,11 +26,15 @@ public record ProjectSearchResponse(
         String lastSessionStartedAt,
         Score latestScore,
         Score previousScore,
-        ScoringSession scoringSession
+        ScoringSession scoringSession,
+        PausedSession pausedSession,
+        @lombok.With PreparationProgress preparationProgress
 ) {
     public record Score(String sessionId, long sessionNo, SessionMode mode, Metrics metrics, BigDecimal average) {}
 
     public record Metrics(BigDecimal accuracy, BigDecimal logic, BigDecimal persuasion, BigDecimal attitude) {}
 
     public record ScoringSession(String sessionId, long sessionNo, SessionMode mode, Integer progress) {}
+
+    public record PausedSession(String sessionId, long sessionNo, SessionMode mode, Integer elapsedSec) {}
 }

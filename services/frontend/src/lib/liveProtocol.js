@@ -12,6 +12,7 @@ export function initialState() {
     question: null, // { turnId, questionRef, personaId, kind, questionNo, text, audio }
     asked: [], // 받은 질문 기록(질문 번호 · 종류)
     finals: {}, judgments: {}, followups: 0, notice: null, ended: null, error: null,
+    resumedElapsedSec: null,
     utterance: null, // 재생 중인 TTS { utteranceId, turnId, sampleRateHz }
   }
 }
@@ -93,6 +94,15 @@ export function applyEvent(state, type, data = {}) {
       break
     case 'session.resumed':
       state.phase = state.question ? 'thinking' : 'ready'
+      state.sessionId = data.sessionId ?? state.sessionId
+      state.mode = data.mode || state.mode
+      if (Array.isArray(data.personas) && data.personas.length) state.personas = data.personas
+      if (data.totalMainQuestions != null) state.totalMain = data.totalMainQuestions
+      const askedList = Array.isArray(data.askedTurns) ? data.askedTurns : (Array.isArray(data.asked) ? data.asked : null)
+      if (askedList && !state.asked.length) {
+        state.asked = askedList.map((x) => ({ turnId: x.turnId, kind: x.kind || 'MAIN', questionNo: x.questionNo }))
+      }
+      if (typeof data.elapsedSec === 'number') state.resumedElapsedSec = data.elapsedSec
       break
     case 'session.ended':
       state.phase = 'ended'
@@ -118,6 +128,7 @@ export function applyEvent(state, type, data = {}) {
 
 // 연결이 닫혔을 때: 정상 종료 · 일시정지가 아니면 이유를 화면 문구로
 const CLOSE_TEXT = {
+  FIELD_DATA_CHANGED: '현장데이터가 변경됐습니다. 심사위원 구성을 다시 저장해 주세요.',
   SESSION_IN_USE: '다른 창에서 이미 진행 중인 회차입니다.',
   STREAM_FAILED: 'AI 서버와 연결하지 못했습니다.',
   RESUME_TIMEOUT: '이어서 하기 대기 시간이 지났습니다.',

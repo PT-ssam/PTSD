@@ -16,6 +16,7 @@ import org.springframework.web.reactive.socket.WebSocketSession;
 import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Sinks;
 import reactor.netty.channel.AbortedException;
 import tools.jackson.core.JacksonException;
@@ -64,6 +65,10 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .switchIfEmpty(Mono.error(new IllegalStateException("세션 인증 정보 없음")))
                 .flatMap(principal -> relaySession(browser, principal))
                 .onErrorResume(error -> {
+                    if (error instanceof ResponseStatusException response
+                            && SessionService.FIELD_DATA_CHANGED.equals(response.getReason())) {
+                        return closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason(SessionService.FIELD_DATA_CHANGED));
+                    }
                     // 예외 메시지나 접속 URL에 티켓이 들어갈 수 있어 예외 타입만 기록함
                     log.warn("세션 WebSocket 중계 실패 ({})", error.getClass().getSimpleName());
                     return closeIfOpen(browser, CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));

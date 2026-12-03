@@ -192,9 +192,56 @@ def public_judges(judges: list[dict]) -> list[dict]:
     return [{key: judge.get(key) for key in ('key', 'name', 'focus', 'base_role', 'item_keys', 'points')} for judge in judges]
 
 
+def _restore_be_evidence_refs(raw_refs) -> list[dict]:
+    """BE questions.metadata.meta.evidenceRefs(camelCase) → AI 내부 evidence_refs(snake_case) 복원."""
+    restored = []
+    for ref in raw_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        quote = str(ref.get('quote') or '').strip()
+        if not quote:
+            continue
+        file_id = str(ref.get('file_id') or ref.get('fileId') or '').strip()
+        element_id = str(ref.get('element_id') or ref.get('elementId') or '').strip() or None
+        locator = str(ref.get('locator') or element_id or '').strip()
+        item: dict[str, Any] = {
+            'file_id': file_id,
+            'source_type': str(ref.get('source_type') or ref.get('fileType') or '').strip(),
+            'locator': locator,
+            'quote': quote,
+        }
+        if element_id is not None:
+            item['element_id'] = element_id
+        if ref.get('page') is not None:
+            item['page'] = ref.get('page')
+        logical_page = ref.get('logical_page') if ref.get('logical_page') is not None else ref.get('logicalPage')
+        if logical_page is not None:
+            item['logical_page'] = logical_page
+        if isinstance(ref.get('bbox'), list) and len(ref['bbox']) == 4:
+            item['bbox'] = list(ref['bbox'])
+        char_start = ref.get('char_start') if ref.get('char_start') is not None else ref.get('charStart')
+        char_end = ref.get('char_end') if ref.get('char_end') is not None else ref.get('charEnd')
+        if char_start is not None:
+            item['char_start'] = char_start
+        if char_end is not None:
+            item['char_end'] = char_end
+        if ref.get('section'):
+            item['section'] = str(ref['section'])
+        if file_id and (ref.get('fileId') is not None or ref.get('be_file_id')):
+            item['be_file_id'] = True
+        restored.append(item)
+    return restored
+
+
 def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None,
-                    be_questions: list[dict] | None = None) -> list[dict]:
+                    be_questions: list[dict] | None = None,
+                    active_judges: list[dict] | None = None) -> list[dict]:
     raw_questions = analysis.get('questions') or []
+    alias_by_base: dict[str, list[str]] = {}
+    for judge in active_judges or []:
+        if isinstance(judge, dict) and judge.get('key'):
+            bkey = judge.get('base_judge_key') or judge['key']
+            alias_by_base.setdefault(bkey, []).append(judge['key'])
     if be_questions:
         from . import be_contract
         by_ref = {
@@ -209,22 +256,48 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             if not text:
                 continue
             meta = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+            nested = meta.get('meta') if isinstance(meta.get('meta'), dict) else {}
             ref = str(meta.get('questionRef') or '').strip()
             base = copy.deepcopy(by_ref[ref]) if ref and ref in by_ref else {}
             be_qid = str(row.get('questionId')) if row.get('questionId') is not None else None
             base['id'] = base.get('id') or ref or f'be-q-{be_qid or idx}'
             base['question_text'] = text
             base['be_question_id'] = be_qid
+            be_pid = row.get('be_persona_id')
+            if be_pid is None and row.get('personaId') is not None:
+                pid_text = str(row.get('personaId'))
+                be_pid = int(pid_text) if pid_text.isdigit() else pid_text
+            if be_pid is not None:
+                base['be_persona_id'] = be_pid
             if ref:
                 base['question_ref'] = ref
             if row.get('priority') is not None:
                 base['priority'] = row['priority']
-            jkey = row.get('judge_key') or meta.get('judgeKey')
+            item_key = base.get('item_key') or meta.get('itemKey') or nested.get('itemKey')
+            if isinstance(item_key, str) and item_key.strip():
+                base['item_key'] = item_key.strip()
+            criterion_key = base.get('criterion_key') or meta.get('criterionKey') or nested.get('criterionKey')
+            if isinstance(criterion_key, str) and criterion_key.strip():
+                base['criterion_key'] = criterion_key.strip()
+            topic = meta.get('topic') or nested.get('topic') or base.get('topic')
+            if isinstance(topic, str) and topic.strip():
+                base['topic'] = topic.strip()[:25]
+            crosswalk_id = base.get('crosswalk_id') or meta.get('crosswalkId') or nested.get('crosswalkId')
+            if isinstance(crosswalk_id, str) and crosswalk_id.strip():
+                base['crosswalk_id'] = crosswalk_id.strip()
+            if not base.get('gap') and isinstance(nested.get('gap'), dict):
+                base['gap'] = copy.deepcopy(nested['gap'])
+            jkey = row.get('judge_key') or meta.get('judgeKey') or nested.get('judgeKey')
             if jkey and jkey in judge_keys:
                 base['asker'] = jkey
                 if jkey not in (base.get('expert_roles') or []):
                     base['expert_roles'] = [jkey, *(base.get('expert_roles') or [])]
-            if not evidence4(base.get('evidence_refs')):
+            raw_ev = nested.get('evidenceRefs') or meta.get('evidenceRefs') or meta.get('evidence')
+            restored_ev = _restore_be_evidence_refs(raw_ev)
+            if restored_ev:
+                # 같은 questionRef가 기존 analysis 풀에 있더라도 BE에 저장된 검증 근거(fileId·elementId·page)를 우선한다.
+                base['evidence_refs'] = restored_ev
+            elif not evidence4(base.get('evidence_refs')):
                 base['evidence_refs'] = [{'source': 'be_questions', 'quote': text[:120]}]
             merged.append(base)
         raw_questions = merged
@@ -238,10 +311,16 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             continue
         item = copy.deepcopy(raw)
         item['criterion_key'] = str(item.get('criterion_key') or f"기타/{item['id']}")
-        experts = [key for key in item.get('expert_roles') or [] if key in judge_keys]
-        item['expert_roles'] = experts
+        expanded_experts: list[str] = []
+        for key in item.get('expert_roles') or []:
+            if key in judge_keys and key not in expanded_experts:
+                expanded_experts.append(key)
+            for alias in alias_by_base.get(key) or []:
+                if alias in judge_keys and alias not in expanded_experts:
+                    expanded_experts.append(alias)
+        item['expert_roles'] = expanded_experts
         if item.get('asker') not in judge_keys:
-            item['asker'] = experts[0] if experts else judge_keys[0]
+            item['asker'] = expanded_experts[0] if expanded_experts else judge_keys[0]
         try:
             item['priority'] = min(5, max(1, int(item.get('priority') or 3)))
         except (TypeError, ValueError):
@@ -313,7 +392,7 @@ def _add_turn(state: dict, *, kind: str, question: dict, text: str | None = None
             'judge_key': judge_key or question['asker'], 'text': text or question['question_text'],
             'parent_turn_id': parent_turn_id, 'interrupt_reason': reason, 'answer': None, 'judgment': None,
             'question_no': question_no, 'seq': _next_seq(state), 'asked_at': _now()}
-    modes.decorate_turn(state, turn)   # custom mode: `spoken_text` (persona wording); `text` stays the original
+    modes.decorate_turn(state, turn, question)   # cushion phrase → `lead_in` · `spoken_text`; `text` stays the original
     state['turns'].append(turn)
     state['counts'] = counts(state)
     state['current_turn_id'] = turn['id']
@@ -443,8 +522,7 @@ def wait_prefetch(timeout: float | None = None) -> None:
 def _speech(question: dict | None, judge_key: str | None = None, round_id: str | None = None) -> tuple | None:
     if not question:
         return None
-    return modes.speech_item(round_id, question['question_text'], judge_key or question.get('asker'),
-                             seed=str(question.get('id') or ''))
+    return modes.speech_item(round_id, question['question_text'], judge_key or question.get('asker'))
 
 
 # ---------------------------------------------------------------- vectors / evidence
@@ -805,7 +883,7 @@ def _prepare_voice_part(round_id: str, owner: str | None, part: dict, turn_id: s
     part['stt'] = {'live': dict(live_stt or {})}
     if not wav:
         return None
-    meta = turn_audio.describe(round_id, part['seq'], turn_id, len(wav))
+    meta = turn_audio.describe(round_id, part['seq'], turn_id, len(wav), duration_ms=turn_audio.wav_duration_ms(wav))
     if meta is not None:
         part['audio'] = meta
     if voice_final_stt() != 'off':
@@ -1485,21 +1563,43 @@ def start_round(project_id: str, owner: str | None, options: dict | None = None)
         raise RoundConflict('심사위원 구성이 없어 연습을 시작할 수 없습니다. 제안서를 다시 분석해 주세요.')
     store = _store()
     store.ping()  # a configured Redis that is down fails here (503), never silently
-    judge_keys = [judge['key'] for judge in judges]
-    mode_state = modes.prepare_round(analysis, options)   # 실전(default) · 커스텀 · 연습; ValueError → 422
+    all_judge_keys = [judge['key'] for judge in judges]
+    participant_judges = [
+        copy.deepcopy(j) for j in ((options or {}).get('participant_judges') or [])
+        if isinstance(j, dict) and j.get('key')
+    ]
+    active_judges = participant_judges if participant_judges else copy.deepcopy(judges)
+    active_keys = [judge['key'] for judge in active_judges]
+    pool_judge_keys = list(dict.fromkeys([*all_judge_keys, *active_keys]))
+    pooled = _pool_questions(
+        analysis, pool_judge_keys, project_id, (options or {}).get('be_questions'),
+        active_judges=participant_judges or None,
+    )
+    if participant_judges:
+        effective_analysis = {**analysis, 'judges': active_judges, 'questions': pooled}
+    else:
+        effective_analysis = analysis
+    mode_state = modes.prepare_round(effective_analysis, options)   # 실전(default) · 커스텀 · 연습; ValueError → 422
+    persona_by_judge = dict((options or {}).get('persona_by_judge') or {})
+    for j in active_judges:
+        if j.get('persona_id') is not None:
+            persona_by_judge.setdefault(j['key'], j['persona_id'])
     previous = list_rounds(project_id, owner)
     round_id = str(uuid.uuid4())
     state = {'kind': 'round', 'round_id': round_id, 'project_id': project_id,
              'round_no': max([item['state'].get('round_no') or 0 for item in previous] or [0]) + 1,
              'status': 'IN_PROGRESS', 'started_at': _now(), 'ended_at': None, 'duration_sec': None,
              'time_limit_sec': TIME_LIMIT_SEC, 'end_reason': None,
-             'judges': copy.deepcopy(judges), 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
+             'judges': active_judges, 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
              'doc_namespace': analysis.get('doc_namespace'),
-             'questions': _pool_questions(analysis, judge_keys, project_id, (options or {}).get('be_questions')), 'question_status': {}, 'propagations': [],
+             'questions': pooled, 'question_status': {}, 'propagations': [],
              'pipeline': analysis.get('pipeline', 'legacy'), 'agent_followups': {},
              'failure_counts': {}, 'turns': [], 'current_turn_id': None, 'pending_return': None,
              'counts': {'questions': 0, 'followups': 0, 'interruptions': 0},
              'report_progress': 0, 'report_stage': None, 'report_error': None, 'turn_seq': 0, 'seq': 0,
+             **({'persona_by_judge': persona_by_judge} if persona_by_judge else {}),
+             **({'participant_persona_ids': [j['persona_id'] for j in active_judges if j.get('persona_id') is not None]}
+                if participant_judges else {}),
              **mode_state}
     state['questions'] = modes.filter_questions(state['questions'], mode_state)
     modes.remember(round_id, state)
@@ -1576,6 +1676,11 @@ def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: s
         audio_file = None if voice else _save_audio(round_id, turn_id, audio)
         part = _record_answer(state, turn, transcript.strip(), duration_sec, audio_file)
         audio_bytes = audio[2] if audio_file else None
+        if audio_bytes:
+            from . import turn_audio
+            wav_ms = turn_audio.wav_duration_ms(audio_bytes)
+            if wav_ms is not None:
+                part['audio_duration_ms'] = wav_ms
         if audio_file and _final_stt_enabled():
             part['final_stt'] = 'pending'
         if voice:
@@ -1749,6 +1854,38 @@ def answered_count(state: dict) -> int:
     return sum(1 for turn in state['turns'] if turn['kind'] in ASKED_KINDS and turn_answered(turn))
 
 
+def pause_round(round_id: str, owner: str | None, *, elapsed_sec: float) -> None:
+    """일시정지 시점의 누적 진행 시간(초)을 라운드 상태에 기록해 종료 시 정지 시간이 합산되지 않게 한다."""
+    with round_lock(round_id):
+        state = _require_active(get_round(round_id, owner))
+        state['accumulated_elapsed_sec'] = round(max(0.0, float(elapsed_sec or 0.0)), 1)
+        state['paused_at'] = _now()
+        state['resumed_at'] = None
+        _write_state(round_id, owner, state)
+
+
+def resume_round(round_id: str, owner: str | None, *, elapsed_sec: float | None = None) -> None:
+    """이어하기 시점의 누적 진행 시간(초)과 재개 시각을 라운드 상태에 기록한다."""
+    with round_lock(round_id):
+        state = _require_active(get_round(round_id, owner))
+        if elapsed_sec is not None:
+            state['accumulated_elapsed_sec'] = round(max(0.0, float(elapsed_sec)), 1)
+        state['paused_at'] = None
+        state['resumed_at'] = _now()
+        _write_state(round_id, owner, state)
+
+
+def _active_elapsed_sec(state: dict, ended: datetime) -> float:
+    """일시정지·이탈 시간을 제외한 실제 진행 시간(초)을 계산한다."""
+    if state.get('paused_at'):
+        return max(0.0, float(state.get('accumulated_elapsed_sec') or 0.0))
+    if state.get('resumed_at'):
+        base = max(0.0, float(state.get('accumulated_elapsed_sec') or 0.0))
+        resumed = datetime.fromisoformat(state['resumed_at'])
+        return base + max(0.0, (ended - resumed).total_seconds())
+    return max(0.0, (ended - datetime.fromisoformat(state['started_at'])).total_seconds())
+
+
 def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, reason: str,
               report_runner: Callable[[str, str | None], None] | None = None) -> dict:
     with round_lock(round_id):
@@ -1762,10 +1899,10 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
                 # Nothing to evaluate: keep the round open (the user may continue or delete it).
                 raise RoundConflict('아직 답변한 질문이 없어 평가 보고서를 만들 수 없습니다. 질문에 한 번 이상 답변한 뒤 끝내 주세요.')
             ended = datetime.now(timezone.utc)
-            elapsed = (ended - datetime.fromisoformat(state['started_at'])).total_seconds()
+            elapsed = _active_elapsed_sec(state, ended)
             state.update({'ended_at': ended.isoformat(timespec='seconds'), 'end_reason': reason,
-                          'duration_sec': round(float(duration_sec if duration_sec is not None else elapsed), 1),
-                          'current_turn_id': None, 'pending_return': None})
+                          'duration_sec': round(max(0.0, float(duration_sec if duration_sec is not None else elapsed)), 1),
+                          'paused_at': None, 'current_turn_id': None, 'pending_return': None})
             start_job = True
         elif state['status'] in ('ENDED', 'REPORT_FAILED'):
             start_job = True  # retry a failed or never-started report

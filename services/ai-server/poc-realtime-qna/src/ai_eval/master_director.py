@@ -9,11 +9,13 @@ master_panel.py 가 분석 단계에서 위원을 편성하고 질문 세트를 
   - 이벤트: QUESTION(본 질문) · FOLLOWUP(꼬리질문) · INTERRUPTION(끼어들기) · BRIDGE
   - 압박 단계: 같은 위원 질문에 '불충분'으로 판정된 답변 수(0 · 1 · 2+). 공격형 위원은 단계마다 감정이 올라간다.
 출력(Delivery)
-  - mood: ElevenLabs v3 감정(elevenlabs_tts.MOOD_TAGS, 11/25 tools/elevenlabs_tts_cases 실험의 태그)
+  - mood: ElevenLabs 감정 태그(elevenlabs_tts.MOOD_TAGS, 11/25 v3 실험의 태그를 v4 계열에서도 그대로 쓴다)
   - speed · stability: ElevenLabs voice_settings (끼어들기는 빠르게, 격앙일수록 안정도를 낮춰 감정 폭을 키운다)
-  - lead_in: 끼어들기 첫마디("아니, 잠깐만요!" …). 정중한 존댓말은 유지한다(욕설·비하 없음).
+    v4 계열은 speed 를 쓰지 않아 보내지 않는다(elevenlabs_tts.supports_speed). speed 는 OpenAI 대체 TTS 말투 지시에는 그대로 반영된다.
+  - lead_in: 이 발화의 쿠션어(첫마디). 여기서 고르지 않는다 — cushions.py 가 턴을 만들 때 정해 turn['lead_in'] 에
+    남기고, session_turns 가 그 값을 기록용으로 채운다(끼어들기 첫마디도 cushions.py 의 압박 단계별 목록).
 
-감정이 있는 발화는 ELEVENLABS_EMOTION_MODEL(예: eleven_v3)로, 중립은 빠른 기본 모델(flash)로 합성한다.
+감정이 있는 발화는 ELEVENLABS_EMOTION_MODEL(예: eleven_v4_turbo)로, 중립은 ELEVENLABS_MODEL 로 합성한다.
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ class Delivery:
     mood: str
     speed: float = 1.0
     stability: float = 0.5
-    lead_in: str = ''
+    lead_in: str = ''          # session_turns 가 turn['lead_in'] 으로 채운다(기록용)
     level: int = 0
 
     def as_dict(self) -> dict:
@@ -49,13 +51,11 @@ _PLAN = {
     ('neutral', 'FOLLOWUP'): [('firm', 1.0, 0.5), ('firm', 1.03, 0.45), ('skeptical', 1.05, 0.4)],
     ('neutral', 'INTERRUPTION'): [('urgent', 1.12, 0.4)] * 3,
     ('hostile', 'QUESTION'): [('skeptical', 1.0, 0.4), ('skeptical', 1.03, 0.4), ('pressing', 1.05, 0.35)],
-    ('hostile', 'FOLLOWUP'): [('pressing', 1.05, 0.35), ('frustrated', 1.08, 0.3), ('angry', 1.1, 0.3)],
-    ('hostile', 'INTERRUPTION'): [('angry', 1.15, 0.3), ('angry', 1.18, 0.28), ('angry', 1.2, 0.25)],
-}
-_LEAD_INS = {
-    ('friendly', 'INTERRUPTION'): '말씀 중에 죄송합니다만, ',
-    ('neutral', 'INTERRUPTION'): '잠깐만요, ',
-    ('hostile', 'INTERRUPTION'): '아니, 잠깐만요! ',
+    # 공격형은 의심하고 딴지 거는 말투(pressing = [annoyed] + 한숨)가 기본이고, 화(angry)는 불충분한 답변이 2번 이상
+    # 쌓인 뒤 말을 끊을 때만 낸다(12/2 v4 Turbo 청취로 결정). 압박 단계는 회차 동안 내려가지 않으므로 꼬리질문에 angry 를
+    # 두면 그 뒤 꼬리질문이 계속 화난 말투가 된다 → 드물게 나오는 끼어들기에만 둔다. frustrated 는 어색해서 쓰지 않는다.
+    ('hostile', 'FOLLOWUP'): [('pressing', 1.05, 0.35), ('pressing', 1.08, 0.3), ('pressing', 1.1, 0.3)],
+    ('hostile', 'INTERRUPTION'): [('pressing', 1.15, 0.3), ('pressing', 1.18, 0.28), ('angry', 1.2, 0.25)],
 }
 _TURN_EVENT = {'QUESTION': 'QUESTION', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION', 'BRIDGE': 'BRIDGE'}
 
@@ -87,8 +87,7 @@ def direct(state: dict | None, *, judge_key: str | None, event: str) -> Delivery
     level = pressure_level(state, judge_key)
     plan = _PLAN.get((attitude, event)) or _PLAN[(attitude, 'QUESTION')]
     mood, speed, stability = plan[min(level, len(plan) - 1)]
-    return Delivery(event=event, attitude=attitude, mood=mood, speed=speed, stability=stability,
-                    lead_in=_LEAD_INS.get((attitude, event), ''), level=level)
+    return Delivery(event=event, attitude=attitude, mood=mood, speed=speed, stability=stability, level=level)
 
 
 def direct_turn(state: dict | None, turn: dict) -> Delivery:

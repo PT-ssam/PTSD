@@ -26,7 +26,6 @@ import java.util.Set;
 @ConditionalOnProperty(prefix = "app.evaluation-jobs.dispatch", name = "enabled", havingValue = "true")
 public class EvaluationJobReconciler {
     private static final int CONCURRENCY = 4;
-    private static final Duration LOOKUP_INTERVAL = Duration.ofMinutes(1);
     private static final Set<String> LOOKUP_STATUSES = Set.of("QUEUED", "RUNNING", "SUCCEEDED", "FAILED");
     private final EvaluationJobRepository jobs;
     private final EvaluationJobResultService results;
@@ -44,7 +43,8 @@ public class EvaluationJobReconciler {
 
     @Scheduled(fixedDelay = 5000)
     public Mono<Void> recover() {
-        return Mono.defer(() -> jobs.claimLookups(CONCURRENCY, EvaluationJobDispatcher.MAX_DISPATCH_ATTEMPTS, LOOKUP_INTERVAL)
+        return Mono.defer(() -> jobs.claimLookups(CONCURRENCY, EvaluationJobDispatcher.MAX_DISPATCH_ATTEMPTS,
+                        EvaluationJobDispatcher.ACTIVE_LOOKUP_DELAY, EvaluationJobDispatcher.UNCERTAIN_LOOKUP_DELAY)
                 .collectList().flatMapMany(Flux::fromIterable)
                 .flatMap(claim -> lookup(claim).onErrorResume(error -> {
                     log.warn("평가 작업 조회 실패 jobId={} exception={}", claim.jobId(), error.getClass().getSimpleName());
@@ -132,11 +132,29 @@ public class EvaluationJobReconciler {
     }
 
     private Mono<Void> applyLookup(EvaluationJobClaim claim, JsonNode body, String status) {
+        Integer percent = readProgress(body.path("progress"));
         return switch (status) {
-            case "QUEUED", "RUNNING" -> jobs.markFound(claim, readHeartbeat(body.path("heartbeatAt")));
-            case "SUCCEEDED", "FAILED" -> results.applyRecovered(claim, body);
+            case "QUEUED", "RUNNING" -> jobs.markFound(claim, readHeartbeat(body.path("heartbeatAt")), percent);
+            case "SUCCEEDED" -> results.applyRecovered(claim, body).onErrorResume(error -> percent == null
+                    ? Mono.error(error)
+                    : jobs.markFound(claim, null, percent).onErrorComplete().then(Mono.error(error)));
+            case "FAILED" -> results.applyRecovered(claim, body);
             default -> Mono.error(new IllegalStateException("알 수 없는 AI 평가 작업 상태"));
         };
+    }
+
+    private static Integer readProgress(JsonNode progress) {
+        JsonNode done = progress.path("done");
+        JsonNode total = progress.path("total");
+        if (!done.isIntegralNumber() || !done.canConvertToInt() || !total.isIntegralNumber() || !total.canConvertToInt()) {
+            return null;
+        }
+        int completed = done.asInt();
+        int count = total.asInt();
+        if (count <= 0 || completed < 0 || completed > count) {
+            return null;
+        }
+        return (int) Math.min(99, 100L * completed / count);
     }
 
     private static OffsetDateTime readHeartbeat(JsonNode heartbeat) {

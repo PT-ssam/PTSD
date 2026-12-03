@@ -3,6 +3,12 @@
 `schema.sql`이 기준 스키마다. 기존 dev DB가 기준 스키마와 일치하면 버전 0으로 baseline을 등록한다.
 Flyway가 적용하는 변경은 `V001__repair_initial_persona_project_status.sql`부터 이 경로에 둔다.
 
+## 활성 제안 이름 중복 점검
+
+V014 배포 전에 주 DB에서 [활성 제안 이름 중복 점검](../maintenance/check-active-project-title-duplicates.sql)을 읽기 전용으로 실행한다. 결과가 있으면 제안 ID를 기준으로 소유자와 제목 변경을 확인한 뒤 다시 점검한다. 마이그레이션의 유니크 인덱스 생성이 최종 중복 여부를 검사한다.
+
+dev에서는 `V013`과 `V013_291`을 순서대로 적용한 뒤 `V014`를 적용한다. Flyway를 사용하지 않는 환경에서는 새 BE 배포 전에 V014의 SQL을 적용한다.
+
 ## 기존 회차 질문 연결
 
 V009 적용 후 [회차 질문 백필](../maintenance/backfill-session-question-ids.sql)을 주 DB에서 별도 실행한다.

@@ -3,17 +3,18 @@ import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
 import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
 import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
+import { canRetryFailure } from './failureDetail.js'
 import { LIVE } from './mode.js'
-import { documentProgress } from './projectProgress.js'
+import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
 import { prepView } from './prepProgress.js'
 import { loadLivePrep } from './livePanel.js'
 import { auth as authApi, clearAuth, projects as projectApi } from './api.js'
-import { seedFieldData } from './fieldData.js'
 
 // 목업 모드와 백엔드 연결 모드는 브라우저 저장 키를 나눔 (서로의 데이터를 덮어쓰지 않게)
 const KEY = LIVE ? 'ptsd-live-v1' : 'ptsd-state-v1'
+const RETIRED_FIELD_DATA_IDS = new Set(['fd1', 'fd2'])
 // 시안 데이터 판. 올리면 저장된 제안 · 연습 기록을 처음 상태로 되돌립니다 (계정은 유지).
-const DATA_VER = 45 // 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
+const DATA_VER = 46 // 46: 기록이 아주 많은 예시(◇◇원 연습 40 · 실전 12, 심사위원 10인) · 현장데이터 예시 3건(12/2) · 45: 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
 // 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
@@ -51,7 +52,7 @@ function mk(tplKey, list) {
   const base = defaultPanel(tpl) // 자료 분석 때 RFP 평가 항목으로 만든 기본 구성 (모든 회차가 같은 얼굴)
   const out = list.map(([mode, at, dur, cats = [], stances = {}], i) => {
     const n = seq[mode] // 이 회차 전까지의 같은 모드 회차 수
-    // 실전: RFP 기반 기본 위원 그대로(우호도만 회차마다 다르게) / 연습: 회차마다 세부 분야 · 직책 · 얼굴 · 인원을 조금씩 바꿔 기록이 서로 달라 보이게
+    // 실전: RFP 기반 기본 위원 그대로(우호도만 회차마다 다르게) / 연습: 회차마다 세부분야 · 직책 · 얼굴 · 인원을 조금씩 바꿔 기록이 서로 달라 보이게
     const full = mode === 'real' ? clone(base).map((j) => ({ ...j, stance: stances[j.key] || '중립', affinityCode: affinityCodeOf({ stance: stances[j.key] || '중립' }) })) : base
       .filter((j, idx) => !(n % 3 === 2 && idx === base.length - 1 && !cats.includes(j.key)))
       .map((j, idx) => {
@@ -70,6 +71,50 @@ function mk(tplKey, list) {
   // base: 기본값(최적 구성) / prep: 다음 회차를 열 때 보이는 구성 = 직전 회차의 전체 구성
   out.extra = { base: clone(base), prep: out.length ? { panel: clone(out.at(-1).setup.full), progress: 100 } : undefined }
   return out
+}
+// 기록이 아주 많을 때 보기용(12/2): 심사위원 10인(기본 5인 × 2, 직책 · 우호도 · 얼굴만 다르게) · 연습 nP회 · 실전 nR회
+function mkBig(tplKey, nP, nR) {
+  const tpl = TEMPLATES[tplKey]
+  const base = defaultPanel(tpl)
+  const ST = ['중립', '우호', '공격']
+  const panel = [...base, ...base].map((j, i) => {
+    const stance = ST[(i * 2 + 1) % 3]
+    return { ...j, id: `big${i}`, sub: subsOf(j.key)[i < 5 ? 0 : 1] || j.sub, rank: RANKS[(i + 1) % RANKS.length], avatarId: FACE_IDS[(i * 3) % FACE_IDS.length], stance, affinityCode: affinityCodeOf({ stance }) }
+  })
+  const list = [
+    ...Array.from({ length: nP }, (_, k) => ['practice', ago(70 - Math.floor(k * 1.6), 10 + (k % 8), 0), 1500 + (k % 5) * 60]),
+    ...Array.from({ length: nR }, (_, k) => ['real', ago(66 - k * 5, 15, 0), 1750]),
+  ].sort((a, b) => a[1] - b[1])
+  const seq = { practice: 0, real: 0 }
+  const out = list.map(([mode, at, dur], i) => ({ no: i + 1, mode, seq: ++seq[mode], at, dur, report: 100, counts: { q: 6, tail: 2, intr: 1 }, setup: { cats: [], panel, full: panel } }))
+  out.extra = { base: JSON.parse(JSON.stringify(base)), prep: { panel: JSON.parse(JSON.stringify(panel)), progress: 100 } }
+  return out
+}
+// 현장데이터 예시 3건 (심사위원 설정에서 분야별 연결을 바로 해 볼 수 있게)
+function seedFieldData() {
+  const mkd = (id, name, days, result, src, qa) => {
+    const q = qa.map(([field, sourceType, text, a]) => ({ field, sourceType, q: text, a }))
+    return { id, name, sourceProjectId: src, at: Date.now() - days * DAY, status: 'ready', result, qa: q, extracted: q.length, personaFieldIds: [...new Set(q.map((x) => x.field))] }
+  }
+  return [
+    mkd('fdsA', '○○공사 통합 데이터 허브 구축 (2024 실제 심사)', 30, 'win', 'p1', [
+      ['기술', 'REVIEW', '병행 운영 기간에 데이터 정합성은 어떻게 보장합니까?', '이중 적재 후 매일 대사 결과를 리포트로 공유합니다.'],
+      ['기술', 'REVIEW', '클라우드 LLM 호출 시 내부 데이터가 외부로 나가지 않습니까?', '망연계 게이트웨이에서 마스킹 후 전송하고 원문은 저장하지 않습니다.'],
+      ['수행', 'REVIEW', '망분리 구간의 접근 통제는 어떻게 합니까?', '전용 게이트웨이와 2단계 인증으로만 접근합니다.'],
+      ['수행', 'REVIEW', '개인정보 가명처리 기준은 무엇입니까?', '개인정보보호위원회 가명정보 처리 가이드라인을 따릅니다.'],
+      ['재무', 'REVIEW', '클라우드 사용료 산정 근거를 설명해 주세요.', '3년 사용량 추정치에 단가표를 곱해 산정했습니다.'],
+      ['운영', 'REVIEW', '장애 발생 시 복구 목표 시간은 얼마입니까?', '핵심 서비스 기준 RTO 4시간, RPO 1시간입니다.']]),
+    mkd('fdsB', '△△시 스마트시티 발표 리허설', 12, 'unknown', 'p2', [
+      ['사업', 'REHEARSAL', '이 사업이 시민에게 주는 효과를 숫자로 말해 주세요.', '민원 처리 시간을 평균 30% 줄입니다.'],
+      ['사업', 'REHEARSAL', '타 지자체 사례와 다른 점은 무엇입니까?', ''],
+      ['기술', 'REHEARSAL', 'CCTV 영상 분석은 어디에서 처리합니까?', '엣지 장비에서 1차 분석 후 관제 센터로 보냅니다.'],
+      ['운영', 'REHEARSAL', '유지보수 인력은 몇 명이 상주합니까?', '2명 상주, 야간에는 원격 대응합니다.']]),
+    mkd('fdsC', '◇◇원 클라우드 전환 (2023 탈락)', 90, 'lose', null, [
+      ['재무', 'REVIEW', '단계별 대금 지급 조건은 어떻게 됩니까?', '착수 30%, 중간 40%, 완료 30%입니다.'],
+      ['재무', 'REVIEW', '투입 인력 수가 제안서와 다른 이유는 무엇입니까?', ''],
+      ['수행', 'REVIEW', '이관 중 서비스 중단 시간은 얼마나 됩니까?', '주말 야간 4시간 이내로 계획했습니다.'],
+      ['사업', 'REVIEW', '발주기관의 기존 시스템과 어떻게 연계합니까?', '표준 API로 단계적으로 연계합니다.']]),
+  ]
 }
 const panelsFrom = (sessions) => {
   const out = []
@@ -99,12 +144,9 @@ function seedEvents() {
 // 예전 모양(date · time · kind) 일정을 기간 모양으로
 const fixEvent = (e) => (e.start ? e : { id: e.id, pid: e.pid || '', title: e.title, start: e.date, end: e.date, allDay: !e.time, t1: e.time || '', t2: '' })
 
-// 현장데이터(도입 전 보유 데이터) · 공통 연결 · 알림 예시 (목업만, 11/30). 처음 여는 브라우저(seed)와 예전 저장분(migrate) 모두에 넣음
-//   백엔드 연결 모드는 알림·현장데이터를 서버에서 조회하므로 예시를 넣지 않음
+// 알림 예시는 목업 모드에서만 넣는다.
 function addMockExtras(st) {
   if (LIVE) return st
-  if (!st.fieldSeeded) { st.fieldData = [...seedFieldData(), ...(st.fieldData || [])]; st.fieldSeeded = true }
-  st.dataCommon ||= ['fd1']
   if (st.notiSeeded !== 2) { st.notis = seedNotis(st.proposals || []); st.notiSeeded = 2 } // 11/30: 안 읽은 알림 7개로 다시 (숫자 배지 확인용)
   return st
 }
@@ -130,6 +172,7 @@ function seed() {
     ['real', ago(1, 10, 0), 1790, [], { 수행: '공격', 재무: '공격', 기술: '우호', 사업: '우호' }],
   ])
   const p2s = mk('B', [['practice', ago(3, 14, 0), 1790]])
+  const p3s = mkBig('B', 40, 12) // 기록이 아주 많을 때
   return {
     ver: DATA_VER,
     users: DEMO_USERS.map((u) => ({ ...u, createdAt: Date.now() })),
@@ -142,6 +185,7 @@ function seed() {
     cats: seedCats(),
     presCat: seedPres(),
     library: seedLibrary(), libSeeded: true, // 심사위원 구성 라이브러리(목업 예시)
+    fieldData: seedFieldData(), // 현장데이터 예시 3건
     proposals: [
       {
         id: 'p1', name: '○○공단 차세대 데이터 플랫폼', date: plusDays(2), dOff: 2, template: 'A', status: 'ready', progress: 100,
@@ -173,7 +217,7 @@ function seed() {
           qa: [], // 예상 Q&A는 선택
           deck: [{ name: '클라우드전환_발표.pptx', meta: 'PPTX · 18장' }],
         },
-        sessions: [], panels: [], run: null, createdAt: ago(4, 9, 0),
+        sessions: p3s, panels: panelsFrom(p3s), ...p3s.extra, run: null, createdAt: ago(80, 9, 0),
       },
       {
         id: 'p4', name: '□□청 민원 AI 상담', date: plusDays(22), dOff: 22, template: null, status: 'analyzing', progress: 46,
@@ -204,6 +248,7 @@ function migrate(st) {
     // 시험하다 남은 '멈춘 회차' 같은 기록을 지우고 시안 처음 상태로
     st.proposals = seed().proposals
     st.trash = []
+    if (!(st.fieldData || []).length) st.fieldData = seedFieldData() // 현장데이터가 비어 있으면 예시 3건
     // 시험하며 추가한 제안(위에서 예시 제안으로 교체)과 직접 추가한 일정 항목만 뺌.
     // 일정은 그대로 두되, 빠진 항목으로 넣은 일정만 함께 뺌 (기본 '일정' 항목 · 발표 이름/색은 유지)
     const added = (st.cats || []).filter((c) => c.id !== 'ev').map((c) => c.id)
@@ -247,6 +292,27 @@ function migrate(st) {
   if (!st.events.some((e) => e.cat === 'etc')) st.cats = st.cats.filter((c) => c.id !== 'etc')
   for (const e of st.events) e.cat ||= 'ev'
   st.trash ||= []
+  if (!LIVE) {
+    // 이전 목업의 샘플 자료와 해당 샘플을 가리키는 알림·공통 연결을 정리한다.
+    st.fieldData = (st.fieldData || []).filter(data => !RETIRED_FIELD_DATA_IDS.has(data.id))
+    // 회차는 지울 수 없게 바뀜(12/2): 삭제 내역에 있던 회차는 제안으로 되돌림 (제안도 지웠으면 그 제안 안으로)
+    for (const t of (st.trash || []).filter((x) => x.kind === 'session')) {
+      const p = (st.proposals || []).find((x) => x.id === t.pid) || (st.trash || []).find((x) => !x.kind && x.id === t.pid)
+      if (p && !p.sessions.some((x) => x.no === t.session.no)) p.sessions = [...p.sessions, t.session].sort((a, b) => a.no - b.no)
+    }
+    st.trash = (st.trash || []).filter((x) => x.kind !== 'session')
+    // 현장데이터를 백엔드와 같은 모양으로 (12/2, PR #148): 공통 연결은 없앰, 예전 자료(파일 · 결과 등)는 질문만 남김
+    delete st.dataCommon
+    st.fieldData = st.fieldData.map((d) => (d.personaFieldIds ? d : {
+      id: d.id, name: d.name, sourceProjectId: null, at: d.at || Date.now(), status: 'ready', personaFieldIds: [],
+      qa: (d.qa || []).filter((x) => x.q?.trim()).map((x) => ({ q: x.q, a: x.a || '', field: '', sourceType: 'REVIEW' })),
+      extracted: (d.qa || []).filter((x) => x.q?.trim()).length,
+    }))
+    // 위원마다 자료는 한 건만 (예전 목업은 여러 건)
+    for (const p of st.proposals || []) for (const j of p.prep?.panel || []) if (j.data?.length > 1) j.data = j.data.slice(0, 1)
+    st.notis = (st.notis || []).filter(noti => noti.type !== 'FIELD_DATA_READY' || !RETIRED_FIELD_DATA_IDS.has(noti.fid))
+    delete st.fieldSeeded
+  }
   addMockExtras(st)
   // 심사위원 구성 라이브러리(목업 예시). 예시 구성은 한 번만 넣고, 사용자가 저장한 구성은 그대로 둠
   if (!st.libSeeded) { st.library = [...seedLibrary(), ...(st.library || [])]; st.libSeeded = true }
@@ -272,6 +338,10 @@ function load() {
         value.avatarId ??= legacyAvatarId(value.face)
         delete value.face
       }
+      // 이전 목업에서 저장한 위원마다 사라진 샘플 연결만 제거한다.
+      if (!LIVE && typeof value?.key === 'string' && Array.isArray(value.data)) {
+        value.data = value.data.filter(id => !RETIRED_FIELD_DATA_IDS.has(id))
+      }
       if (!LIVE && value && typeof value.rank === 'string' && Object.hasOwn(OLD_RANK, value.rank)) value.rank = OLD_RANK[value.rank] // 예전 직책 이름 (목업만. 백엔드 모드는 서버 직책 이름 그대로)
       return value
     }))
@@ -290,6 +360,12 @@ function load() {
 }
 
 export const store = reactive(load())
+if (LIVE) watch(() => store.user?.id, (id, previous) => {
+  if (previous != null && id !== previous) {
+    clearPreparationHistory()
+    store.proposals = []
+  }
+}, { flush: 'sync' })
 
 // ───────── 알림 (목업. 나중에 백엔드 SSE · API로 바꿈: 알림_SSE_API_프론트제안_1123.md)
 //   { id, type, pid, pname, sno, slabel, at, read }  문구는 화면(NotiBell)이 type으로 만듦
@@ -299,15 +375,13 @@ function seedNotis(proposals) {
   const ps = proposals.filter((p) => p.status === 'ready')
   const out = []
   let k = 0
-  const add = (o, min, read = false) => out.push({ id: 'n' + ++k, at: now - min * M, read, ...o })
+  const add = (o, min) => out.push({ id: 'n' + ++k, at: now - min * M, ...o })
   for (const p of ps) {
     const ss = [...(p.sessions || [])].reverse().slice(0, 2)
     for (const s of ss) add({ type: 'SESSION_REPORT_READY', pid: p.id, pname: p.name, sno: s.no, slabel: `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차` }, 20 + k * 37)
     add({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name }, 60 + k * 41)
   }
-  add({ type: 'FIELD_DATA_READY', fid: 'fd2', pname: '△△시 교통 빅데이터 플랫폼' }, 320)
-  add({ type: 'FIELD_DATA_READY', fid: 'fd1', pname: '○○공사 통합 데이터 허브 구축' }, 1500, true)
-  return out.slice(0, 9).map((n, i) => ({ ...n, read: n.read || i >= 7 }))
+  return out.slice(0, 9).map((n, i) => ({ ...n, read: i >= 7 }))
 }
 export function pushNoti(n) {
   store.notis = [{ id: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), at: Date.now(), read: false, ...n }, ...(store.notis || [])].slice(0, 50)
@@ -453,6 +527,9 @@ export async function withdraw(currentPassword) {
     store.user = null
     return null
   }
+  // 목업도 백엔드와 같은 규칙: 진행 중인 회차가 있거나 마지막 관리자면 막음. 탈퇴한 이메일은 다시 가입할 수 있음
+  if (store.proposals.some((p) => p.run)) return '진행 중인 회차를 끝낸 뒤 탈퇴할 수 있습니다.'
+  if (store.user.role === 'admin' && store.users.filter((u) => u.role === 'admin').length <= 1) return '최소 1인의 관리자가 남아 있어야 합니다.'
   store.users = store.users.filter((u) => u.email !== store.user.email)
   store.user = null
   return null
@@ -484,6 +561,9 @@ export const PW_RULE = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/
 
 // ───────── 제안
 export const getProposal = (id) => store.proposals.find((p) => p.id === id)
+// 같은 이름의 활성 제안이 있는지 확인한다. exceptId는 수정 중인 제안이다.
+export const nameTaken = (name, exceptId = null) => Boolean(name) &&
+  store.proposals.some(p => p.id !== exceptId && p.name === name)
 
 export function dday(date) {
   if (!date) return { n: Infinity, label: '' }
@@ -517,6 +597,21 @@ const KST_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year:
 const fromServerDate = (iso) => (iso ? KST_DAY.format(new Date(iso)) : '')
 // 서버 상태와 파일별 처리 완료 개수를 홈과 사이드바에서 사용한다.
 const STATUS = { UPLOADING: 'nofiles', PROCESSING: 'analyzing', READY: 'ready', FAILED: 'failed' }
+export function applyPreparationDetail(project, detail) {
+  project.server = detail.status
+  project.status = STATUS[detail.status] || 'nofiles'
+  project.preparationProgress = rememberProgress(store.user?.id, project.id, project.preparationProgress, detail.preparationProgress)
+  project.personaQuestionsGenerating = detail.personaQuestionsGenerating ?? false
+}
+export async function loadPreparationDetail(project, signal) {
+  const user = store.user
+  const revision = project.homeRevision
+  const attempt = project.analysisAttempt
+  const detail = await projectApi.detail(project.id, signal)
+  if (signal.aborted || user !== store.user || project !== getProposal(project.id) ||
+      revision !== project.homeRevision || attempt !== project.analysisAttempt) return
+  applyPreparationDetail(project, detail)
+}
 function fromServer(sp) {
   const counts = sp.fileCounts || {}
   return {
@@ -528,6 +623,7 @@ function fromServer(sp) {
     embeddedFileCount: sp.embeddedFileCount ?? 0,
     indexedFileCount: sp.indexedFileCount ?? 0,
     fileIndexingEnabled: sp.fileIndexingEnabled,
+    preparationProgress: sp.preparationProgress ?? null,
     personaQuestionsGenerating: sp.personaQuestionsGenerating ?? false,
     // 목록에는 파일 개수만 옴 (이름은 파일 목록 API로)
     files: Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, Array.from({ length: counts[FILE_TYPES[k]] || 0 }, () => ({ name: '' }))])),
@@ -535,22 +631,82 @@ function fromServer(sp) {
     lastSessionAt: Date.parse(sp.lastSessionStartedAt) || 0,
     sessionCounts: sp.sessionCounts ?? {}, latestScore: sp.latestScore ?? null,
     previousScore: sp.previousScore ?? null, scoringSession: sp.scoringSession ?? null,
-    template: null, sessions: [], panels: [], marks: [], run: null, live: true,
+    template: null, sessions: [], panels: [], marks: [],
+    run: sp.pausedSession ? {
+      live: true,
+      sessionId: sp.pausedSession.sessionId,
+      no: sp.pausedSession.sessionNo,
+      mode: sp.pausedSession.mode === 'REAL' ? 'real' : 'practice',
+      left: Math.max(0, 1800 - (sp.pausedSession.elapsedSec ?? 0)),
+      q: 0,
+      label: `${sp.pausedSession.sessionNo}회차`,
+    } : null,
+    live: true,
   }
 }
 // 홈 · 왼쪽 목록이 쓰는 제안 목록을 서버에서 다시 받음. 실패하면 문구
 // 요청이 겹치면(5초 새로고침 · 등록 완료 뒤 새로고침) 가장 나중에 보낸 요청의 응답만 반영
 let loadSeq = 0
-export async function loadProjects() {
-  if (!LIVE || !store.user) return null
+export async function loadProjects(signal) {
+  if (!LIVE || !store.user || signal?.aborted) return null
   const seq = ++loadSeq
+  const user = store.user
   try {
-    const list = (await projectApi.list()).map(fromServer)
+    const list = (await projectApi.list(signal)).map(fromServer)
     // 받아 둔 심사위원 구성(prep · base)은 목록을 새로 받아도 이어서 씀 (질문 생성 상태 확인이 같은 객체를 봄)
-    if (seq === loadSeq) store.proposals = list.map((np) => { const old = store.proposals.find((o) => o.id === np.id); return old?.prep ? { ...np, prep: old.prep, base: old.base } : np })
+    if (signal?.aborted || seq !== loadSeq || user !== store.user) return null
+    const existing = new Map(store.proposals.map(project => [project.id, project]))
+    store.proposals = list.map(project => {
+      const old = existing.get(project.id)
+      const sameAttempt = old && old.analysisAttempt === project.analysisAttempt
+      project.homeRevision = (old?.homeRevision ?? 0) + 1
+      project.preparationProgress = rememberProgress(user.id, project.id,
+        sameAttempt ? old.preparationProgress : null, project.preparationProgress)
+      if (!sameAttempt) return project
+      // Keep the selected set and its in-flight poll attached across summary refreshes.
+      return Object.assign(old, project)
+    })
     return null
-  } catch (e) { return seq === loadSeq ? e.message : null }
+  } catch (e) { return !signal?.aborted && seq === loadSeq ? e.message : null }
 }
+export async function pollHomeProjects(signal) {
+  if (!store.user || signal.aborted) return
+  const seq = loadSeq
+  const user = store.user
+  const current = () => !signal.aborted && user === store.user && seq === loadSeq
+  const active = store.proposals.filter(p => p.scoringSession || p.status === 'analyzing' || prepStep(p) === 'gen')
+  const tasks = []
+  for (let start = 0; start < active.length; start += 50) {
+    const batch = active.slice(start, start + 50)
+    tasks.push(projectApi.preparationProgress(batch.map(p => p.id), signal).then(rows => {
+      if (!current()) return false
+      const byId = new Map(rows.map(row => [String(row.projectId), row]))
+      let changed = false
+      for (const project of batch) {
+        if (getProposal(project.id) !== project) continue
+        project.homeRevision = (project.homeRevision ?? 0) + 1
+        const row = byId.get(String(project.id))
+        const scoring = row?.scoringSession
+        const scoringChanged = scoring !== undefined && project.scoringSession &&
+          project.scoringSession.sessionId !== scoring?.sessionId
+        if (!row || row.status !== project.server || scoringChanged ||
+            (project.preparationProgress?.stage !== row.preparationProgress?.stage &&
+              (!row.preparationProgress || row.preparationProgress.stage === 'READY'))) {
+          changed = true
+        } else {
+          if (scoring !== undefined) project.scoringSession = scoring
+          project.preparationProgress = rememberProgress(user.id, project.id, project.preparationProgress, row.preparationProgress)
+        }
+      }
+      return changed
+    }))
+  }
+  const results = await Promise.allSettled(tasks)
+  if (current() && results.some(result => result.status === 'fulfilled' && result.value)) {
+    await loadProjects(signal)
+  }
+}
+
 // 제안 만들기(이름 · 발표일). 성공하면 제안, 실패하면 { error }
 export async function createProject(name, date) {
   try {
@@ -672,36 +828,29 @@ export async function deleteProject(id) {
     return e.status === 404 || e.status === 405 ? '제안을 삭제하지 못했습니다.' : e.message || '제안을 삭제하지 못했습니다.' // 404 · 405: 서버에 삭제 기능이 아직 없음
   }
 }
-// 삭제 내역 한 줄: 제안(kind 없음) 또는 회차(kind 'session': 어느 제안의 몇 회차인지 + 회차 기록 통째로)
+// 삭제 내역 한 줄: 제안(kind 없음) 또는 현장데이터(kind 'field')
 export function restoreProposal(id) {
   const t = store.trash.find((x) => x.id === id)
   if (!t) return
-  if (t.kind === 'session') return restoreTrashSession(t)
+  if (t.kind === 'field') return restoreFieldData(t)
   const { deletedAt, deletedBy, deletedByEmail, ...p } = t
   store.proposals.push(p)
   store.trash = store.trash.filter((x) => x.id !== id)
 }
 export function purgeProposal(id) { store.trash = store.trash.filter((x) => x.id !== id) }
-// 회차 삭제: 바로 지우지 않고 삭제 내역으로 (계정 정보 > 삭제 내역 > 회차에서 되돌리기 · 완전 삭제)
-export function deleteSession(id, no) {
-  const p = getProposal(id)
-  const s = p.sessions.find((x) => x.no === no)
-  if (!s) return
-  store.trash.unshift({ kind: 'session', id: `s-${p.id}-${no}-${Date.now().toString(36)}`, pid: p.id, name: p.name, session: JSON.parse(JSON.stringify(s)), deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
-  p.sessions = p.sessions.filter((x) => x.no !== no)
+// 회차는 지울 수 없음 (12/2): 예전에 삭제 내역으로 옮긴 회차는 불러올 때 제안으로 되돌림 (migrate)
+// 현장데이터 삭제(목업): 삭제 내역으로 (내 정보 > 삭제 내역 > 현장데이터에서 되돌리기 · 완전 삭제). 위원 연결은 뺌
+export function trashFieldData(id) {
+  const d = (store.fieldData || []).find((x) => x.id === id)
+  if (!d) return
+  store.trash.unshift({ ...JSON.parse(JSON.stringify(d)), kind: 'field', deletedAt: Date.now(), deletedBy: store.user?.name || '', deletedByEmail: store.user?.email || '' })
+  store.fieldData = store.fieldData.filter((x) => x.id !== id)
+  for (const p of store.proposals) for (const j of p.prep?.panel || []) if (j.data) j.data = j.data.filter((x) => x !== id)
 }
-// 회차 되돌리기: 제안이 남아 있을 때만 (제안도 지웠으면 제안을 먼저 되돌려야 함). 성공하면 null, 아니면 문구
-export function restoreTrashSession(t) {
-  const p = getProposal(t.pid)
-  if (!p) return '이 회차의 제안이 삭제되어 있습니다. 제안을 먼저 되돌려 주세요.'
-  // 그사이 같은 번호 · 같은 모드 회차 번호가 새로 생겼으면 맨 뒤 번호로 바꿔서 되돌림 (두 회차가 같은 번호가 되지 않게)
-  const s = { ...t.session }
-  if (p.sessions.some((x) => x.no === s.no)) s.no = Math.max(0, ...p.sessions.map((x) => x.no)) + 1
-  const same = p.sessions.filter((x) => x.mode === s.mode)
-  if (same.some((x) => x.seq === s.seq)) s.seq = Math.max(0, ...same.map((x) => x.seq || 0)) + 1
-  p.sessions = [...p.sessions, s].sort((a, b) => a.no - b.no)
+function restoreFieldData(t) {
+  const { kind, deletedAt, deletedBy, deletedByEmail, ...d } = t
+  store.fieldData = [d, ...(store.fieldData || []).filter((x) => x.id !== d.id)]
   store.trash = store.trash.filter((x) => x.id !== t.id)
-  return null
 }
 
 // ───────── 일정
@@ -796,7 +945,7 @@ export function savePanel(p, setup, from, mode = 'practice') {
 }
 
 // ───────── 심사위원 구성 라이브러리 (회사 안 공유, 목업 시안)
-//   구성 하나 = 심사위원 세트(분야 · 세부 분야 · 직책 · 우호도 · 얼굴). 저장하면 회사 사람들이 '공유 구성'에서 불러올 수 있음(공개 범위 없음)
+//   구성 하나 = 심사위원 세트(분야 · 세부분야 · 직책 · 우호도 · 얼굴). 저장하면 회사 사람들이 '공유 구성'에서 불러올 수 있음(공개 범위 없음)
 //   불러오면 내 제안에 복사됨(원본은 그대로). 원본을 지울 수 있는 사람은 만든 사람뿐. 저장할 때 그 제안 이름(projectName)도 함께 남김
 // function 으로 선언: 모듈을 읽는 중(load → migrate)에 불려도 쓸 수 있게
 function seat(key, sub, rank, stance, avatarId) { return { key, sub, rank, stance, affinityCode: affinityCodeOf({ stance }), avatarId } }
@@ -824,7 +973,7 @@ export function libraryFor(tab) {
 export function saveToLibrary({ name, panel, projectName = '' }) {
   const me = store.user
   const k = { id: 'L' + Date.now().toString(36), name: name.trim(), projectName, ownerEmail: me.email, ownerName: me.name, at: Date.now(),
-    panel: JSON.parse(JSON.stringify(panel.map(({ id, added, personaId, ...j }) => j))) }
+    panel: JSON.parse(JSON.stringify(panel.map(({ id, added, fixed, personaId, ...j }) => j))) }
   store.library = [k, ...(store.library || [])]
   return k
 }
@@ -841,11 +990,17 @@ export function autoPrep(p) {
   p.base = JSON.parse(JSON.stringify(panel))
   p.prep = { panel, progress: 100 }
 }
-export const prepStep = (p) => (p.prep && p.prep.progress < 100 ? 'gen' : 'ready')
+export function prepStep(p) {
+  if (!p.live) return p.prep && p.prep.progress < 100 ? 'gen' : 'ready'
+  if (livePreparation(p)) return 'gen'
+  if (!p.preparationProgress && (p.status === 'analyzing' || p.personaQuestionsGenerating)) return 'gen'
+  return 'ready'
+}
 export function prepare(p, panel) { p.prep = { panel: JSON.parse(JSON.stringify(panel)), progress: 0 } }
 // cats: 미리 골라 둘 분야 (대시보드 '이 분야만 연습')
 export async function openStart(p, mode, cats) {
   // 백엔드 연결 모드: 서버의 심사위원 구성을 받아 둔 뒤 시작 창 (최근 회차 구성, 없으면 최초 5명)
+  if (p.live && p.server !== 'READY') return toast(analysisLabel(p))
   if (LIVE && p.live && !p.prep) {
     try { await loadLivePrep(p) } catch (e) { return toast(e.message || '심사위원 구성을 불러오지 못했습니다.') }
   }
@@ -856,14 +1011,14 @@ export async function openStart(p, mode, cats) {
     ui.start = { id: p.id, step: 'setup', mode, cats }
     return
   }
-  if (prepStep(p) === 'gen' || (p.live && p.personaQuestionsGenerating)) return toast(prepView(p)?.hint || '질문을 만드는 중입니다.')
+  if (prepStep(p) === 'gen') return toast(prepView(p)?.hint || '질문을 만드는 중입니다.')
   ui.start = { id: p.id, step: 'start', mode, cats }
 }
 export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
 export function startLabel(p) {
   return prepStep(p) === 'gen' ? genLabel(p) : '심사 시작'
 }
-// 질문 생성 중 글자: 백엔드 연결 모드는 진행률이 없어 '질문 생성 중'만
+// 준비 중인 단계와 서버가 제공한 진행률을 표시한다.
 export const genLabel = (p) => prepView(p)?.label || '질문 생성 중'
 export function deletePanel(p, id) { p.panels = p.panels.filter((x) => x.id !== id) }
 
@@ -876,7 +1031,6 @@ export function finishSession(id, { dur, counts, setup }) {
   const st = { cats: setup?.cats || [], panel: setup?.panel || defaultPanel(TEMPLATES[p.template]) }
   st.full = setup?.full || st.panel // 연습에서 일부만 골랐어도 그 회차의 전체 구성
   if (setup?.skip?.length) st.skip = [...setup.skip] // 이 회차에서 뺀 질문 (결과 계산에 그대로 씀)
-  if (!LIVE && store.dataCommon?.length) st.dataCommon = [...store.dataCommon] // 이 회차에 쓴 공통 현장데이터 (목업)
   p.sessions.push({ no, mode, seq, at: Date.now(), dur, counts, report: 0, setup: st })
   savePanel(p, { cats: st.cats, panel: st.panel }, `${MODES[mode].label} ${seq}회차`, mode)
   // 다음 회차의 심사위원 설정은 이 회차 구성으로 열림 (기본값 버튼은 처음 자동 구성)
@@ -889,7 +1043,7 @@ export function finishSession(id, { dur, counts, setup }) {
 if (!LIVE) setInterval(() => {
   for (const p of store.proposals) {
     if (p.status === 'analyzing') {
-      p.progress = Math.min(100, p.progress + 3) // 전체 3단계(자료 분석 → 심사위원 → 질문)를 한 값으로: 0~60 · 60~80 · 80~100
+      p.progress = Math.min(100, p.progress + 3)
       if (p.progress >= 100) {
         p.status = 'ready'
         p.template = 'B'
@@ -907,15 +1061,6 @@ if (!LIVE) setInterval(() => {
       if (p.prep.progress >= 100) { toast(`${p.name} 질문을 다시 만들었습니다.`); pushNoti({ type: 'QUESTIONS_READY', pid: p.id, pname: p.name, regen: true }) }
     }
   }
-  // 현장데이터: 등록하면 질문 · 답변을 뽑아 정리 (시안: 몇 초 뒤 끝남)
-  for (const d of store.fieldData || []) if (d.status === 'analyzing') {
-    d.progress = Math.min(100, d.progress + 20)
-    if (d.progress >= 100) {
-      d.status = 'ready'
-      d.extracted = Math.max(d.qa.filter((x) => x.q.trim()).length, 0) + d.qaFiles.length * 8 + 4
-      pushNoti({ type: 'FIELD_DATA_READY', fid: d.id, pname: d.name })
-    }
-  }
 }, 1000)
 
 // ───────── 목록 정렬 · 상태 문구 · 이동
@@ -929,16 +1074,14 @@ export function sorted(list = store.proposals) {
 }
 export function analysisLabel(p, label = '자료 분석 중') {
   if (!p.live) return `${label} ${p.progress}%`
-  const { percent, complete } = documentProgress(p)
-  if (complete) return prepView(p)?.label || '질문 생성 중'
-  return percent === null ? label : `${label} ${percent}%`
+  return prepView(p)?.label || '준비 중'
 }
 export function statusLine(p) {
   const g = generating(p)
   if (p.status === 'analyzing') return { t: analysisLabel(p), hl: true }
   if (p.status === 'nofiles') return { t: '자료 없음', hl: true }
   if (p.status === 'failed') return { t: '자료 분석 실패', hl: true }
-  if (p.personaQuestionsGenerating) return { t: prepView(p)?.label || '질문 생성 중', hl: true }
+  if (p.live && prepStep(p) === 'gen') return { t: prepView(p)?.label || '질문 생성 중', hl: true }
   if (p.run) return { t: `${p.run.label || p.run.no + '회차'} 진행 중 · 질문 ${p.run.q + 1}에서 멈춤`, hl: true }
   if (g) return { t: `보고서 생성 중 · ${g.report}%`, hl: true }
   if (p.sessions.length) return { t: `${countText(p)} · 최근 ${fmtMD(lastAt(p))}`, hl: false }
@@ -946,29 +1089,36 @@ export function statusLine(p) {
 }
 export const countText = (p) => ['practice', 'real'].map((m) => [MODES[m].label, modeSessions(p, m).length]).filter(([, n]) => n).map(([l, n]) => `${l} ${n}회`).join(' · ')
 export function openAdd(id = null) { ui.add = { id } }
-export async function retryProposalAnalysis(p) {
+export async function retryProposalAnalysis(p, detail) {
   if (p && !p.live) { p.status = 'analyzing'; p.progress = 0; p.failCode = null; toast('자료 분석을 다시 시작했습니다.'); return true } // 목업
-  if (!p?.live) return false
+  if (!p?.live || p.status !== 'failed' || getProposal(p.id) !== p || !canRetryFailure(p.id, detail)) return false
+  const user = store.user
   try {
-    const res = await projectApi.retry(p.id, p.analysisAttempt || 1)
-    if (res?.analysisAttempt != null) p.analysisAttempt = res.analysisAttempt
-    if (res?.status) {
+    const res = await projectApi.retry(p.id, detail.analysisAttempt)
+    if (store.user !== user) return false
+    if (getProposal(p.id) === p && p.status === 'failed' && res?.status && res.status !== 'FAILED') {
+      p.prep = null
+      p.preparationProgress = null
+      p.base = null
       p.server = res.status
       p.status = STATUS[res.status] || p.status
-    } else {
-      p.server = 'PROCESSING'
-      p.status = 'analyzing'
+      p.analysisAttempt = res.analysisAttempt
     }
-    toast('자료 분석을 다시 시작했습니다.')
-    loadProjects().catch(() => {})
-    return true
+    const started = res?.status === 'PROCESSING'
+    toast(started ? '자료 분석을 다시 시작했습니다.' : '분석 상태가 변경되었습니다.')
+    return started
   } catch (e) {
-    toast(e?.message || '분석 재시도에 실패했습니다.')
+    if (store.user === user) toast(e?.message || '분석 재시도에 실패했습니다.')
     return false
+  } finally {
+    if (store.user === user) {
+      const err = await loadProjects()
+      if (err) toast(err)
+    }
   }
 }
 export function openProposal(router, p) {
-  if (p.status === 'failed') return toast('자료 분석에 실패했습니다. 파일을 확인한 뒤 다시 등록해 주세요.')
+  if (p.status === 'failed') return router.push({ name: 'home', query: { project: p.id, fail: '1' } })
   if (p.status === 'analyzing') return toast('자료를 분석하는 중입니다. 잠시만 기다려 주세요.')
   if (p.status === 'nofiles') return openAdd(p.id)
   const g = generating(p)

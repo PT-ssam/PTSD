@@ -40,7 +40,7 @@ async function loadCsrf() {
   csrf = json.data
 }
 
-async function send(method, path, { body, form, auth }) {
+async function send(method, path, { body, form, auth, signal }) {
   const headers = {}
   const usedToken = auth ? accessToken : null
   if (body !== undefined) headers['Content-Type'] = 'application/json' // FormData는 브라우저가 boundary를 붙이도록 비워 둠
@@ -52,10 +52,11 @@ async function send(method, path, { body, form, auth }) {
   let res
   try {
     res = await fetch(BASE + path, {
-      method, headers, credentials: 'include',
+      method, headers, signal, credentials: 'include',
       body: form || (body !== undefined ? JSON.stringify(body) : undefined),
     })
   } catch {
+    signal?.throwIfAborted()
     throw new ApiError(0, '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.', null)
   }
   if (res.status === 204) return { res, data: null, message: '', usedToken }
@@ -66,7 +67,9 @@ async function send(method, path, { body, form, auth }) {
 // auth: false → 가입 · 로그인 · refresh · logout 처럼 Bearer를 붙이지 않는 요청
 export async function request(method, path, opts = {}) {
   const o = { auth: true, ...opts }
+  o.signal?.throwIfAborted()
   const r = await send(method, path, o)
+  o.signal?.throwIfAborted()
   if (r.res.status === 403 && CSRF_403.test(r.message) && !o.csrfRetried) {
     csrf = null // CSRF가 맞지 않으면 새로 받아 한 번만 다시
     return request(method, path, { ...o, csrfRetried: true })
@@ -128,8 +131,9 @@ export function clearAuth() {
 // ───────── 프로젝트 · 파일
 // 목록은 복수형 /projects, 생성 · 상세 · 수정 · 파일은 단수형 /project (경로를 통일하면 404)
 export const projects = {
-  list: () => request('GET', '/projects'),
-  detail: (id) => request('GET', `/project/${id}`),
+  list: signal => request('GET', '/projects', { signal }),
+  preparationProgress: (ids, signal) => request('GET', `/projects/preparation-progress?ids=${ids.map(encodeURIComponent).join(',')}`, { signal }),
+  detail: (id, signal) => request('GET', `/project/${id}`, { signal }),
   // presentationAt: 시간대가 들어간 ISO 문자열 또는 null
   create: (title, presentationAt) => request('POST', '/project', { body: { title, presentationAt } }),
   // 보낸 항목만 바뀜. presentationAt 를 빼면 유지, null 이면 해제
@@ -141,13 +145,16 @@ export const projects = {
     form.append('file', file)
     return request('PUT', `/project/${id}/files/${fileType}`, { form })
   },
-  // 제안 삭제: 백엔드에 아직 없음(요청함). 생기면 이 주소로 맞춤
+  // 제안 삭제: 목록에서 숨기고 휴지통에 보관 (되돌리기 가능, 완전 삭제 API는 없음)
   remove: (id) => request('DELETE', `/project/${id}`),
+  trash: (page = 0, size = 50) => request('GET', `/projects/trash?page=${page}&size=${size}`),
+  restore: (id) => request('POST', `/project/${id}/restore`),
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
   complete: (id) => request('POST', `/project/${id}/complete`),
   retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
   sessionScores: (id, mode) => request('GET', `/project/${id}/session-scores${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`),
+  dashboardOverview: (id) => request('GET', `/project/${encodeURIComponent(id)}/dashboard-overview`),
 }
 
 export const fieldData = {
@@ -182,6 +189,43 @@ export const fieldData = {
     cache.list = null
     return result
   },
+  async update(id, body) {
+    const cache = fieldDataCache
+    const data = await request('PATCH', `/field-data/${encodeURIComponent(id)}`, { body })
+    cache.list = null
+    return data
+  },
+  async addQuestion(id, body) {
+    const cache = fieldDataCache
+    const data = await request('POST', `/field-data/${encodeURIComponent(id)}/qa`, { body })
+    cache.list = null
+    return data
+  },
+  async updateQuestion(id, questionId, body) {
+    const cache = fieldDataCache
+    const data = await request('PATCH', `/field-data/${encodeURIComponent(id)}/qa/${encodeURIComponent(questionId)}`, { body })
+    cache.list = null
+    return data
+  },
+  async removeQuestion(id, questionId) {
+    const cache = fieldDataCache
+    await request('DELETE', `/field-data/${encodeURIComponent(id)}/qa/${encodeURIComponent(questionId)}`)
+    cache.list = null
+  },
+  trash(page = 0, size = 50, cursor = null) {
+    const query = new URLSearchParams({ page, size })
+    if (cursor) {
+      query.set('beforeDeletedAt', cursor.deletedAt)
+      query.set('beforeId', cursor.fieldDataId)
+    }
+    return request('GET', `/field-data/trash?${query}`)
+  },
+  async restore(id) {
+    const cache = fieldDataCache
+    const result = await request('POST', `/field-data/${encodeURIComponent(id)}/restore`)
+    cache.list = null
+    return result
+  },
 }
 
 export function sessionSocketUrl(sessionId, ticket) {
@@ -194,7 +238,36 @@ export function sessionSocketUrl(sessionId, ticket) {
 export const sessions = {
   create: (body) => request('POST', '/sessions', { body }),
   ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
-  report: (sessionId) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`),
+  report: (sessionId, signal) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`, { signal }),
+  async turnAudio(sessionId, turnId, retried = false) {
+    const url = `${BASE}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/audio`
+    const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+    const res = await fetch(url, { headers, credentials: 'include' })
+    if (res.status === 401 && !retried && (await refreshOnce())) {
+      return sessions.turnAudio(sessionId, turnId, true)
+    }
+    if (res.status === 404) return null
+    if (!res.ok) throw new ApiError(res.status, '녹음 파일을 불러오지 못했습니다.', null)
+    return res.blob()
+  },
+}
+
+const bookmarkChangeHandlers = new Set()
+
+async function changeBookmark(method, sessionId, questionRef) {
+  const result = await request(method, `/sessions/${encodeURIComponent(sessionId)}/bookmarks/${encodeURIComponent(questionRef)}`)
+  bookmarkChangeHandlers.forEach(handler => handler())
+  return result
+}
+
+export const bookmarks = {
+  list: (projectId) => request('GET', `/project/${encodeURIComponent(projectId)}/bookmarks`),
+  save: (sessionId, questionRef) => changeBookmark('PUT', sessionId, questionRef),
+  remove: (sessionId, questionRef) => changeBookmark('DELETE', sessionId, questionRef),
+  onChange(handler) {
+    bookmarkChangeHandlers.add(handler)
+    return () => bookmarkChangeHandlers.delete(handler)
+  },
 }
 
 // A stream keeps its response body open, so it cannot use the JSON request helper.

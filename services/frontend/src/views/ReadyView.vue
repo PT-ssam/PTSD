@@ -25,7 +25,7 @@
 
           <!-- ② 심사위원 -->
           <section class="rd-sec">
-            <div class="rd-h"><span class="num">2</span><b>심사위원</b><em class="rd-cnt">{{ panel.length }}명</em>
+            <div class="rd-h"><span class="num">2</span><b>심사위원</b><em class="rd-cnt">{{ panel.length }}인</em>
               <div class="rd-hb">
                 <button class="btn sm" :class="{ off: !p.panels.length }" :disabled="!p.panels.length" @click="hist = true"><Icon n="history" :s="14" />구성 기록<em v-if="p.panels.length" class="cntp">{{ p.panels.length }}</em></button>
                 <button class="btn sm" @click="resetPanel">기본값</button>
@@ -64,7 +64,7 @@
                 <Icon v-if="picked.includes(j.id)" n="ccheck" :s="18" />
               </button>
             </div>
-            <p v-if="catOn && !picked.length" class="rd-warn"><Icon n="info" :s="14" />위원을 한 명 이상 골라 주세요.</p>
+            <p v-if="catOn && !picked.length" class="rd-warn"><Icon n="info" :s="14" />위원을 1인 이상 골라 주세요.</p>
           </section>
         </div>
 
@@ -74,7 +74,7 @@
             <div class="rd-big">{{ MODES[mode].label }} {{ nextSeq(p, mode) }}회차</div>
             <dl>
               <div><dt>질문 분야</dt><dd>{{ catText }}</dd></div>
-              <div><dt>심사위원</dt><dd>{{ shown.length }}명 · {{ panelText(shown) }}</dd></div>
+              <div><dt>심사위원</dt><dd>{{ shown.length }}인 · {{ panelText(shown) }}</dd></div>
               <div><dt>예상 질문</dt><dd>약 {{ expectQ }}개</dd></div>
             </dl>
             <button class="btn pri full lg" :class="{ off: !canStart }" :disabled="!canStart" @click="check = true">장치 점검 후 시작<Icon n="right" :s="16" /></button>

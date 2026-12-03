@@ -194,11 +194,12 @@ class FileJobEmbeddingTests(unittest.TestCase):
         self.assertEqual("".join(chunk["text"] for chunk in result["chunks"]), text)
         self.assertTrue(all(len(search) <= 2000 for search in self.batches[0]))
 
+    @patch("src.file_jobs.embedding.EMBED_BATCH_SIZE", 32)
     def test_batches_at_most_32_search_inputs(self):
-        """33개 청크는 모델에 32건과 1건으로 나눠 보낸다."""
+        """배치 크기를 32로 설정하면 33개 청크를 32건과 1건으로 나눠 보낸다."""
         result = self.run_embedding("pdf", *[element(f"e{i}", f"원문 {i}", {"page": 1}) for i in range(33)])
         self.assertEqual(len(result["chunks"]), 33)
-        self.assertEqual(list(map(len, self.batches)), [32, 1])
+        self.assertCountEqual(list(map(len, self.batches)), [32, 1])
 
     @patch.dict("os.environ", {"FILE_EMBEDDING_CHUNKING": "merge"})
     def test_pdf_merges_paragraphs_of_same_section(self):

@@ -5,7 +5,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from src.ai_eval import be_contract, be_registry, rounds
+from src.ai_eval import be_contract, be_registry, cushions, rounds
 from src.ai_eval.interfaces import SessionContext, SessionTransport, TurnHandler
 from src.ai_eval.session_turns import SessionError, TurnLogic
 from tests import test_agent_pipeline as A
@@ -56,6 +56,10 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         self.ctx = SessionContext.from_message({
             'sessionId': '123', 'projectId': '42', 'mode': 'REAL', 'roundNo': 1, 'personaSetId': '7',
             'participantPersonaIds': [str(p) for p in PERSONAS.values()]})
+
+    async def asyncTearDown(self):
+        # 임시 DB를 지우기 전에 용어 사전 로딩과 판정 결과 전송을 마친다.
+        await self.logic.drain()
 
     def assert_valid(self):
         for entry in self.transport.log:
@@ -166,7 +170,9 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertIsNotNone(cut)
         self.assertEqual(cut.kind, 'INTERRUPTION')
-        self.assertTrue(cut.text.startswith('잠깐만요, '), cut.text)          # 중립 위원 첫마디
+        lead = cut.delivery['lead_in']                                         # 중립 위원 첫마디(cushions.py)
+        self.assertIn(lead, [c.text for c in cushions.CUSHIONS if 'INTERRUPTION' in c.events and 'neutral' in c.attitudes])
+        self.assertEqual(cut.text, f'{lead} 그 수치의 근거 문서가 어디에 있습니까?')
         self.assertEqual(cut.delivery['event'], 'INTERRUPTION')
         await self.logic.send_interruption(cut)
         self.assertEqual(self.transport.questions()[-1]['turnId'], cut.turn_id)
@@ -224,7 +230,7 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_poc_project_without_registry(self):
         ctx = SessionContext.from_message({'sessionId': '10', 'projectId': self.project_id, 'mode': 'REAL'})
-        ready = await TurnLogic(self.transport).on_session_start(ctx)
+        ready = await self.logic.on_session_start(ctx)
         self.assertEqual(len(ready['personas']), 5)
         self.assertIn(self.transport.questions()[0]['personaId'], PERSONAS)   # judge key when unmapped
         self.assert_valid()

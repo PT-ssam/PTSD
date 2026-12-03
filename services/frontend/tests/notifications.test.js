@@ -13,7 +13,7 @@ test('fragmented UTF-8 frames ignore ready and ping comments and preserve decima
   const feed = eventParser(item => items.push(item))
   for (const byte of new TextEncoder().encode(': ready\r\n\r\n: ping\r\n\r\n' + frame)) feed(Uint8Array.of(byte))
   assert.deepEqual(items, [n])
-  assert.deepEqual(destination(n), { name: 'server-report', params: { sessionId: n.sessionId } })
+  assert.deepEqual(destination(n), { name: 'server-report', params: { sessionId: n.sessionId }, query: { projectId: n.projectId } })
 })
 
 test('stream refreshes the bearer, merges duplicate events, pages and reconciles reads across tabs', async t => {
@@ -50,7 +50,7 @@ test('stream refreshes the bearer, merges duplicate events, pages and reconciles
   stream.enqueue(new TextEncoder().encode(frame + frame))
   await tick()
   assert.equal(inbox.unreadCount, 3)
-  assert.equal(notices.length, 2)
+  assert.equal(notices.length, 1)
   const broadcast = new Promise(resolve => { peer.onmessage = resolve })
   await markRead(n.notificationId)
   await broadcast

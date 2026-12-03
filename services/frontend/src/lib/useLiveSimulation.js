@@ -1,7 +1,8 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import { getProposal, fmtDur, toast } from '../lib/store'
+import { getProposal, fmtDur, loadProjects, toast } from '../lib/store'
+import { loadLivePrep } from '../lib/livePanel'
 import { MODES } from '../lib/panel'
 import { createLiveSession } from '../lib/liveSession'
 import { counts, kindOf } from '../lib/liveProtocol'
@@ -30,10 +31,16 @@ export function useLiveSimulation() {
   const elapsed = ref(0)
   const bars = ref(Array(14).fill(6))
 
-  // 심사위원 자리: 시작 창에서 고른 위원(없으면 서버 session.ready 의 personas)
+  // 심사위원 자리: 시작 창에서 고른 위원(없으면 BE 페르소나 구성 + 서버 session.ready/resumed 의 personas 매칭)
   const seats = computed(() => {
     if (setup?.panel?.length) return setup.panel
-    return st.personas.map((x) => ({ id: String(x.personaId), personaId: String(x.personaId), key: x.fieldName || x.name || '', sub: '', rank: '', avatarId: x.avatarId ?? null }))
+    const known = new Map((p.value?.prep?.panel || p.value?.base || []).map((j) => [String(j.personaId ?? j.id), j]))
+    return st.personas.map((x) => {
+      const pid = String(x.personaId)
+      const m = known.get(pid)
+      if (m) return { ...m, id: pid, personaId: pid }
+      return { id: pid, personaId: pid, key: x.fieldName || x.name || '', sub: '', rank: '', avatarId: x.avatarId ?? null }
+    })
   })
   const speaker = computed(() => {
     const pid = st.question?.personaId
@@ -45,8 +52,9 @@ export function useLiveSimulation() {
     asking: '심사위원이 질문하고 있습니다.', listening: '답변해 주세요.', thinking: '다음 질문을 준비하고 있습니다.',
     paused: '일시정지', ended: '질의응답이 끝났습니다.', error: '오류', closed: '연결 끊김',
   }
-  const phaseText = computed(() => PHASE[st.phase] || '')
-  const canControl = computed(() => ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
+  const ending = ref(false)
+  const phaseText = computed(() => (ending.value && st.phase !== 'ended' ? '질의응답을 마무리하고 있습니다.' : PHASE[st.phase] || ''))
+  const canControl = computed(() => !ending.value && ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
 
   function sendText() {
     if (!draft.value.trim() || st.phase !== 'listening') return
@@ -55,25 +63,54 @@ export function useLiveSimulation() {
   function finish() { live.finishAnswer() }
   function askPause() { if (!live.pause()) toast('연결이 끊겨 일시정지할 수 없습니다.') }
   async function resume() { await live.connect() }
-  function endNow() { modal.value = null; if (!live.end()) toast('연결이 끊겨 종료 요청을 보내지 못했습니다.') }
-  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId } }) }
-  function leave() { leaving = true; router.push('/') }
-  // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
+  function endNow() {
+    modal.value = null
+    if (ending.value) return
+    if (!live.end()) return toast('연결이 끊겨 종료 요청을 보내지 못했습니다.')
+    ending.value = true
+    clearInterval(timer)
+    timer = 0
+  }
+  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId }, query: { projectId: route.params.id } }) }
+  function leave() { leaving = true; loadProjects().catch(() => {}); router.push('/') }
+  // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 일시정지 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
   let leaving = false, nextTo = null
   onBeforeRouteLeave((to) => {
-    if (leaving || ['ended', 'error', 'closed'].includes(st.phase) || to.name === 'login' || to.name === 'server-report') return true
+    if (leaving || ['paused', 'ended', 'error', 'closed'].includes(st.phase) || to.name === 'login' || to.name === 'server-report') {
+      if (st.phase === 'paused') loadProjects().catch(() => {})
+      return true
+    }
     nextTo = to.fullPath
     modal.value = 'leave'
     return false
   })
   function stay() { modal.value = null }
-  function leaveNow() { leaving = true; modal.value = null; router.push(nextTo || '/') }
+  async function leaveNow() {
+    if (leaving) return
+    leaving = true
+    modal.value = null
+    if (canControl.value && live.pause()) {
+      await new Promise((resolve) => {
+        const stop = watch(() => st.phase, (ph) => {
+          if (ph === 'paused' || ph === 'ended' || ph === 'closed' || ph === 'error') {
+            clearTimeout(t)
+            stop()
+            resolve()
+          }
+        })
+        const t = setTimeout(() => { stop(); resolve() }, 1500)
+      })
+    }
+    loadProjects().catch(() => {})
+    router.push(nextTo || '/')
+  }
   const warnUnload = (e) => { if (canControl.value) { e.preventDefault(); e.returnValue = '' } }
   window.addEventListener('beforeunload', warnUnload)
   onBeforeUnmount(() => window.removeEventListener('beforeunload', warnUnload))
 
   const answerSec = ref(0)
   watch(() => st.question?.turnId, () => { answerSec.value = 0 })
+  watch(() => st.resumedElapsedSec, (sec) => { if (typeof sec === 'number' && sec > elapsed.value) elapsed.value = sec }, { immediate: true })
   let disposed = false
   let timer = 0
   let raf = 0
@@ -84,6 +121,9 @@ export function useLiveSimulation() {
     raf = requestAnimationFrame(meter)
   }
   onMounted(async () => {
+    if (!setup?.panel?.length && p.value?.live && !p.value?.prep?.panel?.length) {
+      loadLivePrep(p.value).catch(() => {})
+    }
     micOn.value = !!(await live.openMic())
     if (disposed) return
     if (!micOn.value) toast('마이크를 쓸 수 없어 글로 답변합니다.')

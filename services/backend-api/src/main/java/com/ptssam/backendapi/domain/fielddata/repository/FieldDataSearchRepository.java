@@ -31,6 +31,10 @@ public class FieldDataSearchRepository {
                       AND j.dispatch_attempts > 0 AND j.status IN ('PENDING', 'DISPATCHED')
                       AND j.dispatch_rejection_retry_at IS NULL
                       AND person.persona_id = :personaId AND person.prompt IS NULL
+                      AND (person.field_data_id IS NULL OR EXISTS (
+                          SELECT 1 FROM field_data linked WHERE linked.id = person.field_data_id
+                            AND linked.deleted_at IS NULL
+                            AND linked.question_version = person.field_data_question_version))
                 )
                 """;
 

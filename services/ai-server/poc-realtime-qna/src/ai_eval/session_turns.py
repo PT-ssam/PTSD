@@ -32,18 +32,17 @@ from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
 logger = logging.getLogger('ptssam.session_turns')
 
 
-def _with_lead_in(turn: dict, delivery: dict | None) -> str:
-    """끼어들기 질문은 위원 우호도에 맞는 첫마디("잠깐만요, " …)를 붙여 말한다."""
-    text = turn.get('spoken_text') or turn['text']
-    lead = (delivery or {}).get('lead_in') or ''
-    return lead + text if turn.get('kind') == 'INTERRUPTION' and lead and not text.startswith(lead.strip()) else text
+def _spoken(turn: dict) -> str:
+    """말할 문장. 쿠션어(끼어들기 첫마디 포함)는 턴을 만들 때 cushions.py 가 정해 spoken_text 에 넣어 두었다."""
+    return turn.get('spoken_text') or turn['text']
 
 
 def _delivery(state: dict, turn: dict) -> dict | None:
     """우호도 × 이벤트 × 압박 단계 → 질문 음성 연출(감정 · 속도 · 안정도). 실패해도 질문은 그대로 보낸다."""
     try:
         from .master_director import direct_turn
-        return {**direct_turn(state, turn).as_dict(), 'judge_key': turn.get('judge_key')}
+        return {**direct_turn(state, turn).as_dict(), 'lead_in': turn.get('lead_in') or '',
+                'judge_key': turn.get('judge_key')}
     except Exception:
         logger.warning('question delivery unavailable', exc_info=True)
         return None
@@ -89,6 +88,7 @@ class TurnLogic:
         self.project_id: str | None = None
         self.persona_by_judge: dict[str, Any] = {}
         self._interrupt_checks: dict[str, int] = {}
+        self._interrupted_turns: set[str] = set()
         self.current_turn_id: str | None = None
         self.asked_at: float | None = None
         self.ended = False
@@ -99,8 +99,17 @@ class TurnLogic:
         self._tasks: set[asyncio.Task] = set()
         self._main_asked = 0
         self._followups_asked = 0
+        self._asked_turns: list[dict] = []
+        self._personas_payload: list[dict] = []
+        self._base_elapsed_sec: float = 0.0
+        self._segment_started_at: float | None = None
         # ① 실시간 STT keyterm(제안 용어 사전). 세션 시작 뒤 백그라운드로 읽는다. None 이면 오디오 계층이 기본값을 쓴다.
         self.stt_keyterms: list[str] | None = None
+
+    def _active_elapsed_sec(self) -> float:
+        if self._segment_started_at is None:
+            return max(0.0, self._base_elapsed_sec)
+        return max(0.0, self._base_elapsed_sec + max(0.0, time.monotonic() - self._segment_started_at))
 
     # ------------------------------------------------------------ TurnHandler
 
@@ -121,6 +130,9 @@ class TurnLogic:
                              'voice': mapped.get('voice')})
             if tts.get(str(pid)):
                 personas[-1]['ttsVoice'] = tts[str(pid)]     # 오디오 계층만 쓴다(session.ready 로는 안 나감)
+        self._personas_payload = [{k: v for k, v in p.items() if k != 'ttsVoice'} for p in personas]
+        self._base_elapsed_sec = 0.0
+        self._segment_started_at = time.monotonic()
         ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
                  'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
         self._spawn(self._load_stt_keyterms())
@@ -140,11 +152,27 @@ class TurnLogic:
             logger.warning('session %s: STT keyterms unavailable; streaming without the proposal dictionary',
                            self.ctx.session_id if self.ctx else '-', exc_info=True)
 
+    def _was_interrupted(self, turn_id: str) -> bool:
+        if turn_id in self._interrupted_turns:
+            return True
+        if self.round_id is None:
+            return False
+        row = rounds.get_round(self.round_id, self.owner)
+        state = (row or {}).get('state') or {}
+        return any(t.get('kind') == 'INTERRUPTION' and t.get('parent_turn_id') == turn_id
+                   for t in state.get('turns') or [])
+
     async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None, *,
                           audio: bytes | None = None, stt: dict | None = None) -> None:
         """audio: 이 턴의 16 kHz PCM(보고서용 최종 전사 · 저장), stt: 실시간 전사 정보. stt 가 있으면 음성 회차 경로
         (판단은 실시간 전사, 최종 전사는 rounds 'stt' 작업)로 기록한다."""
         if self.round_id is None or self.ended:
+            return
+        if turn_id in self._interrupted_turns:
+            if reason != 'NO_SPEECH' and audio:
+                await self.on_turn_interrupted(turn_id, audio=audio, stt=stt)
+            logger.info('session %s turn %s (%s): already superseded by interruption; skipped answer_turn',
+                        self.ctx.session_id if self.ctx else '-', turn_id, reason)
             return
         if turn_id != self.current_turn_id:
             await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
@@ -157,6 +185,13 @@ class TurnLogic:
             result, question = await asyncio.to_thread(self._answer, turn_id, text, duration,
                                                        None if reason == 'NO_SPEECH' else audio, stt)
         except rounds.RoundConflict as exc:
+            if await asyncio.to_thread(self._was_interrupted, turn_id):
+                self._interrupted_turns.add(turn_id)
+                if reason != 'NO_SPEECH' and audio:
+                    await self.on_turn_interrupted(turn_id, audio=audio, stt=stt)
+                logger.info('session %s turn %s (%s): superseded by concurrent interruption; audio attached',
+                            self.ctx.session_id if self.ctx else '-', turn_id, reason)
+                return
             await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
                                                       'message': str(exc)})
             return
@@ -209,6 +244,7 @@ class TurnLogic:
             return None
         if not result.get('interrupt') or turn_id != self.current_turn_id:
             return None
+        self._interrupted_turns.add(turn_id)
         return await asyncio.to_thread(self._turn_question, result['turn']['turn_id'])
 
     async def send_interruption(self, question: OutgoingQuestion) -> None:
@@ -231,9 +267,66 @@ class TurnLogic:
 
     # ------------------------------------------------------------ extra hooks (FE session.end / time limit)
 
-    async def on_session_end(self, reason: str = 'USER') -> None:
+    async def on_session_pause(self, *, elapsed_sec: int = 0, voices: dict | None = None) -> dict:
+        if self.round_id is None:
+            raise RuntimeError('진행 중인 라운드가 없습니다.')
+        accumulated = max(0, int(elapsed_sec))
+        await asyncio.to_thread(rounds.pause_round, self.round_id, self.owner, elapsed_sec=accumulated)
+        self.ended = True
+        self._base_elapsed_sec = float(accumulated)
+        self._segment_started_at = None
+        return {
+            'roundId': self.round_id,
+            'projectId': self.project_id,
+            'mode': self.ctx.mode if self.ctx else 'PRACTICE',
+            'elapsedSec': accumulated,
+            'currentTurnId': self.current_turn_id,
+            'mainAsked': self._main_asked,
+            'followupsAsked': self._followups_asked,
+            'askedTurns': list(self._asked_turns),
+            'personaByJudge': dict(self.persona_by_judge),
+            'personas': list(self._personas_payload),
+            'voices': dict(voices or {}),
+        }
+
+    async def on_session_resume(self, ctx: SessionContext, snapshot: dict) -> dict:
+        round_id = str(snapshot.get('roundId') or '').strip()
+        if not round_id:
+            raise ValueError('체크포인트에 roundId가 없습니다.')
+        resumed_elapsed = max(0, int(snapshot.get('elapsedSec') or 0))
+        await asyncio.to_thread(rounds.resume_round, round_id, self.owner, elapsed_sec=resumed_elapsed)
+        self.ctx = ctx
+        self.round_id = round_id
+        self.project_id = str(snapshot.get('projectId') or '') or None
+        self.persona_by_judge = dict(snapshot.get('personaByJudge') or {})
+        self._main_asked = int(snapshot.get('mainAsked') or 0)
+        self._followups_asked = int(snapshot.get('followupsAsked') or 0)
+        self._asked_turns = list(snapshot.get('askedTurns') or [])
+        self._personas_payload = list(snapshot.get('personas') or [])
+        self._base_elapsed_sec = float(resumed_elapsed)
+        self._segment_started_at = time.monotonic()
+        self.ended = False
+        if self.project_id:
+            be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
+            self._spawn(self._load_stt_keyterms())
+        turn_id = snapshot.get('currentTurnId')
+        if turn_id:
+            question = await asyncio.to_thread(self._turn_question, str(turn_id))
+            await self._send(question, count=False)
+        return {
+            'sessionId': ctx.session_id,
+            'mode': ctx.mode,
+            'audioIn': AUDIO_IN,
+            'audioOut': AUDIO_OUT,
+            'personas': list(self._personas_payload),
+            'elapsedSec': resumed_elapsed,
+            'asked': list(self._asked_turns),
+            'askedTurns': list(self._asked_turns),
+        }
+
+    async def on_session_end(self, reason: str = 'USER', *, elapsed_sec: float | None = None) -> None:
         if not self.ended:
-            await self._finish(reason)
+            await self._finish(reason, elapsed_sec=elapsed_sec)
 
     async def drain(self) -> None:
         """Wait for background emitters (tests, graceful shutdown)."""
@@ -271,21 +364,60 @@ class TurnLogic:
             self.owner = project.get('owner_id')
         analysis = rounds.project_analysis(project)
         judges = [j for j in analysis.get('judges') or [] if isinstance(j, dict) and j.get('key')]
+        base_by_key = {j['key']: j for j in judges}
         mapped = be_registry.personas_for(project_id)
-        seated = []
+        profiles: dict[str, dict] = {}
+        if ctx.participant_persona_ids:
+            try:
+                from . import be_jobs
+                profiles = be_jobs.persona_profiles(ctx.participant_persona_ids)
+            except Exception:
+                profiles = {}
+        seated: list[str] = []
+        participant_judges: list[dict] = []
+        judge_key_by_persona: dict[str, str] = {}
+        used_keys: set[str] = set()
+        missing_personas: list[str] = []
         for pid in ctx.participant_persona_ids:
-            info = mapped.get(str(pid))
-            if info:
-                self.persona_by_judge[info['judge_key']] = _persona_id(pid)
-                seated.append(info['judge_key'])
+            pid_str = str(pid)
+            info = mapped.get(pid_str)
+            if not info:
+                missing_personas.append(pid_str)
+                continue
+            base_key = info['judge_key']
+            base = base_by_key.get(base_key)
+            if base is None:
+                missing_personas.append(pid_str)
+                continue
+            key = base_key if base_key not in used_keys else f'{base_key}#{pid_str}'
+            used_keys.add(key)
+            entry = {**base, 'key': key, 'base_judge_key': base_key, 'persona_id': _persona_id(pid)}
+            profile = profiles.get(pid_str) or {}
+            if profile.get('name'):
+                entry['name'] = profile['name']
+            participant_judges.append(entry)
+            self.persona_by_judge[key] = _persona_id(pid)
+            judge_key_by_persona[pid_str] = key
+            seated.append(key)
+        if ctx.participant_persona_ids and (
+            missing_personas or set(judge_key_by_persona.keys()) != {str(p) for p in ctx.participant_persona_ids}
+        ):
+            raise SessionError('CONTEXT_LOAD_FAILED',
+                               f'참여 심사위원 정보를 찾을 수 없습니다: {", ".join(missing_personas)}')
         options: dict = {'mode': 'practice' if ctx.mode == 'PRACTICE' else 'real'}
         if seated:
             options['judge_keys'] = seated
+        if participant_judges:
+            options['participant_judges'] = participant_judges
+            options['persona_by_judge'] = dict(self.persona_by_judge)
         if be_rows:
             enriched = []
             for row in be_rows:
-                info = mapped.get(str(row.get('personaId'))) or {}
-                enriched.append({**row, 'judge_key': info.get('judge_key')})
+                pid_str = str(row.get('personaId')) if row.get('personaId') is not None else ''
+                info = mapped.get(pid_str) or {}
+                jkey = judge_key_by_persona.get(pid_str) or info.get('judge_key')
+                enriched.append({**row, 'judge_key': jkey,
+                                 'be_persona_id': _persona_id(pid_str) if pid_str else None})
             options['be_questions'] = enriched
         attitudes = self._attitudes(seated)
         if attitudes:
@@ -299,7 +431,7 @@ class TurnLogic:
         except ValueError as exc:
             raise SessionError('CONTEXT_LOAD_FAILED', str(exc)) from exc
         state = rounds.get_round(started['round_id'], self.owner)['state']
-        sat = [j for j in judges if not seated or j['key'] in seated]
+        sat = participant_judges if participant_judges else [j for j in judges if not seated or j['key'] in seated]
         total = sum(1 for q in state['questions'] if q.get('origin') != 'DYNAMIC')
         return started, sat, total
 
@@ -338,11 +470,15 @@ class TurnLogic:
             parent = be_contract.question_ref(rounds._question(state, question['parent_question_id']))
         purpose_type = question.get('purpose_type') if question.get('purpose_type') in be_contract.PURPOSE_TYPES else None
         delivery = _delivery(state, turn)
+        persona_map = state.get('persona_by_judge') or self.persona_by_judge
+        persona_id = persona_map.get(turn['judge_key'], self.persona_by_judge.get(turn['judge_key'], turn['judge_key']))
+        if turn['kind'] == 'QUESTION' and question.get('be_persona_id') is not None:
+            persona_id = question['be_persona_id']
         return OutgoingQuestion(
             turn_id=turn['id'], question_ref=be_contract.question_ref(question),
-            persona_id=self.persona_by_judge.get(turn['judge_key'], turn['judge_key']),
+            persona_id=persona_id,
             kind={'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}.get(turn['kind'], 'MAIN'),
-            question_no=int(turn.get('question_no') or 1), text=_with_lead_in(turn, delivery)[:300],
+            question_no=int(turn.get('question_no') or 1), text=_spoken(turn)[:300],
             parent_question_ref=parent, purpose_type=purpose_type if followup else None,
             purpose=(question.get('purpose') or None) if followup else None,
             delivery=delivery)
@@ -401,6 +537,9 @@ class TurnLogic:
             self._main_asked += 1
         elif count and question.kind == 'FOLLOWUP':
             self._followups_asked += 1
+        if not any(x.get('turnId') == question.turn_id for x in self._asked_turns):
+            self._asked_turns.append({'turnId': question.turn_id, 'kind': question.kind,
+                                      'questionNo': question.question_no})
         await self.transport.send_question(question, None)   # audio_ref: the audio layer synthesises / fetches TTS
 
     def _spawn(self, coro) -> None:
@@ -443,7 +582,8 @@ class TurnLogic:
             if not turn:
                 continue
             pid = self.persona_by_judge.get(turn.get('judge_key') or q.get('asker'))
-            text = str(turn.get('spoken_text') or turn.get('text') or q.get('question_text') or '').strip()
+            # BE 에는 원래 질문을 저장한다(쿠션어는 실시간 음성 · 자막에만, cushions.py)
+            text = str(turn.get('text') or q.get('question_text') or turn.get('spoken_text') or '').strip()
             if pid is None or not str(pid).isdigit() or not text:
                 continue
             parent = by_id.get(q.get('parent_question_id')) if q.get('parent_question_id') else None
@@ -485,10 +625,13 @@ class TurnLogic:
         except Exception:
             logger.exception('self evaluation could not start for session %s', self.ctx.session_id)
 
-    async def _finish(self, reason: str) -> None:
+    async def _finish(self, reason: str, *, elapsed_sec: float | None = None) -> None:
         if self.ended:
             return
         self.ended = True
+        active_duration = float(elapsed_sec) if elapsed_sec is not None else self._active_elapsed_sec()
+        self._base_elapsed_sec = max(0.0, active_duration)
+        self._segment_started_at = None
         if reason == 'QUESTIONS_EXHAUSTED':
             await self.transport.send_event('session.notice', {'code': 'QUESTIONS_EXHAUSTED', 'remainingSec': 0})
         await asyncio.to_thread(rounds.wait_background, self.round_id, kinds=('judge',), timeout=judge_wait_sec())
@@ -499,7 +642,7 @@ class TurnLogic:
         if completed:
             await asyncio.to_thread(self._persist_dynamic_questions, state)
             try:
-                await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=None,
+                await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=active_duration,
                                         reason=END_REASON.get(reason, 'user'))
             except Exception:
                 logger.exception('could not end round %s', self.round_id)

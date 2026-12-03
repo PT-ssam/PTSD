@@ -9,12 +9,20 @@ PDF 파서: 사전 훑기 → 쪽별 경로 처리(글·표·그림·스캔) →
 
 큰 문서는 쪽 구간(chunk)으로 나눠 여러 프로세스에서 처리합니다.
 """
+import faulthandler
+import mmap
+import json
+import multiprocessing as mp
+import signal
+import tempfile
+import threading
+from contextlib import contextmanager, nullcontext
 import os
 import re
 import statistics
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 try:
@@ -22,6 +30,7 @@ try:
 except ImportError:
     import fitz as pymupdf
 
+from pdf_faults import TableFallbackFailed, TableHelperTimeout, table_crash_page
 from common import (ITEM_START, PAGE_NUM, TOC_LINE, AssetStore, ElementList, Meter, cells_to_markdown, caption_kind,
                     file_sha256, grid_from_cells, heading_level, is_caption, log, machine_info, stats_of)
 
@@ -61,8 +70,21 @@ def _drawings(page):
         return page.get_drawings()
 
 
-def prepass(path):
+def _open_pdf(path):
+    """PDF 열기. 태그 PDF의 구조 트리는 메모리에서만 지운다(원본 파일은 그대로).
+    PyMuPDF 2.x 표 찾기(레이아웃 모델)가 일부 태그 PDF에서 MuPDF 내부 오류(segfault)로 프로세스째 죽는 문제 회피."""
     doc = pymupdf.open(str(path))
+    try:
+        cat = doc.pdf_catalog()
+        if cat > 0 and doc.xref_get_key(cat, "StructTreeRoot")[0] != "null":
+            doc.xref_set_key(cat, "StructTreeRoot", "null")
+    except Exception:
+        pass
+    return doc
+
+
+def prepass(path):
+    doc = _open_pdf(path)
     pages, img_pages, sizes = [], defaultdict(set), Counter()
     for i, page in enumerate(doc):
         W, H = page.rect.width, page.rect.height
@@ -227,10 +249,49 @@ def _inter_box(a, b):
     return (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
 
 
-def _find_tables(page):
+# File-job children alone receive this private directory from the supervisor.
+# One report per PID, including spawned chunk workers. Only the four-byte
+# physical page number changes on the ordinary table-detection path.
+_FAULT_DIR = os.environ.get("PTSSAM_PDF_FAULT_DIR")
+_fault_stream = None
+_fault_page = None
+
+
+def _record_table_page(number):
+    global _fault_stream, _fault_page
+    if _fault_page is None:
+        stream = (Path(_FAULT_DIR) / f"{os.getpid()}.fault").open("x+b", buffering=0)
+        try:
+            stream.write(bytes(4))
+            slot = mmap.mmap(stream.fileno(), 4)
+            faulthandler.enable(file=stream, all_threads=False)
+        except BaseException:
+            stream.close()
+            raise
+        _fault_stream, _fault_page = stream, slot
+    _fault_page[:] = number.to_bytes(4, "big")
+
+
+def _native_find_tables(page, options):
+    # The report consumer requires THIS frame in the faulting thread.
+    return page.find_tables(**options)
+
+
+def _find_tables(page, layout_off=False):
     """find_tables 결과를 공통 형태로. 2행·2열 미만이거나 글자가 없는 표는 버림."""
     out = []
-    for t in page.find_tables().tables:
+    options = {"use_layout": False} if layout_off else {}
+    if _FAULT_DIR:
+        try:
+            _record_table_page(page.number + 1)
+        except (OSError, ValueError):
+            # Missing diagnostics must neither change extraction nor reuse a stale page.
+            finder = page.find_tables(**options)
+        else:
+            finder = _native_find_tables(page, options)
+    else:
+        finder = page.find_tables(**options)
+    for t in finder.tables:
         if t.row_count < 2 or t.col_count < 2:
             continue
         cells, nr, nc, merged = _table_cells(t)
@@ -241,7 +302,7 @@ def _find_tables(page):
     return out
 
 
-def _find_tables_in(page, rect):
+def _find_tables_in(page, rect, layout_off=False):
     """쪽의 일부 영역에서만 표 찾기. (find_tables의 clip은 영역 밖 선까지 써서 좌우 표가 붙음 →
     잠시 cropbox를 그 영역으로 바꿔 찾고, 좌표를 원래 쪽 기준으로 되돌림)"""
     if page.rotation:
@@ -252,13 +313,129 @@ def _find_tables_in(page, rect):
         return []
     page.set_cropbox(r)
     try:
-        found = _find_tables(page)
+        found = _find_tables(page, layout_off)
     finally:
         page.set_cropbox(orig)
     for tb in found:
         b = tb["bbox"]
         tb["bbox"] = (b[0] + r.x0, b[1] + r.y0, b[2] + r.x0, b[3] + r.y0)
     return found
+
+
+def _page_tables(page, clips, layout_off=False):
+    tables, counts = [], {}
+    try:
+        tables = _find_tables(page, layout_off)
+        mid = page.rect.width / 2
+        if len(clips) > 1 and any(t["bbox"][0] < mid - 5 < mid + 5 < t["bbox"][2] for t in tables):
+            tables = []
+            for clip in clips:
+                tables += _find_tables_in(page, clip, layout_off)
+            counts["two_up_table_resplit"] = 1
+    except Exception:
+        if layout_off:
+            raise  # Never silently complete a recovery that could not extract its tables.
+        counts["table_errors"] = 1
+    return tables, counts
+
+
+def _table_server(path, directory, channel):
+    global _FAULT_DIR
+    _FAULT_DIR = directory
+    with channel, pymupdf.open(path) as document:
+        while True:
+            try:
+                request = channel.recv_bytes()
+            except EOFError:
+                return
+            number, clips = json.loads(request)
+            result = _page_tables(document[number], clips)
+            channel.send_bytes(json.dumps(result, ensure_ascii=False).encode())
+
+
+@contextmanager
+def _table_deadline(process, seconds, physical_page):
+    # poll() only guarantees that part of the reply is readable. Killing the
+    # helper also unblocks a partial frame, a blocked send, or an EOF-before-exit.
+    expired = threading.Event()
+
+    def stop_helper():
+        expired.set()
+        process.kill()
+
+    timer = threading.Timer(seconds, stop_helper)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        if expired.is_set():
+            raise TableHelperTimeout(physical_page) from None
+
+
+@contextmanager
+def _isolated_table_reader(path):
+    # Keep the original document open in a reusable child. Requests contain only
+    # a physical page index and its clips; completed pages never need replay.
+    timeout = int(os.environ.get("FILE_PARSING_TABLE_TIMEOUT_SECONDS", "60"))
+    if not 1 <= timeout <= 86400:
+        raise ValueError("FILE_PARSING_TABLE_TIMEOUT_SECONDS must be between 1 and 86400")
+    ctx = mp.get_context("spawn")
+    process = channel = None
+
+    def close():
+        nonlocal process, channel
+        if channel is not None:
+            channel.close()
+            channel = None
+        if process is not None:
+            if process.pid is not None:
+                if process.is_alive():
+                    process.kill()
+                process.join()
+            process.close()
+            process = None
+
+    with tempfile.TemporaryDirectory(dir=_FAULT_DIR) as directory:
+        def read(page, clips):
+            nonlocal process, channel
+            if process is None:
+                channel, peer = ctx.Pipe()
+                process = ctx.Process(target=_table_server, args=(path, directory, peer))
+                try:
+                    process.start()
+                finally:
+                    peer.close()
+            number = page.number + 1
+            with _table_deadline(process, timeout, number):
+                try:
+                    channel.send_bytes(json.dumps((page.number, clips)).encode())
+                    reply = channel.recv_bytes()
+                except (EOFError, BrokenPipeError, ConnectionResetError):
+                    process.join()
+                    reply = None
+            if reply is not None:
+                tables, counts = json.loads(reply)
+                return tables, counts, False
+            report = Path(directory) / f"{process.pid}.fault"
+            confirmed = (process.exitcode == -signal.SIGSEGV and report.is_file()
+                         and table_crash_page(report) == number)
+            report.unlink(missing_ok=True)
+            close()
+            if not confirmed:
+                raise RuntimeError("PDF table reader exited without a matching fault witness")
+            # Parent chunk still owns this exact page of the original document.
+            try:
+                tables, counts = _page_tables(page, clips, layout_off=True)
+            except Exception:
+                raise TableFallbackFailed(number) from None
+            return tables, counts, True
+
+        try:
+            yield read
+        finally:
+            close()
 
 
 def _table_item(tb, loc_base):
@@ -383,7 +560,7 @@ def _ocr(png_path):
     return [dict(text=r[1], box=r[0], score=float(r[2])) for r in (res or [])]
 
 
-def process_page(doc, pno, pre, opts, asset_dir):
+def process_page(doc, pno, pre, opts, asset_dir, table_reader=None):
     """쪽 하나 → 가상 쪽(모아찍기면 2개)별 요소 목록. 요소 id는 합치기 단계에서 붙임."""
     page = doc[pno]
     T = Counter()
@@ -435,17 +612,15 @@ def process_page(doc, pno, pre, opts, asset_dir):
     # ---- 표: 쪽당 한 번 찾고 가상 쪽에 나눠 줌.
     #      모아찍기 쪽은 반쪽마다 따로 찾음 (쪽 전체로 찾으면 좌우 표가 하나로 붙어 어느 반쪽에도 못 들어감)
     page_tables = []
+    recovered = False
     if info["table_cand"] and not info["scan"]:
         t0 = time.perf_counter()
-        try:
-            page_tables = _find_tables(page)
-            if len(vpages) > 1 and any(tb["bbox"][0] < W / 2 - 5 < W / 2 + 5 < tb["bbox"][2] for tb in page_tables):
-                page_tables = []
-                for vp in vpages:
-                    page_tables += _find_tables_in(page, vp["clip"])
-                skipped["two_up_table_resplit"] += 1
-        except Exception:
-            skipped["table_errors"] += 1
+        clips = [tuple(vp["clip"]) for vp in vpages]
+        if table_reader is None:
+            page_tables, counts = _page_tables(page, clips)
+        else:
+            page_tables, counts, recovered = table_reader(page, clips)
+        skipped.update(counts)
         T["table"] += time.perf_counter() - t0
 
     out_vpages = []
@@ -599,21 +774,23 @@ def process_page(doc, pno, pre, opts, asset_dir):
         items.sort(key=lambda x: (round(x[0] / 3), x[1]))
         out_vpages.append(dict(page=pno + 1, logical=vp["logical"], half=vp["half"],
                                elements=[e for _, _, e in items]))
+    if recovered:
+        out_vpages[0]["table_layout_fallback"] = True
     return out_vpages, T, skipped
 
 
 def work_chunk(args):
     path, pnos, pre, opts, asset_dir = args
-    doc = pymupdf.open(str(path))
     results, T, skipped, page_ms = [], Counter(), Counter(), {}
-    for pno in pnos:
-        p0 = time.perf_counter()
-        vps, t, sk = process_page(doc, pno, pre, opts, asset_dir)
-        page_ms[pno + 1] = round((time.perf_counter() - p0) * 1000, 1)
-        results.extend(vps)
-        T.update(t)
-        skipped.update(sk)
-    doc.close()
+    readers = _isolated_table_reader(str(path)) if _FAULT_DIR else nullcontext(None)
+    with pymupdf.open(str(path)) as doc, readers as read_tables:
+        for pno in pnos:
+            p0 = time.perf_counter()
+            vps, t, sk = process_page(doc, pno, pre, opts, asset_dir, read_tables)
+            page_ms[pno + 1] = round((time.perf_counter() - p0) * 1000, 1)
+            results.extend(vps)
+            T.update(t)
+            skipped.update(sk)
     return results, dict(T), dict(skipped), page_ms, os.getpid()
 
 
@@ -765,12 +942,24 @@ def parse_pdf(path: Path, out_dir: Path, opts):
     m_pages = Meter(sample_children=True).start()
     results = []
     if large and workers > 1:
-        import multiprocessing as mp
-        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:  # Mac·Windows와 같은 방식
-            for k, r in enumerate(ex.map(work_chunk, jobs)):
-                results.append(r)
+        pool = ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"))
+        try:
+            futures = {pool.submit(work_chunk, job): k for k, job in enumerate(jobs)}
+            results = [None] * len(jobs)
+            done_pages = 0
+            for future in as_completed(futures):
+                k = futures[future]
+                results[k] = future.result()
+                done_pages += len(jobs[k][1])
                 if opts.get("progress"):
-                    log(f"    {min(n, (k + 1) * chunk)}/{n}쪽 처리 ({time.perf_counter() - m_pages.w0:.1f}s)")
+                    log(f"    {done_pages}/{n}쪽 처리 ({time.perf_counter() - m_pages.w0:.1f}s)")
+        except BaseException:
+            # In a file job the supervisor kills the entire dedicated group as
+            # soon as the parser sends the terminal status, including nested helpers.
+            pool.shutdown(wait=not bool(_FAULT_DIR), cancel_futures=True)
+            raise
+        else:
+            pool.shutdown()
     else:
         for k, job in enumerate(jobs):
             results.append(work_chunk(job))
@@ -821,4 +1010,7 @@ def parse_pdf(path: Path, out_dir: Path, opts):
                   note="route_sec는 모든 프로세스의 합(병렬이면 경과 시간보다 큼)"),
         machine=machine_info(),
     )
+    recovered = [vp["page"] for vp in vpages if vp.get("table_layout_fallback")]
+    if recovered:
+        doc["source"]["table_layout_fallback_pages"] = recovered
     return doc

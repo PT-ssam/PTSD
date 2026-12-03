@@ -17,11 +17,14 @@
     <div class="simb2 vc" :class="{ ans: answering }">
       <div ref="galEl" class="vc-gal">
         <div class="vc-grid" :style="{ '--w': tileW + 'px', width: gridW + 'px' }">
-          <div v-for="(j, i) in seatList" :key="j.id || i" class="vc-tile" :class="{ talk: speaker === i, intr: speaker === i && cur.t === 'intr' }">
+          <!-- 칸 안 아래쪽 이름표: '위원 (직책)' / 세부분야 모두 (두 줄까지, 항목 중간에서 끊지 않고 항목째 줄바꿈, 넘치면 마우스를 올려 전체) -->
+          <div v-for="(j, i) in seatList" :key="j.id || i" class="vc-seat">
+          <div class="vc-tile" :class="{ talk: speaker === i, intr: speaker === i && cur.t === 'intr' }">
             <div class="vc-tph" v-html="tileFace(j, i)" />
             <span v-if="speaker === i" class="vc-chip" :class="{ o: cur.t === 'intr' }"><span class="wv2 live" :class="{ o: cur.t === 'intr' }"><i v-for="(h, k) in WAVE.slice(0, 6)" :key="k" :style="{ height: h * 0.5 + 'px' }" /></span>{{ cur.t === 'intr' ? '끼어들기' : cur.tail ? '꼬리질문' : '질문 중' }}</span>
             <span v-else-if="cur.done && askerIndex(seatList, cur.done) === i" class="vc-chip g"><Icon n="check" :s="11" :w="2.8" />확인함</span>
-            <div class="vc-name"><b>{{ j.key }} 위원</b><small>{{ [j.sub || (j.key ? '분야 전체' : ''), j.rank].filter(Boolean).join(' · ') }}</small></div>
+            <div class="vc-name"><b>{{ withRank(`${j.key} 위원`, j) }}</b><small :title="subList(j).join(', ')"><template v-for="(x, xi) in subList(j)" :key="xi"><span>{{ x }}{{ xi < subList(j).length - 1 ? ' ·' : '' }}</span>{{ ' ' }}</template></small></div>
+          </div>
           </div>
         </div>
       </div>
@@ -52,7 +55,7 @@
 
     <Confirm v-if="modal === 'leave'" title="질의응답을 나갈까요?" icon="out" ok="계속 진행" cancel="나가기" :dismissable="false" @ok="stay" @cancel="leaveNow">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
-      <p class="note2">{{ isLive ? '나가면 질의응답이 멈춥니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
+      <p class="note2">{{ isLive ? '나가면 자동으로 일시정지되어 메인에서 이어서 할 수 있습니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
     </Confirm>
     <Confirm v-if="modal === 'confirm-end'" title="질의응답을 끝낼까요?" ok="종료" cancel="계속" @ok="endNow" @cancel="modal = null"><p>지금까지 답한 내용으로 보고서를 만듭니다.</p></Confirm>
     <Confirm v-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
@@ -86,7 +89,7 @@ import { useRoute } from 'vue-router'
 import { useMockSimulation } from '../lib/useMockSimulation'
 import { useLiveSimulation } from '../lib/useLiveSimulation'
 import { fmtDur } from '../lib/store'
-import { faceSvg, askerIndex } from '../lib/panel'
+import { faceSvg, askerIndex, withRank } from '../lib/panel'
 import MascotMark from '../components/MascotMark.vue'
 import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
@@ -101,12 +104,14 @@ const seatList = computed(() => unref(seats) || [])
 // 갤러리 줄 나누기: 4명까지 한 줄, 5명부터 두 줄(5 → 3 · 2, 10 → 5 · 5). 칸은 정사각형, 최대 300px
 const galEl = ref(null)
 const gal = ref({ w: 1000, h: 500 })
-const GAP = 18, MAXW = 300
+const GAP = 18, MAXW = 300, CAP = 0 // CAP: 칸 밖 글 높이 (세부분야는 칸 안 이름표로 옮겨 0)
+// 세부분야를 하나씩 나눠, 줄이 넘어갈 때 항목 중간이 아니라 항목째 다음 줄로
+const subList = (j) => (j.subs?.length ? j.subs : (j.sub ? j.sub.split(/\s*,\s*/) : ['분야 전체']))
 const layout = computed(() => {
   const n = seatList.value.length || 1
   const c = n <= 4 ? n : Math.ceil(n / 2)
   const r = Math.ceil(n / c)
-  const w = Math.min((gal.value.w - (c - 1) * GAP) / c, (gal.value.h - (r - 1) * GAP) / r)
+  const w = Math.min((gal.value.w - (c - 1) * GAP) / c, (gal.value.h - (r - 1) * GAP - r * CAP) / r)
   return { c, w: Math.floor(Math.max(80, Math.min(MAXW, w))) }
 })
 const tileW = computed(() => layout.value.w)
@@ -127,6 +132,7 @@ const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCod
 .vc { display: flex; flex-direction: column; gap: 14px; padding: 28px 40px 20px; min-height: 0; position: relative }
 .vc-gal { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center }
 .vc-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px }
+.vc-seat { width: var(--w); display: flex; flex-direction: column }
 .vc-tile { position: relative; width: var(--w); height: var(--w); border-radius: 16px; overflow: hidden; background: var(--soft); border: 2px solid transparent; box-shadow: 0 14px 32px -22px rgba(30, 15, 90, .45); transition: border-color .3s, box-shadow .3s }
 .vc-tile.talk { border-color: var(--pri); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pri) 18%, transparent), 0 14px 32px -18px rgba(91, 46, 230, .5) }
 .vc-tile.intr { border-color: #e8590c; box-shadow: 0 0 0 4px rgba(232, 89, 12, .16), 0 14px 32px -18px rgba(232, 89, 12, .45) }
@@ -137,8 +143,9 @@ const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCod
 .vc-chip .wv2 { height: 14px; gap: 2px } .vc-chip .wv2 i { width: 3px }
 .vc-chip.o { color: #c2410c } .vc-chip.g { color: var(--ok); background: color-mix(in srgb, var(--okBg) 90%, #fff) }
 .vc-name { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px; padding: 22px 12px 10px; background: linear-gradient(transparent, rgba(20, 12, 50, .72)); color: #fff }
-.vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap }
-.vc-name small { font-size: 11.5px; color: rgba(255, 255, 255, .82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.vc-name small { font-size: 12px; line-height: 1.45; color: rgba(255, 255, 255, .85); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
+.vc-name small span { display: inline-block; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top } /* 항목째 줄바꿈 */
 /* 백엔드 연결 모드: 자막 · 알림 */
 .vc-live { position: relative; z-index: 1; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(760px, 100%) }
 .vc-sub { padding: 10px 16px; border-radius: 12px; background: rgba(20, 12, 50, .78); color: #fff; font-size: 14px; line-height: 1.55; text-align: center }

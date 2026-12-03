@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -113,8 +114,10 @@ public class EvaluationJobResultService {
         if ("SUCCEEDED".equals(status) && code == null && REPORT_VERSION.equals(version)
                 && report != null && report.isObject() && report.path("sessionId").isString()
                 && report.path("questions").isArray()) {
+            // 하나의 회차에서는 질문 참조값이 한 질문만 가리켜야 한다.
+            Set<String> questionRefs = new HashSet<>();
             for (JsonNode question : report.path("questions")) {
-                if (!validQuestion(question)) {
+                if (!validQuestion(question) || !questionRefs.add(question.get("questionRef").asString())) {
                     throw invalid();
                 }
             }
@@ -135,8 +138,10 @@ public class EvaluationJobResultService {
             return false;
         }
         JsonNode feedback = question.path("feedback");
+        JsonNode topic = question.path("topic");
         JsonNode answerFeedback = question.path("answerFeedback");
         if ((!feedback.isMissingNode() && !feedback.isString())
+                || (!topic.isMissingNode() && !topic.isNull() && !topic.isString())
                 || (!answerFeedback.isMissingNode() && !answerFeedback.isNull() && !validAnswerFeedback(answerFeedback))) {
             return false;
         }
@@ -153,9 +158,25 @@ public class EvaluationJobResultService {
     }
 
     private static boolean validAnswerFeedback(JsonNode value) {
-        if (!value.isObject() || value.size() != 4 || !value.path("summary").isString()
+        if (!value.isObject() || !value.path("summary").isString()
                 || !stringArray(value.path("weakLogic")) || !stringArray(value.path("suggestions"))
                 || !value.path("numericIssues").isArray()) {
+            return false;
+        }
+        int expectedSize = 4;
+        if (value.has("praiseShort")) {
+            if (!value.path("praiseShort").isString()) {
+                return false;
+            }
+            expectedSize++;
+        }
+        if (value.has("improveShort")) {
+            if (!value.path("improveShort").isString()) {
+                return false;
+            }
+            expectedSize++;
+        }
+        if (value.size() != expectedSize) {
             return false;
         }
         for (JsonNode issue : value.path("numericIssues")) {

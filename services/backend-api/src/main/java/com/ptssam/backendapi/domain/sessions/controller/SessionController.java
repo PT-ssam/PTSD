@@ -2,6 +2,7 @@ package com.ptssam.backendapi.domain.sessions.controller;
 
 import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest;
 import com.ptssam.backendapi.domain.sessions.dto.SessionReportResponse;
+import com.ptssam.backendapi.domain.sessions.service.SessionAudioProxyService;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.global.response.ApiResponse;
 import com.ptssam.backendapi.global.security.JwtService;
@@ -10,6 +11,7 @@ import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.annotation.CurrentSecurityContext;
@@ -25,6 +27,7 @@ import reactor.core.publisher.Mono;
 public class SessionController {
 
     private final SessionService sessionService;
+    private final SessionAudioProxyService sessionAudioProxyService;
 
     @PostMapping("/sessions")
     public Mono<ResponseEntity<ApiResponse<SessionResponse>>> create(
@@ -60,6 +63,21 @@ public class SessionController {
         return sessionService.findReport(sessionId, claims.userId(), claims.authVersion())
                 .map(report -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
                         .body(ApiResponse.of(HttpStatus.OK, "세션 평가 상태를 조회했습니다.", report)));
+    }
+
+    // 회차 소유자가 특정 턴의 답변 녹음(WAV)을 재생한다.
+    @GetMapping("/sessions/{sessionId}/turns/{turnId}/audio")
+    public Mono<ResponseEntity<byte[]>> turnAudio(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
+            @PathVariable("sessionId") @Positive(message = "세션 ID는 양수여야 합니다.") long sessionId,
+            @PathVariable("turnId") String turnId
+    ) {
+        return sessionService.findReport(sessionId, claims.userId(), claims.authVersion())
+                .then(Mono.defer(() -> sessionAudioProxyService.fetchTurnAudio(sessionId, turnId)))
+                .map(bytes -> ResponseEntity.ok()
+                        .contentType(MediaType.parseMediaType("audio/wav"))
+                        .cacheControl(CacheControl.noStore())
+                        .body(bytes));
     }
 
     public record SessionResponse(String sessionId) {}

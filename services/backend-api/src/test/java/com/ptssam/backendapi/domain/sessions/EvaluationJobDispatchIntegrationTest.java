@@ -86,6 +86,7 @@ class EvaluationJobDispatchIntegrationTest {
                 "sessionId", Long.toString(sessionId), "projectId", "1", "mode", "REAL")));
         assertThat(state(jobId)).containsEntry("job_status", "DISPATCHED")
                 .containsEntry("session_status", "EVALUATING").containsEntry("dispatch_attempts", 1);
+        assertThat(retryDelayIsScheduled(jobId, 15)).isTrue();
     }
 
     @Test

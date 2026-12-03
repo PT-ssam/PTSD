@@ -190,7 +190,8 @@ JUDGE_QUESTION_SET_PROMPT = """\
 1. 근거는 source_evidence(번호 n이 붙은 원문 발췌)만 씁니다. 각 질문의 evidence_ids에 근거 발췌 번호를 1~3개 넣습니다. 근거가 없는 질문은 만들지 않습니다.
 2. 질문 수는 target_count개(±2)입니다. judge.item_keys·crosswalk_ids·focus_topics를 고르게 다룹니다. 조견표에서 CONTRADICTED·MISSING·PARTIAL인 행은 우선 질문합니다.
 3. 각 질문:
-   - question_text: 실제 심사장에서 말로 묻는 한 문장(최대 2문장). 한 번에 하나만 묻습니다.
+   - question_text: 실제 심사장에서 말로 묻는 한 문장(최대 2문장). 한 번에 하나만 묻습니다. '문제 영역', '별도 도메인', '해당 항목'처럼 모호한 추상어 대신 RFP·제안서에 나온 구체적인 대상·사업명·시스템명을 직접 써서 이해하기 쉽게 묻습니다.
+   - topic: 이 질문의 핵심 주제를 25자 이내 명사형으로 씁니다(예: "AI Agent 투입 인력 산정 근거"). 질문 문장 앞부분을 그대로 자르지 않고, 화면에 바로 표시할 짧은 제목으로 작성합니다. criterion_key(채점 집계 키)와 별개입니다.
    - model_answer: 발표자가 그대로 말할 수 있는 1인칭 답변 3~5문장("저희는 …"). 근거의 사실·수치만 씁니다. "…을 보완해 답해야 함" 같은 준비 지시문은 쓰지 않습니다.
      source_evidence는 검색으로 찾은 일부 조각일 뿐 제안서 전체가 아닙니다. 그래서 "발췌·축약본·주어진 자료·제시된 내용에는 명시되지 않았다" 같은 말을 절대 쓰지 않고, 근거에서 못 찾았다는 이유만으로 "제안서에 없다"고 단정하지 않습니다. 답의 재료를 찾지 못했으면 answer_basis를 UNCONFIRMED로 두고, 찾은 사실만으로 답하되 확인되지 않은 부분은 "세부 내역은 ○○ 자료로 제시하겠습니다"처럼 제출할 자료를 말합니다. 조견표가 MISSING·CONTRADICTED로 판정한 행이면 RFP 요구(근거의 수치 그대로)를 수용하는 조치를 말합니다. 근거에 없는 새 수치는 만들지 않습니다.
    - answer_basis: SUPPORTED(제안서 근거로 답할 수 있음) · UNCONFIRMED(답의 재료를 근거에서 찾지 못함).
@@ -216,7 +217,7 @@ JUDGE_QUESTION_SET_PROMPT = """\
 
 JUDGE_QUESTION_SET_SCHEMA = _obj({
     'questions': {'type': 'array', 'minItems': 1, 'items': _obj({
-        'question_text': _STR, 'model_answer': _STR, 'rationale': _STR,
+        'question_text': _STR, 'topic': _STR, 'model_answer': _STR, 'rationale': _STR,
         'answer_basis': {'type': 'string', 'enum': ['SUPPORTED', 'UNCONFIRMED']},
         'question_type': {'type': 'string', 'enum': list(QUESTION_TYPES)},
         'business_element': {'type': 'string', 'enum': list(ELEMENT_CODES)},

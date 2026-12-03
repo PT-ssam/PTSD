@@ -25,7 +25,7 @@ const listEl = ref(null)
 const pos = ref({})
 const opts = computed(() => props.options.map((o) => (typeof o === 'string' ? { v: o, t: o } : o)))
 const label = (v) => opts.value.find((o) => o.v === v)?.t ?? v
-// 고른 값이 있나: 빈 값('')도 목록에 있는 선택지면 고른 것 (예: 세부 분야 '분야 전체')
+// 고른 값이 있나: 빈 값('')도 목록에 있는 선택지면 고른 것 (예: 세부분야 '분야 전체')
 const picked = computed(() => !!props.modelValue || opts.value.some((o) => o.v === ''))
 
 function toggle() {

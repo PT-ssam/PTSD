@@ -40,6 +40,7 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class SessionService {
+    public static final String FIELD_DATA_CHANGED = "FIELD_DATA_CHANGED";
 
     private static final Duration TICKET_TTL = Duration.ofSeconds(30);
 
@@ -101,6 +102,9 @@ public class SessionService {
                         .flatMap(ids -> sessionRepository.insert(projectId, userId, mode, setId)
                                 .flatMap(id -> sessionRepository.insertParticipants(id, ids)
                                         .then(Mono.defer(() -> saveFieldDataLinks(id, userId, ids, fieldDataSelections)))
+                                        .then(fieldDataRepository.configuredLinksCurrent(id, userId)
+                                                .filter(Boolean.TRUE::equals).switchIfEmpty(Mono.error(new ResponseStatusException(
+                                                        HttpStatus.CONFLICT, "현장데이터가 변경됐습니다. 심사위원 구성을 다시 저장해 주세요."))))
                                         .then(fieldDataRepository.insertConfiguredLinks(id))
                                         .thenReturn(id))));
     }
@@ -214,7 +218,10 @@ public class SessionService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)
-                .flatMap(lockedUserId -> sessionRepository.start(sessionId, lockedUserId, authVersion));
+                .flatMap(lockedUserId -> fieldDataRepository.configuredLinksCurrent(sessionId, lockedUserId)
+                        .filter(Boolean.TRUE::equals)
+                        .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, FIELD_DATA_CHANGED)))
+                        .flatMap(current -> sessionRepository.start(sessionId, lockedUserId, authVersion)));
     }
 
     @Transactional
@@ -283,18 +290,18 @@ public class SessionService {
         switch (row.status()) {
             case EVALUATING -> {
                 if ("PENDING".equals(row.jobStatus()) || "DISPATCHED".equals(row.jobStatus())) {
-                    return new SessionReportResponse(id, row.status(), null, null, null);
+                    return new SessionReportResponse(id, row.status(), null, null, null, List.of());
                 }
             }
             case EVALUATED -> {
                 if (row.reportJson() != null && row.reportVersion() != null) {
                     return new SessionReportResponse(id, row.status(), row.reportVersion(),
-                            objectMapper.readTree(row.reportJson()), null);
+                            objectMapper.readTree(row.reportJson()), null, row.bookmarkedQuestionRefs());
                 }
             }
             case EVALUATION_FAILED -> {
                 if ("FAILED".equals(row.jobStatus()) && row.errorCode() != null) {
-                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode());
+                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode(), List.of());
                 }
             }
             default -> { }

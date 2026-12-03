@@ -9,9 +9,10 @@
           <p><b class="db-dl">발표 예정일</b> {{ p.date ? fmtDate(p.date) : '미정' }}</p><!-- 날짜가 없어도 줄을 남겨 제안을 바꿔 볼 때 화면 높이가 흔들리지 않게 -->
         </div>
         <div class="mhr">
-          <button class="btn" :class="{ off: !anyDone }" :disabled="!anyDone" @click="print"><Icon n="pdf" :s="15" />누적 보고서</button>
-          <PrepButton v-if="prepStep(p) === 'gen' || p.personaQuestionsGenerating" :p="p" />
-          <button v-else class="btn pri" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
+          <!-- 종합 탭에서만. 결과가 나온 회차가 2개 이상이면 누적 보고서, 1개면 그 회차의 보고서 -->
+          <button v-if="allTab || none" class="btn" :class="{ off: !doneN }" :disabled="!doneN" @click="print"><Icon n="pdf" :s="15" />{{ doneN === 1 ? '회차 보고서' : '누적 보고서' }}</button>
+          <PrepButton v-if="prepStep(p) === 'gen'" :p="p" />
+          <button v-else class="btn pri" :disabled="p.live && p.server !== 'READY'" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
         </div>
       </div>
 
@@ -25,13 +26,16 @@
           <Icon :n="m === 'real' ? 'flag' : 'target'" :s="15" />{{ MODES[m].long }}<em>{{ modeDone(m).length }}</em>
         </button>
         <!-- 북마크: 회차 결과에서 북마크한 질문을 이 제안 기준으로 모아 봄 -->
-        <button role="tab" :aria-selected="marksTab" :class="{ on: !none && marksTab }" :disabled="none || (!p.marks?.length && !marksTab)" @click="setMode('marks')">
-          <Icon n="bookmark" :s="15" />북마크<em>{{ p.marks?.length || 0 }}</em>
+        <button role="tab" :aria-selected="marksTab" :class="{ on: marksTab }" :disabled="!LIVE && (none || (!bookmarkCount && !marksTab))" @click="setMode('marks')">
+          <Icon n="bookmark" :s="15" />북마크<em>{{ bookmarkCount }}</em>
         </button>
       </div>
 
+      <BookmarkList v-if="marksTab && (LIVE || !none)" :key="p.id" :p="p"
+        :server-items="liveBookmarks" :session-scores="liveScores" :loading="bookmarksLoading" :error="bookmarksError"
+        @retry="bookmarkRetry++" @removed="removeBookmarkFromList" />
       <!-- 서버 조회 중 / 실패 상태 -->
-      <div v-if="LIVE && scoresLoading" class="db-empty">
+      <div v-else-if="LIVE && scoresLoading" class="db-empty">
         <i class="spin" />
         <b>회차 점수를 불러오는 중입니다.</b>
       </div>
@@ -41,13 +45,13 @@
       </div>
 
       <!-- 연습 · 실전 · 북마크 모두 비어 있으면 탭은 전부 비활성, 아래에 안내만 (심사 시작은 오른쪽 위 버튼 하나) -->
-      <div v-else-if="none" class="db-empty">
+      <!-- 기록이 하나도 없으면 상자 없이 배경 위 가운데 (현장데이터 빈 화면과 같게) -->
+      <div v-else-if="none" class="db-empty bare">
         <EmptyArt />
         <b>아직 심사 기록이 없습니다.</b>
         <p>심사를 시작하면 회차별 점수와 추이가 이곳에 쌓입니다.</p>
       </div>
 
-      <BookmarkList v-else-if="marksTab" :p="p" />
       <DashboardOverview v-else-if="allTab" :p="p" :server-scores="LIVE ? liveScores : null" />
 
       <div v-else-if="!allRes.length" class="db-empty">
@@ -81,8 +85,7 @@
                   <!-- 그 회차의 구성: 위원 우호도 점 + 고른 분야 (연습은 회차마다 달라서 점수와 같이 봐야 함) -->
                   <span v-if="r.setup?.panel?.length" class="cond" :title="r.setup.panel.map((j) => `${j.key} · ${affinityOf(j).k}`).join('\n')"><i v-for="j in r.setup.panel" :key="j.id || j.key" :class="affinityOf(j).key" /></span>
                 </div>
-                <em :class="{ lo: avg4(r) != null && avg4(r) < LOW }">{{ avg4(r)?.toFixed(1) ?? '해당 없음' }}</em>
-                <button v-if="!LIVE" class="dl" aria-label="기록 삭제" @click.stop="removing = r"><Icon n="x" :s="14" /></button>
+                <em :class="{ lo: avg4(r) != null && avg4(r) < LOW }">{{ avg4(r)?.toFixed(1) ?? '-' }}</em>
               </li>
             </ul>
           </section>
@@ -91,27 +94,22 @@
       </template>
     </div>
 
-    <template #overlay>
-      <Confirm v-if="removing" :title="`${sessLabel(removing)} 기록을 삭제할까요?`" icon="x" tone="red" danger ok="삭제" cancel="취소" @ok="doRemove" @cancel="removing = null">
-        <p>보고서와 녹음이 함께 삭제 내역으로 옮겨집니다.<br>내 정보 > 삭제 내역에서 되돌릴 수 있습니다.</p>
-      </Confirm>
-    </template>
   </AppShell>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, deleteSession, generating, toast, sessLabel, prepStep, genLabel, openStart } from '../lib/store'
+import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, generating, toast, sessLabel, prepStep, genLabel, openStart, loadPreparationDetail } from '../lib/store'
 import { LIVE } from '../lib/mode'
-import { projects as projectApi } from '../lib/api'
+import { bookmarks, projects as projectApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
 import { METRICS, TEMPLATES } from '../lib/templates'
 import { sessionResult, LOW, meanOf, nn } from '../lib/scoring'
 import { MODES, affinityOf } from '../lib/panel'
+import { seatFromServer } from '../lib/livePanel'
 import AppShell from '../components/AppShell.vue'
 import TrendChart from '../components/TrendChart.vue'
-import Confirm from '../components/Confirm.vue'
 import BookmarkList from '../components/BookmarkList.vue'
 import Icon from '../components/Icon.vue'
 import PrepButton from '../components/PrepButton.vue'
@@ -124,6 +122,23 @@ const router = useRouter()
 const COLORS = ['#7c5cff', '#3a8bf5', '#e0448f', '#22a565']
 const p = computed(() => getProposal(route.params.id))
 watchEffect(() => { if (!p.value) router.replace('/') })
+watch([() => p.value?.id, () => p.value?.live && prepStep(p.value) === 'gen'], ([id], _, onCleanup) => {
+  if (!LIVE || !id) return
+  let active = true
+  let timer
+  const controller = new AbortController()
+  onCleanup(() => { active = false; controller.abort(); clearTimeout(timer) })
+  async function refresh() {
+    const project = p.value
+    try {
+      await loadPreparationDetail(project, controller.signal)
+    } catch { /* 다음 조회에서 다시 확인한다. */ }
+    if (active && (prepStep(p.value) === 'gen' || p.value.status === 'analyzing')) {
+      timer = setTimeout(refresh, 5000)
+    }
+  }
+  refresh()
+}, { immediate: true })
 const dd = computed(() => dday(p.value.date))
 const gen = computed(() => generating(p.value))
 const tpl = computed(() => TEMPLATES[p.value.template])
@@ -164,6 +179,34 @@ watch(() => p.value?.id, (id) => {
 }, { immediate: true })
 onBeforeUnmount(() => scoreLoader.cancel())
 
+const liveBookmarks = ref([])
+const bookmarksLoading = ref(false)
+const bookmarksError = ref('')
+const bookmarkRetry = ref(0)
+const bookmarkCount = computed(() => LIVE ? liveBookmarks.value.length : p.value?.marks?.length || 0)
+// 보고서 화면을 떠난 뒤 성공한 저장도 현재 대시보드의 목록에 반영한다.
+if (LIVE) onBeforeUnmount(bookmarks.onChange(() => { bookmarkRetry.value++ }))
+watch([() => p.value?.id, bookmarkRetry], async ([id], [previousId], onCleanup) => {
+  if (!LIVE || !id) return
+  let active = true
+  onCleanup(() => { active = false })
+  if (id !== previousId) liveBookmarks.value = []
+  bookmarksLoading.value = liveBookmarks.value.length === 0
+  bookmarksError.value = ''
+  try {
+    const items = await bookmarks.list(id)
+    if (active) liveBookmarks.value = items
+  } catch (error) {
+    if (active) bookmarksError.value = error.message || '북마크를 불러오지 못했습니다.'
+  } finally {
+    if (active) bookmarksLoading.value = false
+  }
+}, { immediate: true })
+
+function removeBookmarkFromList({ sessionId, questionRef }) {
+  liveBookmarks.value = liveBookmarks.value.filter(item => item.sessionId !== sessionId || item.questionRef !== questionRef)
+}
+
 // 모드: 주소의 ?mode= 를 따르고, 없으면 기록이 있는 쪽(최근 기록 모드)
 const modeDone = (m) => (LIVE
   ? liveScores.value.filter((s) => s.mode === m)
@@ -172,16 +215,32 @@ const marksTab = computed(() => route.query.mode === 'marks')
 const allTab = computed(() => route.query.mode === 'all' || !route.query.mode)
 const sideTab = computed(() => marksTab.value || allTab.value)
 // 끝난 회차도 북마크도 하나도 없는 제안
-const none = computed(() => !modeDone('practice').length && !modeDone('real').length && !p.value.marks?.length) // 연습 · 실전이 아닌 탭 (질문 평가 탭은 없앰 2026-11-20)
+const none = computed(() => !modeDone('practice').length && !modeDone('real').length && !bookmarkCount.value)
 const mode = computed(() => (['practice', 'real'].includes(route.query.mode) ? route.query.mode : (LIVE ? liveScores.value.at(-1)?.mode : p.value?.sessions.filter((s) => s.report >= 100).at(-1)?.mode) || 'practice'))
 // 대시보드를 그냥 열면(?mode 없음) 종합 탭
 const setMode = (m) => router.replace({ query: { mode: m } })
 
+// 실서버: 회차 점수 목록엔 위원 구성이 없음 → 종합 API에서 회차별 참여 위원(우호도 점)을 받아 붙임
+const livePanels = ref(new Map())
+watch(() => (LIVE && p.value?.id && liveScores.value.length ? `${p.value.id}:${liveScores.value.map((x) => x.sessionId).join(',')}` : ''), async (key, _, onCleanup) => {
+  if (!key) { livePanels.value = new Map(); return }
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const data = await projectApi.dashboardOverview(key.split(':')[0])
+    if (!active) return
+    livePanels.value = new Map((data?.sessions || []).map((x) => {
+      const joined = new Set((x.participantPersonaIds || []).map(String))
+      const seats = (x.personas || []).map(seatFromServer)
+      return [String(x.sessionId), joined.size ? seats.filter((j) => joined.has(String(j.personaId))) : seats]
+    }))
+  } catch { /* 못 받으면 점 없이 */ }
+}, { immediate: true })
 const allRes = computed(() => (LIVE
-  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber }))
+  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber, setup: livePanels.value.has(String(s.sessionId)) ? { panel: livePanels.value.get(String(s.sessionId)) } : s.setup }))
   : modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) }))))
 const openSessionReport = (r) => {
-  if (LIVE && r.sessionId) return router.push({ name: 'server-report', params: { sessionId: r.sessionId } })
+  if (LIVE && r.sessionId) return router.push(`/proposals/${p.value.id}/sessions/${r.sessionId}`)
   return router.push(`/proposals/${p.value.id}/sessions/${r.no}`)
 }
 const results = allRes
@@ -224,8 +283,6 @@ const pick = ref(false)
 const close = () => (pick.value = false)
 onMounted(() => document.addEventListener('click', close))
 onBeforeUnmount(() => document.removeEventListener('click', close))
-const removing = ref(null)
-function doRemove() { deleteSession(p.value.id, removing.value.no); removing.value = null; toast('기록을 삭제했습니다. 내 정보 > 삭제 내역에서 되돌릴 수 있습니다.') }
 function startNext() {
   if (p.value.run) return (ui.resume = p.value.id) // 이어서 하기 확인 창을 이 화면 위에
   if (gen.value) return toast('결과를 분석하는 중입니다. 잠시만 기다려 주세요.')
@@ -233,8 +290,14 @@ function startNext() {
 }
 // 누적 보고서: 지금 보고 있는 모드만 정리
 // 누적 보고서는 연습 · 실전을 한 문서에 함께 담습니다
-const anyDone = computed(() => (LIVE ? liveScores.value.length > 0 : p.value.sessions.some((s) => s.report >= 100)))
-const print = () => router.push(`/proposals/${p.value.id}/summary`)
+const doneN = computed(() => (LIVE ? liveScores.value.length : p.value.sessions.filter((s) => s.report >= 100).length))
+// 보고서: 2회 이상이면 누적, 1회면 그 회차 보고서
+function print() {
+  if (doneN.value >= 2) return router.push(`/proposals/${p.value.id}/summary`)
+  if (LIVE) { const s = liveScores.value[0]; return s && router.push(`/proposals/${p.value.id}/sessions/${s.sessionId}/pdf`) }
+  const s = p.value.sessions.find((x) => x.report >= 100)
+  if (s) router.push(`/proposals/${p.value.id}/sessions/${s.no}/pdf`)
+}
 </script>
 
 <style scoped>
@@ -242,7 +305,8 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 .db-wrap { container-type: inline-size }
 .db-dl { font-weight: 650; color: var(--ink) } /* 발표 예정일: 날짜 · 미정과 구분 */
 @container (max-width: 900px) {
-  .db-row { grid-template-columns: 1fr }
+  .db-wrap .db-row { grid-template-columns: 1fr } /* 아래쪽 기본 규칙보다 우선하게 한 단계 더 구체적으로 */
+  .db-wrap .db-recs ul { contain: none; max-height: 320px }
   .db-tw { overflow-x: auto }
   .db-tw > table { min-width: 940px }
 }
@@ -267,7 +331,7 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 
 .db-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh); padding: 18px 20px; margin-bottom: 16px }
 .db-ch { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px }
-.db-ch b { display: block; font-size: 15px; font-weight: 700; color: var(--ink) }
+.db-ch b { display: block; font-size: 15px; font-weight: 700; color: var(--ink); white-space: nowrap }
 .db-ch small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3) }
 .db-tools { display: flex; align-items: center; gap: 8px }
 .seg span { cursor: pointer }
@@ -321,15 +385,13 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 .db-recs .cond i.friendly { background: var(--ok) } .db-recs .cond i.neutral { background: #8a8aa3 } .db-recs .cond i.hostile { background: var(--bad) }
 .db-recs { display: flex; flex-direction: column }
 .db-recs ul { flex: 1; min-height: 0; contain: size; /* 목록 길이가 줄 높이를 늘리지 않게: 추이 높이에 맞추고 스크롤 */ overflow-y: auto; scrollbar-gutter: stable; /* 스크롤바가 있든 없든 폭이 같게 (연습 · 실전) */ list-style: none; margin: 0 -8px; padding: 0 }
-.db-recs li { display: grid; grid-template-columns: minmax(0, 1fr) 40px 24px; align-items: center; gap: 8px; padding: 9px 8px; border-top: 1px solid var(--line); border-radius: 8px; cursor: pointer }
+.db-recs li { display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: center; gap: 8px; padding: 9px 8px; border-top: 1px solid var(--line); border-radius: 8px; cursor: pointer }
 .db-recs li:first-child { border-top: 0 }
 .db-recs li:hover, .db-recs li:focus-visible { background: var(--soft) } .db-recs li:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px }
 .db-recs li b { display: block; font-size: 13px; color: var(--ink) }
 .db-recs li small { display: block; margin-top: 1px; font-size: 11.5px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .db-recs li em { font-style: normal; font-size: 15px; font-weight: 800; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums }
 .db-recs li em.lo { color: var(--bad) }
-.db-recs .dl { width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--ink4); cursor: pointer; display: flex; align-items: center; justify-content: center; opacity: 0 }
-.db-recs li:hover .dl { opacity: 1 } .db-recs .dl:hover { background: var(--badBg); color: var(--bad) }
 .db-row > .db-card { min-width: 0 }
 /* 회차가 많을 때: 추이 그래프 한 줄 전체, 최근 점수는 아래에 가로로 5칸 */
 .db-bar + .db-bar { margin-top: 18px }
@@ -346,6 +408,7 @@ const print = () => router.push(`/proposals/${p.value.id}/summary`)
 .db-int { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 5px; background: var(--seg); color: var(--ink2) }
 .db-int.low { background: var(--okBg); color: var(--ok) } .db-int.high { background: var(--badBg); color: var(--bad) }
 .db-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 70px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; text-align: center }
+.db-empty.bare { background: none; border: 0; min-height: calc(var(--fullH) - 140px); justify-content: center; padding: 0 20px }
 .db-empty b { font-size: 16px; color: var(--ink) }
 .db-empty p { font-size: 13px; color: var(--ink3); margin-bottom: 8px }
 .hm-ei { width: 52px; height: 52px; border-radius: 50%; background: var(--chip); color: var(--chipT); display: flex; align-items: center; justify-content: center; margin-bottom: 4px }

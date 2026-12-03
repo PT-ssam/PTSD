@@ -213,16 +213,16 @@ def panel_answer(item_keys=None):
 def question_set_answer(payload):
     n = len(payload['source_evidence'])
     return {'questions': [
-        {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '이중화로 보장합니다.', 'rationale': 'RFP 필수',
+        {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'topic': '가용률 99.9% 보장 방안', 'model_answer': '이중화로 보장합니다.', 'rationale': 'RFP 필수',
          'question_type': 'REQUIREMENT_CHECK', 'business_element': 'E05', 'criterion_key': '기술/가용률', 'item_key': 'I1', 'crosswalk_id': 'R1',
          'importance': 1, 'attitude': 'CHALLENGING', 'evidence_ids': [1, 2]},
-        {'answer_basis': 'SUPPORTED', 'question_text': '근거 없는 질문?', 'model_answer': '', 'rationale': '', 'question_type': 'RISK', 'business_element': 'E10',
+        {'answer_basis': 'SUPPORTED', 'question_text': '근거 없는 질문?', 'topic': '근거 없음', 'model_answer': '', 'rationale': '', 'question_type': 'RISK', 'business_element': 'E10',
          'criterion_key': '기술/없음', 'item_key': '', 'crosswalk_id': '', 'importance': 3, 'attitude': 'NEUTRAL',
          'evidence_ids': [n + 5]},
-        {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'model_answer': '중복', 'rationale': '',
+        {'answer_basis': 'SUPPORTED', 'question_text': '가용률 99.9%를 어떻게 보장합니까?', 'topic': '가용률 중복', 'model_answer': '중복', 'rationale': '',
          'question_type': 'RISK', 'business_element': 'E10', 'criterion_key': '기술/중복', 'item_key': 'I9', 'crosswalk_id': 'R9', 'importance': 2,
          'attitude': 'NEUTRAL', 'evidence_ids': [1]},
-        {'answer_basis': 'SUPPORTED', 'question_text': '품질 감사 주기는?', 'model_answer': '분기별', 'rationale': '품질', 'question_type': 'FACT_CHECK', 'business_element': 'E09',
+        {'answer_basis': 'SUPPORTED', 'question_text': '품질 감사 주기는?', 'topic': '품질 감사 주기', 'model_answer': '분기별', 'rationale': '품질', 'question_type': 'FACT_CHECK', 'business_element': 'E09',
          'criterion_key': '평문', 'item_key': 'I9', 'crosswalk_id': '', 'importance': 2, 'attitude': 'FRIENDLY',
          'evidence_ids': [1]}]}
 
@@ -437,7 +437,7 @@ class AgentFakeGateway(P.FakeGateway):
     def _judge_question_set(self, payload):
         key = payload['judge']['key']
         return {'questions': [
-            {'answer_basis': 'SUPPORTED', 'question_text': f'{key} 위원 질문 {n}: 조립 계획의 근거는 무엇입니까?', 'model_answer': '창원과 스프링필드에서 조립합니다.',
+            {'answer_basis': 'SUPPORTED', 'question_text': f'{key} 위원 질문 {n}: 조립 계획의 근거는 무엇입니까?', 'topic': f'{key} 조립 계획 근거 {n}', 'model_answer': '창원과 스프링필드에서 조립합니다.',
              'rationale': '수행 계획 검증', 'question_type': 'EVIDENCE_REQUEST', 'business_element': ('E05', 'E07', 'E09')[n - 1],
              'criterion_key': f'{key} 관점/세부 {n}',
              'item_key': 'I1', 'crosswalk_id': 'R1' if n == 1 else '', 'importance': n, 'attitude': 'NEUTRAL',

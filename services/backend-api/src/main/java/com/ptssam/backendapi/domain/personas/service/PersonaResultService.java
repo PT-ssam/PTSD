@@ -27,6 +27,7 @@ import static java.util.stream.Collectors.toMap;
 @Service
 @RequiredArgsConstructor
 public class PersonaResultService {
+    private static final String FIELD_DATA_CHANGED = "FIELD_DATA_CHANGED";
     private static final int MAX_RESULT_MEMBERS = 10;
     private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
     private final PersonaResultRepository results;
@@ -47,6 +48,7 @@ public class PersonaResultService {
                     }
                     boolean recovering = "FAILED".equals(job.status()) && "AI_JOB_LOST".equals(job.errorCode());
                     if ("SUCCEEDED".equals(job.status()) || "FAILED".equals(job.status())) {
+                        if (FIELD_DATA_CHANGED.equals(job.errorCode())) return Mono.empty();
                         if (job.status().equals(result.status()) && Objects.equals(job.errorCode(), result.errorCode())) {
                             return Mono.empty();
                         }
@@ -54,8 +56,11 @@ public class PersonaResultService {
                         if (!recovering) return Mono.error(conflict());
                     }
                     if (job.initial() != (job.initialSetId() == null)) return Mono.error(conflict());
-                    if ("FAILED".equals(result.status())) return fail(job, result.errorCode());
-                    return saveAndPublish(job, result, recovering).then(record(job, true, recovering));
+                    return results.fieldDataCurrent(job.projectId(), job.setId(), null).flatMap(current -> {
+                        if (!current) return fail(job, FIELD_DATA_CHANGED);
+                        if ("FAILED".equals(result.status())) return fail(job, result.errorCode());
+                        return saveAndPublish(job, result, recovering).then(record(job, true, recovering));
+                    });
                 }), "페르소나 생성 결과를 잠시 후 다시 전송해 주세요.");
     }
 

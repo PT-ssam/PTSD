@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.projects.controller;
 
 
+import com.ptssam.backendapi.domain.projects.dto.ProjectDashboardOverviewResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionScore;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
@@ -10,6 +11,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectPreparationResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.dto.RetryProjectRequest;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
@@ -107,6 +109,13 @@ public class ProjectController {
                         HttpStatus.OK, "프로젝트 목록을 조회했습니다.", projects));
     }
 
+    @GetMapping("/projects/preparation-progress")
+    public Mono<ResponseEntity<ApiResponse<List<ProjectPreparationResponse>>>> preparationProgress(
+            @AuthenticationPrincipal Long userId, @RequestParam("ids") List<Long> ids) {
+        return projectService.listProgress(userId, ids)
+                .map(rows -> ApiResponse.respond(HttpStatus.OK, "프로젝트 준비 진행률을 조회했습니다.", rows));
+    }
+
     // 로그인한 사용자의 삭제 프로젝트를 최근 삭제순으로 반환한다.
     @GetMapping("/projects/trash")
     public Mono<ResponseEntity<ApiResponse<List<TrashedProjectResponse>>>> listTrash(
@@ -133,6 +142,14 @@ public class ProjectController {
             @RequestParam(name = "mode", required = false) SessionMode mode) {
         return projectService.listSessionScores(userId, projectId, mode)
                 .map(rows -> ApiResponse.respond(HttpStatus.OK, "프로젝트 회차 점수를 조회했습니다.", rows));
+    }
+
+    // 대시보드 '종합' 탭용 단건 조회: 평가 완료 회차별 보고서와 참여 위원 구성을 함께 반환한다.
+    @GetMapping("/project/{projectId}/dashboard-overview")
+    public Mono<ResponseEntity<ApiResponse<ProjectDashboardOverviewResponse>>> dashboardOverview(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId) {
+        return projectService.getDashboardOverview(userId, projectId)
+                .map(overview -> ApiResponse.respond(HttpStatus.OK, "프로젝트 대시보드 종합 정보를 조회했습니다.", overview));
     }
 
     // 내 프로젝트에 등록된 파일의 업로드 상태와 파일별 파싱 결과를 반환한다.

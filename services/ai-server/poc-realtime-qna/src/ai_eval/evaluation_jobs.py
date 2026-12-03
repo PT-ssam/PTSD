@@ -15,6 +15,8 @@ P-06 턴 로직이 session.ended 때 PTSSAM_EVAL_SELF_START=on이면 부른다(e
 """
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import json
 import logging
@@ -29,7 +31,7 @@ from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from . import be_chunk_search, be_contract, be_registry, lab_store
@@ -163,9 +165,17 @@ def _persona_id(value):
     return int(text) if text.isdigit() else text
 
 
-def _persona_by_judge(project_id: str) -> dict[str, Any]:
-    """judge key → BE personaId (first linked persona per judge)."""
+def _persona_by_judge(project_id: str, state: dict | None = None) -> dict[str, Any]:
+    """judge key → BE personaId. 세션 state에 기록된 실제 참여 위원 매핑을 최우선 사용하고,
+    구버전 라운드(state에 매핑 없음)만 프로젝트 전체 첫 페르소나로 폴백한다."""
     out: dict[str, Any] = {}
+    if isinstance(state, dict):
+        for j in state.get('judges') or []:
+            if isinstance(j, dict) and j.get('key') and j.get('persona_id') is not None:
+                out[str(j['key'])] = _persona_id(j['persona_id'])
+        for jkey, pid in (state.get('persona_by_judge') or {}).items():
+            if pid is not None:
+                out[str(jkey)] = _persona_id(pid)
     for be_id, info in sorted(be_registry.personas_for(project_id).items()):
         out.setdefault(info['judge_key'], _persona_id(be_id))
     return out
@@ -181,17 +191,42 @@ def _last_judgment(state: dict, root_id: str) -> dict | None:
     return judged[-1]['judgment'] if judged else None
 
 
+def _nonneg_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)) and value >= 0:
+        return int(round(value))
+    return None
+
+
+def _turn_audio_duration_ms(turn: dict) -> int | None:
+    """저장된 턴 음성 메타데이터에서 실제 WAV 길이(ms)를 읽는다(WAV 다운로드 없음, 미기록·실패·텍스트 턴은 None)."""
+    parts = ((turn.get('answer') or {}).get('parts') or [])
+    for part in reversed(parts):
+        meta = part.get('audio')
+        if isinstance(meta, dict):
+            if meta.get('status') in ('pending', 'failed'):
+                continue
+            return _nonneg_int(meta.get('duration_ms'))
+        if part.get('audio_file'):
+            return _nonneg_int(part.get('audio_duration_ms'))
+    return None
+
+
 def _thread_turns(state: dict, root_id: str) -> list[dict]:
     from . import rounds as R
     by_id = {item['id']: item for item in state.get('questions', [])}
     turns = []
     for turn in sorted(state.get('turns', []), key=lambda t: t.get('seq') or 0):
         question = by_id.get(turn['question_id'])
-        if question is None or R.thread_root(question) != root_id or not turn.get('answer'):
+        if question is None or R.thread_root(question) != root_id or not R.turn_answered(turn):
             continue
         turns.append({'turnId': turn['id'], 'kind': TURN_KIND.get(turn['kind'], turn['kind']),
-                      'question': turn.get('spoken_text') or turn.get('text'),
-                      'transcript': (turn.get('answer') or {}).get('transcript') or '', 'audioStorageKey': None})
+                      # 원래 질문(쿠션어 없이). 쿠션어는 실시간 음성 · 자막에만 쓴다(cushions.py)
+                      'question': turn.get('text') or turn.get('spoken_text'),
+                      'transcript': (turn.get('answer') or {}).get('transcript') or '',
+                      'audioStorageKey': None,
+                      'audioDurationMs': _turn_audio_duration_ms(turn)})
     return turns
 
 
@@ -223,7 +258,7 @@ def _evidence(refs: list[dict], file_ids: dict[str, str], kinds: dict[str, str])
         if not isinstance(ref, dict) or not ref.get('quote'):
             continue
         source = ref.get('source_type') or kinds.get(str(ref.get('file_id')))
-        id_map = None if ref.get('be_chunk_id') is not None else file_ids
+        id_map = None if (ref.get('be_chunk_id') is not None or ref.get('be_file_id')) else file_ids
         out.append(be_contract.evidence_ref({**ref, 'source_type': source}, id_map))
     return out
 
@@ -231,7 +266,7 @@ def _evidence(refs: list[dict], file_ids: dict[str, str], kinds: dict[str, str])
 def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, project_id: str,
                  file_ids: dict[str, str] | None = None) -> dict:
     """PoC round report → 02 7.3 `report` (only what the PoC actually computes; no invented numbers)."""
-    judge_persona = _persona_by_judge(project_id)
+    judge_persona = _persona_by_judge(project_id, state)
     by_id = {item['id']: item for item in state.get('questions', [])}
     reverse_files = {poc: be for be, poc in (file_ids or {}).items()}
     kinds = _file_kinds(project_id)
@@ -242,14 +277,26 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
         status = be_contract.update_status(judgment) if judgment else 'hold'   # unjudged = 확인 불가
         grade, resolution = be_contract.STATUS_GRADE[status]
         feedback = (judgment or {}).get('feedback')
+        praise_short = str(q.get('praise_short') or '').strip()
+        improve_short = str(q.get('improve_short') or '').strip()
+        if feedback or praise_short or improve_short:
+            merged_feedback = {**(feedback or {}), 'praise_short': praise_short, 'improve_short': improve_short}
+            answer_feedback = be_contract.feedback_body(merged_feedback)
+        else:
+            answer_feedback = None
+        topic = root.get('topic') or q.get('topic') or None
+        asked_by = root.get('be_persona_id')
+        if asked_by is None:
+            asked_by = judge_persona.get(q.get('judge_key'), q.get('judge_key'))
         questions.append({
             'questionId': root.get('be_question_id'),
             'questionRef': be_contract.question_ref(root), 'no': q.get('no'),
-            'askedByPersonaId': judge_persona.get(q.get('judge_key'), q.get('judge_key')),
+            'topic': topic,
+            'askedByPersonaId': asked_by,
             'itemKey': q.get('item_key'), 'grade': grade, 'resolution': resolution, 'updateStatus': status,
             'turns': _thread_turns(state, q['question_id']), 'scores': _scores(q, judge_persona),
             'feedback': str(q.get('feedback') or ''), 'improvedAnswer': str(q.get('model_answer') or ''),
-            'answerFeedback': be_contract.feedback_body(feedback) if feedback else None,
+            'answerFeedback': answer_feedback,
             'evidence': _evidence(q.get('evidence'), reverse_files, kinds),
             'claimChecks': [{'claim': c.get('claim'), 'verdict': str(c.get('verdict') or 'UNCLEAR').upper(),
                              'reason': c.get('reason'),
@@ -263,14 +310,19 @@ def to_report_v1(be_session_id: str, mode: str, state: dict, report: dict, proje
                    'avg': {code: row.get(ind) for ind, code in CRITERIA.items()},
                    'questionRefs': [qq['questionRef'] for qq in questions if qq['itemKey'] == row.get('item_key')]}
                   for row in report.get('item_table') or [] if row.get('question_count')]
+    returned_turns = [turn for item in questions for turn in (item.get('turns') or [])]
+    returned_kinds = [turn.get('kind') for turn in returned_turns]
+    counts = {'questions': returned_kinds.count('MAIN'),
+              'followups': returned_kinds.count('FOLLOWUP'),
+              'interruptions': returned_kinds.count('INTERRUPTION')}
     out = {'sessionId': str(be_session_id), 'mode': mode,
            'durationMs': int(round(float(report.get('duration_sec') or 0) * 1000)),
            'scale': {'min': 1, 'max': int(report.get('scale') or 10), 'criteria': list(CRITERIA.values()),
-                     'aggregation': 'POC_TRIMMED_MEAN_EXPERT_PROTECTED'},
+                     'aggregation': 'PLAIN_MEAN'},
            'summary': summary, 'summaryRounded': summary,
            'weakestCriterion': CRITERIA.get(report.get('lowest_indicator')),
            'questions': questions, 'weaknessesByRfpItem': weaknesses,
-           'counts': report.get('counts'), 'endReason': report.get('end_reason')}
+           'counts': counts, 'endReason': report.get('end_reason')}
     if report.get('rfp_score') is not None:
         out['rfpConvertedScore'] = {
             'total': report['rfp_score'], 'max': 100,
@@ -432,6 +484,9 @@ def run_job(job_id: str, attempt_no: int) -> dict | None:
         file_ids = linked[1] if linked else {}
         report_v1 = to_report_v1(body['sessionId'], body.get('mode') or session.get('mode') or 'PRACTICE',
                                  state, report, project_id, file_ids)
+        if linked and linked[0] == project_id:
+            from .be_initial_drafts import resolve_report_paragraphs
+            resolve_report_paragraphs(report_v1, str(body['projectId']), project_id)
         result = {'attemptNo': attempt_no, 'status': 'SUCCEEDED', 'errorCode': None,
                   'reportVersion': REPORT_VERSION, 'report': report_v1}
         errors = be_contract.validate('evaluationJobResult', result)
@@ -528,3 +583,37 @@ async def get_job(job_id: str, request: Request, attemptNo: int | None = None): 
     if row is None or (attemptNo is not None and attemptNo != row['attempt_no']):
         return JSONResponse({'error': {'code': 'JOB_NOT_FOUND'}}, status_code=404)
     return status_body(row)
+
+
+def _load_session_turn_wav(session_id: str, turn_id: str) -> bytes | None:
+    from . import rounds, turn_audio
+    rec = be_registry.session_for(session_id)
+    if not rec or not rec.get('round_id'):
+        return None
+    round_id = rec['round_id']
+    row = rounds.get_round(round_id, None)
+    if row is None:
+        return None
+    turns = (row.get('state') or {}).get('turns') or []
+    turn = next((t for t in turns if str(t.get('id') or '') == str(turn_id)), None)
+    if turn is None:
+        return None
+    parts = ((turn.get('answer') or {}).get('parts') or [])
+    for part in reversed(parts):
+        meta = part.get('audio')
+        if meta:
+            data = turn_audio.load(meta)
+            if data:
+                return data
+    path = rounds.audio_path(round_id, None, turn_id)
+    return path.read_bytes() if path and path.is_file() else None
+
+
+@router.get('/internal/sessions/{session_id}/turns/{turn_id}/audio')
+async def get_turn_audio(session_id: str, turn_id: str, request: Request):
+    if not _authorized(request):
+        return _unauthorized()
+    data = await asyncio.to_thread(_load_session_turn_wav, session_id, turn_id)
+    if not data:
+        return JSONResponse({'error': {'code': 'AUDIO_NOT_FOUND'}}, status_code=404)
+    return Response(content=data, media_type='audio/wav')

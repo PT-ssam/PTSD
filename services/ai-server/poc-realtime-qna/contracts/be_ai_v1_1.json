@@ -8,11 +8,13 @@
  "$defs": {
   "fieldCode": {
    "enum": [
-    "FINANCE",
+    "BUSINESS",
     "TECHNOLOGY",
+    "DELIVERY",
+    "FINANCE",
+    "OPERATIONS",
     "SECURITY",
-    "DOMAIN",
-    "OPERATIONS"
+    "DOMAIN"
    ]
   },
   "grade": {
@@ -341,6 +343,12 @@
     "summary": {
      "type": "string"
     },
+    "praiseShort": {
+     "type": "string"
+    },
+    "improveShort": {
+     "type": "string"
+    },
     "numericIssues": {
      "type": "array",
      "items": {
@@ -474,6 +482,12 @@
     },
     "expectedQa": {
      "type": "boolean"
+    },
+    "topic": {
+     "type": [
+      "string",
+      "null"
+     ]
     },
     "criterionKey": {
      "type": "string",
@@ -621,6 +635,12 @@
       "GAP",
       "ITEM",
       "COMMON"
+     ]
+    },
+    "topic": {
+     "type": [
+      "string",
+      "null"
      ]
     },
     "criterionKey": {
@@ -1557,6 +1577,12 @@
      "type": "string",
      "minLength": 1
     },
+    "topic": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
     "grade": {
      "$ref": "#/$defs/grade"
     },
@@ -1926,6 +1952,20 @@
       }
      ]
     },
+    "specialtyIds": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/idNumeric"
+     }
+    },
+    "technologySpecialtyRefs": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+     }
+    },
     "genderId": {
      "$ref": "#/$defs/idNumeric"
     },
@@ -1943,6 +1983,17 @@
    "properties": {
     "jobId": {
      "$ref": "#/$defs/uuidish"
+    },
+    "technologySpecialties": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": ["ref", "name"],
+      "properties": {
+       "ref": {"type": "string", "minLength": 1, "maxLength": 64},
+       "name": {"type": "string", "minLength": 1, "maxLength": 255}
+      }
+     }
     },
     "personas": {
      "type": "array",
@@ -1981,6 +2032,24 @@
      "type": [
       "string",
       "null"
+     ]
+    },
+    "technologySpecialties": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": ["ref", "name"],
+        "properties": {
+         "ref": {"type": "string", "minLength": 1, "maxLength": 64},
+         "name": {"type": "string", "minLength": 1, "maxLength": 255}
+        }
+       }
+      },
+      {
+       "type": "null"
+      }
      ]
     },
     "personas": {

@@ -29,6 +29,7 @@ PoC 한계(정직하게):
 from __future__ import annotations
 
 import contextvars
+from functools import partial
 import hashlib
 import json
 import logging
@@ -47,14 +48,15 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import be_chunk_search, be_contract, be_evidence, be_registry, field_data, lab_store
+from .expected_qa import EXPECTED_QA_FORMAT_INVALID
+from . import be_chunk_search, be_contract, be_evidence, be_registry, field_data, lab_store, prep_progress
 from .agent_loop import flag_on
 from .ai_records import Table, key, now_seq
 
 logger = logging.getLogger('ptssam.be_jobs')
 router = APIRouter()
 
-FIELD_ROLE = {field: role for role, field in be_contract.ROLE_FIELD.items()}   # FINANCE→BIZ, TECHNOLOGY→TEC, …
+FIELD_ROLE = dict(be_contract.FIELD_ROLE)   # BUSINESS→PRF, TECHNOLOGY→TEC, DELIVERY→QSS, FINANCE→BIZ, OPERATIONS→OPS (+구 코드)
 # PoC panel order (agent_prompts.BASE_ROLES ↔ JUDGE_KEYS): J1 BIZ · J2 TEC · J3 OPS · J4 QSS · J5 PRF. The judge is found by
 # its base_role, never by key (keys are positional; base_role is what the composer assigned).
 VOICES = {'MALE': ('ash', 'cedar'), 'FEMALE': ('marin', 'coral', 'sage')}
@@ -226,8 +228,8 @@ def latest_attempt(job_id: str) -> int:
 _latest_attempt = latest_attempt
 
 
-def _set_persona(job_id: str, attempt_no: int, **fields) -> None:
-    PERSONA_JOBS.set(_persona_key(job_id, attempt_no), updated_at=_now(), **fields)
+def _set_persona(job_id: str, attempt_no: int, **fields) -> bool:
+    return PERSONA_JOBS.set(_persona_key(job_id, attempt_no), updated_at=_now(), **fields)
 
 
 def persona_status_body(row: dict) -> dict:
@@ -363,8 +365,10 @@ def run_persona_job(job_id: str, attempt_no: int) -> dict:
     except Exception:
         logger.exception('persona job %s/%s crashed', job_id, attempt_no)
         result = _failed(attempt_no, 'INTERNAL_ERROR')
-    _set_persona(job_id, attempt_no, status=result['status'], error_code=result.get('errorCode'),
-                 result_json=json.dumps(result, ensure_ascii=False))
+    stored = _set_persona(job_id, attempt_no, status=result['status'], error_code=result.get('errorCode'),
+                          result_json=json.dumps(result, ensure_ascii=False))
+    if stored and result['status'] == 'SUCCEEDED':
+        prep_progress.publish(f'question:{job_id}:{attempt_no}', 99)
     if _latest_attempt(job_id) > attempt_no:
         logger.info('persona job %s attempt %s superseded; result kept, no callback', job_id, attempt_no)
         _set_persona(job_id, attempt_no, callback_status='SUPERSEDED')
@@ -432,7 +436,7 @@ def _boundary_item(item: dict) -> dict:
 
 def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
                          matches: dict, client: httpx.Client) -> list[dict]:
-    verified = []
+    groups: list[list[dict]] = []
     for ref in refs[:3]:
         file_type = be_contract.FILE_TYPE.get(str(ref.get('source_type') or '').upper())
         quote = str(ref.get('quote') or '').strip()
@@ -453,11 +457,25 @@ def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
             matches[key] = be_chunk_search.find_cited_sources(runs_by_type[file_type], quote, file_type)
         if not matches[key]:
             return []
-        for source in matches[key]:
+        groups.append(matches[key])
+
+    verified: list[dict] = []
+    for group in groups:
+        for source in group:
             if source not in verified:
                 verified.append(source)
-    # 계약의 세 출처 한도를 넘어가면 일부 근거만 있는 질문을 저장하지 않는다.
-    return verified if len(verified) <= 3 else []
+    if len(verified) <= 3:
+        return verified
+    # 한 인용구가 여러 문서 요소에 걸쳐 3개를 초과하면 인용별 대표 출처를 균형 있게 최대 3개까지 보존한다.
+    capped: list[dict] = []
+    max_depth = max((len(group) for group in groups), default=0)
+    for depth in range(max_depth):
+        for group in groups:
+            if depth < len(group) and group[depth] not in capped:
+                capped.append(group[depth])
+                if len(capped) == 3:
+                    return capped
+    return capped
 
 
 # 지금 처리 중인 위원 작업 본문(BE 원문 검색 범위용). _generate_all 이 contextvars 를 복사해 스레드에도 전달된다.
@@ -496,19 +514,30 @@ def _custom_judge(judge: dict, persona: dict) -> dict:
     custom = dict(judge)
     custom['specialty'] = specialty or judge.get('specialty') or ''
     if specialty:
+        topics = [item.strip() for item in specialty.split(',') if item.strip()]
         custom['focus'] = f"{specialty} — {judge.get('focus') or ''}".strip(' —')
-        custom['focus_topics'] = [specialty, *[t for t in judge.get('focus_topics') or [] if t != specialty]][:6]
+        custom['focus_topics'] = [*topics, *[t for t in judge.get('focus_topics') or [] if t not in topics]][:6]
     extra = [f"이 위원({persona.get('name') or ''}, {persona.get('position') or ''})은 같은 분야의 다른 위원과 달리"
              f" 세부 분야 '{custom['specialty']}' 관점에서만 묻는다. 다른 세부 분야 질문을 되풀이하지 않는다."]
     custom['persona_prompt'] = ' '.join(x for x in (str(judge.get('persona_prompt') or '').strip(), *extra) if x)
     return custom
 
 
-def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict]) -> bool:
-    """기본 질문 풀을 그대로 줄 수 있는가? 세부 분야가 바뀌었거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
+def _specialty_tokens(raw: str | None) -> frozenset[str]:
+    return frozenset(_norm(part) for part in str(raw or '').split(',') if _norm(part))
+
+
+def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict],
+                         initial_specialties: frozenset[str] | None = None) -> bool:
+    """기본 질문 풀을 그대로 줄 수 있는가?
+    - 초기 초안의 세부분야 집합과 동일하면 1단계 기본 질문 풀을 재사용한다(불필요한 5인 2중 생성 방지).
+    - 사용자가 세부분야를 변경했거나, 풀 질문이 이미 다른 위원에게 발급됐으면 새로 만든다."""
     specialty = _norm(persona.get('specialty') or '')
     if specialty and specialty != _norm(judge.get('specialty') or ''):
-        return True
+        tokens = _specialty_tokens(persona.get('specialty'))
+        expected = frozenset(_norm(t) for t in (initial_specialties or ()) if _norm(t))
+        if not (expected and tokens == expected):
+            return True
     for item in pool:
         linked = be_registry.question_for(be_contract.question_ref(item))
         if linked and linked.get('be_persona_id') not in (None, str(pid)):
@@ -517,7 +546,7 @@ def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict]) -> b
 
 
 def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona: dict, pid, job_id: str,
-                          attempt_no: int, pool: list[dict]) -> list[dict]:
+                          attempt_no: int, pool: list[dict], progress) -> list[dict]:
     """위원 설정을 반영한 새 질문(위원 에이전트 1회). 같은 작업으로 이미 만든 게 있으면 그대로 쓴다(재실행·재전송)."""
     saved = be_registry.persona_questions(job_id, pid, attempt_no)
     if saved:
@@ -539,7 +568,7 @@ def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona:
         generated, _ = agents.run_judge_agent(
             configured_gateway(), judge=custom, items=analysis.get('evaluation_items') or [],
             crosswalk=analysis.get('crosswalk') or [], summaries=summaries, search=_project_search(project_id, analysis),
-            presenter_qas=avoid, field_questions=field_questions, flow=f'persona:{project_id}')
+            presenter_qas=avoid, field_questions=field_questions, flow=f'persona:{project_id}', progress=progress)
     except Exception as exc:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'persona {pid}: {type(exc).__name__}: {exc}') from exc
     known = {_norm(item.get('question_text', '')) for item in pool}
@@ -566,7 +595,8 @@ def persona_concurrency() -> int:
     return max(1, min(value, 10))
 
 
-def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int) -> tuple:
+def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, attempt_no: int,
+                  initial_specialties: dict[str, frozenset[str]] | None = None) -> tuple:
     """(persona, judge, personaId, 기본 질문 풀, 새로 만들어야 하는가). LLM 호출 없이 정한다."""
     field = persona['field']
     judge = judges.get(FIELD_ROLE.get(field, ''))
@@ -586,13 +616,15 @@ def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, atte
     if not pool:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
     # 현장 자료를 연결한 위원은 그 자료를 반영한 질문을 새로 만든다(BE 는 fieldDataId 가 같은 결과만 받는다).
-    own = (_needs_own_questions(judge, persona, pid, pool) or bool(be_registry.persona_questions(job_id, pid, attempt_no))
+    expected_initial = (initial_specialties or {}).get(field)
+    own = (_needs_own_questions(judge, persona, pid, pool, expected_initial)
+           or bool(be_registry.persona_questions(job_id, pid, attempt_no))
            or bool(field_data.field_data_id(persona)))
     return persona, judge, pid, pool, own
 
 
 def _generate_all(project_id: str, analysis: dict, job_id: str, attempt_no: int,
-                  plans: list[tuple]) -> dict[int, list[dict]]:
+                  plans: list[tuple], progress: prep_progress.QuestionProgress) -> dict[int, list[dict]]:
     """새 질문이 필요한 위원마다 위원 에이전트를 동시에 돌린다(예전에는 위원 5명 × 1.5~2분을 한 명씩 돌렸다).
 
     결과는 위원 순서(index)로 돌려준다. 실패가 있으면 앞 순서 위원의 오류를 올린다. 먼저 끝난 위원의 질문은
@@ -601,15 +633,18 @@ def _generate_all(project_id: str, analysis: dict, job_id: str, attempt_no: int,
     if not targets:
         return {}
 
-    def one(plan: tuple) -> list[dict]:
+    def one(index: int, plan: tuple) -> list[dict]:
         persona, judge, pid, pool, _ = plan
-        return _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool)
+        report = partial(progress.update, index)
+        questions = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool, report)
+        report(80)
+        return questions
 
     workers = min(len(targets), persona_concurrency())
     if workers == 1:
-        return {index: one(plan) for index, plan in targets}
+        return {index: one(index, plan) for index, plan in targets}
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f'persona-{job_id[:8]}') as executor:
-        futures = [(index, executor.submit(contextvars.copy_context().run, one, plan)) for index, plan in targets]
+        futures = [(index, executor.submit(contextvars.copy_context().run, one, index, plan)) for index, plan in targets]
         return {index: future.result() for index, future in futures}
 
 
@@ -656,15 +691,21 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
     targets = [p for p in request['personas'] if p.get('regenerate', True) is not False]
     if not targets:
         raise JobFailed('QUESTION_VALIDATION_FAILED', 'no persona to generate')
-    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no) for persona in targets]
-    generated = _generate_all(project_id, analysis, job_id, attempt_no, plans)
+    from . import be_initial_drafts
+    initial_specs = be_initial_drafts.initial_specialty_names(str(request['projectId']))
+    plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no, initial_specs) for persona in targets]
+    progress = prep_progress.QuestionProgress(job_id, attempt_no, len(plans))
+    for index, plan in enumerate(plans):
+        if not plan[4]:
+            progress.update(index, 80)
+    generated = _generate_all(project_id, analysis, job_id, attempt_no, plans, progress)
     for index, (persona, judge, pid, pool, own) in enumerate(plans):
         field = persona['field']
         role = FIELD_ROLE.get(field, '')
         key = judge['key']
         source = generated[index] if own else pool
         questions = []
-        for item in source:
+        for completed, item in enumerate(source, 1):
             # 기본·커스텀 모두 실제 반환할 질문의 인용을 원본 파일에서 확인한다.
             if search_client is not None:
                 native = [ref for ref in item.get('evidence_refs') or [] if be_evidence.is_native(ref)][:3]
@@ -674,6 +715,7 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
                     refs = _resolve_be_evidence(request, item['evidence_refs'], runs_by_type, evidence_cache,
                                                 search_client)
                 if not refs:
+                    progress.update(index, 80 + 15 * completed // len(source))
                     continue
                 question = be_contract.generated_question(_boundary_item({**item, 'evidence_refs': refs}), field)
             else:
@@ -682,6 +724,7 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
             used_refs.add(question['questionRef'])
             questions.append(question)
             links.append((question['questionRef'], item['id'], str(pid)))
+            progress.update(index, 80 + 15 * completed // len(source))
         if not questions:
             raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
         voice = _voice(persona.get('gender'), index)
@@ -870,15 +913,25 @@ def build_file_map(be_files: list[dict], poc_files: list[dict]) -> dict[str, str
     return mapping
 
 
-def _wait_ready(project_id: str) -> dict:
+def _wait_ready(project_id: str, draft_job_id: str | None = None) -> dict:
+    last_percent = -1
     deadline = time.monotonic() + float(os.environ.get('PTSSAM_BE_ANALYSIS_WAIT_SEC', '1200') or 1200)
     while True:
         proposal = lab_store.get_proposal(project_id, None)
         if not proposal:
             raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', f'PoC project {project_id} missing')
+        if draft_job_id and proposal.get('status') in ('ANALYZING', 'READY'):
+            value = proposal.get('progress')
+            if type(value) is int:
+                percent = min(99, max(0, value))
+                if percent > last_percent:
+                    prep_progress.publish(f'draft-raw:{draft_job_id}', percent)
+                    last_percent = percent
         if proposal.get('status') == 'READY':
             return _ready_analysis(project_id)
         if proposal.get('status') != 'ANALYZING':
+            if proposal.get('status') == 'FAILED' and proposal.get('error_code') == EXPECTED_QA_FORMAT_INVALID:
+                raise JobFailed(EXPECTED_QA_FORMAT_INVALID)
             raise JobFailed('ANALYSIS_LLM_FAILED', f"PoC analysis status {proposal.get('status')}")
         if time.monotonic() >= deadline:
             raise JobFailed('ANALYSIS_TIMEOUT')
