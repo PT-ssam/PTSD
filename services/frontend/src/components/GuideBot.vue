@@ -96,8 +96,9 @@ const side = ref('r') // 마스코트가 창의 어느 쪽에 있나
 const open = computed({ get: () => ui.pop === 'bot', set: (v) => { if (v) ui.pop = 'bot'; else if (ui.pop === 'bot') ui.pop = null } })
 
 // ───── 창 크기: 화면 크기에 맞춰 자동 (가로 340~420, 세로는 상단 바 아래 남는 높이에서 최대 640)
-const maxH = () => vh.value - HDR - 16
-const fit = () => ({ w: Math.round(Math.max(320, Math.min(420, vw.value * 0.3, vw.value - 120))), h: Math.round(Math.max(360, Math.min(640, maxH()))) })
+const headerHeight = () => vw.value < 720 ? 96 : HDR
+const maxH = () => vh.value - headerHeight() - 16
+const fit = () => ({ w: Math.round(Math.min(vw.value - 16, Math.max(320, Math.min(420, vw.value * 0.3)))), h: Math.round(Math.max(360, Math.min(640, maxH()))) })
 // 창 위치: 마스코트 자리 위로 (우측 절반이면 마스코트 우측 끝에, 좌측 절반이면 좌측 끝에 맞춤. 아래도 마스코트 아래 끝에 맞춤)
 const panelStyle = computed(() => {
   const { w, h } = fit()
@@ -106,7 +107,7 @@ const panelStyle = computed(() => {
   const fabBottom = vh.value - pos.value.b
   const onRight = fabLeft + FAB / 2 > vw.value / 2
   const left = Math.max(8, Math.min(onRight ? fabLeft + FAB - w : fabLeft, vw.value - w - 8))
-  const top = Math.max(HDR + 8, Math.min(fabBottom - h, vh.value - h - 8))
+  const top = Math.max(headerHeight() + 8, Math.min(fabBottom - h, vh.value - h - 8))
   side.value = onRight ? 'r' : 'l'
   return { left: left + 'px', top: top + 'px', width: w + 'px', height: Math.min(h, vh.value - top - 8) + 'px' }
 })

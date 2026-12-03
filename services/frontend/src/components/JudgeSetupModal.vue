@@ -478,5 +478,20 @@ async function okLive() {
 .js-sl input:focus { border-color: var(--pri) }
 .js-dupl { margin: -6px 0 0; font-size: 12px; font-weight: 600; color: var(--bad) }
 .js-sb { display: flex; justify-content: flex-end; gap: 6px }
+
+@media screen and (max-width: 719px) {
+  .js-bar, .js-tools { flex-wrap: wrap; gap: 6px }
+  .js-savew { position: static }
+  .js-bar { position: relative }
+  .js-save { width: min(320px, 100%); right: 0 }
+  .js-headl { display: none }
+  .js-line { align-items: start; grid-template-columns: minmax(0, 1fr) 32px; gap: 4px }
+  .js-row.dat { grid-template-columns: 44px minmax(0, 1fr); gap: 8px; padding: 8px }
+  .js-row > :nth-child(n+3) { grid-column: 1 / -1; min-width: 0 }
+  .js-data-cell { justify-items: start }
+  .js-st button, .js-db { min-height: 40px }
+  .js-list { scrollbar-gutter: auto }
+  .js-req { flex-basis: 100% }
+}
 </style>
 

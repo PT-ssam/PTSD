@@ -212,4 +212,8 @@ const dataName = (j) => j.fieldDataTitle || (store.fieldData || []).find((d) => 
 .sm-wb { height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--seg); font: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink2); cursor: pointer }
 .sm-wb:hover { background: var(--line2) }
 .sm-wb.red { background: var(--bad); color: #fff }
+
+@media screen and (max-width: 719px) {
+  .sm-js { grid-template-columns: minmax(0, 1fr) }
+}
 </style>

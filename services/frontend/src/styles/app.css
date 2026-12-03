@@ -1,6 +1,6 @@
 /* 실제 화면 크기에 맞춘 레이아웃 */
 html, body, #app { height: 100% }
-body { margin: 0; min-width: 720px; /* 720px 아래는 가로 스크롤 (창을 반으로 나눠 써도 들어가게) */ background: var(--app); font-family: Pretendard, -apple-system, sans-serif; word-break: keep-all; color: var(--ink);
+body { margin: 0; background: var(--app); font-family: Pretendard, -apple-system, sans-serif; word-break: keep-all; color: var(--ink);
   font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased }
 button { font: inherit; cursor: pointer }
 .btn { cursor: pointer; font-family: inherit }
@@ -197,3 +197,20 @@ select option { background: var(--panel); color: var(--ink) }
 /* 큰 카드는 살짝 비쳐서 뒤 그러데이션이 보이게 (글자는 그대로 또렷) */
 .main .card, .main .db-card, .main .ov-card { background: color-mix(in srgb, var(--card) 84%, transparent); backdrop-filter: blur(10px) }
 .uchip { white-space: nowrap; flex: none } /* 창이 좁아도 이름이 두 줄로 깨지지 않게 */
+
+/* 휴대폰에서는 주소 표시줄이 바뀌어도 조작부가 화면 안에 남게 한다. */
+@media screen and (max-width: 719px) {
+  .shell { height: 100dvh }
+  .main { --gut: 12px; padding: 16px var(--gut); scrollbar-gutter: auto }
+  .mh, .mhr { align-items: flex-start; flex-wrap: wrap; gap: 8px }
+  .mh h1, .umenu { overflow-wrap: anywhere }
+  .card { padding: 14px }
+  .modal { max-width: calc(100% - 24px); max-height: calc(100dvh - 24px) }
+  .modal.big { min-height: 0 }
+  .mhd, .mbd, .mft { padding: 12px }
+  .mft, .cm .ma { flex-wrap: wrap; justify-content: flex-end }
+  .cm { padding: 16px; overflow-y: auto }
+  .row.two, .slots { grid-template-columns: minmax(0, 1fr) !important }
+  .toast { max-width: calc(100% - 24px); white-space: normal; bottom: max(12px, env(safe-area-inset-bottom)) }
+  .fld input, .fld select, .modal textarea { font-size: 16px }
+}

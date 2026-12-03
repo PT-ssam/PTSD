@@ -209,4 +209,12 @@ function drop(k) {
 .pl-none b { font-size: 14px; color: var(--ink2) }
 .pl-none p { margin: 0; font-size: 12.5px }
 .btn.sm { height: 30px; padding: 0 12px; font-size: 12px }
+
+@media screen and (max-width: 719px) {
+  .pl-tabs { flex-wrap: wrap }
+  .pl-act { margin-left: 0; flex-wrap: wrap }
+  .pl-q { width: 100%; margin-left: 0 }
+  .pl-sort { width: auto; min-width: 100px }
+  .pl-list { scrollbar-gutter: auto }
+}
 </style>

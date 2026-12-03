@@ -36,7 +36,7 @@
           <div class="ct"><b>RFP 평가 항목</b></div>
           <!-- 항목 | 득점 / 배점 | 가장 높은 지표 | 가장 낮은 지표 (그 항목 질문들에서 가장 높게 · 낮게 받은 지표와 점수).
                항목 이름은 굵지 않게, 숫자는 가운데. 빨강은 가장 낮은 것 하나씩만 (가장 많이 잃은 항목의 득점 · 가장 낮은 지표 점수) -->
-          <table v-if="itemBars.length" class="rs-it2">
+          <div v-if="itemBars.length" class="rs-item-scroll"><table class="rs-it2">
             <colgroup><col /><col style="width:92px" /><col style="width:96px" /><col style="width:96px" /></colgroup>
             <thead><tr><th>항목</th><th>득점 / 배점</th><th>가장 높은 지표</th><th>가장 낮은 지표</th></tr></thead>
             <tbody>
@@ -47,7 +47,7 @@
                 <td class="mt" :class="{ bad: it === lowestMin }">{{ METRICS[it.minI] }} {{ qs(it.min) }}</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
           <p v-else class="rs-empty">항목별 평가 데이터가 없습니다.</p>
         </section>
         <section class="card rs-c rs-jd">
@@ -445,6 +445,7 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-lg span { display: inline-flex; align-items: center; gap: 5px }
 .rs-wk { margin-top: 12px }
 /* RFP 표도 카드 높이를 채움: 남는 높이를 줄마다 고르게 */
+.rs-item-scroll { flex: 1; min-width: 0 }
 .rs-c .rs-it2 { flex: 1; height: 100% }
 /* 지표 4개: 숫자 카드 2×2 */
 .rs-mc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
@@ -536,4 +537,18 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-sort { margin-left: auto; width: 140px; flex: none }
 .qrt { margin-left: 6px; vertical-align: -2px }
 .qrt.up { color: var(--ok) } .qrt.down { color: var(--bad) }
+
+@media screen and (max-width: 719px) {
+  .rs-top, .rs-cards { grid-template-columns: minmax(0, 1fr); gap: 10px }
+  .qr { grid-template-columns: 30px minmax(0, 1fr) auto auto; gap: 6px }
+  .qr > * { min-width: 0 }
+  .qr > p { grid-column: 1 / -1; grid-row: 2 }
+  .qr > .qw { grid-column: 2 }
+  .qr > .bm { grid-column: 3; grid-row: 1 }
+  .qr > .ex { grid-column: 4; grid-row: 1 }
+  .qd { padding-left: 0 }
+  .qsh { flex-wrap: wrap }
+  .rs-item-scroll { overflow-x: auto }
+  .rs-it2 { min-width: 440px }
+}
 </style>

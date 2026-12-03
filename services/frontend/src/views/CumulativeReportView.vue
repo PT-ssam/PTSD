@@ -67,7 +67,7 @@
         <h2 v-if="LIVE"><i>3</i>분야별 준비도 <small>연습 · 실전 모든 회차 · 점수 낮은 순</small></h2>
         <h2 v-else><i>3</i>RFP 평가 항목별 준비도 <small>{{ base.label }} 최근 회차 · 배점 순</small></h2>
         <!-- 평가 항목은 좌측 정렬, 나머지는 가운데. 판정은 글자색만 (준비됨 초록 · 보완 필요 빨강) -->
-        <table class="rp-t ctr rp-items">
+        <div class="rp-table-scroll"><table class="rp-t ctr rp-items">
           <colgroup><col /><col style="width:12%" /><col style="width:12%" /><col style="width:18%" /><col style="width:14%" /><col style="width:13%" /></colgroup>
           <thead><tr><th class="l">{{ LIVE ? '분야' : '평가 항목' }}</th><th>{{ LIVE ? '받은 질문' : '배점' }}</th><th>평균</th><th>가장 낮은 지표</th><th>{{ LIVE ? '처음 대비' : base.list.length > 1 ? `첫 ${base.label} 대비` : '' }}</th><th>판정</th></tr></thead>
           <tbody>
@@ -82,7 +82,7 @@
               <td v-else colspan="4" class="mut">최근 회차에 질문 없음</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </section>
 
       <!-- 4. 여러 번 막힌 질문 (예전 5 '발표 전 할 일'은 3 · 4와 내용이 겹쳐서 뺌) -->
@@ -90,7 +90,7 @@
       <section v-if="!LIVE || items.length">
         <h2 v-if="LIVE"><i>4</i>점수가 낮았던 질문 <small>{{ LOW }}점 미만 · 여러 번 낮은 주제 먼저 · 최대 5개</small></h2>
         <h2 v-else><i>4</i>여러 번 막힌 질문 <small>{{ LOW }}점 미만이 두 번 이상</small></h2>
-        <table v-if="repeat.length" class="rp-t ctr rp-rep">
+        <div v-if="repeat.length" class="rp-table-scroll"><table class="rp-t ctr rp-rep">
           <colgroup><col /><col style="width:20%" /><col style="width:16%" /><col style="width:16%" /></colgroup>
           <thead><tr><th class="l">질문 주제</th><th>{{ LIVE ? '가장 낮은 지표' : '가장 자주 낮은 지표' }}</th><th>{{ LIVE ? '낮은 횟수' : '낮았던 회차' }}</th><th>최근 점수</th></tr></thead>
           <tbody><tr v-for="r in repeat" :key="r.title">
@@ -100,7 +100,7 @@
             <td v-else><b>{{ r.cnt }}</b> / {{ all.length }}회</td>
             <td><b :class="{ lo: r.last != null && r.last < LOW }">{{ f1(r.last) }}</b></td>
           </tr></tbody>
-        </table>
+        </table></div>
         <p v-else class="mut">{{ LIVE ? `${LOW}점 미만 질문이 없습니다.` : '두 번 이상 낮게 나온 질문이 없습니다.' }}</p>
       </section>
 
@@ -349,5 +349,14 @@ h2 small { font-size: 12px; font-weight: 500; color: #55536e }
   h2 { break-after: avoid }
   tr, li { break-inside: avoid }
   thead { display: table-header-group }
+}
+
+@media screen and (max-width: 719px) {
+  .rp { width: auto; min-height: 0; margin: 10px 8px 0; padding: 14px; overflow-wrap: anywhere }
+  .rp-bar { flex-wrap: wrap; padding: 8px; gap: 6px }
+  .rp-hd { align-items: stretch; flex-direction: column; gap: 8px }
+  .rp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rp-table-scroll { overflow-x: auto }
+  .rp-table-scroll > table { min-width: 480px }
 }
 </style>

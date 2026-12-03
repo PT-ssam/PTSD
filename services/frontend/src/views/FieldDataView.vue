@@ -344,4 +344,11 @@ watch(() => route.query.new, (v) => { if (v) { editing.value = 'new'; router.rep
 .fd-empty p { margin: 0 0 8px; font-size: 13px; color: var(--ink3) }
 .fd-cm { margin: 0 0 18px; text-align: center; font-size: 13.5px; line-height: 1.6; color: var(--ink2) }
 @media (max-width: 960px) { .fd-wrap { grid-template-columns: 1fr } .fd-list { position: static } }
+
+@media screen and (max-width: 719px) {
+  .fd-wrap { grid-template-columns: minmax(0, 1fr) }
+  .fd-sum, .fd-sum.two { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+  .fd-qa li { grid-template-columns: minmax(0, 1fr) auto }
+  .fd-qa li small { grid-column: 1 / -1 }
+}
 </style>

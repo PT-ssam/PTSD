@@ -87,4 +87,16 @@ async function doLogout() { menu.value = false; await logout(); router.push('/lo
   border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer }
 .thm:hover { background: rgba(255, 255, 255, .22) }
 .admb { font-style: normal; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, .22); margin-left: 2px }
+
+@media screen and (max-width: 719px) {
+  .hdr { position: relative; height: auto; padding: 8px 12px 4px; flex-wrap: wrap; gap: 6px }
+  .hbrand { margin-right: 0 }
+  .hr { max-width: 67%; gap: 6px }
+  .uchip { min-width: 0; overflow-wrap: anywhere; line-height: 1.15 }
+  .uchip svg, .thm { flex-shrink: 0 }
+  .hnav { order: 1; flex: 1 0 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-left: 0 }
+  .hnav span { padding: 6px 0; min-height: 36px; gap: 4px; font-size: 12px }
+  .hnav-sep { display: none }
+  .umenu { top: 46px; right: 12px; max-width: calc(100vw - 24px) }
+}
 </style>

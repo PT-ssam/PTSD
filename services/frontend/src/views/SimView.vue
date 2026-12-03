@@ -16,7 +16,7 @@
          말하는 위원은 크게 키우지 않고 테두리 · '질문 중' 표시로만 구분. 말하지 않는 위원은 부드러운 보통 표정 -->
     <div class="simb2 vc" :class="{ ans: answering }">
       <div ref="galEl" class="vc-gal">
-        <div class="vc-grid" :style="{ '--w': tileW + 'px', width: gridW + 'px' }">
+        <div class="vc-grid" :style="{ '--w': tileW + 'px', width: gridW + 'px', gap: layout.gap + 'px' }">
           <!-- 칸 안 아래쪽 이름표: '위원 (직책)' / 세부분야 모두 (두 줄까지, 항목 중간에서 끊지 않고 항목째 줄바꿈, 넘치면 마우스를 올려 전체) -->
           <div v-for="(j, i) in seatList" :key="j.id || i" class="vc-seat">
           <div class="vc-tile" :class="{ talk: speaker === i, intr: speaker === i && cur.t === 'intr' }">
@@ -119,13 +119,17 @@ const GAP = 18, MAXW = 300, CAP = 0 // CAP: 칸 밖 글 높이 (세부분야는 
 const subList = (j) => (j.subs?.length ? j.subs : (j.sub ? j.sub.split(/\s*,\s*/) : ['분야 전체']))
 const layout = computed(() => {
   const n = seatList.value.length || 1
+  if (window.matchMedia('(max-width: 719px)').matches) {
+    const c = Math.min(n, gal.value.w < 430 ? 2 : 3)
+    return { c, gap: 8, w: Math.min(180, Math.floor((gal.value.w - (c - 1) * 8) / c)) }
+  }
   const c = n <= 4 ? n : Math.ceil(n / 2)
   const r = Math.ceil(n / c)
   const w = Math.min((gal.value.w - (c - 1) * GAP) / c, (gal.value.h - (r - 1) * GAP - r * CAP) / r)
-  return { c, w: Math.floor(Math.max(80, Math.min(MAXW, w))) }
+  return { c, gap: GAP, w: Math.floor(Math.max(80, Math.min(MAXW, w))) }
 })
 const tileW = computed(() => layout.value.w)
-const gridW = computed(() => layout.value.c * layout.value.w + (layout.value.c - 1) * GAP)
+const gridW = computed(() => layout.value.c * layout.value.w + (layout.value.c - 1) * layout.value.gap)
 let ro = null
 onMounted(() => { ro = new ResizeObserver(([e]) => { gal.value = { w: e.contentRect.width, h: e.contentRect.height } }); if (galEl.value) ro.observe(galEl.value) })
 onBeforeUnmount(() => ro?.disconnect())
@@ -185,4 +189,26 @@ const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCod
 .vc-text input { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); font: inherit; font-size: 13px; color: var(--ink); outline: 0 }
 .vc-pz { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #ef4f5f; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer }
 .vc-pz:hover:not(:disabled) { background: #d93a4b } .vc-pz:disabled { opacity: .5; cursor: default }
+
+@media screen and (max-width: 719px) {
+  .shd { height: auto; min-height: 58px; padding: 8px 12px; gap: 6px; flex-wrap: wrap }
+  .shd > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .shd .sep { display: none }
+  .tmr.c { position: static; transform: none }
+  .vc { min-height: 0; overflow-y: auto; padding: 12px 12px max(12px, env(safe-area-inset-bottom)); gap: 8px }
+  .vc-gal { align-items: flex-start; min-height: 0; overflow-y: auto }
+  .vc-grid { gap: 8px }
+  .vc-chip { left: 4px; top: 4px; padding-inline: 5px; font-size: 11px }
+  .vc-chip .wv2 { display: none }
+  .vc-name { padding: 12px 5px 5px }
+  .vc-name b, .vc-name small { font-size: 11px }
+  .vc-bar { align-self: stretch; flex-wrap: wrap; border-radius: 14px }
+  .vc-me { flex: 1 }
+  .vc-st { min-width: 0 }
+  .vc-text, .vc-live { max-width: 100% }
+  .vc-text form { position: static; width: 100%; margin-top: 6px }
+  .vc-text[open] { order: 1; width: 100% }
+  .vc-text input { font-size: 16px }
+  .sim-end { position: static; align-self: flex-end; flex: none }
+}
 </style>
