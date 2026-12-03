@@ -192,6 +192,47 @@ def public_judges(judges: list[dict]) -> list[dict]:
     return [{key: judge.get(key) for key in ('key', 'name', 'focus', 'base_role', 'item_keys', 'points')} for judge in judges]
 
 
+def _restore_be_evidence_refs(raw_refs) -> list[dict]:
+    """BE questions.metadata.meta.evidenceRefs(camelCase) → AI 내부 evidence_refs(snake_case) 복원."""
+    restored = []
+    for ref in raw_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        quote = str(ref.get('quote') or '').strip()
+        if not quote:
+            continue
+        file_id = str(ref.get('file_id') or ref.get('fileId') or '').strip()
+        element_id = str(ref.get('element_id') or ref.get('elementId') or '').strip() or None
+        locator = str(ref.get('locator') or element_id or '').strip()
+        item: dict[str, Any] = {
+            'file_id': file_id,
+            'source_type': str(ref.get('source_type') or ref.get('fileType') or '').strip(),
+            'locator': locator,
+            'quote': quote,
+        }
+        if element_id is not None:
+            item['element_id'] = element_id
+        if ref.get('page') is not None:
+            item['page'] = ref.get('page')
+        logical_page = ref.get('logical_page') if ref.get('logical_page') is not None else ref.get('logicalPage')
+        if logical_page is not None:
+            item['logical_page'] = logical_page
+        if isinstance(ref.get('bbox'), list) and len(ref['bbox']) == 4:
+            item['bbox'] = list(ref['bbox'])
+        char_start = ref.get('char_start') if ref.get('char_start') is not None else ref.get('charStart')
+        char_end = ref.get('char_end') if ref.get('char_end') is not None else ref.get('charEnd')
+        if char_start is not None:
+            item['char_start'] = char_start
+        if char_end is not None:
+            item['char_end'] = char_end
+        if ref.get('section'):
+            item['section'] = str(ref['section'])
+        if file_id and (ref.get('fileId') is not None or ref.get('be_file_id')):
+            item['be_file_id'] = True
+        restored.append(item)
+    return restored
+
+
 def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None,
                     be_questions: list[dict] | None = None) -> list[dict]:
     raw_questions = analysis.get('questions') or []
@@ -209,6 +250,7 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             if not text:
                 continue
             meta = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+            nested = meta.get('meta') if isinstance(meta.get('meta'), dict) else {}
             ref = str(meta.get('questionRef') or '').strip()
             base = copy.deepcopy(by_ref[ref]) if ref and ref in by_ref else {}
             be_qid = str(row.get('questionId')) if row.get('questionId') is not None else None
@@ -219,11 +261,27 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
                 base['question_ref'] = ref
             if row.get('priority') is not None:
                 base['priority'] = row['priority']
-            jkey = row.get('judge_key') or meta.get('judgeKey')
+            item_key = base.get('item_key') or meta.get('itemKey') or nested.get('itemKey')
+            if isinstance(item_key, str) and item_key.strip():
+                base['item_key'] = item_key.strip()
+            criterion_key = base.get('criterion_key') or meta.get('criterionKey') or nested.get('criterionKey')
+            if isinstance(criterion_key, str) and criterion_key.strip():
+                base['criterion_key'] = criterion_key.strip()
+            crosswalk_id = base.get('crosswalk_id') or meta.get('crosswalkId') or nested.get('crosswalkId')
+            if isinstance(crosswalk_id, str) and crosswalk_id.strip():
+                base['crosswalk_id'] = crosswalk_id.strip()
+            if not base.get('gap') and isinstance(nested.get('gap'), dict):
+                base['gap'] = copy.deepcopy(nested['gap'])
+            jkey = row.get('judge_key') or meta.get('judgeKey') or nested.get('judgeKey')
             if jkey and jkey in judge_keys:
                 base['asker'] = jkey
                 if jkey not in (base.get('expert_roles') or []):
                     base['expert_roles'] = [jkey, *(base.get('expert_roles') or [])]
+            if not evidence4(base.get('evidence_refs')):
+                raw_ev = nested.get('evidenceRefs') or meta.get('evidenceRefs') or meta.get('evidence')
+                restored_ev = _restore_be_evidence_refs(raw_ev)
+                if restored_ev:
+                    base['evidence_refs'] = restored_ev
             if not evidence4(base.get('evidence_refs')):
                 base['evidence_refs'] = [{'source': 'be_questions', 'quote': text[:120]}]
             merged.append(base)
