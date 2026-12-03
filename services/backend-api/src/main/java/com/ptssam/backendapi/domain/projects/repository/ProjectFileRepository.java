@@ -54,6 +54,24 @@ public class ProjectFileRepository {
                 .map(rows -> rows.stream().flatMap(Optional::stream).toList());
     }
 
+    // 소유한 활성 파일의 성공한 파싱본만 읽는다. 저장된 재파싱 키를 기본 경로보다 우선한다.
+    public Mono<String> findOwnedParsedDocumentKey(long userId, long projectId, long fileId) {
+        return databaseClient.sql("""
+                SELECT COALESCE(%s, 'projects/' || p.id || '/files/' || f.id || '/file-jobs/v1/parsed/doc.json')
+                FROM project_files f
+                JOIN projects p ON p.id = f.project_id AND p.deleted_at IS NULL
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                JOIN project_file_parsing_jobs j ON j.file_id = f.id AND j.status = 'SUCCEEDED'
+                WHERE p.id = :projectId AND p.user_id = :userId AND f.id = :fileId
+                  AND f.deleted_at IS NULL AND f.status = 'UPLOADED'
+                """.formatted(FileArtifactPaths.documentKey("j.doc_json_key", "f.storage_key")))
+                .bind("userId", userId)
+                .bind("projectId", projectId)
+                .bind("fileId", fileId)
+                .mapValue(String.class)
+                .one();
+    }
+
     public Mono<String> findOwnedStatus(long projectId, long userId) {
         return databaseClient.sql("""
                 SELECT p.status::text
