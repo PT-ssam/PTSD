@@ -671,17 +671,13 @@ export async function loadProjects(signal) {
 }
 export async function pollHomeProjects(signal) {
   if (!store.user || signal.aborted) return
-  if (store.proposals.some(project => project.scoringSession)) {
-    await loadProjects(signal)
-    return
-  }
   const seq = loadSeq
   const user = store.user
   const current = () => !signal.aborted && user === store.user && seq === loadSeq
-  const preparing = store.proposals.filter(p => p.status === 'analyzing' || prepStep(p) === 'gen')
+  const active = store.proposals.filter(p => p.scoringSession || p.status === 'analyzing' || prepStep(p) === 'gen')
   const tasks = []
-  for (let start = 0; start < preparing.length; start += 50) {
-    const batch = preparing.slice(start, start + 50)
+  for (let start = 0; start < active.length; start += 50) {
+    const batch = active.slice(start, start + 50)
     tasks.push(projectApi.preparationProgress(batch.map(p => p.id), signal).then(rows => {
       if (!current()) return false
       const byId = new Map(rows.map(row => [String(row.projectId), row]))
@@ -690,11 +686,15 @@ export async function pollHomeProjects(signal) {
         if (getProposal(project.id) !== project) continue
         project.homeRevision = (project.homeRevision ?? 0) + 1
         const row = byId.get(String(project.id))
-        if (!row || row.status !== project.server ||
+        const scoring = row?.scoringSession
+        const scoringChanged = scoring !== undefined && project.scoringSession &&
+          project.scoringSession.sessionId !== scoring?.sessionId
+        if (!row || row.status !== project.server || scoringChanged ||
             (project.preparationProgress?.stage !== row.preparationProgress?.stage &&
               (!row.preparationProgress || row.preparationProgress.stage === 'READY'))) {
           changed = true
         } else {
+          if (scoring !== undefined) project.scoringSession = scoring
           project.preparationProgress = rememberProgress(user.id, project.id, project.preparationProgress, row.preparationProgress)
         }
       }

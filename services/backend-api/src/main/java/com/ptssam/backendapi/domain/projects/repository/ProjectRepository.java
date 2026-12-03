@@ -501,19 +501,42 @@ public class ProjectRepository {
         });
     }
 
+    private static final String SCORING_SESSION_JOIN = """
+            LEFT JOIN LATERAL (
+                SELECT active.id AS scoring_id, active.mode::text AS scoring_mode, active.progress AS scoring_progress,
+                       (SELECT COUNT(*) FROM sessions earlier
+                        WHERE earlier.project_id = p.id AND earlier.user_id = p.user_id AND earlier.mode = active.mode
+                          AND earlier.started_at IS NOT NULL
+                          AND (earlier.started_at, earlier.id) <= (active.started_at, active.id)) AS scoring_no
+                FROM (
+                    SELECT s.id, s.mode, s.started_at,
+                           CASE WHEN job.progress_attempt_no = job.attempt_no THEN job.progress_percent END AS progress
+                    FROM sessions s
+                    JOIN evaluation_jobs job ON job.session_id = s.id AND job.status IN ('PENDING', 'DISPATCHED')
+                    WHERE s.project_id = p.id AND s.user_id = p.user_id
+                      AND s.started_at IS NOT NULL AND s.status = 'EVALUATING'
+                    ORDER BY s.started_at DESC, s.id DESC
+                    LIMIT 1
+                ) active
+            ) scoring ON TRUE
+            """;
+
     public Flux<ProgressRead<ProjectPreparationResponse>> findOwnedProgress(long userId, List<Long> ids, boolean index) {
         return databaseClient.sql("""
-                SELECT p.id, p.status::text AS status, p.analysis_attempt, %s, f.uploaded, f.parsed, f.embedded, f.indexed
+                SELECT p.id, p.status::text AS status, p.analysis_attempt, %s, f.uploaded, f.parsed, f.embedded, f.indexed,
+                       scoring.*
                 FROM projects p JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                %s
                 %s
                 WHERE p.user_id = :owner AND p.deleted_at IS NULL AND p.id IN (:ids)
                 ORDER BY p.id
-                """.formatted(PROGRESS_COLUMNS, FILE_COUNTS.formatted("") + PROGRESS_JOINS))
+                """.formatted(PROGRESS_COLUMNS, FILE_COUNTS.formatted("") + PROGRESS_JOINS, SCORING_SESSION_JOIN))
                 .bind("owner", userId).bind("ids", ids)
                 .map((row, metadata) -> {
                     String id = row.get("id", Long.class).toString();
                     ProjectStatus status = ProjectStatus.valueOf(row.get("status", String.class));
-                    return progress(row, index, value -> new ProjectPreparationResponse(id, status, value));
+                    var scoring = mapScoringSession(row);
+                    return progress(row, index, value -> new ProjectPreparationResponse(id, status, value, scoring));
                 }).all();
     }
 
@@ -524,9 +547,10 @@ public class ProjectRepository {
             SELECT p.id, p.title, p.status::text AS status, p.analysis_attempt, p.created_at, p.presentation_at,
                    f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed, f.embedded, f.indexed,
                    %s,
-                   s.*
+                   scoring.*, s.*
             FROM projects p
             JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            %s
             %s
             CROSS JOIN LATERAL (
                 WITH numbered AS (
@@ -566,8 +590,6 @@ public class ProjectRepository {
                        previous.accuracy AS previous_accuracy, previous.logic AS previous_logic,
                        previous.persuasion AS previous_persuasion, previous.attitude AS previous_attitude,
                        previous.average AS previous_average,
-                       scoring.id AS scoring_id, scoring.session_no AS scoring_no, scoring.mode::text AS scoring_mode,
-                       scoring.progress AS scoring_progress,
                        paused.id AS paused_id, paused.session_no AS paused_no, paused.mode::text AS paused_mode,
                        paused.elapsed_sec AS paused_elapsed_sec
                 FROM (
@@ -581,15 +603,6 @@ public class ProjectRepository {
                 LEFT JOIN scores previous ON previous.score_rank = 2
                 LEFT JOIN LATERAL (
                     SELECT n.id, n.mode, n.session_no,
-                           CASE WHEN job.progress_attempt_no = job.attempt_no THEN job.progress_percent END AS progress
-                    FROM numbered n
-                    JOIN evaluation_jobs job ON job.session_id = n.id AND job.status IN ('PENDING', 'DISPATCHED')
-                    WHERE n.status = 'EVALUATING'
-                    ORDER BY n.started_at DESC, n.id DESC
-                    LIMIT 1
-                ) scoring ON TRUE
-                LEFT JOIN LATERAL (
-                    SELECT n.id, n.mode, n.session_no,
                            CASE WHEN jsonb_typeof(c.snapshot -> 'elapsedSec') = 'number'
                                 THEN round((c.snapshot ->> 'elapsedSec')::numeric)::int END AS elapsed_sec
                     FROM numbered n
@@ -601,7 +614,7 @@ public class ProjectRepository {
             ) s
             WHERE p.user_id = :userId AND p.deleted_at IS NULL
             ORDER BY p.created_at DESC, p.id DESC
-            """.formatted(PROGRESS_COLUMNS, FILE_COUNTS.formatted(FILE_TYPES) + PROGRESS_JOINS))
+            """.formatted(PROGRESS_COLUMNS, FILE_COUNTS.formatted(FILE_TYPES) + PROGRESS_JOINS, SCORING_SESSION_JOIN))
                 .bind("userId", userId)
                 .map((row, metadata) -> progress(row, fileIndexingEnabled, mapSummary(row, fileIndexingEnabled)::withPreparationProgress))
                 .all();
@@ -700,7 +713,6 @@ public class ProjectRepository {
     }
 
     private static ProjectSearchResponse mapSummary(Row row, boolean fileIndexingEnabled) {
-        Long scoringId = row.get("scoring_id", Long.class);
         Long pausedId = row.get("paused_id", Long.class);
         return new ProjectSearchResponse(
                 row.get("id", Long.class).toString(),
@@ -719,12 +731,17 @@ public class ProjectRepository {
                 Map.of(SessionMode.PRACTICE, row.get("practice_session_count", Long.class),
                         SessionMode.REAL, row.get("real_session_count", Long.class)),
                 utc(row, "last_started_at"), mapScore(row, "latest"), mapScore(row, "previous"),
-                scoringId == null ? null : new ProjectSearchResponse.ScoringSession(scoringId.toString(),
-                        row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)),
-                        row.get("scoring_progress", Integer.class)),
+                mapScoringSession(row),
                 pausedId == null ? null : new ProjectSearchResponse.PausedSession(pausedId.toString(),
                         row.get("paused_no", Long.class), SessionMode.valueOf(row.get("paused_mode", String.class)),
                         row.get("paused_elapsed_sec", Integer.class)), null);
+    }
+
+    private static ProjectSearchResponse.ScoringSession mapScoringSession(Row row) {
+        Long id = row.get("scoring_id", Long.class);
+        if (id == null) return null;
+        return new ProjectSearchResponse.ScoringSession(id.toString(), row.get("scoring_no", Long.class),
+                SessionMode.valueOf(row.get("scoring_mode", String.class)), row.get("scoring_progress", Integer.class));
     }
 
     private static ProjectSearchResponse.Score mapScore(Row row, String prefix) {
