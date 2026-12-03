@@ -770,17 +770,19 @@ class AudioSession:
             return
         if self.ended:
             return
+        listening = self._listening
         self._listening = None
+        try:
+            snapshot = await pause_fn(elapsed_sec=self._elapsed_sec(), voices=dict(self.voices))
+        except Exception as exc:
+            self._listening = listening
+            logger.warning('session %s: on_session_pause failed: %s', self.ctx.session_id if self.ctx else '-', exc)
+            await self.send_error('PAUSE_FAILED', '회차를 일시정지하지 못했습니다.', fatal=False)
+            return
         self._drop_stream()
         if self._watchdog:
             self._watchdog.cancel()
             self._watchdog = None
-        try:
-            snapshot = await pause_fn(elapsed_sec=self._elapsed_sec(), voices=dict(self.voices))
-        except Exception as exc:
-            logger.warning('session %s: on_session_pause failed: %s', self.ctx.session_id if self.ctx else '-', exc)
-            await self.send_error('PAUSE_FAILED', '회차를 일시정지하지 못했습니다.', fatal=False)
-            return
         await self.send_json('session.paused', {
             'sessionId': self.ctx.session_id if self.ctx else '',
             'checkpoint': {'schemaVersion': 1, 'snapshot': snapshot},
@@ -830,7 +832,10 @@ class AudioSession:
         if end is None or self.ended:
             return
         try:
-            await end(reason)
+            if _accepts(end, 'elapsed_sec'):
+                await end(reason, elapsed_sec=self._elapsed_sec())
+            else:
+                await end(reason)
         except Exception:
             logger.exception('on_session_end failed')
 

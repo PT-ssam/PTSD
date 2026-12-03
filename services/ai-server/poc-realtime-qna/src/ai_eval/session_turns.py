@@ -101,8 +101,15 @@ class TurnLogic:
         self._followups_asked = 0
         self._asked_turns: list[dict] = []
         self._personas_payload: list[dict] = []
+        self._base_elapsed_sec: float = 0.0
+        self._segment_started_at: float | None = None
         # ① 실시간 STT keyterm(제안 용어 사전). 세션 시작 뒤 백그라운드로 읽는다. None 이면 오디오 계층이 기본값을 쓴다.
         self.stt_keyterms: list[str] | None = None
+
+    def _active_elapsed_sec(self) -> float:
+        if self._segment_started_at is None:
+            return max(0.0, self._base_elapsed_sec)
+        return max(0.0, self._base_elapsed_sec + max(0.0, time.monotonic() - self._segment_started_at))
 
     # ------------------------------------------------------------ TurnHandler
 
@@ -124,6 +131,8 @@ class TurnLogic:
             if tts.get(str(pid)):
                 personas[-1]['ttsVoice'] = tts[str(pid)]     # 오디오 계층만 쓴다(session.ready 로는 안 나감)
         self._personas_payload = [{k: v for k, v in p.items() if k != 'ttsVoice'} for p in personas]
+        self._base_elapsed_sec = 0.0
+        self._segment_started_at = time.monotonic()
         ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
                  'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
         self._spawn(self._load_stt_keyterms())
@@ -261,12 +270,16 @@ class TurnLogic:
     async def on_session_pause(self, *, elapsed_sec: int = 0, voices: dict | None = None) -> dict:
         if self.round_id is None:
             raise RuntimeError('진행 중인 라운드가 없습니다.')
+        accumulated = max(0, int(elapsed_sec))
+        await asyncio.to_thread(rounds.pause_round, self.round_id, self.owner, elapsed_sec=accumulated)
         self.ended = True
+        self._base_elapsed_sec = float(accumulated)
+        self._segment_started_at = None
         return {
             'roundId': self.round_id,
             'projectId': self.project_id,
             'mode': self.ctx.mode if self.ctx else 'PRACTICE',
-            'elapsedSec': int(elapsed_sec),
+            'elapsedSec': accumulated,
             'currentTurnId': self.current_turn_id,
             'mainAsked': self._main_asked,
             'followupsAsked': self._followups_asked,
@@ -280,9 +293,8 @@ class TurnLogic:
         round_id = str(snapshot.get('roundId') or '').strip()
         if not round_id:
             raise ValueError('체크포인트에 roundId가 없습니다.')
-        row = await asyncio.to_thread(rounds.get_round, round_id, self.owner)
-        if not row:
-            raise LookupError(f'라운드 {round_id} 를 찾을 수 없습니다.')
+        resumed_elapsed = max(0, int(snapshot.get('elapsedSec') or 0))
+        await asyncio.to_thread(rounds.resume_round, round_id, self.owner, elapsed_sec=resumed_elapsed)
         self.ctx = ctx
         self.round_id = round_id
         self.project_id = str(snapshot.get('projectId') or '') or None
@@ -291,6 +303,8 @@ class TurnLogic:
         self._followups_asked = int(snapshot.get('followupsAsked') or 0)
         self._asked_turns = list(snapshot.get('askedTurns') or [])
         self._personas_payload = list(snapshot.get('personas') or [])
+        self._base_elapsed_sec = float(resumed_elapsed)
+        self._segment_started_at = time.monotonic()
         self.ended = False
         if self.project_id:
             be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
@@ -305,14 +319,14 @@ class TurnLogic:
             'audioIn': AUDIO_IN,
             'audioOut': AUDIO_OUT,
             'personas': list(self._personas_payload),
-            'elapsedSec': int(snapshot.get('elapsedSec') or 0),
+            'elapsedSec': resumed_elapsed,
             'asked': list(self._asked_turns),
             'askedTurns': list(self._asked_turns),
         }
 
-    async def on_session_end(self, reason: str = 'USER') -> None:
+    async def on_session_end(self, reason: str = 'USER', *, elapsed_sec: float | None = None) -> None:
         if not self.ended:
-            await self._finish(reason)
+            await self._finish(reason, elapsed_sec=elapsed_sec)
 
     async def drain(self) -> None:
         """Wait for background emitters (tests, graceful shutdown)."""
@@ -611,10 +625,13 @@ class TurnLogic:
         except Exception:
             logger.exception('self evaluation could not start for session %s', self.ctx.session_id)
 
-    async def _finish(self, reason: str) -> None:
+    async def _finish(self, reason: str, *, elapsed_sec: float | None = None) -> None:
         if self.ended:
             return
         self.ended = True
+        active_duration = float(elapsed_sec) if elapsed_sec is not None else self._active_elapsed_sec()
+        self._base_elapsed_sec = max(0.0, active_duration)
+        self._segment_started_at = None
         if reason == 'QUESTIONS_EXHAUSTED':
             await self.transport.send_event('session.notice', {'code': 'QUESTIONS_EXHAUSTED', 'remainingSec': 0})
         await asyncio.to_thread(rounds.wait_background, self.round_id, kinds=('judge',), timeout=judge_wait_sec())
@@ -625,7 +642,7 @@ class TurnLogic:
         if completed:
             await asyncio.to_thread(self._persist_dynamic_questions, state)
             try:
-                await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=None,
+                await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=active_duration,
                                         reason=END_REASON.get(reason, 'user'))
             except Exception:
                 logger.exception('could not end round %s', self.round_id)

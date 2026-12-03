@@ -163,6 +163,48 @@ class SessionDrainTest(unittest.IsolatedAsyncioTestCase):
                                 handler_factory=FakeTurns, engines=Engines().build()),
                 TurnLogic(mock.AsyncMock()))
 
+    async def test_end_handler_internal_type_error_is_logged_once(self):
+        """종료 처리 내부 오류는 원래 예외를 기록하고 재호출하지 않는다."""
+        session, _ = self.owners()
+        end = mock.AsyncMock(side_effect=TypeError('종료 저장 실패'))
+        session.handler = mock.Mock(on_session_end=end)
+        with self.assertLogs(SA.logger, level='ERROR') as captured:
+            await session._call_session_end('USER')
+        end.assert_awaited_once_with('USER', elapsed_sec=0)
+        self.assertIn('종료 저장 실패', captured.output[0])
+
+    async def test_pause_write_failure_preserves_running_timer(self):
+        """정지 시간 저장이 실패해도 종료와 재시도에 필요한 진행 상태를 유지한다."""
+        _, logic = self.owners()
+        logic.round_id = 'r1'
+        logic._segment_started_at = 10
+        with mock.patch('src.ai_eval.rounds.pause_round', side_effect=RuntimeError('저장 실패')):
+            with self.assertRaisesRegex(RuntimeError, '저장 실패'):
+                await logic.on_session_pause(elapsed_sec=8)
+        self.assertFalse(logic.ended)
+        self.assertEqual(logic._segment_started_at, 10)
+
+    async def test_audio_pause_failure_keeps_listening(self):
+        """일시정지 실패 시 녹음 중인 턴과 무음 감시를 유지한다."""
+        session, _ = self.owners()
+        session.handler = mock.Mock(on_session_pause=mock.AsyncMock(side_effect=RuntimeError('저장 실패')))
+        session._listening = 'turn-1'
+        watchdog = session._watchdog = mock.Mock()
+        with mock.patch.object(session, 'send_error', new_callable=mock.AsyncMock) as error:
+            await session._on_pause()
+        self.assertEqual(session._listening, 'turn-1')
+        watchdog.cancel.assert_not_called()
+        self.assertEqual(error.await_args.args[0], 'PAUSE_FAILED')
+
+    async def test_finished_round_cannot_be_resumed(self):
+        """종료된 라운드를 가리키는 체크포인트로는 진행 상태를 복원하지 않는다."""
+        _, logic = self.owners()
+        with mock.patch('src.ai_eval.rounds.get_round', return_value={'state': {'status': 'ENDED'}}):
+            from src.ai_eval.rounds import RoundConflict
+            with self.assertRaises(RoundConflict):
+                await logic.on_session_resume(None, {'roundId': 'closed'})
+        self.assertIsNone(logic.round_id)
+
     def observe_gathers(self, observed):
         gather = asyncio.gather
         seen = set()
@@ -409,6 +451,9 @@ class SessionAudioTest(unittest.TestCase):
             self.assertEqual((end['turnId'], end['reason'], end['speechEndMs']), ('t1', 'INTERRUPTED', None))
             ask, _ = self.recv_question(ws)
             self.assertEqual((ask['data']['turnId'], ask['data']['kind']), ('t9', 'INTERRUPTION'))
+            ws.send_text(json.dumps({'v': 1, 'type': 'session.end', 'data': {}}))
+            self.assertEqual(ws.receive_json()['type'], 'session.ended')
+            self.assertEqual(ws.receive()['type'], 'websocket.close')
         turns = FakeTurns.instances[-1]
         self.assertEqual(turns.interrupted, ['t9'])
         self.assertEqual(turns.turns, [])             # 끼어든 턴은 전사·on_turn_end 없이 끝난다

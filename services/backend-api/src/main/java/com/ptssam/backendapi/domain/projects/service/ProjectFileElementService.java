@@ -59,12 +59,17 @@ public class ProjectFileElementService {
 
         return files.findOwnedParsedDocumentKey(userId, projectId, fileId)
                 .switchIfEmpty(Mono.error(notFound()))
-                .flatMap(key -> readObject(key, Long.toString(fileId), elementId, context == 1));
+                .flatMap(key -> {
+                    Mono<String> quote = elementId.matches("paragraph:[0-9]+")
+                            ? files.findLegacyReportQuote(projectId, fileId, elementId) : Mono.empty();
+                    return quote.defaultIfEmpty("").flatMap(text ->
+                            readObject(key, Long.toString(fileId), elementId, context == 1, text));
+                });
     }
 
     // S3 연결과 JSON 파싱은 이벤트 루프 밖에서 수행한다. 필요한 요소까지 읽으면 스트림을 닫는다.
     private Mono<ProjectFileElementContextResponse> readObject(
-            String key, String fileId, String elementId, boolean includeNeighbors) {
+            String key, String fileId, String elementId, boolean includeNeighbors, String quote) {
         var request = GetObjectRequest.builder().bucket(properties.bucket()).key(key).build();
         return Mono.fromFuture(() -> s3.getObject(request, AsyncResponseTransformer.toPublisher()))
                 .subscribeOn(Schedulers.boundedElastic())
@@ -75,7 +80,7 @@ public class ProjectFileElementService {
                             if (contentLength != null && contentLength > MAX_ARTIFACT_BYTES) {
                                 throw unavailable();
                             }
-                            return decode(input, fileId, elementId, includeNeighbors);
+                            return decode(input, fileId, elementId, includeNeighbors, quote);
                         }))
                         .subscribeOn(Schedulers.boundedElastic()))
                 .timeout(READ_TIMEOUT)
@@ -100,7 +105,7 @@ public class ProjectFileElementService {
     }
 
     private ProjectFileElementContextResponse decode(
-            InputStream input, String fileId, String elementId, boolean includeNeighbors) {
+            InputStream input, String fileId, String elementId, boolean includeNeighbors, String quote) {
         try (var parser = mapper.createParser(input)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw unavailable();
@@ -109,7 +114,7 @@ public class ProjectFileElementService {
                 String name = parser.currentName();
                 parser.nextToken();
                 if ("elements".equals(name) && parser.hasToken(JsonToken.START_ARRAY)) {
-                    return readElements(parser, fileId, elementId, includeNeighbors);
+                    return readElements(parser, fileId, elementId, includeNeighbors, quote);
                 }
                 parser.skipChildren();
             }
@@ -119,33 +124,49 @@ public class ProjectFileElementService {
 
     // 요소 ID의 숫자에 의존하지 않고 파싱본에 기록된 순서로 앞뒤 요소를 찾는다.
     private ProjectFileElementContextResponse readElements(
-            JsonParser parser, String fileId, String elementId, boolean includeNeighbors) {
+            JsonParser parser, String fileId, String elementId, boolean includeNeighbors, String quote) {
         // 배열 안의 한 요소만 읽으므로 다음 배열 토큰은 이 리더에서 검사하지 않는다.
         var elementReader = mapper.reader().without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         JsonNode previous = null;
-        JsonNode current = null;
+        JsonNode exact = null;
+        JsonNode candidate = null;
+        JsonNode beforeCandidate = null;
+        JsonNode afterCandidate = null;
+        boolean ambiguous = false;
         while (parser.nextToken() == JsonToken.START_OBJECT) {
             JsonNode element = elementReader.readTree(parser);
-            if (current != null) {
-                return new ProjectFileElementContextResponse(
-                        fileId, neighbor(previous), toElement(current), neighbor(element));
+            if (exact != null) {
+                return new ProjectFileElementContextResponse(fileId, neighbor(previous), toElement(exact), neighbor(element));
             }
             if (elementId.equals(element.path("id").asString())) {
                 if (!includeNeighbors) {
                     return new ProjectFileElementContextResponse(fileId, List.of(), toElement(element), List.of());
                 }
-                current = element;
-            } else if (includeNeighbors) {
-                previous = element;
+                exact = element;
+                continue;
             }
+            // 파일 끝까지 확인해 같은 문구가 다른 요소에도 있으면 기존 404 처리를 유지한다.
+            if (candidate != null && previous == candidate) {
+                afterCandidate = element;
+            }
+            if (!quote.isEmpty() && element.path("text").asString("").contains(quote)) {
+                ambiguous = candidate != null;
+                candidate = element;
+                beforeCandidate = previous;
+            }
+            previous = element;
         }
         if (!parser.hasToken(JsonToken.END_ARRAY)) {
             throw unavailable();
         }
-        if (current == null) {
+        if (exact != null) {
+            return new ProjectFileElementContextResponse(fileId, neighbor(previous), toElement(exact), List.of());
+        }
+        if (candidate == null || ambiguous) {
             throw notFound();
         }
-        return new ProjectFileElementContextResponse(fileId, neighbor(previous), toElement(current), List.of());
+        return new ProjectFileElementContextResponse(fileId, includeNeighbors ? neighbor(beforeCandidate) : List.of(),
+                toElement(candidate), includeNeighbors ? neighbor(afterCandidate) : List.of());
     }
 
     private List<Element> neighbor(JsonNode node) {

@@ -176,7 +176,7 @@ class ReportTextTest(unittest.TestCase):
         from src.ai_eval import evaluation_jobs
         state = {'questions': [{'id': 'q1', 'asker': 'J1', 'question_text': '원 질문?'}],
                  'turns': [{'id': 't1', 'kind': 'QUESTION', 'question_id': 'q1', 'text': '원 질문?', 'seq': 1,
-                            'spoken_text': '먼저 짚고 넘어갈 부분이 있습니다. 원 질문?', 'answer': {'transcript': '답'}}]}
+                            'spoken_text': '먼저 짚고 넘어갈 부분이 있습니다. 원 질문?', 'answer': {'transcript': '답', 'parts': [{'transcript': '답'}]}}]}
         rows = evaluation_jobs._thread_turns(state, 'q1')
         self.assertEqual(rows[0]['question'], '원 질문?')
 

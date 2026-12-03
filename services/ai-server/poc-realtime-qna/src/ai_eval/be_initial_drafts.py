@@ -220,6 +220,48 @@ def materialize_project(body: dict, fetch: Callable[[str, str], dict] | None = N
         raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', str(exc)) from exc
 
 
+def resolve_report_paragraphs(report: dict, be_project_id: str, project_id: str) -> None:
+    """합성 Markdown의 문단 근거를 같은 유형의 제출 파일 원문에서 유일하게 확인한다."""
+    by_kind = {}
+    for question in report.get('questions', []):
+        refs = [*(question.get('evidence') or []),
+                *(claim.get('evidence') for claim in question.get('claimChecks') or [])]
+        for ref in refs:
+            if ref and re.fullmatch(r'paragraph:[0-9]+', ref.get('elementId') or '') and ref.get('quote'):
+                by_kind.setdefault(ref['fileType'], []).append(ref)
+    if not by_kind:
+        return
+    link = be_registry.PROJECTS.get(be_registry.key(be_project_id)) or {}
+    if link.get('project_id') != project_id or not link.get('draft_job_id'):
+        return
+    draft = _row(link['draft_job_id']) or {}
+    files = json.loads(draft.get('body_json') or '{}').get('files', [])
+    for kind, refs in by_kind.items():
+        matches = {ref['quote']: [] for ref in refs}
+        try:
+            for file in files:
+                if file['fileType'] != kind:
+                    continue
+                file_id = str(file['fileId'])
+                doc = fetch_doc_json(be_project_id, file_id, file.get('docJsonKey'))
+                for element in doc.get('elements', []):
+                    text = element.get('text') or ''
+                    for quote, hits in matches.items():
+                        if len(hits) < 2 and element.get('id') and quote in text:
+                            hits.append((file_id, element))
+        except JobFailed:
+            logger.warning('원문 확인 보류 project=%s fileType=%s', be_project_id, kind)
+            continue
+        for ref in refs:
+            hits = matches[ref['quote']]
+            if len(hits) == 1:
+                file_id, element = hits[0]
+                loc = element.get('loc') or {}
+                ref.update(fileId=file_id, elementId=element['id'], locator=loc.get('locator') or element['id'],
+                           page=loc.get('page'), logicalPage=loc.get('logical_page'), bbox=loc.get('bbox'),
+                           charStart=None, charEnd=None)
+
+
 def resolve_project(body: dict) -> str:
     # DB를 초기화하면 BE projectId가 재사용된다. 새 원본 경로가 있는 작업은 등록된 프로젝트의 분석을 가져오지 않는다.
     if any(item.get('docJsonKey') for item in body['files']):
