@@ -5,6 +5,7 @@ import com.ptssam.backendapi.support.TestHttp;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -46,14 +47,14 @@ class SessionQuestionBookmarkIntegrationTest {
     private long projectId;
 
     @BeforeEach
-    void setUp() {
+    void setUp(TestInfo test) {
         http = TestHttp.client(port, TIMEOUT);
         long owner = userId("session01@example.invalid");
         ownerToken = jwt.createAccessToken(owner, 0);
         otherToken = jwt.createAccessToken(userId("session02@example.invalid"), 0);
         projectId = database.sql("""
-                INSERT INTO projects (user_id, title, status) VALUES (:owner, '북마크 검증', 'READY') RETURNING id
-                """).bind("owner", owner).mapValue(Long.class).one().block(TIMEOUT);
+                INSERT INTO projects (user_id, title, status) VALUES (:owner, :title, 'READY') RETURNING id
+                """).bind("owner", owner).bind("title", test.getTestMethod().orElseThrow().getName()).mapValue(Long.class).one().block(TIMEOUT);
     }
 
     @Test
