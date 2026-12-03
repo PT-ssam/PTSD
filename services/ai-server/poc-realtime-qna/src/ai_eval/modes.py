@@ -5,8 +5,9 @@ Everything mode-specific lives here so rounds.py only needs a few hooks:
 * `prepare_round(analysis, options)` validates the start options and returns the keys stored on the round state
   (`mode`, `persona_settings`, `persona_voices`, `practice`). A missing mode means 실전, so old rounds keep working.
 * `filter_questions(questions, mode_state)` restricts the pool to one section for 연습 모드.
-* `decorate_turn(state, turn)` adds `spoken_text` (the question as the custom persona says it). `turn['text']`
-  stays the original question, so judgment and scoring inputs are identical across modes (scores comparable).
+* `decorate_turn(state, turn, question)` adds `lead_in` · `spoken_text` (the question with its cushion phrase, chosen
+  by `cushions.py`). `turn['text']` stays the original question, so judgment and scoring inputs are identical across
+  modes (scores comparable).
 * `persona_tts_instructions(base, persona)` is the single persona → TTS-instruction mapping. It is deliberately
   one small pure function so a different format (e.g. drama-script stage directions) can replace it later.
 * `speech_item` / `turn_speech` give the TTS prefetcher the same text/voice/instructions the browser will ask for.
@@ -14,7 +15,6 @@ Everything mode-specific lives here so rounds.py only needs a few hooks:
 from __future__ import annotations
 
 import copy
-import hashlib
 import threading
 from collections import OrderedDict
 from typing import Any
@@ -54,14 +54,6 @@ MALE_VOICES = ('cedar', 'ash', 'echo', 'onyx', 'ballad')
 FEMALE_VOICES = ('marin', 'coral', 'sage', 'shimmer', 'nova')
 VOICE_GENDER = {**{v: 'male' for v in MALE_VOICES}, **{v: 'female' for v in FEMALE_VOICES}}
 FALLBACK_DEFAULT_VOICES = {'J1': 'cedar', 'J2': 'marin', 'J3': 'ash', 'J4': 'coral', 'J5': 'sage'}
-
-# Short, polite lead-ins that set the attitude of a question without changing what is asked.
-LEAD_INS = {
-    'friendly': ('좋은 설명 감사합니다. ', '발표 잘 들었습니다. ', '흥미롭게 들었습니다. 하나만 더 여쭤볼게요. '),
-    'hostile': ('솔직히 잘 납득이 되지 않는데요, ', '그 부분은 짚고 넘어가야겠습니다. ', '근거가 충분해 보이지 않는데요, '),
-    'neutral': ('',),
-}
-
 
 # 우호도가 꼬리 질문 수를 바꾼다(말투만이 아니라 동작). 판정(complete/incomplete) 입력은 모든 모드에서 같게 두고
 # (점수 비교 가능), 불완전한 답변 뒤에 그 위원이 낼 수 있는 꼬리 질문 수만 위원별로 제한한다.
@@ -278,24 +270,6 @@ def persona_label(persona: dict[str, str]) -> str:
     return ' · '.join(parts) or '기본 설정'
 
 
-def _pick(options: tuple[str, ...], seed: str) -> str:
-    digest = hashlib.sha1(seed.encode('utf-8')).digest()
-    return options[digest[0] % len(options)]
-
-
-def spoken_text(question_text: str, persona: dict[str, str], seed: str = '') -> str:
-    """The question as this persona says it. Deterministic (seeded) so prefetch and playback produce the same text.
-    Only a short lead-in is added; the question itself is never rewritten."""
-    text = str(question_text or '').strip()
-    attitude = persona.get('attitude')
-    if not text or attitude not in LEAD_INS:
-        return text
-    lead = _pick(LEAD_INS[attitude], f'{seed}:{attitude}')
-    if lead and text.startswith(lead.strip().rstrip(',.')):
-        return text
-    return f'{lead}{text}' if lead else text
-
-
 def persona_tts_instructions(base: str, persona: dict[str, str]) -> str:
     """Single persona → TTS-instruction mapping (swappable). Hostile stays polite: never insulting or abusive."""
     if not persona:
@@ -358,10 +332,10 @@ def resolve_tts(state: dict, judge_key: str | None, base_instructions: str) -> t
             persona_tts_instructions(base_instructions, persona))
 
 
-def decorate_turn(state: dict, turn: dict) -> None:
-    persona = persona_for(state, turn.get('judge_key'))
-    if persona:
-        turn['spoken_text'] = spoken_text(turn.get('text') or '', persona, seed=str(turn.get('question_id') or ''))
+def decorate_turn(state: dict, turn: dict, question: dict | None = None) -> None:
+    """Cushion phrase for a new turn (cushions.py decides; `text` stays the original question)."""
+    from . import cushions   # lazy: cushions imports master_director only, but keep modes import-light
+    cushions.decorate(state, turn, question)
 
 
 # ---------------------------------------------------------------- per-round lookups for the TTS prefetcher
@@ -406,12 +380,10 @@ def _base_instructions() -> str:
         return ''
 
 
-def speech_item(round_id: str | None, question_text: str, judge_key: str | None, seed: str = '') -> tuple:
-    """(text, judge_key, tts) exactly as playback will request it; tts is (voice, instructions) or None."""
+def speech_item(round_id: str | None, spoken: str, judge_key: str | None) -> tuple:
+    """(text, judge_key, tts) for the TTS prefetcher; tts is (voice, instructions) or None."""
     state = mode_state(round_id) if round_id else {'mode': DEFAULT_MODE}
-    persona = persona_for(state, judge_key)
-    text = spoken_text(question_text, persona, seed) if persona else question_text
-    return (text, judge_key, resolve_tts(state, judge_key, _base_instructions()))
+    return (spoken, judge_key, resolve_tts(state, judge_key, _base_instructions()))
 
 
 def turn_speech(round_id: str | None, turn: dict) -> tuple:
