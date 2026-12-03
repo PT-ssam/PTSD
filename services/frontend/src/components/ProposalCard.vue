@@ -66,8 +66,8 @@
       <div class="m4h">{{ lastNo }}회차 지표 <span class="mut" style="font-weight:500">· 10점 만점</span></div>
       <div class="m4s">
         <div v-for="(v, i) in res.metrics" :key="i" :class="{ lo: v != null && v < LOW }">
-          <small>{{ METRICS[i] }}</small><b>{{ v ?? '-' }}</b>
-          <template v-if="prev && v != null && prev.metrics[i] != null"><em v-if="v - prev.metrics[i] > 0" class="up">▲ {{ r1(v - prev.metrics[i]) }}</em><em v-else-if="v - prev.metrics[i] < 0" style="color:var(--bad)">▼ {{ r1(prev.metrics[i] - v) }}</em><em v-else class="mut">-</em></template>
+          <small>{{ METRICS[i] }}</small><b>{{ f1(v) }}</b>
+          <template v-if="prev && v != null && prev.metrics[i] != null"><em v-if="v - prev.metrics[i] > 0" class="up">▲ {{ f1(v - prev.metrics[i]) }}</em><em v-else-if="v - prev.metrics[i] < 0" style="color:var(--bad)">▼ {{ f1(prev.metrics[i] - v) }}</em><em v-else class="mut">-</em></template>
         </div>
       </div>
       <div v-if="scoring" class="pcw"><i class="spin" />{{ scoring.sessionNo }}회차 결과를 분석하고 있습니다. <template v-if="scoring.progress != null">{{ scoring.progress }}%</template></div>
@@ -88,7 +88,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { dday, fmtDate, fmtMD, fmtMDHM, fmtDur, generating, prepStep, nextNo, openAdd, lastAt } from '../lib/store'
 import { reportLocation } from '../lib/homeReports'
-import { sessionResult, weakest, iga, LOW } from '../lib/scoring'
+import { sessionResult, weakest, iga, LOW, f1 } from '../lib/scoring'
 import { METRICS } from '../lib/templates'
 import Icon from './Icon.vue'
 import PrepButton from './PrepButton.vue'
@@ -111,7 +111,6 @@ const res = computed(() => (props.p.live ? liveMetrics(props.p.latestScore) : la
 const prev = computed(() => (props.p.live ? liveMetrics(props.p.previousScore) : done.value.length > 1 && sessionResult(props.p, done.value.at(-2).no)))
 const hasRecord = computed(() => (props.p.live ? !!props.p.latestScore : props.p.sessions.length > 0))
 const lastNo = computed(() => (props.p.live ? props.p.latestScore?.sessionNo : last.value?.no))
-const r1 = (x) => Math.round(x * 10) / 10 // 백엔드 점수는 소수라 차이를 소수 한 자리로
 const scoring = computed(() => (props.p.live ? props.p.scoringSession : null))
 const weak = computed(() => !props.p.live && res.value && weakest(res.value))
 const fileKinds = computed(() => ['RFP', '제안서', '예상 Q&A', '참고자료'].filter((_, i) => props.p.files[['rfp', 'proposal', 'qa', 'deck'][i]]?.length).join(' · '))

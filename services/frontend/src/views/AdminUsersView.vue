@@ -29,7 +29,7 @@
               </td>
               <td class="dt">{{ u.createdAt ? fmtMD(u.createdAt) : '-' }}</td>
               <td class="act"><div class="actw">
-                <button v-if="!LIVE" class="btn sm" :disabled="busy" @click="resetTarget = u">비밀번호 초기화</button>
+                <button class="btn sm" :disabled="busy" @click="openReset(u)">비밀번호 초기화</button>
                 <button class="btn sm red" :disabled="busy || u.email === store.user.email" @click="delTarget = u"><Icon n="x" :s="15" /></button></div>
               </td>
             </tr>
@@ -56,7 +56,13 @@
       </Modal>
 
       <Confirm v-if="resetTarget" title="비밀번호를 초기화할까요?" icon="lock" ok="초기화" cancel="취소" @ok="doReset" @cancel="resetTarget = null">
-        <p><b>{{ resetTarget.name }}</b>({{ resetTarget.email }})의 비밀번호를 초기 비밀번호로 바꿉니다.<br>초기 비밀번호는 데모계정.md 에 적혀 있습니다.</p>
+        <p v-if="!LIVE"><b>{{ resetTarget.name }}</b>({{ resetTarget.email }})의 비밀번호를 초기 비밀번호로 바꿉니다.<br>초기 비밀번호는 데모계정.md 에 적혀 있습니다.</p>
+        <!-- 실서버: 관리자가 새 비밀번호를 정해서 알려 줌 (POST /admin/users/{id}/reset-password) -->
+        <template v-else>
+          <p><b>{{ resetTarget.name }}</b>({{ resetTarget.email }})의 비밀번호를 새로 정합니다.</p>
+          <label class="fld" style="margin-top:10px"><input v-model="resetPw" type="password" autocomplete="new-password" placeholder="새 비밀번호 (8자 이상, 영문 · 숫자 · 특수문자)" /></label>
+          <p v-if="resetErr" class="ferr">{{ resetErr }}</p>
+        </template>
       </Confirm>
       <Confirm v-if="delTarget" title="계정을 삭제할까요?" icon="alert" tone="red" danger ok="삭제" cancel="취소" @ok="doDelete" @cancel="delTarget = null">
         <p><b>{{ delTarget.name }}</b>({{ delTarget.email }}) 계정을 삭제합니다.</p>
@@ -165,11 +171,28 @@ async function setRole(u, role) {
 }
 
 const resetTarget = ref(null)
+const resetPw = ref('')
+const resetErr = ref('')
+const openReset = (u) => { resetPw.value = ''; resetErr.value = ''; resetTarget.value = u }
 async function doReset() {
   const target = resetTarget.value
   if (!target || busy.value) return
+  if (LIVE) {
+    if (!PW_RULE.test(resetPw.value)) return (resetErr.value = '새 비밀번호는 8자 이상, 영문 · 숫자 · 특수문자를 모두 넣어 주세요.')
+    busy.value = true
+    try {
+      await adminApi.resetPassword(target.id, resetPw.value)
+      resetTarget.value = null
+      toast(`${target.name} 비밀번호를 초기화했습니다.`)
+    } catch (e) {
+      resetErr.value = e.message || '비밀번호 초기화에 실패했습니다.'
+    } finally {
+      busy.value = false
+      resetPw.value = ''
+    }
+    return
+  }
   resetTarget.value = null
-  if (LIVE) return
   adminUpdateUser(target.email, { password: INIT_PW })
   toast(`${target.name} 비밀번호를 초기화했습니다.`)
 }
