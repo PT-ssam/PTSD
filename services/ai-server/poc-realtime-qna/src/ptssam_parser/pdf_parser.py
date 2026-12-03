@@ -358,7 +358,10 @@ def _table_server(path, directory, channel):
             try:
                 result = _page_tables(document[number], clips, layout_off=tagged)
             except Exception:
-                result = [], {"table_errors": 1}  # 표 오류 하나로 파일 전체가 실패하지 않게 한다
+                # 태그 PDF(layout_off)에서 표 추출 중 예외가 난 쪽. 빈 표로 넘기면 배점표 등이 빠진 채
+                # 임베딩까지 가므로, null 로 알려 부모가 이 쪽 번호로 TableFallbackFailed 를 내게 한다.
+                # (표가 없는 쪽은 예외 없이 빈 목록이 온다. 태그 없는 PDF 는 _page_tables 가 예외를 삼킨다)
+                result = None
             channel.send_bytes(json.dumps(result, ensure_ascii=False).encode())
 
 
@@ -425,7 +428,10 @@ def _isolated_table_reader(path):
                     process.join()
                     reply = None
             if reply is not None:
-                tables, counts = json.loads(reply)
+                result = json.loads(reply)
+                if result is None:
+                    raise TableFallbackFailed(number)
+                tables, counts = result
                 return tables, counts, False
             report = Path(directory) / f"{process.pid}.fault"
             confirmed = (process.exitcode == -signal.SIGSEGV and report.is_file()

@@ -12,7 +12,9 @@ Ci: Kubernetes 배포 파이프라인 구성
 -->
 
 ## #️⃣ 관련 Jira 이슈
-<!-- 관련 jira key를 기입합니다. ->
+
+<!-- 관련 jira key를 기입합니다. -->
+
 - 이슈: PTSD-XX
 
 ## 📝 개요
