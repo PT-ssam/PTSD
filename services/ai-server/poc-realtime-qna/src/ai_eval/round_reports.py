@@ -492,12 +492,12 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
                 scores = {**scores, 'accuracy': {'applicable': False, 'reason': PARTIAL_CLAIM_REASON}}
         return judge['key'], scores
 
-    with ThreadPoolExecutor(max_workers=len(judges), thread_name_prefix='round-judge') as pool:
+    with ThreadPoolExecutor(max_workers=max(1, len(judges)), thread_name_prefix='round-judge') as pool:
         raw = dict(pool.map(bind(one), judges))
     scored = {key: _off_topic_guard(value) for key, value in raw.items() if value is not None}
-    if len(scored) < 3:
+    min_required = min(3, max(1, len(judges)))
+    if len(scored) < min_required:
         raise RuntimeError(f"질문 {thread['no']}번 채점에 실패했습니다(심사위원 {len(scored)}명만 응답).")
-    experts = [key for key in root.get('expert_roles') or [] if key in scored]
     scores, avg, exact = {}, {}, {}
     all_deferred = has_deferred and not scoreable_checks
     for ind in INDICATORS:
@@ -513,13 +513,8 @@ def _score_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
             exact[ind] = None
             continue
         by_judge = {key: int(value[ind]['score']) for key, value in voters.items()}
-        try:
-            agg = aggregate_indicator_scores(by_judge, expert_keys=[k for k in experts if k in by_judge],
-                                             score_min=SCORE_MIN, score_max=SCORE_MAX, decimals=6)
-        except InsufficientJudges:
-            # 06 D1은 응답 위원 3명 미만을 채점 실패로 본다. 연습 회차는 위원 1~2명으로도 진행하므로
-            # 보고서를 실패시키지 않고 제외 없이 단순 평균을 쓴다.
-            agg = plain_indicator_mean(by_judge, decimals=6)
+        # 인원 수·모드(연습/실전) 구분 없이 참여 위원 전원 단순 평균으로 집계한다.
+        agg = plain_indicator_mean(by_judge, decimals=6)
         value = round_half_up_int(agg.avg)   # stored/returned: integer 1–10; exact mean kept only internally
         reasons = {key: value_[ind]['reason'] for key, value_ in sorted(scored.items())}
         # The shown reason: the (first) protected expert's; otherwise the judge closest to the average.
@@ -797,6 +792,18 @@ def settle_round(round_id: str, owner: str | None) -> None:
     R.ensure_final_transcripts(round_id, owner)
 
 
+def _active_judges(state: dict) -> list[dict]:
+    """실제 회차에 참여한 위원만 반환한다(연습 practice.judge_keys · 일부 제외 seated 반영)."""
+    judges = [j for j in state.get('judges') or [] if isinstance(j, dict) and j.get('key')]
+    picked = state.get('seated') or (state.get('practice') or {}).get('judge_keys')
+    if picked:
+        wanted = set(picked)
+        filtered = [j for j in judges if j['key'] in wanted]
+        if filtered:
+            return filtered
+    return judges
+
+
 def prepare_report(round_id: str, owner: str | None, *, settle: bool = True) -> dict:
     """Stage 1: (optionally settle the round, then) build question threads and their evidence from saved state."""
     if settle:
@@ -807,7 +814,7 @@ def prepare_report(round_id: str, owner: str | None, *, settle: bool = True) -> 
     state = row['state']
     threads = build_threads(state)
     return {'round_id': round_id, 'project_id': row['project_id'], 'state': state, 'threads': threads,
-            'judges': state['judges'], 'items': {item.get('key'): item for item in state.get('evaluation_items') or []},
+            'judges': _active_judges(state), 'items': {item.get('key'): item for item in state.get('evaluation_items') or []},
             'evidence': {thread['root']['id']: _thread_evidence(thread, state.get('doc_namespace')) for thread in threads}}
 
 
