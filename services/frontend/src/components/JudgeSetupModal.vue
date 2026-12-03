@@ -10,13 +10,12 @@
       <b>심사위원 <em>{{ panel.length }}/{{ MAX_JUDGES }}인</em></b>
       <div class="js-tools">
         <button class="btn sm" @click="hist = true"><Icon n="history" :s="14" />구성 불러오기</button>
-        <!-- 지금 구성을 라이브러리에 저장. 실서버도 서버 API 전까지는 이 브라우저에만 저장(화면용) -->
         <div class="js-savew" @click.stop>
           <button class="btn sm" :class="{ on: saveOpen }" :disabled="!!blocked" @click="openSave"><Icon n="bookmark" :s="14" />구성 저장</button>
           <form v-if="saveOpen" class="js-save" @submit.prevent="saveLib">
             <label class="js-sl">구성 이름<input ref="saveName" v-model="sv.name" maxlength="30" placeholder="예: 공공 SI 기술 중심" /></label>
             <p v-if="savedTwin" class="js-dupl">이미 내 구성에 '{{ savedTwin.name }}'(으)로 저장되어 있습니다.</p>
-            <div class="js-sb"><button type="button" class="btn sm" @click="saveOpen = false">취소</button><button class="btn sm pri" :class="{ off: !sv.name.trim() || savedTwin }" :disabled="!sv.name.trim() || !!savedTwin">저장</button></div>
+            <div class="js-sb"><button type="button" class="btn sm" @click="saveOpen = false">취소</button><button class="btn sm pri" :class="{ off: !sv.name.trim() || savedTwin }" :disabled="saving || !sv.name.trim() || !!savedTwin">저장</button></div>
           </form>
         </div>
         <button class="btn sm" @click="reset">기본값</button>
@@ -27,7 +26,7 @@
     <div v-if="panel.length" class="js-line js-headl"><div class="js-head dat"><span /><span>분야</span><span>세부분야</span><span>직책</span><span>우호도</span><span class="c">현장데이터</span></div><span /></div>
     <div class="js-list">
       <template v-for="(group, gi) in groups" :key="gi">
-        <div v-if="gi === 0 && group.length" class="js-div top"><span>RFP 기본 위원 {{ group.length }}인 · 분야 고정</span></div>
+        <div v-if="gi === 0 && group.length" class="js-div top"><span>{{ LIVE ? '현재 구성' : 'RFP 기본 위원' }} {{ group.length }}인</span></div>
         <div v-if="gi === 1 && group.length" class="js-div"><span>추가한 심사위원 {{ group.length }}인</span></div>
         <div v-for="j in group" :key="j.id" class="js-line" :class="{ pick: facePick === j.id }">
           <div class="js-row dat" :class="{ dup: dupIds.has(j.id) }">
@@ -42,7 +41,7 @@
             <!-- 세부분야: 같은 대분야 안에서 1개 이상 다중 선택(전체 선택 지원), 0개면 저장 차단 -->
             <MultiSelectBox :model-value="j.subs" :options="subs(j.key)" :invalid="miss(j) && !hasSubs(j)" placeholder="선택" @update:model-value="(v) => syncSubs(j, v)" />
             <!-- 직책: 비워 두면 확인할 때 분야에 맞는 직책으로 자동으로 채움 (따로 알리지 않음) -->
-            <SelectBox v-model="j.rank" :options="ranks" clearable placeholder="자동" />
+            <SelectBox v-model="j.rank" :options="ranks" :invalid="miss(j) && j.imported && !j.rank" clearable :placeholder="j.imported ? '선택' : '자동'" />
             <div class="js-st" :class="{ miss: miss(j) && !affinityCodeOf(j) }" role="radiogroup" aria-label="우호도">
               <button v-for="s in stances" :key="s.code" :class="[s.key, { on: affinityCodeOf(j) === s.code }]" @click="selectAffinity(j, s)"><i />{{ s.k }}</button>
             </div>
@@ -87,10 +86,11 @@ import { sameQuestionPanel, savePanelAvatars } from '../lib/panelChanges'
 import SelectBox from './SelectBox.vue'
 import MultiSelectBox from './MultiSelectBox.vue'
 import { TEMPLATES } from '../lib/templates'
-import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, sameJudge, normalizeSubs } from '../lib/panel'
+import { affinityCodeOf, selectAffinity, defaultPanel, categories, faceSvg, randomFace, newSeatId, subsOf, presetRosterKey, resolvedRank, sameJudge, normalizeSubs } from '../lib/panel'
 import { FACE_META } from '../lib/faces'
 import { usePersonaOptions, refreshPersonaOptions, personaOptionsData } from '../lib/personaOptions'
-import { loadSpecialties, liveSubs, saveLivePanel, isLegacyNullSpecialtySeat } from '../lib/livePanel'
+import { specialties, loadSpecialties, liveSubs, saveLivePanel, isLegacyNullSpecialtySeat } from '../lib/livePanel'
+import { importMember, personaPresets, presetMember } from '../lib/personaPresets'
 import AvatarPicker from './AvatarPicker.vue'
 import Modal from './Modal.vue'
 import PanelLibrary from './PanelLibrary.vue'
@@ -99,13 +99,12 @@ import { fieldData } from '../lib/api'
 import { fieldDataRow, matchingFieldData } from '../lib/fieldData'
 import { useRouter } from 'vue-router'
 import { store } from '../lib/store'
-import { RANK_OF } from '../lib/panel'
 import Icon from './Icon.vue'
 
 const props = defineProps({ p: Object })
 const emit = defineEmits(['close', 'back', 'done'])
 const tpl = TEMPLATES[props.p.template]
-const { addPanelSeat, fields, ranks, stances, groups: avatarGroups, failed, reload } = usePersonaOptions(() => categories(tpl).map(c => c.key))
+const { isPanelValid, addPanelSeat, fields, ranks, stances, groups: avatarGroups, failed, reload } = usePersonaOptions(() => categories(tpl).map(c => c.key))
 const fieldOpts = computed(() => fields.value.map(name => ({ v: name, t: `${name} 위원` })))
 const hist = ref(false)
 const facePick = ref(null)
@@ -168,7 +167,7 @@ function changeField(j) {
 }
 function manage() { dataPick.value = null; emit('close'); router.push('/data') }
 // 직책을 비워 두면 분야에 맞는 직책으로 (서버 직책 목록에 없으면 첫 번째)
-const rankFor = j => j.rank || (ranks.value.includes(RANK_OF[j.key]) ? RANK_OF[j.key] : ranks.value[0] || '')
+const rankFor = j => resolvedRank(j, ranks.value)
 // 프로필 고르기: 열려 있는 다른 목록(분야 · 세부분야 …)을 먼저 닫고 엶 (한 번에 하나만)
 const pickUp = ref(false) // 목록 아래쪽 줄이면 프로필 창을 위로 (목록 상자에 잘리지 않게)
 function togglePick(j, e) {
@@ -191,14 +190,32 @@ function openSave() {
   nextTick(() => saveName.value?.focus())
 }
 // 내 구성에 똑같은 구성(위원 구성이 순서와 상관없이 모두 같음)이 이미 있으면 저장하지 않음. 남이 저장한 공유 구성과는 겹쳐도 됨
-const sameSet = (a, b) => a.length === b.length && (() => {
-  const left = [...b]
-  return a.every((x) => { const i = left.findIndex((y) => sameJudge(x, y, genderOf)); if (i < 0) return false; left.splice(i, 1); return true })
-})()
-const savedTwin = computed(() => saveOpen.value ? libraryFor('mine').find((k) => sameSet(k.panel, panel)) : null)
-function saveLib() {
-  if (!sv.name.trim() || blocked.value || savedTwin.value) return
-  const k = saveToLibrary({ name: sv.name, panel, projectName: props.p.name })
+const savedTwin = computed(() => {
+  if (LIVE || !saveOpen.value) return null
+  const key = presetRosterKey(panel)
+  return libraryFor('mine').find(entry => presetRosterKey(entry.panel) === key)
+})
+async function saveLib() {
+  if (saving.value || !sv.name.trim() || blocked.value || savedTwin.value) return
+  if (LIVE) {
+    if (panel.some(j => !normalizeSubs(j).length)) {
+      toast('구성을 저장하려면 모든 심사위원의 세부분야를 선택해 주세요.')
+      saveOpen.value = false
+      return
+    }
+    const empty = panel.filter(j => !complete(j))
+    if (empty.length) { marked.value = new Set(empty.map(j => j.id)); saveOpen.value = false; return }
+    saving.value = true
+    try {
+      const members = panel.map(j => presetMember(j, personaOptionsData(), rankFor(j), affinityCodeOf(j), normalizeSubs(j)))
+      await personaPresets.create(sv.name.trim(), members)
+      saveOpen.value = false
+      toast('내 구성에 저장했습니다.')
+    } catch (error) { toast(error.message) }
+    finally { saving.value = false }
+    return
+  }
+  const k = saveToLibrary({ name: sv.name, panel: panel.map(j => ({ ...j, rank: rankFor(j) })), projectName: props.p.name })
   saveOpen.value = false
   toast(`'${k.name}' 구성을 저장했습니다.`)
 }
@@ -235,7 +252,7 @@ const copyPanel = (list) => {
     return { ...j, id: newSeatId(), avatarId, added: false, subs: resolved, sub: resolved.join(', ') }
   })
 }
-const hasSubs = (j) => (Array.isArray(j.subs) && j.subs.length > 0) || (LIVE && isLegacyNullSpecialtySeat(j))
+const hasSubs = (j) => (Array.isArray(j.subs) && j.subs.length > 0 && (!j.imported || j.subs.every(name => subs(j.key).includes(name)))) || (LIVE && isLegacyNullSpecialtySeat(j))
 function syncSubs(j, next) {
   const clean = [...new Set((next || []).filter(Boolean))]
   j.subs = clean
@@ -268,7 +285,9 @@ function markBase(list) {
   }
   return all
 }
-const panel = reactive(markBase(start ? copyPanel(start) : copyPanel(baseList())))
+const panel = reactive(LIVE && start
+  ? copyPanel(start).map(j => ({ ...j, fixed: baseList().some(b => b.personaId != null && b.personaId === j.personaId), added: false }))
+  : markBase(start ? copyPanel(start) : copyPanel(baseList())))
 const origin = clone(panel) // 처음 기본 구성 (지운 기본 위원과 똑같이 다시 넣으면 그 위원의 서버 정보를 이어 붙일 때 씀)
 // 화면: [기본 구성] 구분선 [추가한 위원]
 const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) => j.added)])
@@ -276,12 +295,12 @@ const groups = computed(() => [panel.filter((j) => !j.added), panel.filter((j) =
 // 완전히 같은 위원이 앞에 이미 있으면 뒤의 것을 표시
 // 다 고른 위원끼리만 비교 (아직 비어 있는 새 위원은 겹침으로 보지 않음)
 // 꼭 골라야 하는 것: 분야 · 세부분야(1개 이상) · 우호도 · 프로필 (직책은 비우면 확인할 때 자동)
-const complete = (j) => !!(j.key && hasSubs(j) && affinityCodeOf(j) && (j.avatarId || j.face))
+const complete = (j) => !!((!j.imported || j.rank) && j.key && hasSubs(j) && affinityCodeOf(j) && (j.avatarId || j.face))
 // '확인'을 눌렀을 때 비어 있던 위원만 표시 (그 뒤에 새로 추가한 위원은 빨갛게 시작하지 않음) + 목록 아래 안내 문구
 const marked = ref(new Set())
 const miss = (j) => marked.value.has(j.id)
 // 안내: 표시된 위원들에게서 아직 빈 항목만, 화면 왼쪽 칸 순서대로 ('프로필 · 세부분야를 선택해야 진행할 수 있습니다.')
-const NEED = [['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['세부분야', hasSubs], ['우호도', (j) => affinityCodeOf(j)]]
+const NEED = [['직책', j => !j.imported || j.rank], ['프로필', (j) => j.avatarId || j.face], ['분야', (j) => j.key], ['세부분야', hasSubs], ['우호도', (j) => affinityCodeOf(j)]]
 const warn = computed(() => {
   const left = panel.filter((j) => miss(j) && !complete(j))
   const names = NEED.filter(([, ok]) => left.some((j) => !ok(j))).map(([n]) => n)
@@ -290,7 +309,7 @@ const warn = computed(() => {
   const josa = (last.charCodeAt(last.length - 1) - 0xac00) % 28 ? '을' : '를' // 받침 있으면 '을'
   return `${names.join(' · ')}${josa} 선택해야 진행할 수 있습니다.`
 })
-const dupIds = computed(() => new Set(panel.filter((j, i) => complete(j) && panel.slice(0, i).some((x) => complete(x) && sameJudge(x, j, genderOf))).map((j) => j.id)))
+const dupIds = computed(() => new Set(panel.filter((j, i) => complete(j) && panel.slice(0, i).some((x) => complete(x) && sameJudge(x, j, genderOf, ranks.value))).map((j) => j.id)))
 // 백엔드 연결 모드: 서버 구성은 5~10명 (연습에서 일부만 고르는 건 시작 창에서)
 const blocked = computed(() => !panel.length ? '심사위원을 1인 이상 넣어 주세요.' : LIVE && panel.length < 5 ? '심사위원은 5인 이상이어야 합니다.' : dupIds.value.size ? '같은 심사위원이 겹쳐 있습니다.' : '')
 
@@ -298,7 +317,7 @@ const blocked = computed(() => !panel.length ? '심사위원을 1인 이상 넣�
 //   (기본 자리는 그대로 남고, 겹치던 추가 위원만 정리됨)
 function removeSeat(j) {
   if (j.fixed) return
-  const twin = !j.added && panel.find((x) => x.added && sameJudge(x, j, genderOf))
+  const twin = !j.added && panel.find((x) => x.added && sameJudge(x, j, genderOf, ranks.value))
   const target = twin || j
   panel.splice(panel.indexOf(target), 1)
 }
@@ -310,7 +329,13 @@ function add() {
 // 기본값 = 자료 분석 때 자동으로 만든 구성
 function reset() { panel.splice(0, panel.length, ...markBase(copyPanel(baseList()))) }
 function load(k) {
-  panel.splice(0, panel.length, ...markBase(copyPanel(k.panel)))
+  if (LIVE && k.members) {
+    const opts = personaOptionsData()
+    if (!opts || !specialties[props.p.id]) { toast('선택지와 세부분야 목록을 확인한 후 다시 시도해 주세요.'); return }
+    const seats = k.members.map(member => ({ ...importMember(member, opts, subs), id: newSeatId() }))
+    panel.splice(0, panel.length, ...seats)
+    marked.value = new Set(seats.map(j => j.id))
+  } else panel.splice(0, panel.length, ...markBase(copyPanel(k.panel)))
   hist.value = false
   toast(`'${k.mode ? k.from : k.name}' 구성을 불러왔습니다.`)
 }
@@ -321,14 +346,20 @@ async function ok() {
   const empty = panel.filter((j) => !complete(j))
   if (empty.length) { marked.value = new Set(empty.map((j) => j.id)); return }
   panel.forEach(j => { j.rank = rankFor(j) })
-  if (LIVE) return okLive()
+  if (LIVE) {
+    if (panel.some(j => j.imported) && !isPanelValid(panel)) {
+      toast('현재 프로젝트의 심사위원 선택지를 다시 확인해 주세요.')
+      return
+    }
+    return okLive()
+  }
   // 현장데이터 연결이 바뀌면 질문을 다시 만듦
   const sig = (xs) => JSON.stringify([...(xs || [])].sort())
   const dataSame = !start || (start.length === panel.length && panel.every((j, i) => sig(j.data) === sig(start[i].data)))
   // 추가한 위원이 지운 기본 위원과 완전히 같으면 그 위원의 서버 정보를 이어 붙임 (서버가 그 위원 몫 질문을 다시 쓸 수 있게)
   const gone = origin.filter((o) => !panel.some((j) => j.id === o.id))
   const out = panel.map(({ added, fixed, ...j }) => {
-    const o = added && j.personaId == null && gone.find((x) => x.personaId != null && sameJudge(x, j, genderOf))
+    const o = added && j.personaId == null && gone.find((x) => x.personaId != null && sameJudge(x, j, genderOf, ranks.value))
     if (o) gone.splice(gone.indexOf(o), 1)
     return o ? { ...j, personaId: o.personaId } : j
   })
