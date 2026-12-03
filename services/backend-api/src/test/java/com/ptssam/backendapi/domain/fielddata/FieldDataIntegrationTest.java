@@ -417,6 +417,28 @@ class FieldDataIntegrationTest {
         }
     }
 
+    @Test
+    @DisplayName("같은 질문 수정 요청을 재전송해도 정규화한 값과 자료 버전을 그대로 둔다")
+    void keepsVersionOnQuestionPatchReplay() {
+        String id = createData(ownerToken, null, "질문 중복 수정 자료", List.of(qa(technology, TECH_QUESTION)));
+        String base = "/api/field-data/" + id;
+        String question = data(get(base, ownerToken).expectStatus().isOk()).path("qaItems").get(0)
+                .path("fieldQuestionId").asString();
+        String path = base + "/qa/" + question;
+        long initial = number("SELECT question_version FROM field_data WHERE id=" + id);
+        mutate("PATCH", path, ownerToken,
+                Map.of("personaFieldId", finance, "question", FINANCE_QUESTION, "answer", "수정한 답변"))
+                .expectStatus().isOk();
+        mutate("PATCH", path, ownerToken,
+                Map.of("personaFieldId", finance, "question", " " + FINANCE_QUESTION + " ", "answer", " 수정한 답변 "))
+                .expectStatus().isOk().expectBody()
+                .jsonPath("$.data.qaItems[0].question").isEqualTo(FINANCE_QUESTION)
+                .jsonPath("$.data.qaItems[0].answer").isEqualTo("수정한 답변");
+        assertThat(number("SELECT question_version FROM field_data WHERE id=" + id)).isEqualTo(initial + 1);
+        mutate("PATCH", path, ownerToken, Map.of("personaFieldId", Long.MAX_VALUE)).expectStatus().isBadRequest();
+        assertThat(number("SELECT question_version FROM field_data WHERE id=" + id)).isEqualTo(initial + 1);
+    }
+
     // 다음 생성 요청에서 새 위원에 고정하는 자료 버전을 테스트 작업에 반영한다.
     private void updateGenerationFixtureVersion(long persona) {
         db.sql("""

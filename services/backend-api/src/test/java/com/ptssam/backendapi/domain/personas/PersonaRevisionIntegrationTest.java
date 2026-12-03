@@ -1031,10 +1031,53 @@ class PersonaRevisionIntegrationTest {
             assertThat(revisedPersona).isNotEqualTo(oldPersona);
             assertThat(responseSet(save(firstSet, withData(firstSet, dataId)), 200)).isEqualTo(revised);
             finishGeneration(revised, revisedPersona, dataId, "처음 질문");
+            long version = id("SELECT question_version FROM field_data WHERE id=" + dataId);
+            // 같은 PATCH를 공백만 다르게 재전송해도 새로 준비한 질문을 계속 쓸 수 있다.
+            send(http.patch().uri("/api/field-data/" + dataId + "/qa/" + qaId), ownerToken, true,
+                    Map.of("personaFieldId", settings.fieldId(), "answer", "  수정한 답변  "))
+                    .expectStatus().isOk();
+            assertThat(id("SELECT question_version FROM field_data WHERE id=" + dataId)).isEqualTo(version);
+            assertReadiness(settings, dataId, true);
             send(http.post().uri("/api/sessions"), ownerToken, true,
                     Map.of("projectId", PROJECT, "personaSetId", revised)).expectStatus().isCreated();
             assertThat(id("SELECT id FROM questions WHERE persona_id=" + oldPersona)).isEqualTo(oldQuestion);
             assertThat(id("SELECT persona_set_id FROM sessions WHERE id=" + originalSession)).isEqualTo(firstSet);
+        }
+
+        @Test
+        @DisplayName("복사할 위원의 자료가 바뀌면 개별 위원 추가·수정은 새 구성을 만들지 않는다")
+        void rejectsIndividualChangesWhenCopiedMemberIsStale() {
+            var original = members(source).getFirst();
+            var settings = draft(original.id());
+            long dataId = fieldData("편집한 현장자료", settings.fieldId(), "원래 질문", true);
+            long set = responseSet(save(source, withData(source, dataId)), 201);
+            long linked = members(set).getFirst().id();
+            long other = members(set).get(1).id();
+            exec("INSERT INTO project_document_jobs(project_id,status,files) VALUES (1,'SUCCEEDED','[]')");
+            finishGeneration(set, linked, dataId, "원래 질문");
+
+            // 먼저 같은 개별 추가가 성공해도, 자료가 바뀐 뒤 이전 결과 ID를 다시 반환하면 안 된다.
+            var add = http.post().uri("/api/project/" + PROJECT + "/persona-sets/" + set + "/members");
+            responseSet(send(add, ownerToken, true, newDraft()), 201);
+            long qaId = id("SELECT id FROM field_data_qa_items WHERE field_data_id=" + dataId);
+            send(http.patch().uri("/api/field-data/" + dataId + "/qa/" + qaId), ownerToken, true,
+                    Map.of("answer", "바뀐 답변")).expectStatus().isOk();
+            var before = snapshot();
+
+            send(http.post().uri("/api/project/" + PROJECT + "/persona-sets/" + set + "/members"),
+                    ownerToken, true, newDraft()).expectStatus().isEqualTo(409)
+                    .expectBody().jsonPath("$.message").value(message ->
+                            assertThat(message.toString()).contains("심사위원 구성을 한 번에"));
+            send(http.post().uri("/api/project/" + PROJECT + "/persona-sets/" + set + "/members"),
+                    ownerToken, true, changed).expectStatus().isEqualTo(409);
+            post(PROJECT, set, other, ownerToken, true, draft(other)).expectStatus().isEqualTo(409);
+            post(PROJECT, set, Long.MAX_VALUE, ownerToken, true, draft(other)).expectStatus().isNotFound();
+            assertThat(snapshot()).isEqualTo(before);
+
+            // 자료를 연결한 위원 자체를 교체할 때는 최신 버전으로 다시 생성할 수 있다.
+            long revised = responseSet(post(PROJECT, set, linked, ownerToken, true, settings), 201);
+            assertThat(members(revised).getFirst().id()).isNotEqualTo(linked);
+            assertThat(responseSet(post(PROJECT, set, linked, ownerToken, true, settings), 200)).isEqualTo(revised);
         }
 
         @Test
