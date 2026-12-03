@@ -484,6 +484,9 @@ def run_job(job_id: str, attempt_no: int) -> dict | None:
         file_ids = linked[1] if linked else {}
         report_v1 = to_report_v1(body['sessionId'], body.get('mode') or session.get('mode') or 'PRACTICE',
                                  state, report, project_id, file_ids)
+        if linked and linked[0] == project_id:
+            from .be_initial_drafts import resolve_report_paragraphs
+            resolve_report_paragraphs(report_v1, str(body['projectId']), project_id)
         result = {'attemptNo': attempt_no, 'status': 'SUCCEEDED', 'errorCode': None,
                   'reportVersion': REPORT_VERSION, 'report': report_v1}
         errors = be_contract.validate('evaluationJobResult', result)

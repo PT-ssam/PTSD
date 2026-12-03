@@ -54,6 +54,26 @@ public class ProjectFileRepository {
                 .map(rows -> rows.stream().flatMap(Optional::stream).toList());
     }
 
+    // 구형 보고서의 합성 Markdown 문단 번호는 파일 내 원문 순번과 다르다.
+    // 같은 위치가 여러 인용문에 쓰였으면 어느 문구인지 확정할 수 없다.
+    public Mono<String> findLegacyReportQuote(long projectId, long fileId, String elementId) {
+        return databaseClient.sql("""
+                SELECT min(ref->>'quote') AS quote
+                FROM sessions s
+                JOIN session_reports r ON r.session_id = s.id
+                CROSS JOIN LATERAL (
+                    SELECT jsonb_path_query(r.report, '$.questions[*].evidence[*]') AS ref
+                    UNION ALL
+                    SELECT jsonb_path_query(r.report, '$.questions[*].claimChecks[*].evidence')
+                ) refs
+                WHERE s.project_id = :project AND ref->>'fileId' = :file
+                  AND ref->>'elementId' = :element AND btrim(ref->>'quote') <> ''
+                HAVING count(DISTINCT ref->>'quote') = 1
+                """)
+                .bind("project", projectId).bind("file", Long.toString(fileId)).bind("element", elementId)
+                .mapValue(String.class).one();
+    }
+
     // 소유한 활성 파일의 성공한 파싱본만 읽는다. 저장된 재파싱 키를 기본 경로보다 우선한다.
     public Mono<String> findOwnedParsedDocumentKey(long userId, long projectId, long fileId) {
         return databaseClient.sql("""
