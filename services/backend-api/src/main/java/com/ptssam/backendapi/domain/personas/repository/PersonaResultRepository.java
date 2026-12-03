@@ -63,18 +63,28 @@ public class PersonaResultRepository {
                         row.get("field_data_id", Long.class))).all();
     }
 
-    // 자료 편집이 끝난 뒤 확인하고, 결과를 공개하는 동안 같은 버전을 유지한다.
-    public Mono<Boolean> fieldDataCurrent(long setId) {
+    // 자료 행을 잠근 뒤 현재 버전을 읽는다. 개별 수정에서는 교체할 위원만 검사에서 뺀다.
+    public Mono<Boolean> fieldDataCurrent(long projectId, long setId, Long excludedPersonaId) {
         String linked = """
-                FROM persona_set_members m JOIN personas p USING (persona_id)
+                FROM persona_sets s JOIN persona_set_members m USING (persona_set_id)
+                JOIN personas p USING (persona_id)
                 JOIN field_data d ON d.id = p.field_data_id
-                WHERE m.persona_set_id = :set
+                WHERE s.project_id = :project AND s.persona_set_id = :set
+                  AND p.persona_id IS DISTINCT FROM CAST(:excluded AS bigint)
                 """;
-        return db.sql("SELECT d.id " + linked + " ORDER BY d.id FOR SHARE OF d")
-                .bind("set", setId).mapValue(Long.class).all()
-                .then(db.sql("SELECT NOT EXISTS (SELECT 1 " + linked + """
-                        AND (d.deleted_at IS NOT NULL OR d.question_version <> p.field_data_question_version))
-                        """).bind("set", setId).mapValue(Boolean.class).one());
+        var lock = db.sql("SELECT d.id " + linked + " ORDER BY d.id FOR SHARE OF d")
+                .bind("project", projectId).bind("set", setId);
+        var check = db.sql("SELECT NOT EXISTS (SELECT 1 " + linked + """
+                AND (d.deleted_at IS NOT NULL OR d.question_version <> p.field_data_question_version))
+                """).bind("project", projectId).bind("set", setId);
+        if (excludedPersonaId == null) {
+            lock = lock.bindNull("excluded", Long.class);
+            check = check.bindNull("excluded", Long.class);
+        } else {
+            lock = lock.bind("excluded", excludedPersonaId);
+            check = check.bind("excluded", excludedPersonaId);
+        }
+        return lock.mapValue(Long.class).all().then(check.mapValue(Boolean.class).one());
     }
 
     public Mono<Void> savePrompt(long persona, String prompt) {

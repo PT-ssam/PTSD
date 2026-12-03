@@ -116,9 +116,11 @@ public class FieldDataService {
         return requireOwnedQuestion(userId, id, questionId).then(vectors)
                 .flatMap(result -> transactions.transactional(lockActive(userId, id)
                         .then(requireOwnedQuestion(userId, id, questionId))
-                        .then(requireActiveField(repository.updateItem(id, questionId, input, hasAnswer,
-                                FieldQuestionEmbedding.MODEL, result.isEmpty() ? null : result.getFirst())))
-                        .then(repository.bumpQuestionVersion(id))
+                        .then(repository.updateItem(id, questionId, input, hasAnswer,
+                                FieldQuestionEmbedding.MODEL, result.isEmpty() ? null : result.getFirst()))
+                        .switchIfEmpty(Mono.error(new ResponseStatusException(
+                                HttpStatus.BAD_REQUEST, "사용할 수 없는 심사 분야입니다.")))
+                        .flatMap(changed -> changed ? repository.bumpQuestionVersion(id) : Mono.empty())
                         .then(Mono.defer(() -> find(userId, id)))));
     }
 

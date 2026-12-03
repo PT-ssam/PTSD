@@ -56,7 +56,7 @@ public class PersonaResultService {
                         if (!recovering) return Mono.error(conflict());
                     }
                     if (job.initial() != (job.initialSetId() == null)) return Mono.error(conflict());
-                    return results.fieldDataCurrent(job.setId()).flatMap(current -> {
+                    return results.fieldDataCurrent(job.projectId(), job.setId(), null).flatMap(current -> {
                         if (!current) return fail(job, FIELD_DATA_CHANGED);
                         if ("FAILED".equals(result.status())) return fail(job, result.errorCode());
                         return saveAndPublish(job, result, recovering).then(record(job, true, recovering));

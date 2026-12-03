@@ -180,7 +180,8 @@ public class FieldDataRepository {
                 .bind("id", id).mapValue(Long.class).one();
     }
 
-    public Mono<Long> updateItem(long id, long questionId, QaUpdateRequest input, boolean hasAnswer,
+    // 자료 행을 잠근 트랜잭션에서 입력을 비교하고, 실제로 바뀐 질문만 갱신한다.
+    public Mono<Boolean> updateItem(long id, long questionId, QaUpdateRequest input, boolean hasAnswer,
                                  String model, String embedding) {
         var statement = db.sql("""
                 WITH allowed_field AS (
@@ -190,13 +191,22 @@ public class FieldDataRepository {
                     WHERE q.field_data_id = :id AND q.id = :questionId
                       AND (f.is_active OR f.persona_field_id = q.persona_field_id)
                     FOR SHARE OF f
+                ), updated AS (
+                    UPDATE field_data_qa_items q
+                    SET persona_field_id = f.persona_field_id, question_text = COALESCE(:question, q.question_text),
+                        answer_text = CASE WHEN :hasAnswer THEN :answer ELSE q.answer_text END,
+                        embedding_model = CASE WHEN q.question_text IS DISTINCT FROM COALESCE(:question, q.question_text)
+                                               THEN :model ELSE q.embedding_model END,
+                        embedding = CASE WHEN q.question_text IS DISTINCT FROM COALESCE(:question, q.question_text)
+                                         THEN CAST(:embedding AS public.vector) ELSE q.embedding END
+                    FROM allowed_field f
+                    WHERE q.field_data_id = :id AND q.id = :questionId
+                      AND (q.persona_field_id, q.question_text, q.answer_text) IS DISTINCT FROM
+                          (f.persona_field_id, COALESCE(:question, q.question_text),
+                           CASE WHEN :hasAnswer THEN :answer ELSE q.answer_text END)
+                    RETURNING q.id
                 )
-                UPDATE field_data_qa_items q
-                SET persona_field_id = f.persona_field_id, question_text = COALESCE(:question, q.question_text),
-                    answer_text = CASE WHEN :hasAnswer THEN :answer ELSE q.answer_text END,
-                    embedding_model = CASE WHEN :question IS NULL THEN q.embedding_model ELSE :model END,
-                    embedding = COALESCE(CAST(:embedding AS public.vector), q.embedding)
-                FROM allowed_field f WHERE q.field_data_id = :id AND q.id = :questionId
+                SELECT EXISTS (SELECT 1 FROM updated) WHERE EXISTS (SELECT 1 FROM allowed_field)
                 """).bind("id", id).bind("questionId", questionId).bind("hasAnswer", hasAnswer).bind("model", model);
         statement = input.personaFieldId() == null ? statement.bindNull("fieldId", Long.class)
                 : statement.bind("fieldId", input.personaFieldId());
@@ -205,7 +215,7 @@ public class FieldDataRepository {
         statement = embedding == null ? statement.bindNull("embedding", String.class)
                 : statement.bind("embedding", embedding);
         return (!hasAnswer || input.answer().isNull() ? statement.bindNull("answer", String.class)
-                : statement.bind("answer", input.answer().asString().strip())).fetch().rowsUpdated();
+                : statement.bind("answer", input.answer().asString().strip())).mapValue(Boolean.class).one();
     }
 
     public Mono<Void> bumpQuestionVersion(long id) {

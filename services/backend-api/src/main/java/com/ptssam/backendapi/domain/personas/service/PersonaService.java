@@ -7,6 +7,7 @@ import com.ptssam.backendapi.domain.personas.dto.PersonaSetMemberPlan;
 import com.ptssam.backendapi.domain.personas.dto.SavePersonaSetRequest;
 import com.ptssam.backendapi.domain.personas.dto.TechnologySpecialtyDraft;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository;
+import com.ptssam.backendapi.domain.personas.repository.PersonaResultRepository;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.ExistingSet;
 import com.ptssam.backendapi.domain.personas.repository.PersonaRepository.Member;
 import lombok.RequiredArgsConstructor;
@@ -34,6 +35,7 @@ public class PersonaService {
     static final int INITIAL_MEMBER_COUNT = 5;
     private static final int MAX_MEMBER_COUNT = 10;
     private final PersonaRepository repository;
+    private final PersonaResultRepository results;
     private final ObjectMapper objectMapper;
 
     /** AI가 생성한 최초 5명을 등록한다. 최초 구성 공개는 생성 작업 성공을 처리하는 쪽에서 담당한다. */
@@ -290,9 +292,18 @@ public class PersonaService {
                     PersonaDraft canonical = draft.canonical();
                     Mono<Long> version = personaId == null ? Mono.just(0L)
                             : repository.lockRevisionFieldDataVersion(setId, personaId, canonical.fieldId()).defaultIfEmpty(0L);
-                    return version.flatMap(currentVersion -> repository.revisionKey(setId, personaId, canonical)
+                    Mono<Void> source = personaId == null ? Mono.empty()
+                            : repository.lockRevisionSource(projectId, setId, personaId)
+                                    .switchIfEmpty(Mono.error(notFound)).then();
+                    // 복사할 위원이 오래된 자료를 쓰고 있으면 작업 등록이나 기존 결과 반환 전에 막는다.
+                    return source.then(results.fieldDataCurrent(projectId, setId, personaId))
+                            .filter(Boolean.TRUE::equals)
+                            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT,
+                                    "다른 심사위원의 현장데이터가 변경됐습니다. 심사위원 구성을 한 번에 다시 저장해 주세요.")))
+                            .then(version).flatMap(currentVersion -> repository.revisionKey(setId, personaId, canonical)
                             .flatMap(key -> currentVersion == 0 ? Mono.just(key) : repository.bulkRevisionKey(setId,
-                                    java.util.HexFormat.of().formatHex(key) + ":field-data:" + currentVersion))
+                                    objectMapper.writeValueAsString(List.of("field-data",
+                                            java.util.HexFormat.of().formatHex(key), currentVersion))))
                             .flatMap(key -> repository.findRevision(projectId, key)
                                     .map(resultId -> new Revision(resultId, false))
                                     .switchIfEmpty(Mono.defer(() -> reviseSource(
