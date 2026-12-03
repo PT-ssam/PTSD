@@ -561,9 +561,9 @@ export const PW_RULE = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/
 
 // ───────── 제안
 export const getProposal = (id) => store.proposals.find((p) => p.id === id)
-// 제안 이름 중복: 앞뒤 공백 · 여러 칸 공백 · 대소문자는 같은 이름으로 봄. exceptId = 지금 고치는 제안
-const nameKey = (n) => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase()
-export const nameTaken = (name, exceptId = null) => Boolean(nameKey(name)) && store.proposals.some((p) => p.id !== exceptId && nameKey(p.name) === nameKey(name))
+// 같은 이름의 활성 제안이 있는지 확인한다. exceptId는 수정 중인 제안이다.
+export const nameTaken = (name, exceptId = null) => Boolean(name) &&
+  store.proposals.some(p => p.id !== exceptId && p.name === name)
 
 export function dday(date) {
   if (!date) return { n: Infinity, label: '' }

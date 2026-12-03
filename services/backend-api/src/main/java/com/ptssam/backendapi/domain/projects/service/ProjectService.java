@@ -17,6 +17,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.projects.exception.ProjectTitleConflictException;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import com.ptssam.backendapi.global.config.FileEmbeddingIndexConfiguration;
@@ -63,7 +64,8 @@ public class ProjectService {
 
     // 프로젝트를 UPLOADING 상태로 만든다. 발표일이 있으면 한국시간 기준 해당 날짜의 정오를 저장한다.
     public Mono<Long> create(long userId, String title, OffsetDateTime presentationAt) {
-        return projectRepository.insert(userId, title.strip(), presentationNoon(presentationAt))
+        return projectRepository.insert(userId, title, presentationNoon(presentationAt))
+                .onErrorMap(ProjectTitleConflictException.class, ProjectService::mapTitleConflict)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.UNAUTHORIZED,"활성 사용자 계정이 필요합니다.")
                 ));
@@ -73,6 +75,7 @@ public class ProjectService {
     public Mono<ProjectInfoResponse> update(long userId, long projectId, UpdateProjectRequest request) {
         return projectRepository.updateInfo(userId, projectId, request.title(),
                         request.hasPresentationAt(), presentationNoon(request.presentationAt()))
+                .onErrorMap(ProjectTitleConflictException.class, ProjectService::mapTitleConflict)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
     }
@@ -89,8 +92,13 @@ public class ProjectService {
     // 내 프로젝트의 삭제 시각을 비운다. 복구 요청을 다시 보내도 같은 프로젝트를 반환한다.
     public Mono<ProjectResponse> restore(long userId, long projectId) {
         return projectRepository.restore(userId, projectId)
+                .onErrorMap(ProjectTitleConflictException.class, ProjectService::mapTitleConflict)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")));
+    }
+
+    private static ResponseStatusException mapTitleConflict(ProjectTitleConflictException error) {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "같은 이름의 제안이 이미 있습니다.", error);
     }
 
     // 휴지통 페이지 크기를 제한하고, 개수와 무관하게 삭제 시각과 ID로 정렬한다.

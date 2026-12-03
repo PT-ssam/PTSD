@@ -92,9 +92,9 @@ async function next() {
   if (LIVE) {
     busy.value = true
     let msg = null
-    if (pid.value) msg = await saveProjectInfo(pid.value, { name: name.value.trim(), date: date.value })
+    if (pid.value) msg = await saveProjectInfo(pid.value, { name: name.value, date: date.value })
     else {
-      const r = await createProject(name.value.trim(), date.value)
+      const r = await createProject(name.value, date.value)
       if (r.error) msg = r.error
       else pid.value = r.id
     }
@@ -104,8 +104,8 @@ async function next() {
     return
   }
   // 이름과 발표일은 이 단계에서 바로 저장합니다.
-  if (pid.value) updateProposal(pid.value, { name: name.value.trim(), date: date.value })
-  else pid.value = createProposal(name.value.trim(), date.value).id
+  if (pid.value) updateProposal(pid.value, { name: name.value, date: date.value })
+  else pid.value = createProposal(name.value, date.value).id
   step.value = 2
 }
 // 올리기에 실패한 파일 수 (다시 시도 버튼)

@@ -15,6 +15,7 @@ import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
 import com.ptssam.backendapi.domain.projects.entity.FailureStage;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.projects.exception.ProjectTitleConflictException;
 import com.ptssam.backendapi.domain.projects.dto.PreparationProgress;
 import com.ptssam.backendapi.domain.projects.service.PreparationProgressReader;
 import com.ptssam.backendapi.domain.projects.dto.ProgressRead;
@@ -24,6 +25,7 @@ import java.util.function.Function;
 import com.ptssam.backendapi.domain.projects.dto.ProjectPreparationResponse;
 import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
@@ -47,19 +49,24 @@ public class ProjectRepository {
 
     public Mono<Long> insert(long userId, String title, OffsetDateTime presentationAt) {
         // 활성 사용자만 생성할 수 있고, 저장 중에는 해당 계정의 탈퇴 갱신을 막는다.
+        // 활성 사용자가 있지만 삽입 결과가 비어 있으면 지정한 제목 인덱스와 충돌한 것이다.
         var insert = databaseClient.sql("""
-                INSERT INTO projects (user_id, title, presentation_at)
-                SELECT id, :title, :presentationAt
-                FROM users
-                WHERE id = :userId AND deleted_at IS NULL
-                FOR SHARE
-                RETURNING id
+                WITH active_owner AS MATERIALIZED (
+                    SELECT id FROM users WHERE id = :userId AND deleted_at IS NULL FOR SHARE
+                ), created AS (
+                    INSERT INTO projects (user_id, title, presentation_at)
+                    SELECT id, :title, :presentationAt FROM active_owner
+                    ON CONFLICT (user_id, title COLLATE "C") WHERE deleted_at IS NULL DO NOTHING
+                    RETURNING id
+                )
+                SELECT created.id FROM active_owner LEFT JOIN created ON TRUE
                 """)
                 .bind("userId", userId)
                 .bind("title", title);
         insert = presentationAt == null ? insert.bindNull("presentationAt", OffsetDateTime.class)
                 : insert.bind("presentationAt", presentationAt);
-        return insert.mapValue(Long.class).one();
+        return insert.map((row, metadata) -> Optional.ofNullable(row.get("id", Long.class))).one()
+                .flatMap(id -> Mono.justOrEmpty(id).switchIfEmpty(Mono.error(ProjectTitleConflictException::new)));
     }
 
     public Mono<List<ProjectSessionSummary>> findSessionHistory(long projectId, long userId, SessionMode mode) {
@@ -262,7 +269,8 @@ public class ProjectRepository {
         update = presentationAt == null ? update.bindNull("date", OffsetDateTime.class) : update.bind("date", presentationAt);
         return update.map((row, metadata) -> new ProjectInfoResponse(
                         row.get("id", Long.class).toString(), row.get("title", String.class), utc(row, "presentation_at")))
-                .one();
+                .one()
+                .onErrorMap(DuplicateKeyException.class, ProjectTitleConflictException::new);
     }
 
     // 회원탈퇴와 경합하면 활성 소유자 확인을 먼저 마친 요청이 프로젝트를 갱신한다.
@@ -295,7 +303,8 @@ public class ProjectRepository {
                 .bind("userId", userId)
                 .map((row, metadata) -> new ProjectResponse(row.get("id", Long.class).toString(),
                         ProjectStatus.valueOf(row.get("status", String.class))))
-                .one();
+                .one()
+                .onErrorMap(DuplicateKeyException.class, ProjectTitleConflictException::new);
     }
 
     public Flux<TrashedProjectResponse> findTrashedOwned(long userId, long offset, int size) {

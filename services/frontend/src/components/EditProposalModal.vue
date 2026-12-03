@@ -73,7 +73,7 @@ const ok = computed(() => !dupName.value && (LIVE ? name.value.trim() && !dateBa
 async function save() {
   if (LIVE) {
     busy.value = true
-    err.value = (await saveProjectInfo(props.p.id, { name: name.value.trim(), date: date.value })) || ''
+    err.value = (await saveProjectInfo(props.p.id, { name: name.value, date: date.value })) || ''
     if (!err.value && uploading && !restoreFailed.value) {
       // 고른 파일을 올리고, 필수 자료(RFP · 제안서)가 모두 있으면 등록 완료 → 분석 시작
       const failed = await uploadPending(props.p.id, files)
@@ -88,7 +88,7 @@ async function save() {
     toast('저장했습니다.')
     return emit('close')
   }
-  updateProposal(props.p.id, { name: name.value.trim(), date: date.value })
+  updateProposal(props.p.id, { name: name.value, date: date.value })
   if (changedFiles.value && SLOTS.every((s) => !s.req || files[s.key].length)) {
     registerFiles(props.p.id, JSON.parse(JSON.stringify(files, (k, v) => (k === 'err' || k === 'file' ? undefined : v))))
   }
