@@ -113,6 +113,11 @@ def _judge_key(item: dict) -> str:
     return key if key.startswith('J') and key[1:].isdigit() else 'J1'
 
 
+def _topic_or_none(value) -> str | None:
+    text = str(value or '').strip()
+    return text[:25] if text else None
+
+
 def question_meta(item: dict, files: dict | None = None, file_ids: dict[str, str] | None = None) -> dict:
     """계약 추가분 ①: one question-set row → questions[].meta (static columns only)."""
     refs = list(item.get('evidence_refs') or [])[:3]
@@ -125,6 +130,7 @@ def question_meta(item: dict, files: dict | None = None, file_ids: dict[str, str
     except (TypeError, ValueError):
         base = 3
     return {
+        'topic': _topic_or_none(item.get('topic')),
         'modelAnswer': str(item.get('model_answer') or ''),
         'rationale': str(item.get('rationale') or item.get('purpose') or ''),
         'evidenceRefs': [evidence_ref(ref, file_ids) for ref in refs],
@@ -169,6 +175,7 @@ def generated_question(item: dict, field_code: str, files: dict | None = None,
     except (TypeError, ValueError):
         priority = 3
     return {'questionRef': question_ref(item), 'text': str(item.get('question_text') or '')[:TEXT_MAX],
+            'topic': meta['topic'],
             'kind': 'MAIN', 'purposeType': meta['purposeType'], 'purpose': str(item.get('purpose') or '')[:200],
             'origin': _origin(item), 'criterionKey': meta['criterionKey'], 'itemKey': meta['itemKey'],
             'priority': priority, 'expertFieldCodes': [field_code], 'evidence': meta['evidenceRefs'],
@@ -180,6 +187,8 @@ def generated_question(item: dict, field_code: str, files: dict | None = None,
 def feedback_body(feedback: dict | None) -> dict:
     fb = feedback or {}
     return {'summary': str(fb.get('summary') or ''),
+            'praiseShort': str(fb.get('praise_short') or fb.get('praiseShort') or '').strip(),
+            'improveShort': str(fb.get('improve_short') or fb.get('improveShort') or '').strip(),
             'numericIssues': [{'claim': str(i.get('claim') or ''), 'correct': str(i.get('correct') or ''),
                                'locator': str(i.get('locator') or '')}
                               for i in (fb.get('numeric_issues') or fb.get('numericIssues') or []) if i],
