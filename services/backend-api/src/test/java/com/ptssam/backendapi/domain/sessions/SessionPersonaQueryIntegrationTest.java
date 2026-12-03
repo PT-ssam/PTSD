@@ -228,8 +228,8 @@ class SessionPersonaQueryIntegrationTest {
     }
 
     private long project(long user) {
-        return db.sql("INSERT INTO projects(user_id,title,status) VALUES (:u,'조회 테스트','READY') RETURNING id")
-                .bind("u", user).mapValue(Long.class).one().block(WAIT);
+        return db.sql("INSERT INTO projects(user_id,title,status) VALUES (:u,:title,'READY') RETURNING id")
+                .bind("u", user).bind("title", "조회 테스트 " + UUID.randomUUID()).mapValue(Long.class).one().block(WAIT);
     }
 
     private long session(long projectId, Long set, OffsetDateTime started) {
