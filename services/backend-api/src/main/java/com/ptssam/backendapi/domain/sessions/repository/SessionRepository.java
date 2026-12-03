@@ -363,6 +363,40 @@ public class SessionRepository {
                 .then();
     }
 
+    public Mono<Boolean> saveCheckpoint(long sessionId, UUID token, String snapshot) {
+        var query = databaseClient.sql("""
+                INSERT INTO session_checkpoints (session_id, schema_version, revision, snapshot)
+                SELECT id, 1, 1, CAST(:snapshot AS jsonb) FROM sessions
+                WHERE id = :id AND status = 'IN_PROGRESS' FOR UPDATE
+                ON CONFLICT (session_id) DO UPDATE SET revision = session_checkpoints.revision + 1,
+                    snapshot = EXCLUDED.snapshot, saved_at = CURRENT_TIMESTAMP
+                WHERE session_checkpoints.resume_token IS NOT DISTINCT FROM CAST(:token AS uuid)
+                """).bind("id", sessionId).bind("snapshot", snapshot);
+        return (token == null ? query.bindNull("token", UUID.class) : query.bind("token", token))
+                .fetch().rowsUpdated().map(count -> count == 1);
+    }
+
+    public Mono<Void> endLostCheckpoint(long sessionId, UUID token) {
+        return databaseClient.sql("""
+                UPDATE sessions s SET status = 'ENDED', ended_at = CURRENT_TIMESTAMP
+                FROM session_checkpoints c WHERE s.id = :id AND c.session_id = s.id
+                  AND s.status = 'PAUSED' AND c.resume_token = :token AND c.resume_until > statement_timestamp()
+                """).bind("id", sessionId).bind("token", token).fetch().rowsUpdated().then();
+    }
+
+    public Mono<Void> disconnectInitial(long sessionId) {
+        return databaseClient.sql("""
+                UPDATE sessions SET status = CASE WHEN EXISTS (
+                    SELECT 1 FROM session_checkpoints WHERE session_id = :id
+                ) THEN 'PAUSED'::session_status ELSE 'ENDED'::session_status END,
+                ended_at = CASE WHEN EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                                THEN NULL ELSE CURRENT_TIMESTAMP END
+                WHERE id = :id AND status = 'IN_PROGRESS' AND NOT EXISTS (
+                    SELECT 1 FROM session_checkpoints WHERE session_id = :id AND resume_token IS NOT NULL
+                )
+                """).bind("id", sessionId).fetch().rowsUpdated().then();
+    }
+
     public Mono<Void> end(long sessionId) {
         return databaseClient.sql("""
                 UPDATE sessions

@@ -327,6 +327,26 @@ public class SessionService {
     }
 
     // 종료 확인 전에 중계가 끝나면 회차 종료 시각만 기록한다.
+    public Mono<Boolean> saveCheckpoint(long sessionId, UUID token, String snapshot) {
+        return sessionRepository.saveCheckpoint(sessionId, token, snapshot);
+    }
+
+    @Transactional
+    public Mono<Void> completeRecoveredEvaluation(long sessionId, long userId, int authVersion, UUID token) {
+        return confirmResume(sessionId, userId, authVersion, token)
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new IllegalStateException("회차 복구 권한이 만료됐습니다.")))
+                .then(Mono.defer(() -> sessionRepository.endAndQueueEvaluation(sessionId)));
+    }
+
+    public Mono<Void> endLostCheckpoint(long sessionId, UUID token) {
+        return sessionRepository.endLostCheckpoint(sessionId, token);
+    }
+
+    public Mono<Void> disconnectInitial(long sessionId) {
+        return sessionRepository.disconnectInitial(sessionId);
+    }
+
     public Mono<Void> end(long sessionId) {
         return sessionRepository.end(sessionId);
     }

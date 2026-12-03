@@ -553,6 +553,12 @@ class AudioSession:
 
     async def _send_question(self, question: OutgoingQuestion) -> None:
         self._listening = None                     # 질문을 말하는 동안은 듣지 않는다
+        snapshot = getattr(self.handler, 'recovery_snapshot', None)
+        if snapshot is not None:
+            await self.send_json('session.checkpoint', {
+                'schemaVersion': 1,
+                'snapshot': snapshot(elapsed_sec=self._elapsed_sec(), voices=self.voices),
+            })
         cached = self._pre_synthesized.pop(question.turn_id, None)
         if cached is not None:
             pcm, started = cached
@@ -679,13 +685,17 @@ class AudioSession:
             self._spawn(self._check_turn(turn_id, bytes(self._collector.audio), self._collector.speech_end_ms))
 
     async def close(self) -> None:
-        """연결이 끊김(사용자 종료 · BE 종료). 회차가 열려 있으면 USER로 닫는다."""
+        """연결 자원을 정리한다. 복구 가능한 라운드는 다음 연결이 이어받는다."""
         if self._watchdog:
             self._watchdog.cancel()
         self._listening = None
         self._drop_stream()
         if self.started and not self.ended:
-            await self._call_session_end('USER')
+            detach = getattr(self.handler, 'on_transport_loss', None)
+            if detach is None:
+                await self._call_session_end('USER')
+            else:
+                detach()
         self.closed = True
         await self.drain()
 
@@ -813,9 +823,15 @@ class AudioSession:
         try:
             resumed = await resume_fn(self.ctx, snapshot)
         except Exception as exc:
-            logger.warning('session %s: on_session_resume failed: %s', self.ctx.session_id, exc)
+            logger.warning('resume failed sessionId=%s errorType=%s', self.ctx.session_id, type(exc).__name__)
             await self.send_error(getattr(exc, 'code', None) or 'RESUME_FAILED', str(exc) or type(exc).__name__,
                                   fatal=True)
+            return
+        logger.info('resume handled sessionId=%.80r roundId=%.80r terminal=%s', self.ctx.session_id,
+                    getattr(handler, 'round_id', None), bool(resumed and 'recoveredEnd' in resumed))
+        if resumed and 'recoveredEnd' in resumed:
+            await self.send_json('session.recoveredEnd', resumed['recoveredEnd'])
+            await self._mark_ended()
             return
         for persona in (resumed or {}).get('personas') or []:
             self.voices[str(persona.get('personaId'))] = persona.pop('ttsVoice', None) or persona.get('voice')
