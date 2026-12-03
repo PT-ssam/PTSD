@@ -50,6 +50,11 @@ def wav_duration_ms(wav: bytes | None) -> int | None:
         with wave.open(io.BytesIO(wav), 'rb') as reader:
             rate = reader.getframerate()
             frames = reader.getnframes()
+            if frames:
+                # Seek directly to the last declared frame to detect truncated uploads.
+                reader.setpos(frames - 1)
+                if len(reader.readframes(1)) != reader.getnchannels() * reader.getsampwidth():
+                    return None
         if rate <= 0 or frames < 0:
             return None
         return int(round(frames * 1000 / rate))

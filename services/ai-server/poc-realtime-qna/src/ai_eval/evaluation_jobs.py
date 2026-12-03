@@ -205,7 +205,7 @@ def _turn_audio_duration_ms(turn: dict) -> int | None:
     for part in reversed(parts):
         meta = part.get('audio')
         if isinstance(meta, dict):
-            if meta.get('status') == 'failed':
+            if meta.get('status') in ('pending', 'failed'):
                 continue
             return _nonneg_int(meta.get('duration_ms'))
         if part.get('audio_file'):
