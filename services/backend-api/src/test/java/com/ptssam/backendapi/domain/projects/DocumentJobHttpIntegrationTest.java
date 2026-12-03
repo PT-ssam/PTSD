@@ -211,8 +211,8 @@ class DocumentJobHttpIntegrationTest {
         @Test
         @DisplayName("잠긴 실패 프로젝트를 건너뛰고 다른 프로젝트를 처리한 뒤 다음 검사에서 반영한다")
         void skipsLockedProjectUntilTheNextScan() {
-            long lockedProject = submitWithParsingFailure();
-            long otherProject = submitWithParsingFailure();
+            long lockedProject = submitWithParsingFailure("잠긴 실패 프로젝트");
+            long otherProject = submitWithParsingFailure("별도 실패 프로젝트");
             var locked = Sinks.<Long>one();
             var release = Sinks.<Void>one();
             var hold = TransactionalOperator.create(transactions).transactional(database.sql("""
@@ -238,8 +238,8 @@ class DocumentJobHttpIntegrationTest {
             assertFailedDraft(otherProject);
         }
 
-        private long submitWithParsingFailure() {
-            long project = createProject("UPLOADING");
+        private long submitWithParsingFailure(String title) {
+            long project = projects.create(owner, title, null).block(TIMEOUT);
             ProjectFileFixtures.insertPdf(database, project, "RFP", "rfp.pdf", "UPLOADED");
             UUID proposal = createParsingJob(project, "PROPOSAL", "proposal.pdf");
             projects.completeUploads(owner, project).block(TIMEOUT);

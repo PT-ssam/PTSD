@@ -63,7 +63,7 @@ const name = ref(existing?.name || '')
 const date = ref(existing?.date || '')
 const tried = ref(false)
 const nameEl = ref(null)
-const dupName = computed(() => nameTaken(name.value, pid.value))
+const dupName = computed(() => nameTaken(name.value.trim(), pid.value))
 const focus = () => nextTick(() => nameEl.value?.focus())
 const busy = ref(false)
 const err = ref('')
@@ -87,14 +87,15 @@ const ready = computed(() => !badCount.value && SLOTS.every((s) => !s.req || fil
 
 async function next() {
   tried.value = true
-  if (!name.value.trim() || dupName.value || isPast(date.value) || busy.value) return
+  const trimmedName = name.value.trim()
+  if (!trimmedName || dupName.value || isPast(date.value) || busy.value) return
   // 백엔드 연결 모드: 이 단계에서 프로젝트를 만들거나(처음) 이름 · 발표일을 저장
   if (LIVE) {
     busy.value = true
     let msg = null
-    if (pid.value) msg = await saveProjectInfo(pid.value, { name: name.value.trim(), date: date.value })
+    if (pid.value) msg = await saveProjectInfo(pid.value, { name: trimmedName, date: date.value })
     else {
-      const r = await createProject(name.value.trim(), date.value)
+      const r = await createProject(trimmedName, date.value)
       if (r.error) msg = r.error
       else pid.value = r.id
     }
@@ -104,8 +105,8 @@ async function next() {
     return
   }
   // 이름과 발표일은 이 단계에서 바로 저장합니다.
-  if (pid.value) updateProposal(pid.value, { name: name.value.trim(), date: date.value })
-  else pid.value = createProposal(name.value.trim(), date.value).id
+  if (pid.value) updateProposal(pid.value, { name: trimmedName, date: date.value })
+  else pid.value = createProposal(trimmedName, date.value).id
   step.value = 2
 }
 // 올리기에 실패한 파일 수 (다시 시도 버튼)

@@ -133,6 +133,9 @@ CREATE TABLE projects (
     deleted_at TIMESTAMPTZ
 );
 
+CREATE UNIQUE INDEX projects_active_title_uq
+    ON projects (user_id, title COLLATE "C") WHERE deleted_at IS NULL;
+
 CREATE TYPE persona_generation_job_status AS ENUM ('PENDING', 'DISPATCHED', 'SUCCEEDED', 'FAILED');
 
 CREATE TABLE persona_positions (
