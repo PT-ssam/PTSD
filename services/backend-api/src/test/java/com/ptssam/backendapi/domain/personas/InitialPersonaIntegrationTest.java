@@ -1992,7 +1992,7 @@ class InitialPersonaIntegrationTest {
     }
 
     private long createProject(long user) {
-        return db.sql("INSERT INTO projects(user_id,title,status) VALUES (:u,'테스트','PROCESSING') RETURNING id")
-                .bind("u", user).mapValue(Long.class).one().block(TIMEOUT);
+        return db.sql("INSERT INTO projects(user_id,title,status) VALUES (:u,:title,'PROCESSING') RETURNING id")
+                .bind("u", user).bind("title", "테스트 " + UUID.randomUUID()).mapValue(Long.class).one().block(TIMEOUT);
     }
 }
