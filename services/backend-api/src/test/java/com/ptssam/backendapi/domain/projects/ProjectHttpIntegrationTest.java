@@ -23,12 +23,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.async.AsyncRequestBody;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
@@ -47,8 +49,10 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -89,6 +93,48 @@ class ProjectHttpIntegrationTest {
     @Nested
     @DisplayName("프로젝트 생성·목록 조회")
     class ProjectCreation {
+
+        @Test
+        @DisplayName("같은 사용자의 정확히 같은 제목만 거절하고 공백과 대소문자를 보존한다")
+        void rejectsOnlyExactTitleForTheSameOwner() {
+            List<String> titles = List.of("Plan A", "plan A", "PlanA", "Plan  A", " Plan A", "Plan A ");
+            titles.forEach(title -> create(Map.of("title", title)));
+
+            assertTitleConflict(mutate(HttpMethod.POST, PROJECT).bodyValue(Map.of("title", "Plan A")).exchange());
+            long otherOwner = createUser();
+            mutate(HttpMethod.POST, PROJECT).headers(h -> h.setBearerAuth(jwt.createAccessToken(otherOwner, 0)))
+                    .bodyValue(Map.of("title", "Plan A")).exchange().expectStatus().isCreated();
+
+            assertThat(database.sql("SELECT title FROM projects WHERE user_id = :owner")
+                    .bind("owner", owner).mapValue(String.class).all().collectList().block(TIMEOUT))
+                    .containsExactlyInAnyOrderElementsOf(titles);
+        }
+
+        @Test
+        @DisplayName("비활성 사용자의 생성 요청은 이름 충돌과 구분한다")
+        void distinguishesInactiveOwnerFromTitleConflict() {
+            String title = "탈퇴 전 제안";
+            create(Map.of("title", title));
+            database.sql("UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = :owner")
+                    .bind("owner", owner).fetch().rowsUpdated().block(TIMEOUT);
+
+            assertThatThrownBy(() -> projects.create(owner, title, null).block(TIMEOUT))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        }
+
+        @Test
+        @DisplayName("동시에 같은 제목으로 생성하면 한 건만 저장된다")
+        void createsOnlyOneProjectForConcurrentExactTitles() throws Exception {
+            var body = Map.of("title", "동시 생성");
+            assertThat(raceProjectRequests(
+                    () -> mutate(HttpMethod.POST, PROJECT).bodyValue(body).exchange(),
+                    () -> mutate(HttpMethod.POST, PROJECT).bodyValue(body).exchange()))
+                    .containsExactlyInAnyOrder(201, 409);
+
+            client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(1);
+        }
 
         @Test
         @DisplayName("업로드된 파일의 파싱 작업이 PENDING이면 파싱 완료 수는 0이다")
@@ -673,6 +719,42 @@ class ProjectHttpIntegrationTest {
     class ProjectTrash {
 
         @Test
+        @DisplayName("삭제한 제목은 재사용할 수 있고 복구 충돌 시 기존 제안은 휴지통에 남는다")
+        void keepsProjectInTrashWhenItsExactTitleWasReused() {
+            var body = Map.of("title", "복구 대상");
+            String original = create(body);
+            mutate(HttpMethod.DELETE, PROJECT + "/" + original).exchange().expectStatus().isOk();
+            String replacement = create(body);
+
+            assertTitleConflict(mutate(HttpMethod.POST, restorePath(original)).exchange());
+            trash("").expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.length()").isEqualTo(1)
+                    .jsonPath("$.data[0].projectId").isEqualTo(original);
+
+            mutate(HttpMethod.DELETE, PROJECT + "/" + replacement).exchange().expectStatus().isOk();
+            mutate(HttpMethod.POST, restorePath(original)).exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data.projectId").isEqualTo(original);
+        }
+
+        @Test
+        @DisplayName("복구와 제목 수정이 동시에 같은 제목을 요청하면 한 건만 성공한다")
+        void onlyOneWriteWinsWhenRestoreAndRenameRace() throws Exception {
+            String title = "복구·수정 경합";
+            String original = create(Map.of("title", title));
+            mutate(HttpMethod.DELETE, PROJECT + "/" + original).exchange().expectStatus().isOk();
+            String other = create(Map.of("title", "수정 전 제목"));
+
+            assertThat(raceProjectRequests(
+                    () -> mutate(HttpMethod.POST, restorePath(original)).exchange(),
+                    () -> mutate(HttpMethod.PATCH, PROJECT + "/" + other).bodyValue(Map.of("title", title)).exchange()))
+                    .containsExactlyInAnyOrder(200, 409);
+            assertThat(database.sql("""
+                    SELECT count(*) FROM projects WHERE user_id = :owner AND title = :title AND deleted_at IS NULL
+                    """).bind("owner", owner).bind("title", title).mapValue(Long.class).one().block(TIMEOUT))
+                    .isEqualTo(1L);
+        }
+
+        @Test
         @DisplayName("내 삭제 프로젝트만 최신순으로 반환하고 삭제 시각이 같으면 ID로 페이지를 나눈다")
         void listsOwnedTrashInStableOrder() {
             long older = projects.create(owner, "이전에 삭제", null).block(TIMEOUT);
@@ -976,6 +1058,19 @@ class ProjectHttpIntegrationTest {
         void changesOnlyTitle() {
             mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", "새 제목")).exchange().expectStatus().isOk();
             assertStoredInfo("새 제목", "2026-06-01T03:00:00Z");
+        }
+
+        @Test
+        @DisplayName("자기 제목은 유지하거나 공백을 포함해 바꿀 수 있으며 중복 수정 시 날짜도 유지한다")
+        void keepsStoredInfoOnExactTitleConflict() {
+            create(Map.of("title", "중복 제목"));
+            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", "기존 제목")).exchange().expectStatus().isOk();
+            assertTitleConflict(mutate(HttpMethod.PATCH, path)
+                    .bodyValue(Map.of("title", "중복 제목", "presentationAt", "2027-01-01T03:00:00Z")).exchange());
+            assertStoredInfo("기존 제목", "2026-06-01T03:00:00Z");
+
+            mutate(HttpMethod.PATCH, path).bodyValue(Map.of("title", " 중복 제목 ")).exchange().expectStatus().isOk();
+            assertStoredInfo(" 중복 제목 ", "2026-06-01T03:00:00Z");
         }
 
         @Test
@@ -2084,6 +2179,21 @@ class ProjectHttpIntegrationTest {
     private long createUser() {
         return database.sql("INSERT INTO users (email, password, name) VALUES (:email, 'unused', 'Owner') RETURNING id")
                 .bind("email", UUID.randomUUID() + "@example.invalid").mapValue(Long.class).one().block(TIMEOUT);
+    }
+
+    private static void assertTitleConflict(WebTestClient.ResponseSpec response) {
+        response.expectStatus().isEqualTo(409).expectBody()
+                .jsonPath("$.message").isEqualTo("같은 이름의 제안이 이미 있습니다.");
+    }
+
+    private static List<Integer> raceProjectRequests(Supplier<WebTestClient.ResponseSpec> first,
+                                                      Supplier<WebTestClient.ResponseSpec> second) throws Exception {
+        var start = new CompletableFuture<Void>();
+        var firstResponse = start.thenApplyAsync(ignored -> first.get().expectBody().returnResult().getStatus().value());
+        var secondResponse = start.thenApplyAsync(ignored -> second.get().expectBody().returnResult().getStatus().value());
+        start.complete(null);
+        return List.of(firstResponse.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS),
+                secondResponse.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS));
     }
 
     private String create(Map<String, String> body) {
