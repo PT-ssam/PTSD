@@ -215,6 +215,17 @@ public class SessionService {
     }
 
     // 티켓 소비 후에도 사용자 행을 잠그고, 탈퇴나 비밀번호 변경이 먼저 반영됐으면 시작을 거부한다.
+    @Transactional
+    public Mono<Void> cancel(long sessionId, long userId, int authVersion) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(locked -> sessionRepository.findOwnedSessionStatus(sessionId, locked, authVersion))
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
+                .flatMap(status -> sessionRepository.cancel(sessionId, userId))
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "취소할 수 없는 회차입니다.")))
+                .then();
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)

@@ -238,6 +238,7 @@ export function sessionSocketUrl(sessionId, ticket) {
 }
 
 export const sessions = {
+  cancel: (id) => request('POST', `/sessions/${encodeURIComponent(id)}/cancel`),
   create: (body) => request('POST', '/sessions', { body }),
   ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
   report: (sessionId, signal) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`, { signal }),

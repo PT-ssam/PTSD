@@ -48,6 +48,7 @@
             <form @submit.prevent="sendText"><input v-model="draft" aria-label="글 답변" placeholder="답변을 입력해 주세요."><button class="vc-btn pri" :disabled="!draft.trim()">보내기</button></form>
           </details>
         </template>
+        <button v-if="isLive" class="vc-btn" :disabled="cancelling" @click="cancelRound">회차 취소</button>
         <button type="button" class="vc-pz" aria-label="일시정지" title="일시정지" :disabled="isLive && !canControl" @click="pause('pause')"><Icon n="pause" :s="18" /></button>
       </div>
       <button v-if="isLive" class="btn sim-end" :disabled="!canControl" @click="modal = 'confirm-end'">종료</button>
@@ -62,6 +63,7 @@
     <Confirm v-else-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
     <Confirm v-if="modal === 'pause' || st?.phase === 'paused'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
+      <button v-if="isLive" class="btn" :disabled="cancelling" @click="cancelRound">회차 취소</button>
       <p class="note2">멈춘 동안에는 시간이 흐르지 않습니다.<br>나가도 메인에서 이어서 할 수 있습니다.</p>
     </Confirm>
     <Confirm v-if="modal === 'mic'" title="마이크 연결이 끊겼습니다." icon="micoff" tone="red" ok="마이크 다시 확인" cancel="나가기" :dismissable="false" @ok="recheckMic" @cancel="leave">
@@ -98,7 +100,7 @@ import Icon from '../components/Icon.vue'
 const isLive = Boolean(useRoute().params.sessionId)
 const { ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
   pause, resume, leave, recheckMic, counts, endCount, toReport, st, micOn, phaseText,
-  canControl, showText, draft, sendText, endNow, NOTICE, END_TEXT, stay, leaveNow,
+  canControl, showText, draft, sendText, cancelRound, cancelling, endNow, NOTICE, END_TEXT, stay, leaveNow,
 } = isLive ? useLiveSimulation() : useMockSimulation()
 const WAVE = [8, 16, 26, 14, 30, 20, 10, 24, 12, 6]
 const seatList = computed(() => unref(seats) || [])

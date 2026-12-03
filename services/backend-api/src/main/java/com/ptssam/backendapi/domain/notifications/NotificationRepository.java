@@ -36,7 +36,7 @@ class NotificationRepository {
                        CASE WHEN s.started_at IS NOT NULL THEN (
                            SELECT count(*) FROM sessions prev
                            WHERE prev.project_id = p.id AND prev.mode = s.mode AND prev.user_id = p.user_id
-                             AND (prev.started_at, prev.id) <= (s.started_at, s.id)
+                             AND prev.status <> 'CANCELLED' AND (prev.started_at, prev.id) <= (s.started_at, s.id)
                        ) END, 'personaSetId', CAST(:personaSetId AS text))), :eventKey
                 FROM projects p
                 LEFT JOIN sessions s ON s.id = :sessionId AND s.project_id = p.id AND s.user_id = p.user_id

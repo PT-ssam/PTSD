@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { getProposal, fmtDur, loadProjects, toast } from '../lib/store'
 import { loadLivePrep } from '../lib/livePanel'
+import { useSessionCancellation } from './useSessionCancellation'
 import { MODES } from '../lib/panel'
 import { createLiveSession } from '../lib/liveSession'
 import { counts, kindOf } from '../lib/liveProtocol'
@@ -63,6 +64,13 @@ export function useLiveSimulation() {
   function finish() { live.finishAnswer() }
   function askPause() { if (!live.pause()) toast('연결이 끊겨 일시정지할 수 없습니다.') }
   async function resume() { await live.connect() }
+  const { cancelling, cancelRound: requestCancel } = useSessionCancellation()
+  function cancelRound() {
+    return requestCancel(sessionId, () => {
+      live.close()
+      leave()
+    })
+  }
   function endNow() {
     modal.value = null
     if (ending.value) return
@@ -138,6 +146,6 @@ export function useLiveSimulation() {
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
+    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
   }
 }

@@ -124,6 +124,20 @@ public class SessionRepository {
                 .map(SessionStatus::valueOf);
     }
 
+    public Mono<Boolean> cancel(long sessionId, long userId) {
+        return databaseClient.sql("""
+                WITH cancelled AS (
+                    UPDATE sessions SET status = 'CANCELLED'
+                    WHERE id = :sessionId AND user_id = :userId
+                      AND status IN ('READY', 'IN_PROGRESS', 'PAUSED', 'CANCELLED')
+                    RETURNING id
+                ), cleared AS (
+                    DELETE FROM session_checkpoints c USING cancelled s WHERE c.session_id = s.id
+                )
+                SELECT EXISTS (SELECT 1 FROM cancelled)
+                """).bind("sessionId", sessionId).bind("userId", userId).mapValue(Boolean.class).one();
+    }
+
     public Mono<Boolean> hasInProgress(long userId) {
         return databaseClient.sql("""
                 SELECT EXISTS (SELECT 1 FROM sessions WHERE user_id = :userId AND status = 'IN_PROGRESS')
@@ -214,7 +228,7 @@ public class SessionRepository {
                        1 + (
                            SELECT count(*) FROM sessions prior
                            WHERE prior.project_id = s.project_id AND prior.user_id = s.user_id AND prior.mode = s.mode
-                             AND prior.started_at IS NOT NULL
+                             AND prior.status <> 'CANCELLED' AND prior.started_at IS NOT NULL
                              AND (prior.started_at, prior.id) < (s.started_at, s.id)
                        ) AS round_no
                 FROM selected s

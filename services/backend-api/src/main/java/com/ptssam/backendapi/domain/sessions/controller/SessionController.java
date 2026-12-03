@@ -42,6 +42,15 @@ public class SessionController {
                         HttpStatus.CREATED, "세션을 생성했습니다.", new SessionResponse(id.toString())));
     }
 
+    @PostMapping("/sessions/{sessionId}/cancel")
+    public Mono<ResponseEntity<Void>> cancel(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
+            @PathVariable("sessionId") @Positive long sessionId
+    ) {
+        return sessionService.cancel(sessionId, claims.userId(), claims.authVersion())
+                .thenReturn(ResponseEntity.noContent().build());
+    }
+
     @PostMapping("/ws/sessions/{sessionId}/ticket")
     public Mono<ResponseEntity<ApiResponse<SessionService.TicketResponse>>> issueTicket(
             @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
