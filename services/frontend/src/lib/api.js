@@ -189,8 +189,37 @@ export const fieldData = {
     cache.list = null
     return result
   },
-  // 삭제 내역 · 되돌리기: 백엔드에 요청함(제안 휴지통과 같은 모양). 생기기 전에는 404 → 화면에 안내만
-  trash: (page = 0, size = 50) => request('GET', `/field-data/trash?page=${page}&size=${size}`),
+  async update(id, body) {
+    const cache = fieldDataCache
+    const data = await request('PATCH', `/field-data/${encodeURIComponent(id)}`, { body })
+    cache.list = null
+    return data
+  },
+  async addQuestion(id, body) {
+    const cache = fieldDataCache
+    const data = await request('POST', `/field-data/${encodeURIComponent(id)}/qa`, { body })
+    cache.list = null
+    return data
+  },
+  async updateQuestion(id, questionId, body) {
+    const cache = fieldDataCache
+    const data = await request('PATCH', `/field-data/${encodeURIComponent(id)}/qa/${encodeURIComponent(questionId)}`, { body })
+    cache.list = null
+    return data
+  },
+  async removeQuestion(id, questionId) {
+    const cache = fieldDataCache
+    await request('DELETE', `/field-data/${encodeURIComponent(id)}/qa/${encodeURIComponent(questionId)}`)
+    cache.list = null
+  },
+  trash(page = 0, size = 50, cursor = null) {
+    const query = new URLSearchParams({ page, size })
+    if (cursor) {
+      query.set('beforeDeletedAt', cursor.deletedAt)
+      query.set('beforeId', cursor.fieldDataId)
+    }
+    return request('GET', `/field-data/trash?${query}`)
+  },
   async restore(id) {
     const cache = fieldDataCache
     const result = await request('POST', `/field-data/${encodeURIComponent(id)}/restore`)

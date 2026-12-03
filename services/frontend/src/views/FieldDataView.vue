@@ -26,34 +26,35 @@
             <b>{{ d.name }}</b>
             <small>{{ fmtMD(d.at) }} · 질문 {{ d.extracted }}개</small>
           </div>
-          <span v-if="!LIVE" class="bdg" :class="{ ok: d.result === 'win', bad: d.result === 'lose' }">{{ RESULT_TEXT[d.result || 'unknown'] }}</span>
+          <span class="bdg" :class="{ ok: d.result === 'win', bad: d.result === 'lose' }">{{ RESULT_TEXT[d.result || 'unknown'] }}</span>
         </li>
       </ul>
       </div>
       <section v-if="cur" class="card fd-det">
         <div class="fd-dh">
           <h2>{{ cur.name }}</h2>
-          <!-- 홈 제안 목록처럼: 연필 = 기본 정보 수정 + 질문 추가, X = 삭제 (질문 고치기는 질문마다. 수정은 백엔드 API가 생기기 전까지 목업만) -->
+
           <div class="fd-act">
-            <button v-if="!LIVE" class="fd-ib" aria-label="기본 정보 수정" title="기본 정보 수정" @click="openEdit('info')"><Icon n="edit" :s="15" /></button>
+            <button class="fd-ib" aria-label="기본 정보 수정" title="기본 정보 수정" @click="openEdit('info')"><Icon n="edit" :s="15" /></button>
             <button class="fd-ib r" aria-label="삭제" title="삭제" @click="removing = cur"><Icon n="x" :s="16" /></button>
           </div>
         </div>
-        <!-- 요약: 질문 수 · 분야(위원) · 제안 결과 · 연결된 위원 수 (제안 결과 · 연결은 목업) -->
-        <div class="fd-sum" :class="{ two: LIVE }">
+
+        <div class="fd-sum">
           <div><span>질문</span><b>{{ cur.extracted }}개</b></div>
           <div><span>분야</span><b :class="{ mut: !fieldNames(cur) }">{{ fieldNames(cur) || '-' }}</b></div>
-          <div v-if="!LIVE"><span>제안 결과</span><b class="res" :class="cur.result || 'unknown'">{{ RESULT_TEXT[cur.result || 'unknown'] }}</b></div>
-          <div v-if="!LIVE"><span>연결된 위원</span><b :class="{ mut: !linkedSeats }">{{ linkedSeats ? `${linkedSeats}인` : '없음' }}</b></div>
+          <div><span>제안 결과</span><b class="res" :class="cur.result || 'unknown'">{{ RESULT_TEXT[cur.result || 'unknown'] }}</b></div>
+          <div><span>연결된 위원</span><b :class="{ mut: !linkedSeats }">{{ linkedSeats ? `${linkedSeats}인` : '없음' }}</b></div>
         </div>
         <div class="fd-qa">
           <span class="fd-cap">현장 Q&amp;A</span>
+          <button v-if="LIVE" type="button" class="btn sm" :disabled="saving || detailLoading || !detail || qa.length >= 24" @click="openEdit('qa')">질문 추가</button>
           <p v-if="detailLoading" class="none" role="status">질문을 불러오는 중입니다.</p>
           <div v-else-if="detailError" role="status"><p>{{ detailError }}</p><button class="btn sm" @click="detailRetry++">다시 시도</button></div>
           <ol v-else-if="qa.length">
-            <!-- 질문마다 연필 = 그 질문만 수정, X = 그 질문 빼기 (목업) -->
+
             <li v-for="(x, i) in qa" :key="x.id ?? i"><b>Q{{ i + 1 }}</b><div><p>{{ x.q }}</p><small v-if="x.field"><i>분야</i>{{ x.field }}</small><small v-if="x.src"><i>출처</i>{{ x.src }}</small><small v-if="x.a"><i>답변</i>{{ x.a }}</small></div>
-              <span v-if="!LIVE" class="fd-qact"><button class="fd-ib" :aria-label="`질문 ${i + 1} 수정`" @click="openEdit('qa', i)"><Icon n="edit" :s="14" /></button><button class="fd-ib r" :aria-label="`질문 ${i + 1} 빼기`" :disabled="qa.length < 2" @click="dropQa(i)"><Icon n="x" :s="15" /></button></span>
+              <span class="fd-qact"><button class="fd-ib" :aria-label="`질문 ${i + 1} 수정`" @click="openEdit('qa', i)"><Icon n="edit" :s="14" /></button><button class="fd-ib r" :aria-label="`질문 ${i + 1} 빼기`" :disabled="saving || qa.length < 2" @click="dropQa(i)"><Icon n="x" :s="15" /></button></span>
             </li>
           </ol>
           <p v-else class="none">등록한 현장 Q&amp;A가 없습니다.</p>
@@ -70,7 +71,7 @@
     <template #overlay>
       <FieldDataModal v-if="editing" :item="editing === 'new' ? null : editing.item" :mode="editing === 'new' ? 'new' : editing.mode" :qa-index="editing.qaIndex" :busy="saving" @close="editing = null" @save="save" />
       <Confirm v-if="removing" title="현장데이터를 지울까요?" icon="trash" tone="red" danger :ok="deleting ? undefined : '삭제'" :cancel="deleting ? undefined : '취소'" :dismissable="!deleting" @ok="remove" @cancel="removing = null">
-        <p class="fd-cm">'{{ removing.name }}'을(를) 지웁니다.<br>연결된 심사위원에서도 함께 빠집니다.<template v-if="!LIVE"><br>내 정보 &gt; 삭제 내역에서 되돌릴 수 있습니다.</template></p>
+        <p class="fd-cm">'{{ removing.name }}'을(를) 지웁니다.<br>연결된 심사위원에서도 함께 빠집니다.<br>내 정보 &gt; 삭제 내역에서 되돌릴 수 있습니다.</p>
       </Confirm>
     </template>
   </AppShell>
@@ -114,7 +115,7 @@ const detailLoading = ref(false)
 const detailRetry = ref(0)
 const SRC = { REVIEW: '실제 심사', REHEARSAL: '발표 리허설' }
 const qa = computed(() => LIVE ? (detail.value?.qaItems || []).map(item => ({
-  id: item.fieldQuestionId, q: item.question, a: item.answer, sourceType: item.sourceType, src: SRC[item.sourceType] || '',
+  id: item.fieldQuestionId, personaFieldId: item.personaFieldId, q: item.question, a: item.answer, sourceType: item.sourceType, src: SRC[item.sourceType] || '',
   field: `${personaOptionsData()?.fields?.find(field => field.code === item.fieldCode)?.name ?? item.fieldCode} 위원`,
 })) : (cur.value?.qa || []).map((x) => ({ ...x, field: x.field ? `${x.field} 위원` : '', src: SRC[x.sourceType] || '' })))
 // 자료의 분야 이름들 (백엔드는 분야 id → 이름, 목업은 이름 그대로)
@@ -155,20 +156,47 @@ watch([() => cur.value?.id, detailRetry], async ([id], _, onCleanup) => {
     if (current) detailLoading.value = false
   }
 })
+function applyDetail(data) {
+  const row = fieldDataRow(data.summary)
+  const index = serverRows.value.findIndex(item => item.id === row.id)
+  if (index < 0) serverRows.value.unshift(row)
+  else serverRows.value.splice(index, 1, row)
+  if (cur.value?.id === row.id) detail.value = data
+  return row.id
+}
+
 async function save(out) {
   if (LIVE) {
     if (saving.value) return
     saving.value = true
+    const target = editing.value
     try {
-      const { summary } = await fieldData.create(out)
-      const row = fieldDataRow(summary)
-      serverRows.value.unshift(row)
-      openId.value = row.id
+      let data
+      if (target === 'new') data = await fieldData.create(out)
+      else if (out.info) data = await fieldData.update(target.item.id, {
+        title: out.info.title, result: out.info.result.toUpperCase(),
+      })
+      else if (target.qaIndex == null) data = await fieldData.addQuestion(target.item.id, out.qa)
+      else {
+        const { personaFieldId, question, answer } = out.qa
+        const original = target.item.qa[target.qaIndex]
+        const patch = {}
+        if (personaFieldId !== original.personaFieldId) patch.personaFieldId = personaFieldId
+        if (question !== original.q) patch.question = question
+        if (answer !== (original.a?.trim() || null)) patch.answer = answer
+        if (Object.keys(patch).length === 0) {
+          editing.value = null
+          return
+        }
+        data = await fieldData.updateQuestion(target.item.id, target.questionId, patch)
+      }
+      const id = applyDetail(data)
+      if (target === 'new') openId.value = id
       editing.value = null
       if (listError.value) await loadList()
-      toast('현장데이터를 등록했습니다.')
+      toast(target === 'new' ? '현장데이터를 등록했습니다.' : '현장데이터를 저장했습니다.')
     } catch (error) {
-      toast(error.message || '현장데이터를 등록하지 못했습니다.')
+      toast(error.message || '현장데이터를 저장하지 못했습니다.')
     } finally {
       saving.value = false
     }
@@ -199,11 +227,29 @@ async function save(out) {
   toast('현장데이터를 등록했습니다.')
 }
 // 수정 창 열기: 'info' 기본 정보 · 'qa' 질문 하나(i 없으면 새 질문)
-function openEdit(mode, i) { editing.value = { mode, item: cur.value, qaIndex: i } }
-// 이 자료를 연결한 위원 수 (모든 제안의 지금 심사위원 구성)
-const linkedSeats = computed(() => store.proposals.reduce((n, p) => n + (p.prep?.panel || []).filter((j) => j.data?.includes(cur.value?.id)).length, 0))
-// 질문 빼기 (목업)
-function dropQa(i) {
+function openEdit(mode, i) {
+  const item = LIVE ? { ...cur.value, qa: qa.value } : cur.value
+  editing.value = { mode, item, qaIndex: i, questionId: qa.value[i]?.id }
+}
+// 실제로 연결된 서로 다른 위원 수는 서버 응답에서 받는다.
+const linkedSeats = computed(() => LIVE ? detail.value?.linkedPersonaCount ?? 0
+  : store.proposals.reduce((n, p) => n + (p.prep?.panel || []).filter((j) => j.data?.includes(cur.value?.id)).length, 0))
+async function dropQa(i) {
+  if (LIVE) {
+    if (saving.value || qa.value.length < 2) return
+    saving.value = true
+    const id = cur.value.id
+    try {
+      await fieldData.removeQuestion(id, qa.value[i].id)
+      applyDetail(await fieldData.detail(id))
+      toast('질문을 뺐습니다.')
+    } catch (error) {
+      toast(error.message || '질문을 삭제하지 못했습니다.')
+    } finally {
+      saving.value = false
+    }
+    return
+  }
   const d = store.fieldData.find((x) => x.id === cur.value.id)
   if (!d || d.qa.length < 2) return
   d.qa.splice(i, 1)
