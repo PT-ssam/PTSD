@@ -84,23 +84,19 @@ class SessionQuestionRatingIntegrationTest {
     }
 
     @Test
-    @DisplayName("동일한 평가 재전송은 수정 시각을 유지하고 평가 변경은 기존 이유를 지운다")
+    @DisplayName("동일한 평가 재전송은 수정 시각을 유지하고 평가 변경은 수정 시각을 갱신한다")
     void preservesTimestampOnReplay() {
         long id = report(List.of(Map.of("questionRef", REF)), "EVALUATED");
-        var body = Map.of("rating", "DISLIKE", "reason", "자료에\n이미 있어요");
+        var body = Map.of("rating", "DISLIKE");
         list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
         put(id, REF, ownerToken, body).expectStatus().isOk();
         var before = updated(id);
         put(id, REF, ownerToken, body).expectStatus().isOk();
         assertThat(updated(id)).isEqualTo(before);
-        list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data[0].reason").isEqualTo(body.get("reason"));
+        list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data[0].rating").isEqualTo("DISLIKE");
         put(id, REF, ownerToken, Map.of("rating", "LIKE")).expectStatus().isOk();
         assertThat(updated(id)).isAfter(before);
-        assertThat(database.sql("""
-                SELECT reason IS NULL FROM session_question_ratings WHERE session_id = :id AND question_ref = :ref
-                """).bind("id", id).bind("ref", REF).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
-        list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data[0].rating").isEqualTo("LIKE")
-                .jsonPath("$.data[0].reason").isEmpty();
+        list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data[0].rating").isEqualTo("LIKE");
         delete(id, REF).expectStatus().isNoContent();
         delete(id, REF).expectStatus().isNoContent();
         list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
@@ -140,12 +136,11 @@ class SessionQuestionRatingIntegrationTest {
     }
 
     @Test
-    @DisplayName("이유에 NUL이 있거나 평가 값이 잘못되면 400을 반환하고 기존 평가를 보존한다")
+    @DisplayName("평가 값이 잘못되면 400을 반환하고 기존 평가를 보존한다")
     void invalidInputPreservesRating() {
         long id = report(List.of(Map.of("questionRef", REF)), "EVALUATED");
         put(id, REF, ownerToken, Map.of("rating", "LIKE")).expectStatus().isOk();
         var before = updated(id);
-        put(id, REF, ownerToken, Map.of("rating", "DISLIKE", "reason", "앞\0뒤")).expectStatus().isBadRequest();
         put(id, REF, ownerToken, Map.of("rating", "OTHER")).expectStatus().isBadRequest();
         assertThat(updated(id)).isEqualTo(before);
         list(id, ownerToken).expectStatus().isOk().expectBody().jsonPath("$.data[0].rating").isEqualTo("LIKE");
