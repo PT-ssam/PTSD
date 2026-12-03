@@ -49,12 +49,11 @@
         </div>
       </div>
     </div>
-    <!-- 질문 평가: 좋아요 · 별로예요만 (2026-11-20 세부 이유 없앰). 평가는 저장만 하고, 다음 회차 반영은 질문 생성 서버에서 -->
-    <div v-if="p" class="qd-rate">
+    <div v-if="p && (!LIVE || q.canRate)" class="qd-rate">
       <div class="qd-rr">
         <b>이 질문 어땠나요?</b>
-        <button type="button" class="qd-rv up" :class="{ on: rate?.v === 'up', lift: anim === 'up' }" aria-label="좋아요" @click="onRate('up')"><Icon n="thumbup" :s="16" /></button>
-        <button type="button" class="qd-rv down" :class="{ on: rate?.v === 'down', droop: anim === 'down' }" aria-label="별로예요" @click="onRate('down')"><Icon n="thumbdown" :s="16" /></button>
+        <button type="button" class="qd-rv up" :class="{ on: rate?.v === 'up', lift: anim === 'up' }" :disabled="ratingDisabled" :aria-pressed="rate?.v === 'up'" aria-label="좋아요" @click="onRate('up')"><Icon n="thumbup" :s="16" /></button>
+        <button type="button" class="qd-rv down" :class="{ on: rate?.v === 'down', droop: anim === 'down' }" :disabled="ratingDisabled" :aria-pressed="rate?.v === 'down'" aria-label="별로예요" @click="onRate('down')"><Icon n="thumbdown" :s="16" /></button>
       </div>
     </div>
   </div>
@@ -68,11 +67,11 @@ import { LIVE } from '../lib/mode'
 import { METRICS, judgeOf } from '../lib/templates'
 import { LOW, qs } from '../lib/scoring'
 import { RUBRIC } from '../lib/rubric'
-import { qRate, rateQuestion, liveRateKey } from '../lib/store'
+import { qRate, rateQuestion } from '../lib/store'
 import PlayChip from './PlayChip.vue'
 import Icon from './Icon.vue'
-const props = defineProps({ q: Object, tpl: Object, seats: Array, p: Object, sno: [Number, String], hideMain: Boolean })
-const emit = defineEmits(['source', 'rubric'])
+const props = defineProps({ q: Object, tpl: Object, seats: Array, p: Object, sno: [Number, String], hideMain: Boolean, liveRating: Object, ratingDisabled: Boolean })
+const emit = defineEmits(['source', 'rubric', 'rate'])
 // 이번 회차에 앉은 심사위원 자리
 const judges = computed(() => props.seats || props.tpl?.judges || [])
 const jname = (k) => (props.tpl ? judgeOf(props.tpl, k).name : (k || '심사위원'))
@@ -83,16 +82,16 @@ const num = (ti, part) => ti * 2 + 1 + part - skip.value
 const tailNo = computed(() => flow.value.length * 2 + 1 - skip.value)
 const refOpen = ref(false)
 const mxOpen = ref(false)
-// 실서버는 같은 제목이 회차마다 나올 수 있어 회차 · 질문 ref로 구분
-const rateKey = computed(() => (LIVE ? liveRateKey(props.sno, props.q) : props.q.title))
-const rate = computed(() => (props.p ? qRate(props.p, rateKey.value) : null))
+const rate = computed(() => LIVE ? props.liveRating : qRate(props.p, props.q.title))
 // 누를 때 반응 (취소할 때는 없음)
 //   메신저 리액션처럼 엄지가 크게 튀어 올랐다 제자리로: 좋아요는 위로 젖히며, 별로예요는 아래로 숙이며
 const anim = ref('')
 let animT = 0
 function onRate(v) {
+  if (props.ratingDisabled) return
   const turningOn = rate.value?.v !== v
-  rateQuestion(props.p, rateKey.value, v, props.sno)
+  if (LIVE) emit('rate', turningOn ? { v } : null)
+  else rateQuestion(props.p, props.q.title, v, props.sno)
   if (!turningOn || matchMedia('(prefers-reduced-motion: reduce)').matches) return
   anim.value = ''
   nextTick(() => { anim.value = v; clearTimeout(animT); animT = setTimeout(() => { anim.value = '' }, 700) })
@@ -146,9 +145,4 @@ function reason(m) {
 .qd-rv.droop :deep(svg) { animation: qd-react-down .35s ease-out }
 @keyframes qd-react-up { 0% { transform: scale(1) } 40% { transform: translateY(-2px) rotate(-10deg) scale(1.18) } 100% { transform: none } }
 @keyframes qd-react-down { 0% { transform: scale(1) } 40% { transform: translateY(2px) rotate(10deg) scale(1.18) } 100% { transform: none } }
-.qd-rn { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; font-size: 12.5px; font-weight: 700; color: var(--ink) }
-.qd-rs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px }
-.qd-rs button { height: 28px; padding: 0 11px; border: 1px solid var(--line2); border-radius: 14px; background: var(--card); font: inherit; font-size: 12px; font-weight: 700; color: var(--ink2); cursor: pointer } /* 고르기 전후 굵기 같게: 글자 폭이 안 바뀜 */
-.qd-rs.down button.on { border-color: var(--bad); background: var(--badBg); color: var(--bad) }
-.qd-rs.up button.on { border-color: var(--ok); background: var(--okBg); color: var(--ok) }
 </style>

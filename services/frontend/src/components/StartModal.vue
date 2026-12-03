@@ -33,7 +33,6 @@
     <dl class="sm-sum">
       <div><dt>질문 분야</dt><dd>{{ useSome ? keys.join(' · ') || '-' : 'RFP 배점 기준' }}</dd></div>
       <div><dt>심사위원</dt><dd>{{ shown.length }}인 · {{ panelText(shown) }}</dd></div>
-      <div v-if="rs"><dt>질문 평가 반영</dt><dd>{{ rs }}</dd></div>
     </dl>
 
     <template #foot>
@@ -51,7 +50,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePersonaOptions } from '../lib/personaOptions'
 import { useRouter } from 'vue-router'
-import { store, nextSeq, setPending, startMode, rateSummary, skipTitles, toast } from '../lib/store'
+import { store, nextSeq, setPending, startMode, toast } from '../lib/store'
 import { MODES, affinityOf, faceSvg, seatName, withRank, panelText, defaultPanel } from '../lib/panel'
 import { TEMPLATES } from '../lib/templates'
 import { handOffInput, takeInput } from '../lib/audio'
@@ -98,7 +97,6 @@ const useSome = computed(() => mode.value === 'practice')
 const shown = computed(() => (useSome.value ? panel.value.filter((j) => picked.value.includes(j.id)) : panel.value))
 const keys = computed(() => [...new Set(shown.value.map((j) => j.key))])
 const { isPanelValid, loading, failed, reload } = usePersonaOptions()
-const rs = computed(() => rateSummary(props.p))
 const canStart = computed(() => isPanelValid(panel.value) && shown.value.length > 0 && !realShort.value)
 
 let input = null
@@ -154,7 +152,7 @@ async function go() {
     }
     return
   }
-  setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel.value, skip: skipTitles(props.p) })
+  setPending(props.p.id, { mode: mode.value, cats: useSome.value ? keys.value : [], panel: shown.value, full: panel.value })
   emit('started')
   router.push(`/proposals/${props.p.id}/sim`)
 }

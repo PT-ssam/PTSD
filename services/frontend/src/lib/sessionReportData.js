@@ -251,6 +251,7 @@ export function mapServerReport(payload, context = {}) {
       no: q.no ?? idx + 1,
       rowKey: idx,
       questionRef,
+      canRate: Boolean(questionRef) && !ambiguousRef,
       canBookmark,
       title: (typeof q.topic === 'string' && q.topic.trim()) || topicOf(mainTurn?.question) || shortTitle(mainTurn?.question, `질문 ${q.no ?? idx + 1}`), // 질문 주제(묻는 말 앞부분)
       who,

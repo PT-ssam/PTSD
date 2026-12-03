@@ -67,16 +67,21 @@
 
       <!-- 질문 목록: 큰 질문(주 질문)마다 한 줄. 꼬리질문 · 끼어들기는 펼치면 큰 질문 안에서 실제 순서대로 -->
       <div class="qsh"><h2>질문 {{ res.counts.q }}개</h2><span>꼬리질문 {{ res.counts.tail }}개 · 끼어들기 {{ res.counts.intr }}회</span><div class="rs-sort"><SelectBox v-model="qSort" :options="qSorts" /></div></div>
+      <p v-if="LIVE && ratingStatus === 'error'" role="alert">
+        질문 평가를 확인하지 못했습니다.
+        <button type="button" class="btn" @click="ratingRetry++">질문 평가 다시 불러오기</button>
+      </p>
+      <p v-else-if="LIVE && ratingStatus === 'loading'" role="status">질문 평가를 불러오는 중입니다.</p>
       <div class="card">
         <template v-for="q in list" :key="q.rowKey ?? q.no">
           <div class="qr" :class="{ open: openNo === (q.rowKey ?? q.no) }" @click="openNo = openNo === (q.rowKey ?? q.no) ? null : (q.rowKey ?? q.no)">
-            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span class="qtx">{{ q.text }}</span><Icon v-if="qRate(p, rateKeyOf(q))" :n="qRate(p, rateKeyOf(q)).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="qRate(p, rateKeyOf(q)).v" /></p>
+            <span class="qn">Q{{ q.no }}</span><span class="qw">{{ judgeLabel(q) }}</span><p><span class="qtx">{{ q.text }}</span><Icon v-if="ratingOf(q)" :n="ratingOf(q).v === 'up' ? 'thumbup' : 'thumbdown'" :s="13" class="qrt" :class="ratingOf(q).v" /></p>
             <ScoreChips :scores="q.scores" />
             <button v-if="!LIVE || q.canBookmark" class="bm" :class="{ on: isBookmarked(q) }" :disabled="LIVE && pendingBookmarks.has(q.questionRef)" :aria-label="isBookmarked(q) ? '북마크 빼기' : '북마크'" @click.stop="onToggleBookmark(q)"><Icon n="bookmark" :s="16" /></button>
             <span v-else />
             <span class="ex"><Icon n="down" :s="16" /></span>
           </div>
-          <div v-if="openNo === (q.rowKey ?? q.no)" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" hide-main @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
+          <div v-if="openNo === (q.rowKey ?? q.no)" class="qd"><QDetail :q="q" :tpl="tpl" :seats="res.setup.panel" :p="p" :sno="s.no" :live-rating="LIVE ? ratingOf(q) : null" :rating-disabled="LIVE && (ratingStatus !== 'ready' || pendingRatings.has(q.questionRef))" @rate="saveRating(q, $event)" hide-main @source="src = $event; srcQ = q" @rubric="rubric = $event" /></div>
         </template>
       </div>
     </template>
@@ -126,9 +131,9 @@
 import { difficulty, LEVELS } from '../lib/difficulty'
 import { computed, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ui, getProposal, dday, openAdd, prepStep, genLabel, openStart, startLabel, isMarked, toggleMark, qRate, liveRateKey, toast } from '../lib/store'
+import { ui, getProposal, dday, openAdd, prepStep, genLabel, openStart, startLabel, isMarked, toggleMark, qRate, toast } from '../lib/store'
 import { LIVE } from '../lib/mode'
-import { bookmarks, projects as projectApi, request, sessions as sessionApi } from '../lib/api'
+import { bookmarks, questionRatings, projects as projectApi, request, sessions as sessionApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
 import { mapServerReport, personaNameMap, keyLines } from '../lib/sessionReportData'
 import { seatFromServer } from '../lib/livePanel'
@@ -294,7 +299,62 @@ const judgeLabel = (q) => (LIVE ? (q.who || '심사위원').replace(/ \(.*\)$/, 
 
 // 멈춘 회차가 있으면 '이어서 시작' = 이어서 하기 확인 창 (대시보드와 같게), 없으면 새 회차 시작 창
 const startNext = () => (p.value.run ? (ui.resume = p.value.id) : openStart(p.value))
-const rateKeyOf = (q) => (LIVE ? liveRateKey(s.value?.no, q) : q.title) // QDetail과 같은 키
+const ratings = ref(new Map())
+const pendingRatings = ref(new Set())
+const ratingStatus = ref('loading')
+const ratingRetry = ref(0)
+let ratingGeneration = 0
+const toRating = (row) => ({ v: row.rating === 'LIKE' ? 'up' : 'down' })
+const ratingOf = (q) => LIVE
+  ? (q.canRate ? ratings.value.get(q.questionRef) : null)
+  : qRate(p.value, q.title)
+
+watch([() => p.value?.id, sessionId, ratingRetry], async ([pid, sid], _, onCleanup) => {
+  if (!LIVE) return
+  const controller = new AbortController()
+  const generation = ++ratingGeneration
+  onCleanup(() => {
+    ratingGeneration++
+    controller.abort()
+  })
+  ratings.value = new Map()
+  pendingRatings.value = new Set()
+  ratingStatus.value = 'loading'
+  if (!pid || !sid) return
+  try {
+    const rows = await questionRatings.list(sid, controller.signal)
+    if (generation !== ratingGeneration) return
+    ratings.value = new Map(rows.map(row => [row.questionRef, toRating(row)]))
+    ratingStatus.value = 'ready'
+  } catch {
+    if (generation === ratingGeneration) ratingStatus.value = 'error'
+  }
+}, { immediate: true })
+
+async function saveRating(q, next) {
+  const key = q.questionRef
+  if (!LIVE || !q.canRate || ratingStatus.value !== 'ready' || pendingRatings.value.has(key)) return
+  const generation = ratingGeneration
+  const sid = sessionId.value
+  pendingRatings.value.add(key)
+  try {
+    if (next) {
+      const row = await questionRatings.save(sid, key, next.v === 'up' ? 'LIKE' : 'DISLIKE')
+      if (generation === ratingGeneration) ratings.value.set(key, toRating(row))
+    } else {
+      await questionRatings.remove(sid, key)
+      if (generation === ratingGeneration) ratings.value.delete(key)
+    }
+  } catch (e) {
+    if (generation === ratingGeneration) {
+      toast(e?.message || '질문 평가를 변경하지 못했습니다.')
+      ratingStatus.value = 'error'
+    }
+  } finally {
+    if (generation === ratingGeneration) pendingRatings.value.delete(key)
+  }
+}
+
 const isBookmarked = (q) => (LIVE ? bookmarkedRefs.value.has(q.questionRef) : isMarked(p.value, q.title))
 async function onToggleBookmark(q) {
   if (!LIVE) return toggleMark(p.value, q.title, s.value.no)

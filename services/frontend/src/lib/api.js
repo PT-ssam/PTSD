@@ -262,6 +262,33 @@ async function changeBookmark(method, sessionId, questionRef) {
   return result
 }
 
+const ratingPath = (sessionId) => `/sessions/${encodeURIComponent(sessionId)}/question-ratings`
+const ratingWrites = new Map()
+
+function writeRating(method, sessionId, questionRef, body) {
+  const path = ratingPath(sessionId)
+  const pending = ratingWrites.get(path) || new Set()
+  ratingWrites.set(path, pending)
+  const write = request(method, `${path}/${encodeURIComponent(questionRef)}`, { body })
+  pending.add(write)
+  return write.finally(() => {
+    pending.delete(write)
+    if (!pending.size) ratingWrites.delete(path)
+  })
+}
+
+export const questionRatings = {
+  async list(sessionId, signal) {
+    const path = ratingPath(sessionId)
+    // A report can reopen while its previous view is still saving.
+    const pending = ratingWrites.get(path)
+    if (pending) await Promise.allSettled(pending)
+    return request('GET', path, { signal })
+  },
+  save: (sessionId, questionRef, rating) => writeRating('PUT', sessionId, questionRef, { rating }),
+  remove: (sessionId, questionRef) => writeRating('DELETE', sessionId, questionRef),
+}
+
 export const bookmarks = {
   list: (projectId) => request('GET', `/project/${encodeURIComponent(projectId)}/bookmarks`),
   save: (sessionId, questionRef) => changeBookmark('PUT', sessionId, questionRef),
