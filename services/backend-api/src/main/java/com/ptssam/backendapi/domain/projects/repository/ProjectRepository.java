@@ -567,6 +567,7 @@ public class ProjectRepository {
                        previous.persuasion AS previous_persuasion, previous.attitude AS previous_attitude,
                        previous.average AS previous_average,
                        scoring.id AS scoring_id, scoring.session_no AS scoring_no, scoring.mode::text AS scoring_mode,
+                       scoring.progress AS scoring_progress,
                        paused.id AS paused_id, paused.session_no AS paused_no, paused.mode::text AS paused_mode,
                        paused.elapsed_sec AS paused_elapsed_sec
                 FROM (
@@ -579,7 +580,8 @@ public class ProjectRepository {
                 LEFT JOIN scores latest ON latest.score_rank = 1
                 LEFT JOIN scores previous ON previous.score_rank = 2
                 LEFT JOIN LATERAL (
-                    SELECT n.id, n.mode, n.session_no
+                    SELECT n.id, n.mode, n.session_no,
+                           CASE WHEN job.progress_attempt_no = job.attempt_no THEN job.progress_percent END AS progress
                     FROM numbered n
                     JOIN evaluation_jobs job ON job.session_id = n.id AND job.status IN ('PENDING', 'DISPATCHED')
                     WHERE n.status = 'EVALUATING'
@@ -718,7 +720,8 @@ public class ProjectRepository {
                         SessionMode.REAL, row.get("real_session_count", Long.class)),
                 utc(row, "last_started_at"), mapScore(row, "latest"), mapScore(row, "previous"),
                 scoringId == null ? null : new ProjectSearchResponse.ScoringSession(scoringId.toString(),
-                        row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)), null),
+                        row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)),
+                        row.get("scoring_progress", Integer.class)),
                 pausedId == null ? null : new ProjectSearchResponse.PausedSession(pausedId.toString(),
                         row.get("paused_no", Long.class), SessionMode.valueOf(row.get("paused_mode", String.class)),
                         row.get("paused_elapsed_sec", Integer.class)), null);
