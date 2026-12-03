@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.domain.sessions.repository.SessionRepository;
 import com.ptssam.backendapi.domain.user.repository.UserRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Named;
@@ -33,6 +34,7 @@ class SessionSchemaTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
     @Autowired UserRepository users;
+    @Autowired SessionRepository sessions;
     @Autowired DatabaseClient database;
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired ReactiveTransactionManager transactions;
@@ -83,6 +85,35 @@ class SessionSchemaTest {
                 """).fetch().rowsUpdated();
 
         StepVerifier.create(result).expectError(DataIntegrityViolationException.class).verify(TIMEOUT);
+    }
+
+    @Test
+    @DisplayName("일시정지 회차를 반복 취소해도 늦은 저장과 종료가 체크포인트나 평가를 만들지 않는다")
+    void cancelsPausedSession() {
+        var result = TransactionalOperator.create(transactions).execute(transaction -> {
+            transaction.setRollbackOnly();
+            return database.sql("""
+                    INSERT INTO sessions (project_id, user_id, status)
+                    SELECT id, user_id, 'IN_PROGRESS' FROM projects WHERE id = 1
+                    RETURNING id, user_id
+                    """).map((row, meta) -> new long[]{row.get("id", Long.class), row.get("user_id", Long.class)})
+                    .one().flatMap(ids -> sessions.pause(ids[0], 1, "{}")
+                            .doOnNext(saved -> assertThat(saved).isTrue())
+                            .then(sessions.cancel(ids[0], ids[1]))
+                            .doOnNext(cancelled -> assertThat(cancelled).isTrue())
+                            .then(sessions.cancel(ids[0], ids[1]))
+                            .doOnNext(cancelled -> assertThat(cancelled).isTrue())
+                            .then(sessions.pause(ids[0], 1, "{}"))
+                            .doOnNext(saved -> assertThat(saved).isFalse())
+                            .then(sessions.endAndQueueEvaluation(ids[0]))
+                            .then(database.sql("""
+                                    SELECT status = 'CANCELLED'
+                                      AND NOT EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                                      AND NOT EXISTS (SELECT 1 FROM evaluation_jobs WHERE session_id = :id)
+                                    FROM sessions WHERE id = :id
+                                    """).bind("id", ids[0]).mapValue(Boolean.class).one()));
+        }).single();
+        StepVerifier.create(result).expectNext(true).expectComplete().verify(TIMEOUT);
     }
 
     private record SeedProject(long id, String status) {}
