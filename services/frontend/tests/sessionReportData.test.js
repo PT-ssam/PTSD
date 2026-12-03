@@ -149,3 +149,23 @@ test('personaNameMap: 참여 명단 밖 위원도 번호가 아니라 이름으�
   assert.equal(m.get('28'), '기술 위원 (실무진)')
   assert.equal(m.get('27'), '재무 위원 2 (대학교수)')
 })
+
+test('rating eligibility uses the unique raw ref even when the main question is unanswered', () => {
+  const questionRef = ' 항목?#% '
+  const answered = [{ kind: 'MAIN', question: '같은 질문', transcript: '답변' }]
+  const unanswered = [{ ...answered[0], transcript: '  ' }]
+  const questions = [
+    { questionRef, turns: unanswered },
+    { questionRef: 'duplicate', turns: answered },
+    { questionRef: 'duplicate', turns: unanswered },
+    { questionRef: '  ', turns: answered },
+    { turns: answered },
+    { questionRef: questionRef.trim(), turns: answered },
+  ]
+  const { ordered } = mapServerReport({ report: { questions } })
+  assert.deepEqual(ordered.map(q => [q.questionRef, q.canRate]), [
+    [questionRef, true], ['duplicate', false], ['duplicate', false],
+    [null, false], [null, false], [questionRef.trim(), true],
+  ])
+  assert.equal(ordered[0].canBookmark, false)
+})
