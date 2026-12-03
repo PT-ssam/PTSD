@@ -491,6 +491,7 @@ class AudioSession:
         self.partial_text = ''                     # 지금 턴의 중간 전사(화면에 보내지 않는다. 끼어들기 · Namo 판단 등 내부용)
         self._text_check: dict[str, Any] = {}      # Namo: 마지막으로 본 (턴, 말 끝, 글자) · 판단 중인지
         self._pre_synthesized: dict[str, tuple[bytes | None, float]] = {}  # 끼어들기 사전 합성 PCM
+        self._turn_end_events: dict[str, asyncio.Event] = {}               # turn.end 송신 완료 신호(끼어들기 경합 정렬)
         self._base_elapsed_sec = 0.0
         self._session_started_at: float | None = None
         # ② 보고서용 음성: 듣는 동안 받은 프레임 전부(스트리밍 ①과 같은 소리). VAD 와 무관하게 모은다.
@@ -933,24 +934,37 @@ class AudioSession:
 
     async def _interrupt(self, turn_id: str, question: OutgoingQuestion) -> None:
         """다른 위원이 끼어든다: TTS를 먼저 합성한 뒤, 준비된 순간 turn.end(INTERRUPTED) + question.ask를 0ms 간격으로 보낸다.
-        합성 도중 사용자가 먼저 답변을 끝냈거나 일시정지했으면 끼어들기를 취소한다."""
-        if self._listening != turn_id or self.ended or self.closed:
+        rounds.interrupt_check 가 이미 DB에 끼어들기 턴을 커밋한 상태이므로, 합성 도중 VAD/수동 종료로
+        self._listening 이 해제되었더라도 세션 종료·일시정지가 아니면 turn.end 완료 뒤 끼어들기 질문을 반드시 전달한다."""
+        if self.ended or self.closed:
             return
         started = time.perf_counter()
         pcm = await self._synthesize_pcm(question)
-        if self._listening != turn_id or self.ended or self.closed:
+        if self.ended or self.closed:
             return
-        self._listening = None
-        self._drop_stream()
-        captured_audio = bytes(self._collector.audio) if self._collector.speech_started else b''
-        self._pre_synthesized[question.turn_id] = (pcm, started)
-        await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
-        # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
-        # ② 음성은 듣기 시작부터 받은 프레임 전부(_answer_audio). 없으면 VAD 버퍼(captured_audio).
-        answer_audio = self._take_answer_audio(turn_id) or captured_audio
-        if hasattr(self.handler, 'on_turn_interrupted') and captured_audio and answer_audio:
-            self._spawn(self._hand_over_interrupted(turn_id, answer_audio,
-                                                    {'source': 'interrupted-partial', 'keyterms': None}))
+        if self._listening == turn_id:
+            self._listening = None
+            self._drop_stream()
+            captured_audio = bytes(self._collector.audio) if self._collector.speech_started else b''
+            self._pre_synthesized[question.turn_id] = (pcm, started)
+            await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
+            # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
+            # ② 음성은 듣기 시작부터 받은 프레임 전부(_answer_audio). 없으면 VAD 버퍼(captured_audio).
+            answer_audio = self._take_answer_audio(turn_id) or captured_audio
+            if hasattr(self.handler, 'on_turn_interrupted') and captured_audio and answer_audio:
+                self._spawn(self._hand_over_interrupted(turn_id, answer_audio,
+                                                        {'source': 'interrupted-partial', 'keyterms': None}))
+        else:
+            # 합성(또는 LLM 판정) 도중 VAD/수동 종료가 먼저 _end_turn(turn_id) 을 실행한 경합 상황.
+            # turn.end(turn_id) 송신이 끝난 직후 이미 커밋된 끼어들기 질문을 이어서 보낸다(무한 대기 방지).
+            ev = self._turn_end_events.get(turn_id)
+            if ev is not None:
+                await ev.wait()
+            if self.ended or self.closed:
+                return
+            self._pre_synthesized[question.turn_id] = (pcm, started)
+            logger.info('turn %s ended during interruption pre-TTS; delivering committed interruption %s',
+                        turn_id, question.turn_id)
         try:
             await self.handler.send_interruption(question)
         except Exception:
@@ -1051,6 +1065,7 @@ class AudioSession:
         if self._listening != turn_id:
             return
         self._listening = None                     # 이 턴의 프레임은 더 받지 않는다
+        self._turn_end_events.setdefault(turn_id, asyncio.Event())
         if audio is None:
             audio = bytes(self._collector.audio) if self._collector.speech_started else b''
         speech_end = self._collector.speech_end_ms if reason != 'NO_SPEECH' else None
@@ -1064,7 +1079,12 @@ class AudioSession:
     async def _finish_turn(self, turn_id: str, reason: str, audio: bytes, speech_end_ms: int | None,
                            transcript: str | None = None, stream: Any = None, answer_audio: bytes | None = None) -> None:
         """audio = VAD 버퍼(턴 판단 · 스트림 실패 때 대체 전사), answer_audio = ② 보고서용 음성(듣는 동안 받은 프레임 전부)."""
-        await self.send_json('turn.end', {'turnId': turn_id, 'reason': reason, 'speechEndMs': speech_end_ms})
+        try:
+            await self.send_json('turn.end', {'turnId': turn_id, 'reason': reason, 'speechEndMs': speech_end_ms})
+        finally:
+            ev = self._turn_end_events.get(turn_id)
+            if ev is not None:
+                ev.set()
         metrics = self._metrics.setdefault(turn_id, {})
         metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms(),
                        vad_audio_ms=len(audio or b'') * 1000 // BYTES_PER_SEC,

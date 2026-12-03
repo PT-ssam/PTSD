@@ -89,6 +89,7 @@ class TurnLogic:
         self.project_id: str | None = None
         self.persona_by_judge: dict[str, Any] = {}
         self._interrupt_checks: dict[str, int] = {}
+        self._interrupted_turns: set[str] = set()
         self.current_turn_id: str | None = None
         self.asked_at: float | None = None
         self.ended = False
@@ -143,11 +144,27 @@ class TurnLogic:
             logger.warning('session %s: STT keyterms unavailable; streaming without the proposal dictionary',
                            self.ctx.session_id if self.ctx else '-', exc_info=True)
 
+    def _was_interrupted(self, turn_id: str) -> bool:
+        if turn_id in self._interrupted_turns:
+            return True
+        if self.round_id is None:
+            return False
+        row = rounds.get_round(self.round_id, self.owner)
+        state = (row or {}).get('state') or {}
+        return any(t.get('kind') == 'INTERRUPTION' and t.get('parent_turn_id') == turn_id
+                   for t in state.get('turns') or [])
+
     async def on_turn_end(self, turn_id: str, transcript: str, reason: str, speech_end_ms: int | None, *,
                           audio: bytes | None = None, stt: dict | None = None) -> None:
         """audio: 이 턴의 16 kHz PCM(보고서용 최종 전사 · 저장), stt: 실시간 전사 정보. stt 가 있으면 음성 회차 경로
         (판단은 실시간 전사, 최종 전사는 rounds 'stt' 작업)로 기록한다."""
         if self.round_id is None or self.ended:
+            return
+        if turn_id in self._interrupted_turns:
+            if reason != 'NO_SPEECH' and audio:
+                await self.on_turn_interrupted(turn_id, audio=audio, stt=stt)
+            logger.info('session %s turn %s (%s): already superseded by interruption; skipped answer_turn',
+                        self.ctx.session_id if self.ctx else '-', turn_id, reason)
             return
         if turn_id != self.current_turn_id:
             await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
@@ -160,6 +177,13 @@ class TurnLogic:
             result, question = await asyncio.to_thread(self._answer, turn_id, text, duration,
                                                        None if reason == 'NO_SPEECH' else audio, stt)
         except rounds.RoundConflict as exc:
+            if await asyncio.to_thread(self._was_interrupted, turn_id):
+                self._interrupted_turns.add(turn_id)
+                if reason != 'NO_SPEECH' and audio:
+                    await self.on_turn_interrupted(turn_id, audio=audio, stt=stt)
+                logger.info('session %s turn %s (%s): superseded by concurrent interruption; audio attached',
+                            self.ctx.session_id if self.ctx else '-', turn_id, reason)
+                return
             await self.transport.send_event('error', {'code': 'INVALID_EVENT', 'fatal': False, 'turnId': turn_id,
                                                       'message': str(exc)})
             return
@@ -212,6 +236,7 @@ class TurnLogic:
             return None
         if not result.get('interrupt') or turn_id != self.current_turn_id:
             return None
+        self._interrupted_turns.add(turn_id)
         return await asyncio.to_thread(self._turn_question, result['turn']['turn_id'])
 
     async def send_interruption(self, question: OutgoingQuestion) -> None:
