@@ -13,8 +13,9 @@
     <div v-if="step === 1" class="s1w">
       <div class="row">
         <span class="lab">제안 이름<em>*</em></span>
-        <label class="fld" :class="{ err: tried && !name.trim() }"><input ref="nameEl" v-model="name" placeholder="예: ○○공단 차세대 데이터 플랫폼" maxlength="60" @keyup.enter="next" /></label>
+        <label class="fld" :class="{ err: (tried && !name.trim()) || dupName }"><input ref="nameEl" v-model="name" placeholder="예: ○○공단 차세대 데이터 플랫폼" maxlength="60" @keyup.enter="next" /></label>
         <p v-if="tried && !name.trim()" class="ferr">제안 이름을 입력해 주세요.</p>
+        <p v-else-if="dupName" class="ferr">같은 이름의 제안이 이미 있습니다. 다른 이름을 입력해 주세요.</p>
       </div>
       <div class="row">
         <span class="lab">발표 예정일</span>
@@ -46,7 +47,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { ui, getProposal, createProposal, updateProposal, registerFiles, fmtDate, toast, todayYmd, isPast, createProject, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
+import { ui, getProposal, nameTaken, createProposal, updateProposal, registerFiles, fmtDate, toast, todayYmd, isPast, createProject, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
 import Modal from './Modal.vue'
@@ -62,6 +63,7 @@ const name = ref(existing?.name || '')
 const date = ref(existing?.date || '')
 const tried = ref(false)
 const nameEl = ref(null)
+const dupName = computed(() => nameTaken(name.value, pid.value))
 const focus = () => nextTick(() => nameEl.value?.focus())
 const busy = ref(false)
 const err = ref('')
@@ -85,7 +87,7 @@ const ready = computed(() => !badCount.value && SLOTS.every((s) => !s.req || fil
 
 async function next() {
   tried.value = true
-  if (!name.value.trim() || isPast(date.value) || busy.value) return
+  if (!name.value.trim() || dupName.value || isPast(date.value) || busy.value) return
   // 백엔드 연결 모드: 이 단계에서 프로젝트를 만들거나(처음) 이름 · 발표일을 저장
   if (LIVE) {
     busy.value = true
