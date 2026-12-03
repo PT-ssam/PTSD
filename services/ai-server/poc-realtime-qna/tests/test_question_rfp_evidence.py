@@ -238,6 +238,76 @@ class QuestionRfpEvidenceTest(unittest.TestCase):
         self.assertEqual(len(resolved), 1)
         self.assertEqual((resolved[0]['file_id'], resolved[0]['element_id'], resolved[0]['page']), ('47', 'e00055', 5))
 
+    def test_4_existing_question_ref_in_pool_prefers_be_verified_evidence_refs(self):
+        # 기존 analysis['questions']에 이미 존재하는 questionRef(q-init-1, 예전 PoC 근거 paragraph:1 보유)라도
+        # BE metadata.meta.evidenceRefs에 검증된 fileId·elementId·page가 있으면 BE 근거를 우선한다.
+        from src.ai_eval import be_contract
+        existing_ref = be_contract.question_ref({'id': 'q-init-1'})
+        be_questions = [{
+            'questionId': '701',
+            'personaId': '27',
+            'judge_key': 'J1',
+            'text': '초기 분석 질문 (BE 검증 근거 포함)',
+            'priority': 5,
+            'metadata': {
+                'questionRef': existing_ref,
+                'itemKey': 'I1',
+                'meta': {
+                    'itemKey': 'I1',
+                    'evidenceRefs': [{
+                        'fileId': '45',
+                        'fileType': 'PROPOSAL',
+                        'elementId': 'e00057',
+                        'locator': 'page:6',
+                        'page': 6,
+                        'logicalPage': 4,
+                        'bbox': [44.0, 297.7, 113.7, 311.7],
+                        'quote': 'BE 청크에서 재검증한 최신 근거 문구입니다.',
+                    }],
+                },
+            },
+        }]
+        with patch('src.ai_eval.rounds.prefetch_audio'), \
+             patch('src.ai_eval.rounds._prefetch_queue'), \
+             patch('src.ai_eval.rounds._schedule_next_select'), \
+             patch('src.ai_eval.rounds._run_jobs'):
+            started = rounds.start_round(self.project_id, 'owner-1', {'mode': 'real', 'be_questions': be_questions})
+            round_id = started['round_id']
+            rounds.answer_turn(round_id, 'owner-1', turn_id=started['turn']['turn_id'],
+                               transcript='답변입니다.', duration_sec=4.0)
+
+        ctx = round_reports.prepare_report(round_id, 'owner-1', settle=False)
+        thread = ctx['threads'][0]
+        root = thread['root']
+        ev4 = rounds.evidence4(ctx['evidence'][root['id']])[:1]
+        results = {
+            root['id']: {
+                'scored': {
+                    'scores': {ind: {'by_judge': {'J1': 8}, 'excluded': [], 'protected': [], 'avg': 8,
+                                     'reason': 'ok', 'reasons': {'J1': 'ok'}} for ind in round_reports.INDICATORS},
+                    'avg': {ind: 8 for ind in round_reports.INDICATORS},
+                    'exact_avg': {ind: 8.0 for ind in round_reports.INDICATORS},
+                },
+                'coaching': {
+                    'title': '초기 질문',
+                    'feedback': '피드백',
+                    'model_answer': '모범답안',
+                    'evidence_refs': ev4,
+                    'audit': {'status': 'PASSED', 'revisions': 0},
+                },
+                'claims': [],
+            }
+        }
+        raw_report = round_reports.compose_report(ctx, 'owner-1', results)
+        v1 = evaluation_jobs.to_report_v1('s-286-dup', 'REAL', ctx['state'], raw_report, self.project_id,
+                                          file_ids={'45': 'poc-f45', '46': 'poc-f46'})
+        ev = v1['questions'][0]['evidence'][0]
+        self.assertEqual(ev['fileId'], '45')
+        self.assertEqual(ev['elementId'], 'e00057')
+        self.assertEqual(ev['page'], 6)
+        self.assertEqual(ev['logicalPage'], 4)
+        self.assertEqual(ev['quote'], 'BE 청크에서 재검증한 최신 근거 문구입니다.')
+
 
 if __name__ == '__main__':
     unittest.main()
