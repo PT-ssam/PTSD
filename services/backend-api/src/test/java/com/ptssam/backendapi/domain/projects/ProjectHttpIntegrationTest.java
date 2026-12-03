@@ -340,6 +340,11 @@ class ProjectHttpIntegrationTest {
         @Test
         @DisplayName("평가 중인 여러 회차 중 최근 시작한 회차를 점수와 분리해 반환한다")
         void returnsLatestScoringSessionSeparately() {
+            long preparing = Long.parseLong(create(Map.of("title", "질문 생성 중")));
+            database.sql("UPDATE projects SET status = 'PROCESSING' WHERE id = :p")
+                    .bind("p", preparing).then().block(TIMEOUT);
+            long generation = insertPersonaGeneration(preparing, false);
+            putProgress(questionKey(generation) + "1", "60");
             String project = create(Map.of("title", "평가 중"));
             String finished = insertEvaluation(project, "PRACTICE", "2026-11-17T05:00:00Z",
                     "2026-11-20T05:00:00Z", "{\"LOGIC\":8}");
@@ -362,12 +367,32 @@ class ProjectHttpIntegrationTest {
                     .jsonPath("$.data[0].scoringSession.mode").isEqualTo("PRACTICE")
                     .jsonPath("$.data[0].scoringSession.progress").isEqualTo(48);
 
+            String progressBatch = "/api/projects/preparation-progress?ids=" + project + "," + preparing;
+            client.get().uri(progressBatch).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].projectId").isEqualTo(Long.toString(preparing))
+                    .jsonPath("$.data[0].preparationProgress.stage").isEqualTo("QUESTION_GENERATION")
+                    .jsonPath("$.data[0].preparationProgress.percent").isEqualTo(90)
+                    .jsonPath("$.data[0].scoringSession").hasJsonPath()
+                    .jsonPath("$.data[0].scoringSession").isEqualTo(null)
+                    .jsonPath("$.data[1].projectId").isEqualTo(project)
+                    .jsonPath("$.data[1].scoringSession.sessionId").isEqualTo(scoring)
+                    .jsonPath("$.data[1].scoringSession.sessionNo").isEqualTo(2)
+                    .jsonPath("$.data[1].scoringSession.mode").isEqualTo("PRACTICE")
+                    .jsonPath("$.data[1].scoringSession.progress").isEqualTo(48)
+                    .jsonPath("$.data[1].latestScore").doesNotHaveJsonPath()
+                    .jsonPath("$.data[1].fileCounts").doesNotHaveJsonPath();
+
             database.sql("UPDATE evaluation_jobs SET attempt_no = attempt_no + 1 WHERE session_id = :id")
                     .bind("id", Long.parseLong(scoring)).fetch().rowsUpdated().block(TIMEOUT);
             client.get().uri("/api/projects").headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
                     .exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.data[0].scoringSession.progress").hasJsonPath()
                     .jsonPath("$.data[0].scoringSession.progress").isEqualTo(null);
+            client.get().uri(progressBatch).headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[1].scoringSession.progress").hasJsonPath()
+                    .jsonPath("$.data[1].scoringSession.progress").isEqualTo(null);
         }
 
         @Test
@@ -422,6 +447,11 @@ class ProjectHttpIntegrationTest {
                 body.jsonPath("$.data[0].latestScore").hasJsonPath()
                         .jsonPath("$.data[0].latestScore").isEqualTo(null);
             }
+            client.get().uri("/api/projects/preparation-progress?ids=" + project)
+                    .headers(h -> h.setBearerAuth(jwt.createAccessToken(owner, 0)))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.data[0].scoringSession").hasJsonPath()
+                    .jsonPath("$.data[0].scoringSession").isEqualTo(null);
         }
 
         @Test
