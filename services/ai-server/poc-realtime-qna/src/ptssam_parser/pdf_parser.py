@@ -343,13 +343,22 @@ def _table_server(path, directory, channel):
     global _FAULT_DIR
     _FAULT_DIR = directory
     with channel, pymupdf.open(path) as document:
+        # 태그 PDF는 레이아웃 모델 표 찾기에서 segfault가 날 수 있어 처음부터 끈다
+        try:
+            cat = document.pdf_catalog()
+            tagged = cat > 0 and document.xref_get_key(cat, "StructTreeRoot")[0] != "null"
+        except Exception:
+            tagged = False  # 카탈로그를 못 읽으면 기존 방식(레이아웃 모델 사용)으로 둔다
         while True:
             try:
                 request = channel.recv_bytes()
             except EOFError:
                 return
             number, clips = json.loads(request)
-            result = _page_tables(document[number], clips)
+            try:
+                result = _page_tables(document[number], clips, layout_off=tagged)
+            except Exception:
+                result = [], {"table_errors": 1}  # 표 오류 하나로 파일 전체가 실패하지 않게 한다
             channel.send_bytes(json.dumps(result, ensure_ascii=False).encode())
 
 
