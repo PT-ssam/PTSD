@@ -192,7 +192,8 @@ def _thread_turns(state: dict, root_id: str) -> list[dict]:
         if question is None or R.thread_root(question) != root_id or not turn.get('answer'):
             continue
         turns.append({'turnId': turn['id'], 'kind': TURN_KIND.get(turn['kind'], turn['kind']),
-                      'question': turn.get('spoken_text') or turn.get('text'),
+                      # 원래 질문(쿠션어 없이). 쿠션어는 실시간 음성 · 자막에만 쓴다(cushions.py)
+                      'question': turn.get('text') or turn.get('spoken_text'),
                       'transcript': (turn.get('answer') or {}).get('transcript') or '', 'audioStorageKey': None})
     return turns
 

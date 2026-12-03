@@ -27,11 +27,11 @@ class DirectionTest(unittest.TestCase):
         calm = M.direct(state({'J3': 'hostile'}), judge_key='J3', event='INTERRUPTION')
         hostile = M.direct(state({'J3': 'hostile'}, [miss, miss]), judge_key='J3', event='INTERRUPTION')
         friendly = M.direct(state({'J1': 'friendly'}), judge_key='J1', event='INTERRUPTION')
-        self.assertEqual((calm.mood, calm.lead_in), ('pressing', '잠깐만요, '))          # 처음 끊을 때는 딴지 수준
-        self.assertEqual((hostile.mood, hostile.lead_in), ('angry', '아니, 잠깐만요! '))  # 불충분 2번 뒤에만 화
+        self.assertEqual(calm.mood, 'pressing')        # 처음 끊을 때는 딴지 수준(첫마디는 test_cushions)
+        self.assertEqual(hostile.mood, 'angry')        # 불충분 2번 뒤에만 화
         self.assertGreater(hostile.speed, 1.1)
         self.assertLess(hostile.stability, friendly.stability)
-        self.assertEqual(friendly.lead_in, '말씀 중에 죄송합니다만, ')
+        self.assertEqual(friendly.lead_in, '')         # 연출은 첫마디를 고르지 않는다(cushions.py)
 
     def test_pressure_escalates_after_incomplete_answers(self):
         miss = {'judge_key': 'J3', 'judgment': {'status': 'incomplete'}}

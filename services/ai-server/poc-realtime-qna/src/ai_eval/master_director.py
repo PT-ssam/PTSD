@@ -12,7 +12,8 @@ master_panel.py 가 분석 단계에서 위원을 편성하고 질문 세트를 
   - mood: ElevenLabs 감정 태그(elevenlabs_tts.MOOD_TAGS, 11/25 v3 실험의 태그를 v4 계열에서도 그대로 쓴다)
   - speed · stability: ElevenLabs voice_settings (끼어들기는 빠르게, 격앙일수록 안정도를 낮춰 감정 폭을 키운다)
     v4 계열은 speed 를 쓰지 않아 보내지 않는다(elevenlabs_tts.supports_speed). speed 는 OpenAI 대체 TTS 말투 지시에는 그대로 반영된다.
-  - lead_in: 끼어들기 첫마디("아니, 잠깐만요!" …). 정중한 존댓말은 유지한다(욕설·비하 없음).
+  - lead_in: 이 발화의 쿠션어(첫마디). 여기서 고르지 않는다 — cushions.py 가 턴을 만들 때 정해 turn['lead_in'] 에
+    남기고, session_turns 가 그 값을 기록용으로 채운다(끼어들기 첫마디도 cushions.py 의 압박 단계별 목록).
 
 감정이 있는 발화는 ELEVENLABS_EMOTION_MODEL(예: eleven_v4_turbo)로, 중립은 ELEVENLABS_MODEL 로 합성한다.
 """
@@ -31,7 +32,7 @@ class Delivery:
     mood: str
     speed: float = 1.0
     stability: float = 0.5
-    lead_in: str = ''
+    lead_in: str = ''          # session_turns 가 turn['lead_in'] 으로 채운다(기록용)
     level: int = 0
 
     def as_dict(self) -> dict:
@@ -55,12 +56,6 @@ _PLAN = {
     # 두면 그 뒤 꼬리질문이 계속 화난 말투가 된다 → 드물게 나오는 끼어들기에만 둔다. frustrated 는 어색해서 쓰지 않는다.
     ('hostile', 'FOLLOWUP'): [('pressing', 1.05, 0.35), ('pressing', 1.08, 0.3), ('pressing', 1.1, 0.3)],
     ('hostile', 'INTERRUPTION'): [('pressing', 1.15, 0.3), ('pressing', 1.18, 0.28), ('angry', 1.2, 0.25)],
-}
-# 끼어들기 첫마디. 압박 단계별로 다르게 둘 때는 (0단계, 1단계, 2단계 이상) 튜플로 적는다(화면 질문 문장에도 붙는다).
-_LEAD_INS = {
-    ('friendly', 'INTERRUPTION'): '말씀 중에 죄송합니다만, ',
-    ('neutral', 'INTERRUPTION'): '잠깐만요, ',
-    ('hostile', 'INTERRUPTION'): ('잠깐만요, ', '잠깐만요, ', '아니, 잠깐만요! '),
 }
 _TURN_EVENT = {'QUESTION': 'QUESTION', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION', 'BRIDGE': 'BRIDGE'}
 
@@ -86,19 +81,13 @@ def pressure_level(state: dict | None, judge_key: str | None) -> int:
     return min(misses, 2)
 
 
-def lead_in_for(attitude: str, event: str, level: int) -> str:
-    lead = _LEAD_INS.get((attitude, event), '')
-    return lead[min(level, len(lead) - 1)] if isinstance(lead, tuple) else lead
-
-
 def direct(state: dict | None, *, judge_key: str | None, event: str) -> Delivery:
     """이벤트 하나의 연출. 모르는 이벤트(BRIDGE 등)는 우호도에 맞춘 차분한 본 질문 연출."""
     attitude = attitude_of(state, judge_key)
     level = pressure_level(state, judge_key)
     plan = _PLAN.get((attitude, event)) or _PLAN[(attitude, 'QUESTION')]
     mood, speed, stability = plan[min(level, len(plan) - 1)]
-    return Delivery(event=event, attitude=attitude, mood=mood, speed=speed, stability=stability,
-                    lead_in=lead_in_for(attitude, event, level), level=level)
+    return Delivery(event=event, attitude=attitude, mood=mood, speed=speed, stability=stability, level=level)
 
 
 def direct_turn(state: dict | None, turn: dict) -> Delivery:

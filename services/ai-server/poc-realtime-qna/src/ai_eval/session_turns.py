@@ -32,18 +32,17 @@ from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
 logger = logging.getLogger('ptssam.session_turns')
 
 
-def _with_lead_in(turn: dict, delivery: dict | None) -> str:
-    """끼어들기 질문은 위원 우호도에 맞는 첫마디("잠깐만요, " …)를 붙여 말한다."""
-    text = turn.get('spoken_text') or turn['text']
-    lead = (delivery or {}).get('lead_in') or ''
-    return lead + text if turn.get('kind') == 'INTERRUPTION' and lead and not text.startswith(lead.strip()) else text
+def _spoken(turn: dict) -> str:
+    """말할 문장. 쿠션어(끼어들기 첫마디 포함)는 턴을 만들 때 cushions.py 가 정해 spoken_text 에 넣어 두었다."""
+    return turn.get('spoken_text') or turn['text']
 
 
 def _delivery(state: dict, turn: dict) -> dict | None:
     """우호도 × 이벤트 × 압박 단계 → 질문 음성 연출(감정 · 속도 · 안정도). 실패해도 질문은 그대로 보낸다."""
     try:
         from .master_director import direct_turn
-        return {**direct_turn(state, turn).as_dict(), 'judge_key': turn.get('judge_key')}
+        return {**direct_turn(state, turn).as_dict(), 'lead_in': turn.get('lead_in') or '',
+                'judge_key': turn.get('judge_key')}
     except Exception:
         logger.warning('question delivery unavailable', exc_info=True)
         return None
@@ -397,7 +396,7 @@ class TurnLogic:
             turn_id=turn['id'], question_ref=be_contract.question_ref(question),
             persona_id=self.persona_by_judge.get(turn['judge_key'], turn['judge_key']),
             kind={'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}.get(turn['kind'], 'MAIN'),
-            question_no=int(turn.get('question_no') or 1), text=_with_lead_in(turn, delivery)[:300],
+            question_no=int(turn.get('question_no') or 1), text=_spoken(turn)[:300],
             parent_question_ref=parent, purpose_type=purpose_type if followup else None,
             purpose=(question.get('purpose') or None) if followup else None,
             delivery=delivery)
@@ -501,7 +500,8 @@ class TurnLogic:
             if not turn:
                 continue
             pid = self.persona_by_judge.get(turn.get('judge_key') or q.get('asker'))
-            text = str(turn.get('spoken_text') or turn.get('text') or q.get('question_text') or '').strip()
+            # BE 에는 원래 질문을 저장한다(쿠션어는 실시간 음성 · 자막에만, cushions.py)
+            text = str(turn.get('text') or q.get('question_text') or turn.get('spoken_text') or '').strip()
             if pid is None or not str(pid).isdigit() or not text:
                 continue
             parent = by_id.get(q.get('parent_question_id')) if q.get('parent_question_id') else None

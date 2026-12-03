@@ -11,7 +11,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import lab_store, modes, question_store, round_reports, rounds
+from src.ai_eval import cushions, lab_store, modes, question_store, round_reports, rounds
 from src.ai_eval.lab_auth import auth_middleware, router as auth_router
 from tests.test_rounds import FakeGateway, FakeProvider, make_analysis
 
@@ -98,33 +98,30 @@ class PersonaTtsTest(unittest.TestCase):
 
 
 class WordingTest(unittest.TestCase):
-    def test_lead_in_is_deterministic_and_keeps_question(self):
-        q = '오렌지라인 기본 물량은 몇 량입니까?'
-        a = modes.spoken_text(q, {'attitude': 'hostile'}, seed='q1')
-        self.assertEqual(a, modes.spoken_text(q, {'attitude': 'hostile'}, seed='q1'))
-        self.assertTrue(a.endswith(q) and a != q)
-        self.assertTrue(any(a.startswith(lead) for lead in modes.LEAD_INS['hostile']))
-        self.assertEqual(modes.spoken_text(q, {'attitude': 'neutral'}, seed='q1'), q)
-        self.assertEqual(modes.spoken_text(q, {'gender': 'male'}, seed='q1'), q)
+    """쿠션어 규칙 자체는 tests/test_cushions.py. 여기서는 modes 연결(decorate_turn · speech_item)만 본다."""
 
     def test_decorate_turn_keeps_original_text(self):
         state = {'mode': 'custom', 'persona_settings': {'J1': {'attitude': 'friendly'}}}
-        turn = {'judge_key': 'J1', 'question_id': 'q1', 'text': '질문입니다?'}
+        turn = {'kind': 'QUESTION', 'judge_key': 'J1', 'question_id': 'q1', 'text': '질문입니다?'}
         modes.decorate_turn(state, turn)
         self.assertEqual(turn['text'], '질문입니다?')
-        self.assertTrue(turn['spoken_text'].endswith('질문입니다?'))
-        other = {'judge_key': 'J2', 'question_id': 'q2', 'text': '질문?'}
-        modes.decorate_turn(state, other)
+        self.assertEqual(turn.get('spoken_text', turn['text']), cushions.join(turn['lead_in'], '질문입니다?'))
+        other = {'kind': 'QUESTION', 'judge_key': 'J2', 'question_id': 'q2', 'text': '질문?'}
+        modes.decorate_turn(state, other)          # 심사위원 설정이 없는 위원: 쿠션어 없음
         self.assertNotIn('spoken_text', other)
+        self.assertEqual(other['lead_in'], '')
 
     def test_speech_item_matches_decorated_turn(self):
         rid = 'round-x'
-        state = {'mode': 'custom', 'persona_settings': {'J3': {'attitude': 'hostile'}}, 'persona_voices': {'J3': 'ash'}}
+        state = {'mode': 'custom', 'round_id': rid, 'persona_settings': {'J3': {'attitude': 'hostile'}},
+                 'persona_voices': {'J3': 'ash'}, 'turns': [],
+                 'questions': [{'id': 'q7', 'asker': 'J3', 'question_text': '왜 그렇습니까?'}]}
         modes.remember(rid, state)
-        turn = {'judge_key': 'J3', 'question_id': 'q7', 'text': '왜 그렇습니까?'}
+        spoken = cushions.preview(state, state['questions'])[0]
+        turn = {'kind': 'QUESTION', 'judge_key': 'J3', 'question_id': 'q7', 'text': '왜 그렇습니까?'}
         modes.decorate_turn(state, turn)
         with patch.object(modes, '_base_instructions', lambda: BASE):
-            from_queue = modes.speech_item(rid, '왜 그렇습니까?', 'J3', seed='q7')
+            from_queue = modes.speech_item(rid, spoken, 'J3')
             from_turn = modes.turn_speech(rid, turn)
         self.assertEqual(from_queue, from_turn)   # prefetch warms exactly the clip playback will request
         self.assertEqual(from_queue[2][0], 'ash')

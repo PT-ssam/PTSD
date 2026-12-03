@@ -313,7 +313,7 @@ def _add_turn(state: dict, *, kind: str, question: dict, text: str | None = None
             'judge_key': judge_key or question['asker'], 'text': text or question['question_text'],
             'parent_turn_id': parent_turn_id, 'interrupt_reason': reason, 'answer': None, 'judgment': None,
             'question_no': question_no, 'seq': _next_seq(state), 'asked_at': _now()}
-    modes.decorate_turn(state, turn)   # custom mode: `spoken_text` (persona wording); `text` stays the original
+    modes.decorate_turn(state, turn, question)   # cushion phrase → `lead_in` · `spoken_text`; `text` stays the original
     state['turns'].append(turn)
     state['counts'] = counts(state)
     state['current_turn_id'] = turn['id']
@@ -443,8 +443,7 @@ def wait_prefetch(timeout: float | None = None) -> None:
 def _speech(question: dict | None, judge_key: str | None = None, round_id: str | None = None) -> tuple | None:
     if not question:
         return None
-    return modes.speech_item(round_id, question['question_text'], judge_key or question.get('asker'),
-                             seed=str(question.get('id') or ''))
+    return modes.speech_item(round_id, question['question_text'], judge_key or question.get('asker'))
 
 
 # ---------------------------------------------------------------- vectors / evidence

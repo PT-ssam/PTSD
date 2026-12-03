@@ -5,7 +5,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from src.ai_eval import be_contract, be_registry, rounds
+from src.ai_eval import be_contract, be_registry, cushions, rounds
 from src.ai_eval.interfaces import SessionContext, SessionTransport, TurnHandler
 from src.ai_eval.session_turns import SessionError, TurnLogic
 from tests import test_agent_pipeline as A
@@ -166,7 +166,9 @@ class TurnLogicTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertIsNotNone(cut)
         self.assertEqual(cut.kind, 'INTERRUPTION')
-        self.assertTrue(cut.text.startswith('잠깐만요, '), cut.text)          # 중립 위원 첫마디
+        lead = cut.delivery['lead_in']                                         # 중립 위원 첫마디(cushions.py)
+        self.assertIn(lead, [c.text for c in cushions.CUSHIONS if 'INTERRUPTION' in c.events and 'neutral' in c.attitudes])
+        self.assertEqual(cut.text, f'{lead} 그 수치의 근거 문서가 어디에 있습니까?')
         self.assertEqual(cut.delivery['event'], 'INTERRUPTION')
         await self.logic.send_interruption(cut)
         self.assertEqual(self.transport.questions()[-1]['turnId'], cut.turn_id)
