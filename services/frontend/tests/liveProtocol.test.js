@@ -82,6 +82,6 @@ test('종료 · 일시정지 · 치명 오류 · 끊김을 구분한다', () => 
   const st3 = initialState()
   applyClose(st3, 1008, 'SESSION_IN_USE')
   assert.equal(st3.phase, 'closed')
-  assert.match(st3.error.message, /이미 진행 중/)
+  assert.equal(st3.error.message, '현재 회차에 접속할 수 없습니다.')
   assert.equal(JSON.parse(envelope('answer.text', { turnId: 't1' }, 4)).seq, 4)
 })
