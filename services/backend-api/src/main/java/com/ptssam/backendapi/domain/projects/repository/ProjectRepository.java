@@ -214,26 +214,25 @@ public class ProjectRepository {
     }
 
     public Mono<Map<String, String>> findProjectQuestionTopics(long projectId, long userId) {
+        // topic은 질문 표시 문구이고 criterionKey는 채점 집계 키이므로 criterionKey로 대체하지 않는다.
         return databaseClient.sql("""
                 SELECT q.metadata->>'questionRef' AS question_ref,
-                       COALESCE(NULLIF(q.metadata->>'criterionKey', ''), NULLIF(q.metadata->'meta'->>'criterionKey', '')) AS criterion_key
+                       COALESCE(NULLIF(BTRIM(q.metadata->>'topic'), ''),
+                                NULLIF(BTRIM(q.metadata->'meta'->>'topic'), '')) AS topic
                 FROM questions q
                 JOIN personas p ON p.persona_id = q.persona_id
                 JOIN projects pr ON pr.id = p.project_id AND pr.user_id = :userId AND pr.deleted_at IS NULL
                 WHERE p.project_id = :projectId
                   AND q.metadata->>'questionRef' IS NOT NULL
-                  AND COALESCE(NULLIF(q.metadata->>'criterionKey', ''), NULLIF(q.metadata->'meta'->>'criterionKey', '')) IS NOT NULL
+                  AND COALESCE(NULLIF(BTRIM(q.metadata->>'topic'), ''),
+                               NULLIF(BTRIM(q.metadata->'meta'->>'topic'), '')) IS NOT NULL
                 ORDER BY q.id
                 """)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
-                .map((row, metadata) -> {
-                    String ref = row.get("question_ref", String.class);
-                    String raw = row.get("criterion_key", String.class);
-                    int slash = raw.lastIndexOf('/');
-                    String topic = (slash >= 0 && slash + 1 < raw.length()) ? raw.substring(slash + 1).trim() : raw.trim();
-                    return Map.entry(ref, topic);
-                })
+                .map((row, metadata) -> Map.entry(
+                        row.get("question_ref", String.class),
+                        row.get("topic", String.class)))
                 .all()
                 .collectMap(Map.Entry::getKey, Map.Entry::getValue);
     }

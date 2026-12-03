@@ -138,8 +138,10 @@ public class EvaluationJobResultService {
             return false;
         }
         JsonNode feedback = question.path("feedback");
+        JsonNode topic = question.path("topic");
         JsonNode answerFeedback = question.path("answerFeedback");
         if ((!feedback.isMissingNode() && !feedback.isString())
+                || (!topic.isMissingNode() && !topic.isNull() && !topic.isString())
                 || (!answerFeedback.isMissingNode() && !answerFeedback.isNull() && !validAnswerFeedback(answerFeedback))) {
             return false;
         }
@@ -156,9 +158,25 @@ public class EvaluationJobResultService {
     }
 
     private static boolean validAnswerFeedback(JsonNode value) {
-        if (!value.isObject() || value.size() != 4 || !value.path("summary").isString()
+        if (!value.isObject() || !value.path("summary").isString()
                 || !stringArray(value.path("weakLogic")) || !stringArray(value.path("suggestions"))
                 || !value.path("numericIssues").isArray()) {
+            return false;
+        }
+        int expectedSize = 4;
+        if (value.has("praiseShort")) {
+            if (!value.path("praiseShort").isString()) {
+                return false;
+            }
+            expectedSize++;
+        }
+        if (value.has("improveShort")) {
+            if (!value.path("improveShort").isString()) {
+                return false;
+            }
+            expectedSize++;
+        }
+        if (value.size() != expectedSize) {
             return false;
         }
         for (JsonNode issue : value.path("numericIssues")) {

@@ -343,6 +343,12 @@
     "summary": {
      "type": "string"
     },
+    "praiseShort": {
+     "type": "string"
+    },
+    "improveShort": {
+     "type": "string"
+    },
     "numericIssues": {
      "type": "array",
      "items": {
@@ -476,6 +482,12 @@
     },
     "expectedQa": {
      "type": "boolean"
+    },
+    "topic": {
+     "type": [
+      "string",
+      "null"
+     ]
     },
     "criterionKey": {
      "type": "string",
@@ -623,6 +635,12 @@
       "GAP",
       "ITEM",
       "COMMON"
+     ]
+    },
+    "topic": {
+     "type": [
+      "string",
+      "null"
      ]
     },
     "criterionKey": {
@@ -1558,6 +1576,12 @@
     "questionRef": {
      "type": "string",
      "minLength": 1
+    },
+    "topic": {
+     "type": [
+      "string",
+      "null"
+     ]
     },
     "grade": {
      "$ref": "#/$defs/grade"
