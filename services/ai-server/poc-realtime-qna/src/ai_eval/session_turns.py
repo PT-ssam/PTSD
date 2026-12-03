@@ -350,21 +350,60 @@ class TurnLogic:
             self.owner = project.get('owner_id')
         analysis = rounds.project_analysis(project)
         judges = [j for j in analysis.get('judges') or [] if isinstance(j, dict) and j.get('key')]
+        base_by_key = {j['key']: j for j in judges}
         mapped = be_registry.personas_for(project_id)
-        seated = []
+        profiles: dict[str, dict] = {}
+        if ctx.participant_persona_ids:
+            try:
+                from . import be_jobs
+                profiles = be_jobs.persona_profiles(ctx.participant_persona_ids)
+            except Exception:
+                profiles = {}
+        seated: list[str] = []
+        participant_judges: list[dict] = []
+        judge_key_by_persona: dict[str, str] = {}
+        used_keys: set[str] = set()
+        missing_personas: list[str] = []
         for pid in ctx.participant_persona_ids:
-            info = mapped.get(str(pid))
-            if info:
-                self.persona_by_judge[info['judge_key']] = _persona_id(pid)
-                seated.append(info['judge_key'])
+            pid_str = str(pid)
+            info = mapped.get(pid_str)
+            if not info:
+                missing_personas.append(pid_str)
+                continue
+            base_key = info['judge_key']
+            base = base_by_key.get(base_key)
+            if base is None:
+                missing_personas.append(pid_str)
+                continue
+            key = base_key if base_key not in used_keys else f'{base_key}#{pid_str}'
+            used_keys.add(key)
+            entry = {**base, 'key': key, 'base_judge_key': base_key, 'persona_id': _persona_id(pid)}
+            profile = profiles.get(pid_str) or {}
+            if profile.get('name'):
+                entry['name'] = profile['name']
+            participant_judges.append(entry)
+            self.persona_by_judge[key] = _persona_id(pid)
+            judge_key_by_persona[pid_str] = key
+            seated.append(key)
+        if ctx.participant_persona_ids and (
+            missing_personas or set(judge_key_by_persona.keys()) != {str(p) for p in ctx.participant_persona_ids}
+        ):
+            raise SessionError('CONTEXT_LOAD_FAILED',
+                               f'참여 심사위원 정보를 찾을 수 없습니다: {", ".join(missing_personas)}')
         options: dict = {'mode': 'practice' if ctx.mode == 'PRACTICE' else 'real'}
         if seated:
             options['judge_keys'] = seated
+        if participant_judges:
+            options['participant_judges'] = participant_judges
+            options['persona_by_judge'] = dict(self.persona_by_judge)
         if be_rows:
             enriched = []
             for row in be_rows:
-                info = mapped.get(str(row.get('personaId'))) or {}
-                enriched.append({**row, 'judge_key': info.get('judge_key')})
+                pid_str = str(row.get('personaId')) if row.get('personaId') is not None else ''
+                info = mapped.get(pid_str) or {}
+                jkey = judge_key_by_persona.get(pid_str) or info.get('judge_key')
+                enriched.append({**row, 'judge_key': jkey,
+                                 'be_persona_id': _persona_id(pid_str) if pid_str else None})
             options['be_questions'] = enriched
         attitudes = self._attitudes(seated)
         if attitudes:
@@ -378,7 +417,7 @@ class TurnLogic:
         except ValueError as exc:
             raise SessionError('CONTEXT_LOAD_FAILED', str(exc)) from exc
         state = rounds.get_round(started['round_id'], self.owner)['state']
-        sat = [j for j in judges if not seated or j['key'] in seated]
+        sat = participant_judges if participant_judges else [j for j in judges if not seated or j['key'] in seated]
         total = sum(1 for q in state['questions'] if q.get('origin') != 'DYNAMIC')
         return started, sat, total
 
@@ -417,9 +456,13 @@ class TurnLogic:
             parent = be_contract.question_ref(rounds._question(state, question['parent_question_id']))
         purpose_type = question.get('purpose_type') if question.get('purpose_type') in be_contract.PURPOSE_TYPES else None
         delivery = _delivery(state, turn)
+        persona_map = state.get('persona_by_judge') or self.persona_by_judge
+        persona_id = persona_map.get(turn['judge_key'], self.persona_by_judge.get(turn['judge_key'], turn['judge_key']))
+        if turn['kind'] == 'QUESTION' and question.get('be_persona_id') is not None:
+            persona_id = question['be_persona_id']
         return OutgoingQuestion(
             turn_id=turn['id'], question_ref=be_contract.question_ref(question),
-            persona_id=self.persona_by_judge.get(turn['judge_key'], turn['judge_key']),
+            persona_id=persona_id,
             kind={'QUESTION': 'MAIN', 'FOLLOWUP': 'FOLLOWUP', 'INTERRUPTION': 'INTERRUPTION'}.get(turn['kind'], 'MAIN'),
             question_no=int(turn.get('question_no') or 1), text=_spoken(turn)[:300],
             parent_question_ref=parent, purpose_type=purpose_type if followup else None,

@@ -234,8 +234,14 @@ def _restore_be_evidence_refs(raw_refs) -> list[dict]:
 
 
 def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None,
-                    be_questions: list[dict] | None = None) -> list[dict]:
+                    be_questions: list[dict] | None = None,
+                    active_judges: list[dict] | None = None) -> list[dict]:
     raw_questions = analysis.get('questions') or []
+    alias_by_base: dict[str, list[str]] = {}
+    for judge in active_judges or []:
+        if isinstance(judge, dict) and judge.get('key'):
+            bkey = judge.get('base_judge_key') or judge['key']
+            alias_by_base.setdefault(bkey, []).append(judge['key'])
     if be_questions:
         from . import be_contract
         by_ref = {
@@ -257,6 +263,12 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             base['id'] = base.get('id') or ref or f'be-q-{be_qid or idx}'
             base['question_text'] = text
             base['be_question_id'] = be_qid
+            be_pid = row.get('be_persona_id')
+            if be_pid is None and row.get('personaId') is not None:
+                pid_text = str(row.get('personaId'))
+                be_pid = int(pid_text) if pid_text.isdigit() else pid_text
+            if be_pid is not None:
+                base['be_persona_id'] = be_pid
             if ref:
                 base['question_ref'] = ref
             if row.get('priority') is not None:
@@ -296,10 +308,16 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             continue
         item = copy.deepcopy(raw)
         item['criterion_key'] = str(item.get('criterion_key') or f"기타/{item['id']}")
-        experts = [key for key in item.get('expert_roles') or [] if key in judge_keys]
-        item['expert_roles'] = experts
+        expanded_experts: list[str] = []
+        for key in item.get('expert_roles') or []:
+            if key in judge_keys and key not in expanded_experts:
+                expanded_experts.append(key)
+            for alias in alias_by_base.get(key) or []:
+                if alias in judge_keys and alias not in expanded_experts:
+                    expanded_experts.append(alias)
+        item['expert_roles'] = expanded_experts
         if item.get('asker') not in judge_keys:
-            item['asker'] = experts[0] if experts else judge_keys[0]
+            item['asker'] = expanded_experts[0] if expanded_experts else judge_keys[0]
         try:
             item['priority'] = min(5, max(1, int(item.get('priority') or 3)))
         except (TypeError, ValueError):
@@ -1542,21 +1560,43 @@ def start_round(project_id: str, owner: str | None, options: dict | None = None)
         raise RoundConflict('심사위원 구성이 없어 연습을 시작할 수 없습니다. 제안서를 다시 분석해 주세요.')
     store = _store()
     store.ping()  # a configured Redis that is down fails here (503), never silently
-    judge_keys = [judge['key'] for judge in judges]
-    mode_state = modes.prepare_round(analysis, options)   # 실전(default) · 커스텀 · 연습; ValueError → 422
+    all_judge_keys = [judge['key'] for judge in judges]
+    participant_judges = [
+        copy.deepcopy(j) for j in ((options or {}).get('participant_judges') or [])
+        if isinstance(j, dict) and j.get('key')
+    ]
+    active_judges = participant_judges if participant_judges else copy.deepcopy(judges)
+    active_keys = [judge['key'] for judge in active_judges]
+    pool_judge_keys = list(dict.fromkeys([*all_judge_keys, *active_keys]))
+    pooled = _pool_questions(
+        analysis, pool_judge_keys, project_id, (options or {}).get('be_questions'),
+        active_judges=participant_judges or None,
+    )
+    if participant_judges:
+        effective_analysis = {**analysis, 'judges': active_judges, 'questions': pooled}
+    else:
+        effective_analysis = analysis
+    mode_state = modes.prepare_round(effective_analysis, options)   # 실전(default) · 커스텀 · 연습; ValueError → 422
+    persona_by_judge = dict((options or {}).get('persona_by_judge') or {})
+    for j in active_judges:
+        if j.get('persona_id') is not None:
+            persona_by_judge.setdefault(j['key'], j['persona_id'])
     previous = list_rounds(project_id, owner)
     round_id = str(uuid.uuid4())
     state = {'kind': 'round', 'round_id': round_id, 'project_id': project_id,
              'round_no': max([item['state'].get('round_no') or 0 for item in previous] or [0]) + 1,
              'status': 'IN_PROGRESS', 'started_at': _now(), 'ended_at': None, 'duration_sec': None,
              'time_limit_sec': TIME_LIMIT_SEC, 'end_reason': None,
-             'judges': copy.deepcopy(judges), 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
+             'judges': active_judges, 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
              'doc_namespace': analysis.get('doc_namespace'),
-             'questions': _pool_questions(analysis, judge_keys, project_id, (options or {}).get('be_questions')), 'question_status': {}, 'propagations': [],
+             'questions': pooled, 'question_status': {}, 'propagations': [],
              'pipeline': analysis.get('pipeline', 'legacy'), 'agent_followups': {},
              'failure_counts': {}, 'turns': [], 'current_turn_id': None, 'pending_return': None,
              'counts': {'questions': 0, 'followups': 0, 'interruptions': 0},
              'report_progress': 0, 'report_stage': None, 'report_error': None, 'turn_seq': 0, 'seq': 0,
+             **({'persona_by_judge': persona_by_judge} if persona_by_judge else {}),
+             **({'participant_persona_ids': [j['persona_id'] for j in active_judges if j.get('persona_id') is not None]}
+                if participant_judges else {}),
              **mode_state}
     state['questions'] = modes.filter_questions(state['questions'], mode_state)
     modes.remember(round_id, state)
