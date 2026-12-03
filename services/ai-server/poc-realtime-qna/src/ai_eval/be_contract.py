@@ -86,7 +86,7 @@ def evidence_ref(ref: dict, file_ids: dict[str, str] | None = None) -> dict:
     BE project_files ids when they differ (BE path); elementId is the doc.json element id, or the PoC locator."""
     locator = str(ref.get('locator') or ref.get('elementId') or 'unknown')
     file_id = str(ref.get('file_id') or ref.get('fileId') or '')
-    if ref.get('be_chunk_id'):          # BE 원문 근거(be_evidence): 이미 BE 파일 id
+    if ref.get('be_chunk_id') or ref.get('be_file_id'):  # BE 원문 근거: 이미 BE 파일 id
         file_ids = None
     out = {'fileId': (file_ids or {}).get(file_id, file_id) or 'unknown',
            'fileType': FILE_TYPE.get(str(ref.get('source_type') or ref.get('fileType') or '').upper(), 'ADDITIONAL'),

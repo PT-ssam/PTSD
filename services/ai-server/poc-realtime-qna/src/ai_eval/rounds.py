@@ -192,9 +192,56 @@ def public_judges(judges: list[dict]) -> list[dict]:
     return [{key: judge.get(key) for key in ('key', 'name', 'focus', 'base_role', 'item_keys', 'points')} for judge in judges]
 
 
+def _restore_be_evidence_refs(raw_refs) -> list[dict]:
+    """BE questions.metadata.meta.evidenceRefs(camelCase) → AI 내부 evidence_refs(snake_case) 복원."""
+    restored = []
+    for ref in raw_refs or []:
+        if not isinstance(ref, dict):
+            continue
+        quote = str(ref.get('quote') or '').strip()
+        if not quote:
+            continue
+        file_id = str(ref.get('file_id') or ref.get('fileId') or '').strip()
+        element_id = str(ref.get('element_id') or ref.get('elementId') or '').strip() or None
+        locator = str(ref.get('locator') or element_id or '').strip()
+        item: dict[str, Any] = {
+            'file_id': file_id,
+            'source_type': str(ref.get('source_type') or ref.get('fileType') or '').strip(),
+            'locator': locator,
+            'quote': quote,
+        }
+        if element_id is not None:
+            item['element_id'] = element_id
+        if ref.get('page') is not None:
+            item['page'] = ref.get('page')
+        logical_page = ref.get('logical_page') if ref.get('logical_page') is not None else ref.get('logicalPage')
+        if logical_page is not None:
+            item['logical_page'] = logical_page
+        if isinstance(ref.get('bbox'), list) and len(ref['bbox']) == 4:
+            item['bbox'] = list(ref['bbox'])
+        char_start = ref.get('char_start') if ref.get('char_start') is not None else ref.get('charStart')
+        char_end = ref.get('char_end') if ref.get('char_end') is not None else ref.get('charEnd')
+        if char_start is not None:
+            item['char_start'] = char_start
+        if char_end is not None:
+            item['char_end'] = char_end
+        if ref.get('section'):
+            item['section'] = str(ref['section'])
+        if file_id and (ref.get('fileId') is not None or ref.get('be_file_id')):
+            item['be_file_id'] = True
+        restored.append(item)
+    return restored
+
+
 def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | None = None,
-                    be_questions: list[dict] | None = None) -> list[dict]:
+                    be_questions: list[dict] | None = None,
+                    active_judges: list[dict] | None = None) -> list[dict]:
     raw_questions = analysis.get('questions') or []
+    alias_by_base: dict[str, list[str]] = {}
+    for judge in active_judges or []:
+        if isinstance(judge, dict) and judge.get('key'):
+            bkey = judge.get('base_judge_key') or judge['key']
+            alias_by_base.setdefault(bkey, []).append(judge['key'])
     if be_questions:
         from . import be_contract
         by_ref = {
@@ -209,22 +256,45 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             if not text:
                 continue
             meta = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+            nested = meta.get('meta') if isinstance(meta.get('meta'), dict) else {}
             ref = str(meta.get('questionRef') or '').strip()
             base = copy.deepcopy(by_ref[ref]) if ref and ref in by_ref else {}
             be_qid = str(row.get('questionId')) if row.get('questionId') is not None else None
             base['id'] = base.get('id') or ref or f'be-q-{be_qid or idx}'
             base['question_text'] = text
             base['be_question_id'] = be_qid
+            be_pid = row.get('be_persona_id')
+            if be_pid is None and row.get('personaId') is not None:
+                pid_text = str(row.get('personaId'))
+                be_pid = int(pid_text) if pid_text.isdigit() else pid_text
+            if be_pid is not None:
+                base['be_persona_id'] = be_pid
             if ref:
                 base['question_ref'] = ref
             if row.get('priority') is not None:
                 base['priority'] = row['priority']
-            jkey = row.get('judge_key') or meta.get('judgeKey')
+            item_key = base.get('item_key') or meta.get('itemKey') or nested.get('itemKey')
+            if isinstance(item_key, str) and item_key.strip():
+                base['item_key'] = item_key.strip()
+            criterion_key = base.get('criterion_key') or meta.get('criterionKey') or nested.get('criterionKey')
+            if isinstance(criterion_key, str) and criterion_key.strip():
+                base['criterion_key'] = criterion_key.strip()
+            crosswalk_id = base.get('crosswalk_id') or meta.get('crosswalkId') or nested.get('crosswalkId')
+            if isinstance(crosswalk_id, str) and crosswalk_id.strip():
+                base['crosswalk_id'] = crosswalk_id.strip()
+            if not base.get('gap') and isinstance(nested.get('gap'), dict):
+                base['gap'] = copy.deepcopy(nested['gap'])
+            jkey = row.get('judge_key') or meta.get('judgeKey') or nested.get('judgeKey')
             if jkey and jkey in judge_keys:
                 base['asker'] = jkey
                 if jkey not in (base.get('expert_roles') or []):
                     base['expert_roles'] = [jkey, *(base.get('expert_roles') or [])]
-            if not evidence4(base.get('evidence_refs')):
+            raw_ev = nested.get('evidenceRefs') or meta.get('evidenceRefs') or meta.get('evidence')
+            restored_ev = _restore_be_evidence_refs(raw_ev)
+            if restored_ev:
+                # 같은 questionRef가 기존 analysis 풀에 있더라도 BE에 저장된 검증 근거(fileId·elementId·page)를 우선한다.
+                base['evidence_refs'] = restored_ev
+            elif not evidence4(base.get('evidence_refs')):
                 base['evidence_refs'] = [{'source': 'be_questions', 'quote': text[:120]}]
             merged.append(base)
         raw_questions = merged
@@ -238,10 +308,16 @@ def _pool_questions(analysis: dict, judge_keys: list[str], project_id: str | Non
             continue
         item = copy.deepcopy(raw)
         item['criterion_key'] = str(item.get('criterion_key') or f"기타/{item['id']}")
-        experts = [key for key in item.get('expert_roles') or [] if key in judge_keys]
-        item['expert_roles'] = experts
+        expanded_experts: list[str] = []
+        for key in item.get('expert_roles') or []:
+            if key in judge_keys and key not in expanded_experts:
+                expanded_experts.append(key)
+            for alias in alias_by_base.get(key) or []:
+                if alias in judge_keys and alias not in expanded_experts:
+                    expanded_experts.append(alias)
+        item['expert_roles'] = expanded_experts
         if item.get('asker') not in judge_keys:
-            item['asker'] = experts[0] if experts else judge_keys[0]
+            item['asker'] = expanded_experts[0] if expanded_experts else judge_keys[0]
         try:
             item['priority'] = min(5, max(1, int(item.get('priority') or 3)))
         except (TypeError, ValueError):
@@ -1484,21 +1560,43 @@ def start_round(project_id: str, owner: str | None, options: dict | None = None)
         raise RoundConflict('심사위원 구성이 없어 연습을 시작할 수 없습니다. 제안서를 다시 분석해 주세요.')
     store = _store()
     store.ping()  # a configured Redis that is down fails here (503), never silently
-    judge_keys = [judge['key'] for judge in judges]
-    mode_state = modes.prepare_round(analysis, options)   # 실전(default) · 커스텀 · 연습; ValueError → 422
+    all_judge_keys = [judge['key'] for judge in judges]
+    participant_judges = [
+        copy.deepcopy(j) for j in ((options or {}).get('participant_judges') or [])
+        if isinstance(j, dict) and j.get('key')
+    ]
+    active_judges = participant_judges if participant_judges else copy.deepcopy(judges)
+    active_keys = [judge['key'] for judge in active_judges]
+    pool_judge_keys = list(dict.fromkeys([*all_judge_keys, *active_keys]))
+    pooled = _pool_questions(
+        analysis, pool_judge_keys, project_id, (options or {}).get('be_questions'),
+        active_judges=participant_judges or None,
+    )
+    if participant_judges:
+        effective_analysis = {**analysis, 'judges': active_judges, 'questions': pooled}
+    else:
+        effective_analysis = analysis
+    mode_state = modes.prepare_round(effective_analysis, options)   # 실전(default) · 커스텀 · 연습; ValueError → 422
+    persona_by_judge = dict((options or {}).get('persona_by_judge') or {})
+    for j in active_judges:
+        if j.get('persona_id') is not None:
+            persona_by_judge.setdefault(j['key'], j['persona_id'])
     previous = list_rounds(project_id, owner)
     round_id = str(uuid.uuid4())
     state = {'kind': 'round', 'round_id': round_id, 'project_id': project_id,
              'round_no': max([item['state'].get('round_no') or 0 for item in previous] or [0]) + 1,
              'status': 'IN_PROGRESS', 'started_at': _now(), 'ended_at': None, 'duration_sec': None,
              'time_limit_sec': TIME_LIMIT_SEC, 'end_reason': None,
-             'judges': copy.deepcopy(judges), 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
+             'judges': active_judges, 'evaluation_items': copy.deepcopy(analysis.get('evaluation_items') or []),
              'doc_namespace': analysis.get('doc_namespace'),
-             'questions': _pool_questions(analysis, judge_keys, project_id, (options or {}).get('be_questions')), 'question_status': {}, 'propagations': [],
+             'questions': pooled, 'question_status': {}, 'propagations': [],
              'pipeline': analysis.get('pipeline', 'legacy'), 'agent_followups': {},
              'failure_counts': {}, 'turns': [], 'current_turn_id': None, 'pending_return': None,
              'counts': {'questions': 0, 'followups': 0, 'interruptions': 0},
              'report_progress': 0, 'report_stage': None, 'report_error': None, 'turn_seq': 0, 'seq': 0,
+             **({'persona_by_judge': persona_by_judge} if persona_by_judge else {}),
+             **({'participant_persona_ids': [j['persona_id'] for j in active_judges if j.get('persona_id') is not None]}
+                if participant_judges else {}),
              **mode_state}
     state['questions'] = modes.filter_questions(state['questions'], mode_state)
     modes.remember(round_id, state)

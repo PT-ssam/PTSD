@@ -467,9 +467,9 @@ class RoundApiTest(unittest.TestCase):
         self.assertEqual(q2['interruption_count'], 1)
         self.assertEqual([e['kind'] for e in q2['thread']], ['QUESTION', 'ANSWER', 'INTERRUPTION', 'ANSWER', 'ANSWER'])
         accuracy = q2['scores']['accuracy']
-        # 06 D1(전문가 보호 기본 off): 5명이면 최저 J1·최고 J5를 1개씩 제외. 이유는 평균에 가장 가까운 J3의 것.
+        # 전원 단순 평균: 제외·보호 없이 5명 전원 평균 (1+2+3+4+5)/5 = 3. 이유는 평균에 가장 가까운 J3의 것.
         self.assertEqual(accuracy['by_judge'], {'J1': 1, 'J2': 2, 'J3': 3, 'J4': 4, 'J5': 5})
-        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), (['J1', 'J5'], [], 3))
+        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), ([], [], 3))
         self.assertEqual(accuracy['reason'], 'J3 accuracy 이유')
         self.assertEqual(q2['audit'], {'status': 'PASSED', 'revisions': 0})
         self.assertEqual(q2['title'], '망분리 LLM 호출 경로')
@@ -846,21 +846,21 @@ class RoundApiTest(unittest.TestCase):
         accuracy = report['questions'][0]['scores']['accuracy']
         self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), ([], [], 7))   # 35/5=7
 
-    def test_ten_point_integer_scores_default_trims_expert(self):
-        # 06 D1 기본(보호 off): 전문가 J2의 최고점 10도 제외 대상 → 제외 J1(3)·J2(10), (6+7+9)/3=7.33 → 7
+    def test_ten_point_integer_scores_default_uses_plain_mean(self):
+        # 전원 단순 평균: 제외·보호 없이 (3+10+6+7+9)/5 = 7.0 → 7
         _, report = self.run_round({'accuracy': {'J1': 3, 'J2': 10, 'J3': 6, 'J4': 7, 'J5': 9}})
         accuracy = report['questions'][0]['scores']['accuracy']
-        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), (['J1', 'J2'], [], 7))
+        self.assertEqual((accuracy['excluded'], accuracy['protected'], accuracy['avg']), ([], [], 7))
 
     @patch.dict(os.environ, {'PTSSAM_SCORE_EXPERT_GUARD': 'on'})
-    def test_ten_point_integer_scores_keep_expert_protection(self):
-        # PTSSAM_SCORE_EXPERT_GUARD=on: asker/expert J2 gives the top score 10; trimmed are the extreme NON-experts J1 (3) and J5 (9).
+    def test_ten_point_integer_scores_plain_mean_keeps_integer_reporting(self):
+        # 전원 단순 평균 정책(PTSD-283): 제외·보호 없이 (3+10+6+7+9)/5 = 7.0 → 7, 정수 반올림·표시 유지
         _, report = self.run_round({'accuracy': {'J1': 3, 'J2': 10, 'J3': 6, 'J4': 7, 'J5': 9}})
         accuracy = report['questions'][0]['scores']['accuracy']
-        self.assertEqual((accuracy['excluded'], accuracy['protected']), (['J1', 'J5'], ['J2']))
-        self.assertEqual(accuracy['avg'], 8)                          # (10 + 6 + 7) / 3 = 7.67 → 8
+        self.assertEqual((accuracy['excluded'], accuracy['protected']), ([], []))
+        self.assertEqual(accuracy['avg'], 7)
         self.assertIsInstance(accuracy['avg'], int)
-        self.assertEqual(report['questions'][0]['avg']['accuracy'], 8)
+        self.assertEqual(report['questions'][0]['avg']['accuracy'], 7)
         self.assertIsInstance(report['indicators']['accuracy']['avg'], int)
         self.assertTrue(all(isinstance(row[ind], int) for row in report['item_table'] if row['question_count']
                             for ind in INDICATORS))
@@ -915,17 +915,17 @@ class RoundApiTest(unittest.TestCase):
         self.assertEqual(indicators['accuracy']['avg'], 6)
 
     def test_tied_integer_indicators_pick_the_first_in_order_everywhere(self):
-        # logic and persuasion both show 3; exact means are logic 3.33 > persuasion 2.67 (the old exact
+        # logic and persuasion both show 4; exact means are logic 4.0 > persuasion 3.6 (the old exact
         # tie-break picked persuasion; the displayed integers tie, so the fixed order picks logic).
         rid, report = self.run_round({'accuracy': 8, 'attitude': 8,
                                       'logic': {'J1': 1, 'J2': 3, 'J3': 4, 'J4': 3, 'J5': 9},
                                       'persuasion': {'J1': 1, 'J2': 3, 'J3': 3, 'J4': 2, 'J5': 9}})
-        self.assertEqual((report['indicators']['logic']['avg'], report['indicators']['persuasion']['avg']), (3, 3))
+        self.assertEqual((report['indicators']['logic']['avg'], report['indicators']['persuasion']['avg']), (4, 4))
         self.assertEqual(report['lowest_indicator'], 'logic')
         board = self.a.get(f'/api/proposals/{self.project_id}/dashboard').json()
         self.assertEqual(board['rounds'][0]['lowest'], 'logic')
         latest = round_reports.proposal_latest_summary(self.project_id, self.owner)
-        self.assertEqual((latest['lowest']['key'], latest['lowest']['value']), ('logic', 3))
+        self.assertEqual((latest['lowest']['key'], latest['lowest']['value']), ('logic', 4))
 
     def test_legacy_five_point_report_is_converted_on_read(self):
         rid1, _ = self.run_round({'accuracy': 6, 'logic': 6, 'persuasion': 6, 'attitude': 6})
