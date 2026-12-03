@@ -1857,10 +1857,7 @@ def answered_count(state: dict) -> int:
 def pause_round(round_id: str, owner: str | None, *, elapsed_sec: float) -> None:
     """일시정지 시점의 누적 진행 시간(초)을 라운드 상태에 기록해 종료 시 정지 시간이 합산되지 않게 한다."""
     with round_lock(round_id):
-        row = get_round(round_id, owner)
-        if row is None or row['state'].get('status') != 'IN_PROGRESS':
-            return
-        state = row['state']
+        state = _require_active(get_round(round_id, owner))
         state['accumulated_elapsed_sec'] = round(max(0.0, float(elapsed_sec or 0.0)), 1)
         state['paused_at'] = _now()
         state['resumed_at'] = None
@@ -1870,10 +1867,7 @@ def pause_round(round_id: str, owner: str | None, *, elapsed_sec: float) -> None
 def resume_round(round_id: str, owner: str | None, *, elapsed_sec: float | None = None) -> None:
     """이어하기 시점의 누적 진행 시간(초)과 재개 시각을 라운드 상태에 기록한다."""
     with round_lock(round_id):
-        row = get_round(round_id, owner)
-        if row is None or row['state'].get('status') != 'IN_PROGRESS':
-            return
-        state = row['state']
+        state = _require_active(get_round(round_id, owner))
         if elapsed_sec is not None:
             state['accumulated_elapsed_sec'] = round(max(0.0, float(elapsed_sec)), 1)
         state['paused_at'] = None

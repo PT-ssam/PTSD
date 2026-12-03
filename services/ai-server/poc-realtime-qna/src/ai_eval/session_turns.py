@@ -270,11 +270,11 @@ class TurnLogic:
     async def on_session_pause(self, *, elapsed_sec: int = 0, voices: dict | None = None) -> dict:
         if self.round_id is None:
             raise RuntimeError('진행 중인 라운드가 없습니다.')
-        self.ended = True
         accumulated = max(0, int(elapsed_sec))
+        await asyncio.to_thread(rounds.pause_round, self.round_id, self.owner, elapsed_sec=accumulated)
+        self.ended = True
         self._base_elapsed_sec = float(accumulated)
         self._segment_started_at = None
-        await asyncio.to_thread(rounds.pause_round, self.round_id, self.owner, elapsed_sec=accumulated)
         return {
             'roundId': self.round_id,
             'projectId': self.project_id,
@@ -293,9 +293,8 @@ class TurnLogic:
         round_id = str(snapshot.get('roundId') or '').strip()
         if not round_id:
             raise ValueError('체크포인트에 roundId가 없습니다.')
-        row = await asyncio.to_thread(rounds.get_round, round_id, self.owner)
-        if not row:
-            raise LookupError(f'라운드 {round_id} 를 찾을 수 없습니다.')
+        resumed_elapsed = max(0, int(snapshot.get('elapsedSec') or 0))
+        await asyncio.to_thread(rounds.resume_round, round_id, self.owner, elapsed_sec=resumed_elapsed)
         self.ctx = ctx
         self.round_id = round_id
         self.project_id = str(snapshot.get('projectId') or '') or None
@@ -304,11 +303,9 @@ class TurnLogic:
         self._followups_asked = int(snapshot.get('followupsAsked') or 0)
         self._asked_turns = list(snapshot.get('askedTurns') or [])
         self._personas_payload = list(snapshot.get('personas') or [])
-        resumed_elapsed = max(0, int(snapshot.get('elapsedSec') or 0))
         self._base_elapsed_sec = float(resumed_elapsed)
         self._segment_started_at = time.monotonic()
         self.ended = False
-        await asyncio.to_thread(rounds.resume_round, self.round_id, self.owner, elapsed_sec=resumed_elapsed)
         if self.project_id:
             be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
             self._spawn(self._load_stt_keyterms())
