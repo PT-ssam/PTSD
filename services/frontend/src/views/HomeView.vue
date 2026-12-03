@@ -4,7 +4,7 @@
   <AppShell :side="false" @add="openAdd()">
     <div class="hm-wrap">
     <!-- 좌측: 내 제안(제안이 많아지면 이 상자 안만 스크롤) + 그 아래 '자주 하는 실수' -->
-    <div class="hm-left" :class="{ habit: habitList.length }">
+    <div class="hm-left" :class="{ habit: habitCount }">
     <section class="hm-box">
       <header class="hm-hd">
         <div>
@@ -86,11 +86,16 @@
 
     <!-- 자주 하는 실수: 최근 10회차(제안 상관없이)에서 되풀이되는 약점. 많이 나온 순서로 최대 3개 -->
     <!-- 자주 하는 실수: 결과가 나온 기록이 있을 때만 (없으면 상자 자체가 없음). 많이 나온 순으로 3개. 높이는 최근 기록 상자와 같게 고정 -->
-    <section v-if="habitList.length" class="hm-habit">
-      <div class="hm-ch"><b>자주 하는 실수</b><small>최근 10회차 기준</small></div>
-      <ul v-if="habitList.length">
+    <!-- 결과가 나온 회차가 있으면 상자는 보이고, 비율은 회차가 HABIT_MIN개 이상 쌓였을 때부터 (1회차 100% 같은 숫자는 의미가 없어서).
+         기준 표기는 '회차 N개'로 ('최근 10회차'는 10번째 회차로 읽힐 수 있음) -->
+    <section v-if="habitCount" class="hm-habit">
+      <div class="hm-ch"><b>자주 하는 실수</b><small>{{ habitCount >= HABIT_N ? `최근 회차 ${HABIT_N}개 기준` : `지금까지 회차 ${habitCount}개 기준` }}</small></div>
+      <p v-if="habitCount < HABIT_MIN" class="hb-none">회차가 {{ HABIT_MIN }}개 이상 쌓이면 되풀이되는 실수를 보여 드립니다. (지금 {{ habitCount }}개)</p>
+      <p v-else-if="!habitList.length" class="hb-none">아직 되풀이되는 실수가 없습니다.</p>
+      <ul v-else>
         <li v-for="h in habitList" :key="h.k">
-          <div class="hb-top"><em>{{ Math.round(h.rate * 100) }}<small>%</small></em><small class="of">질문 {{ h.n }}/{{ h.of }}</small></div>
+          <!-- 비율(%) 대신 실제 개수 '질문 17/17': 회차가 적을 때 '100%'보다 가늠하기 쉬움 -->
+          <div class="hb-top"><small class="of">질문</small><em>{{ h.n }}<small>/{{ h.of }}</small></em></div>
           <b>{{ h.t }}</b><span>{{ h.tip }}</span>
         </li>
       </ul>
@@ -143,6 +148,8 @@ import { LIVE } from '../lib/mode'
 import { loadProjects, pollHomeProjects } from '../lib/store'
 import { sessionResult, avgScore } from '../lib/scoring'
 import { habits } from '../lib/habits'
+import { mapServerReport } from '../lib/sessionReportData'
+import { projects as projectApi } from '../lib/api'
 import { METRICS } from '../lib/templates'
 import { reportLocation } from '../lib/homeReports'
 import AppShell from '../components/AppShell.vue'
@@ -256,9 +263,33 @@ const recent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((
 
 // 자주 하는 실수: 최근 10회차
 const HABIT_N = 10
+const HABIT_MIN = 3 // 이보다 적으면 비율을 보여 주지 않음
 const habitSessions = computed(() => store.proposals.flatMap((p) => (p.live ? [] : p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s }))))
   .sort((a, b) => b.s.at - a.s.at).slice(0, HABIT_N))
-const habitList = computed(() => habits(habitSessions.value.map(({ p, s }) => sessionResult(p, s.no)), METRICS).slice(0, 3))
+// 실서버: 회차가 있는 제안마다 회차 보고서를 받아(제안별 최근 회차가 바뀔 때만 다시 받음) 완료 시각 순 최근 10회차
+const liveHabit = ref([])
+const liveHabitCache = new Map()
+watch(() => (LIVE ? store.proposals.filter((p) => p.live && p.latestScore).map((p) => `${p.id}:${p.latestScore.sessionId}`).join(',') : ''), async (key, _, onCleanup) => {
+  if (!key) { liveHabit.value = []; return }
+  let active = true
+  onCleanup(() => { active = false })
+  const lists = await Promise.all(key.split(',').map(async (k) => {
+    if (liveHabitCache.has(k)) return liveHabitCache.get(k)
+    try {
+      const data = await projectApi.dashboardOverview(k.split(':')[0])
+      const list = (data?.sessions || []).filter((x) => x.report).map((x) => {
+        const rep = mapServerReport({ status: 'EVALUATED', report: x.report, bookmarkedQuestionRefs: [] })
+        return { at: Date.parse(x.completedAt || x.endedAt || x.startedAt) || 0, questions: rep.ordered.map((q) => ({ scores: q.scores, tail: q.tails.length > 0 })) }
+      })
+      liveHabitCache.set(k, list)
+      return list
+    } catch { return [] } // 못 받은 제안은 빼고 계산 (다음 변경 때 다시 시도)
+  }))
+  if (active) liveHabit.value = lists.flat().sort((a, b) => b.at - a.at).slice(0, HABIT_N)
+}, { immediate: true })
+const habitResults = computed(() => (LIVE ? liveHabit.value : habitSessions.value.map(({ p, s }) => sessionResult(p, s.no))))
+const habitCount = computed(() => habitResults.value.length)
+const habitList = computed(() => habits(habitResults.value, METRICS).slice(0, 3))
 
 async function doRemove() {
   const { id, name: n } = removing.value
@@ -355,15 +386,18 @@ async function doRemove() {
 .hm-habit .hm-ch { justify-content: flex-start; gap: 10px; margin-bottom: 6px }
 .hm-habit .hm-ch small { font-size: 12px; color: var(--ink3) }
 /* 세 칸을 나란히 (가로로 길게 늘어지지 않게) */
-.hm-habit ul { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px }
-.hm-habit li { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line) }
-.hm-habit .hb-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.hm-habit ul { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto auto auto; column-gap: 12px }
+.hm-habit .hb-none { margin: 6px 0 14px; font-size: 13px; color: var(--ink3) }
+.hm-habit li { grid-row: span 3; display: grid; grid-template-rows: subgrid; row-gap: 6px; align-content: start; padding: 12px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line) }
+.hm-habit .hb-top { display: flex; align-items: baseline; gap: 6px }
 .hm-habit li em { font-style: normal; font-size: 22px; font-weight: 800; color: var(--bad); font-variant-numeric: tabular-nums; line-height: 1 }
-.hm-habit li em small { font-size: 13px; font-weight: 700; margin-left: 1px }
+.hm-habit li em small { font-size: 13px; font-weight: 700; margin-left: 1px; color: var(--ink3) } /* '/전체'는 회색, 받은 개수만 빨강 */
 .hm-habit li b { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.45; word-break: keep-all }
 .hm-habit li span { font-size: 12px; line-height: 1.45; color: var(--ink3); word-break: keep-all }
-.hm-habit li .of { font-size: 11.5px; color: var(--ink3); white-space: nowrap }
-@media (max-width: 900px) { .hm-habit ul { grid-template-columns: 1fr } }
+:global([data-theme=dark] .hm-habit li span) { color: var(--ink2) } /* 다크: 도움말이 너무 흐려 한 단계 밝게 */
+.hm-habit li .of { font-size: 12px; font-weight: 600; color: var(--ink2); white-space: nowrap }
+/* 세 칸의 숫자 · 제목 · 도움말이 같은 줄에 오도록 줄을 함께 씀(subgrid) */
+@media (max-width: 900px) { .hm-habit ul { grid-template-columns: 1fr; grid-template-rows: none; row-gap: 12px } .hm-habit li { grid-row: auto; display: flex; flex-direction: column } }
 .hm-habit .hm-empty2 { padding: 18px 0 14px }
 @media (max-width: 900px) {
   .hm-q { width: 150px }
