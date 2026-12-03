@@ -633,6 +633,48 @@ def _coach_thread(gateway, thread: dict, judges: list[dict], items: dict[str, di
     return coaching_result(current, verdict.status.value, verdict.reason, revision, evidence)
 
 
+_RICH_EVIDENCE_KEYS = (
+    'element_id', 'page', 'logical_page', 'bbox', 'char_start', 'char_end',
+    'source_type', 'be_chunk_id', 'be_file_id', 'file_name',
+)
+
+
+def _rehydrate_evidence(picked: list[dict], pool: list[dict]) -> list[dict]:
+    """코칭 LLM이 4키(file_id, source_type, locator, quote)로 반환한 근거에 원본 pool의 위치 메타를 복원한다."""
+    by_exact: dict[tuple, dict] = {}
+    by_flq: dict[tuple, dict] = {}
+    by_fq: dict[tuple, list[dict]] = {}
+    for ref in pool or []:
+        if not isinstance(ref, dict):
+            continue
+        exact = tuple(str(ref.get(k) or '') for k in R.EVIDENCE_KEYS)
+        flq = (str(ref.get('file_id') or ''), str(ref.get('locator') or ''), str(ref.get('quote') or ''))
+        fq = (str(ref.get('file_id') or ''), str(ref.get('quote') or ''))
+        by_exact.setdefault(exact, ref)
+        by_flq.setdefault(flq, ref)
+        by_fq.setdefault(fq, []).append(ref)
+
+    out = []
+    for ref in picked or []:
+        if not isinstance(ref, dict):
+            continue
+        exact = tuple(str(ref.get(k) or '') for k in R.EVIDENCE_KEYS)
+        flq = (str(ref.get('file_id') or ''), str(ref.get('locator') or ''), str(ref.get('quote') or ''))
+        fq = (str(ref.get('file_id') or ''), str(ref.get('quote') or ''))
+        source = by_exact.get(exact) or by_flq.get(flq)
+        if source is None:
+            candidates = by_fq.get(fq) or []
+            if len(candidates) == 1:
+                source = candidates[0]
+        merged = dict(ref)
+        if source is not None:
+            for k in (*_RICH_EVIDENCE_KEYS, 'section'):
+                if merged.get(k) is None and source.get(k) is not None:
+                    merged[k] = source[k]
+        out.append(merged)
+    return out
+
+
 def _evidence_out(refs: list[dict], names: dict[str, str], project_id: str | None = None) -> list[dict]:
     def section(ref):
         if ref.get('section') or not project_id or not ref.get('file_id'):
@@ -640,10 +682,20 @@ def _evidence_out(refs: list[dict], names: dict[str, str], project_id: str | Non
         from .proposals import evidence_section  # lazy: proposals imports round_reports for list summaries
         return evidence_section(project_id, str(ref['file_id']), str(ref.get('locator') or ''))
     # BE 청크의 fileId와 위치는 이미 원본 ID 기준이다.
-    return [dict(ref) if ref.get('be_chunk_id') is not None else
-            {'file_id': ref.get('file_id'), 'file_name': names.get(str(ref.get('file_id'))) or ref.get('file_name'),
-             'locator': ref.get('locator'), 'section': section(ref), 'quote': ref.get('quote')}
-            for ref in refs]
+    out = []
+    for ref in refs:
+        if ref.get('be_chunk_id') is not None:
+            out.append(dict(ref))
+            continue
+        item = {'file_id': ref.get('file_id'), 'file_name': names.get(str(ref.get('file_id'))) or ref.get('file_name'),
+                'locator': ref.get('locator'), 'section': section(ref), 'quote': ref.get('quote')}
+        for k in _RICH_EVIDENCE_KEYS:
+            if k == 'source_type' and not ref.get('be_file_id'):
+                continue
+            if k not in item and ref.get(k) is not None:
+                item[k] = ref[k]
+        out.append(item)
+    return out
 
 
 # ---------------------------------------------------------------- aggregation
@@ -829,8 +881,10 @@ def compose_report(ctx: dict, owner: str | None, results: dict[str, dict]) -> di
         result, coaching = results[root['id']]['scored'], results[root['id']]['coaching']
         kinds = [turn['kind'] for turn in thread['turns']]
         detail = root['criterion_key'].split('/', 1)[-1].strip()
-        evidence_refs = coaching['evidence_refs'] or [ref for ref in ctx['evidence'][root['id']]
-                                                      if ref in (root.get('evidence_refs') or [])][:3]
+        evidence_refs = (_rehydrate_evidence(coaching['evidence_refs'], ctx['evidence'][root['id']])
+                         if coaching['evidence_refs']
+                         else [ref for ref in ctx['evidence'][root['id']]
+                               if ref in (root.get('evidence_refs') or [])][:3])
         questions.append({
             'question_id': root['id'], 'no': thread['no'], 'title': coaching['title'] or detail,
             'judge_key': root['asker'], 'item_key': root.get('item_key') if root.get('item_key') in items else None,

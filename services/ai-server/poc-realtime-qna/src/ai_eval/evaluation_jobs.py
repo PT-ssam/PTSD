@@ -234,7 +234,7 @@ def _evidence(refs: list[dict], file_ids: dict[str, str], kinds: dict[str, str])
         if not isinstance(ref, dict) or not ref.get('quote'):
             continue
         source = ref.get('source_type') or kinds.get(str(ref.get('file_id')))
-        id_map = None if ref.get('be_chunk_id') is not None else file_ids
+        id_map = None if (ref.get('be_chunk_id') is not None or ref.get('be_file_id')) else file_ids
         out.append(be_contract.evidence_ref({**ref, 'source_type': source}, id_map))
     return out
 
