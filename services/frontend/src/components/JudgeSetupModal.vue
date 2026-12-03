@@ -10,8 +10,8 @@
       <b>심사위원 <em>{{ panel.length }}/{{ MAX_JUDGES }}인</em></b>
       <div class="js-tools">
         <button class="btn sm" @click="hist = true"><Icon n="history" :s="14" />구성 불러오기</button>
-        <!-- 지금 구성을 라이브러리에 저장(회사 안 공유). 목업 시안 -->
-        <div v-if="!LIVE" class="js-savew" @click.stop>
+        <!-- 지금 구성을 라이브러리에 저장. 실서버도 서버 API 전까지는 이 브라우저에만 저장(화면용) -->
+        <div class="js-savew" @click.stop>
           <button class="btn sm" :class="{ on: saveOpen }" :disabled="!!blocked" @click="openSave"><Icon n="bookmark" :s="14" />구성 저장</button>
           <form v-if="saveOpen" class="js-save" @submit.prevent="saveLib">
             <label class="js-sl">구성 이름<input ref="saveName" v-model="sv.name" maxlength="30" placeholder="예: 공공 SI 기술 중심" /></label>

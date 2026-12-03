@@ -1,5 +1,5 @@
 <!-- 심사위원 구성 불러오기: 기록(이 제안 회차) · 내 구성 · 공유 구성(회사 사람들이 저장한 구성)을 탭으로.
-     불러오면 지금 심사위원 설정에 복사됨(원본은 그대로). 내가 만든 구성만 지울 수 있음.
+     불러오면 지금 심사위원 설정에 복사됨(원본은 그대로). 내가 만든 구성만 지울 수 있고, 지워도 내 구성에서만 빠짐(공유 구성에는 남음).
      같은 분야 위원은 한 칩으로 묶어 '재무 2'처럼 보여 줌(마우스를 올리면 세부분야 · 직책). 목업 시안: 공유 API 연결 전 -->
 <template>
   <Modal title="심사위원 구성 불러오기" :sub="p.name" icon="users" :width="980" body-class="jfix" @close="emit('closeAll')"><!-- X: 설정 창까지 모두 닫기 / 이전: 심사위원 설정으로 -->
@@ -28,7 +28,7 @@
           </span>
         </div>
         <!-- 지우기 확인: 화면 전체 창 대신 그 줄 안에 작게 -->
-        <div v-if="dropping === k.id" class="pl-warn"><span>'{{ k.name }}'을(를) 지울까요? 다른 사람들도 더 이상 불러올 수 없습니다.</span>
+        <div v-if="dropping === k.id" class="pl-warn"><span>'{{ k.name }}'을(를) 내 구성에서 지울까요? 이미 공유된 구성이라 다른 사람의 공유 구성에는 그대로 남습니다.</span>
           <button class="btn sm" @click="dropping = null">취소</button><button class="btn sm redf" @click="drop(k)">지우기</button></div>
         <!-- 분야별로 묶은 위원: 얼굴(겹쳐서) · 분야 · 인원 · 우호도 점 -->
         <ul class="pl-js">
@@ -55,6 +55,8 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { fmtMD, libraryFor, deleteFromLibrary, store, toast, sessLabel } from '../lib/store'
+import { projects as projectApi } from '../lib/api'
+import { seatFromServer } from '../lib/livePanel'
 import { MODES, affinityOf, faceSvg } from '../lib/panel'
 import Modal from './Modal.vue'
 import SelectBox from './SelectBox.vue'
@@ -66,12 +68,29 @@ const emit = defineEmits(['close', 'closeAll', 'load'])
 const TABS = [{ v: 'history', t: '기록' }, { v: 'mine', t: '내 구성' }, { v: 'shared', t: '공유 구성' }]
 const SORTS = [{ v: 'recent', t: '최근 순' }, { v: 'name', t: '제안 이름 순' }, { v: 'size', t: '인원 많은 순' }]
 const EMPTY = { history: '아직 심사 기록이 없습니다.', mine: '저장한 구성이 없습니다.', shared: '공유된 구성이 없습니다.' }
-const tab = ref(props.p.sessions?.length ? 'history' : 'shared')
+const tab = ref((props.p.live ? props.p.sessionCount > 0 : props.p.sessions?.length) ? 'history' : 'shared')
 const q = ref('')
 const sort = ref('recent')
 const dropping = ref(null)
 // 이 제안 기록: 회차마다 한 줄(연습 3회차 · 실전 1회차 …). 숫자 = 이 제안에서 한 회차 수
-const history = computed(() => (props.p.sessions || []).map((s) => ({ id: 's' + s.no, mode: s.mode || 'practice', seq: s.seq || s.no, from: sessLabel(s), at: s.at, panel: s.setup?.full || s.setup?.panel || [] })).filter((k) => k.panel.length))
+// 실서버: 제안 목록에 회차가 안 오므로 종합 API(dashboard-overview)의 회차별 참여 위원으로 채움
+const liveHistory = ref([])
+if (props.p.live && props.p.sessionCount > 0) {
+  projectApi.dashboardOverview(props.p.id).then((data) => {
+    liveHistory.value = (data?.sessions || []).map((x) => {
+      const joined = new Set((x.participantPersonaIds || []).map(String))
+      const seats = (x.personas || []).map(seatFromServer)
+      const mode = String(x.mode).toUpperCase() === 'REAL' ? 'real' : 'practice'
+      const seq = Number(x.roundNumber) || 1
+      return {
+        id: 's' + x.sessionId, mode, seq, from: `${MODES[mode].label} ${seq}회차`,
+        at: Date.parse(x.startedAt || x.completedAt || x.endedAt) || 0,
+        panel: joined.size ? seats.filter((j) => joined.has(String(j.personaId))) : seats,
+      }
+    }).filter((k) => k.panel.length)
+  }).catch(() => toast('지난 회차 구성을 불러오지 못했습니다.'))
+}
+const history = computed(() => props.p.live ? liveHistory.value : (props.p.sessions || []).map((s) => ({ id: 's' + s.no, mode: s.mode || 'practice', seq: s.seq || s.no, from: sessLabel(s), at: s.at, panel: s.setup?.full || s.setup?.panel || [] })).filter((k) => k.panel.length))
 const all = (t) => (t === 'history' ? history.value : libraryFor(t))
 // 내 구성: 이름으로만 / 공유 구성: 이름 또는 만든 사람
 const hit = (k) => {
@@ -100,7 +119,7 @@ function byField(panel) {
 function drop(k) {
   deleteFromLibrary(k.id)
   dropping.value = null
-  toast(`'${k.name}' 구성을 지웠습니다.`)
+  toast(`'${k.name}' 구성을 내 구성에서 지웠습니다.`)
 }
 </script>
 
