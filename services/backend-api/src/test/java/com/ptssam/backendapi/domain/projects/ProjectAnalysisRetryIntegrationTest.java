@@ -18,6 +18,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftLookup;
+import com.ptssam.backendapi.domain.projects.dto.InitialDraftResult;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -90,6 +94,140 @@ class ProjectAnalysisRetryIntegrationTest {
                 """).bind("owner", owner).mapValue(Long.class).one().block(TIMEOUT);
     }
 
+    private static final String INVALID_QA = "EXPECTED_QA_FORMAT_INVALID";
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void preservesPermanentSubmittedFailureAndDeniesManualRetry(boolean otherFileAlreadyFailedProject) {
+        long rfp = addFile("RFP");
+        parsing(rfp, "FAILED");
+        long qa = addFile("EXPECTED_QA");
+        UUID parse = parsing(qa, "PROCESSING");
+        UUID doc = draft("PENDING", 0);
+        database.sql("UPDATE projects SET status='PROCESSING' WHERE id=:id").bind("id", project).then().block(TIMEOUT);
+        if (otherFileAlreadyFailedProject) jobRepository.failPendingDraftsWithFailedFiles(100, true).then().block(TIMEOUT);
+        documents.applyFileResult(parse, new DocumentJobResult(DocumentJobStatus.FAILED, INVALID_QA)).block(TIMEOUT);
+        jobRepository.failPendingDraftsWithFailedFiles(100, true).then().block(TIMEOUT);
+
+        assertThat(parsingState(qa)).containsEntry("error_code", INVALID_QA);
+        assertThat(jobRepository.findResult(doc).block(TIMEOUT).errorCode())
+                .isEqualTo(otherFileAlreadyFailedProject ? "DOCUMENT_PARSE_FAILED" : INVALID_QA);
+        detail().jsonPath("$.data.errorCode").isEqualTo(INVALID_QA)
+                .jsonPath("$.data.failureStage").isEqualTo("FILE_PARSING").jsonPath("$.data.canRetry").isEqualTo(false);
+        post(owner, 1).expectStatus().isEqualTo(409);
+        assertThat(draftState()).containsEntry("status", "FAILED").containsEntry("job_id", doc);
+        assertThat(parsingState(qa)).containsEntry("status", "FAILED").containsEntry("job_id", parse);
+        detail().jsonPath("$.data.analysisAttempt").isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EXPECTED_QA_FORMAT_INVALID", "AI_JOB_LOST"})
+    void classifiesDraftLookupByFailedJobAndOnlyDisablesPermanentRetry(String code) {
+        embedding(addFile("EXPECTED_QA"), "SUCCEEDED", "SUCCEEDED");
+        UUID doc = draft("DISPATCHED", 1);
+        database.sql("UPDATE projects SET status='PROCESSING' WHERE id=:id").bind("id", project).then().block(TIMEOUT);
+        documents.applyDraftLookup(new InitialDraftLookup(doc, project),
+                new InitialDraftResult(doc, Long.toString(project), "FAILED", code, null)).block(TIMEOUT);
+        detail().jsonPath("$.data.failureDetail.failedFiles").isEmpty()
+                .jsonPath("$.data.failureDetail.successfulFileCount").isEqualTo(1)
+                .jsonPath("$.data.errorCode").isEqualTo(code).jsonPath("$.data.failureStage").isEqualTo("INITIAL_DRAFT")
+                .jsonPath("$.data.canRetry").isEqualTo(!INVALID_QA.equals(code));
+        if (INVALID_QA.equals(code)) post(owner, 1).expectStatus().isEqualTo(409);
+        else expectProcessing(post(owner, 1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EXPECTED_QA_FORMAT_INVALID", "AI_JOB_LOST"})
+    void attributesInitialQuestionCallbackAndKeepsAttemptOnPermanentFailure(String code) {
+        embedding(addFile("EXPECTED_QA"), "SUCCEEDED", "SUCCEEDED");
+        draft("SUCCEEDED", 1);
+        database.sql("UPDATE projects SET status='PROCESSING' WHERE id=:id").bind("id", project).then().block(TIMEOUT);
+        UUID job = database.sql("""
+                WITH candidate AS (INSERT INTO persona_sets(project_id) VALUES (:p) RETURNING persona_set_id)
+                INSERT INTO persona_generation_jobs (persona_set_id, dispatch_attempts)
+                SELECT persona_set_id, 1 FROM candidate RETURNING persona_generation_job_id
+                """).bind("p", project).mapValue(UUID.class).one().block(TIMEOUT);
+        personas.apply(job, new PersonaGenerationResult(1, "FAILED", null, null, code)).block(TIMEOUT);
+        detail().jsonPath("$.data.failureStage").isEqualTo("QUESTION_GENERATION")
+                .jsonPath("$.data.initialPersonaGeneration.errorCode").isEqualTo(code)
+                .jsonPath("$.data.canRetry").isEqualTo(!INVALID_QA.equals(code));
+        if (INVALID_QA.equals(code)) {
+            post(owner, 1).expectStatus().isEqualTo(409);
+            detail().jsonPath("$.data.analysisAttempt").isEqualTo(1);
+        } else {
+            expectProcessing(post(owner, 1));
+        }
+    }
+
+    @Test
+    void reportsOnlyConfirmedFailuresAndCompletedFilesFromTheVisibleSubmission() {
+        long parse = addFile("RFP");
+        parsing(parse, "FAILED"); // A failed job can lack a cause.
+        long embed = addFile("EXPECTED_QA");
+        embedding(embed, "FAILED", "NONE");
+        long index = addFile("PROPOSAL");
+        embedding(index, "SUCCEEDED", "FAILED");
+        long deleted = addFile("ADDITIONAL");
+        parsing(deleted, "FAILED");
+        embedding(addFile("RFP"), "SUCCEEDED", "SUCCEEDED");
+        embedding(addFile("RFP"), "SUCCEEDED", "NONE");
+        draft("FAILED", 0);
+        parsing(addFile("ADDITIONAL"), "FAILED"); // Not in the frozen submission.
+        database.sql("UPDATE project_files SET deleted_at = now() WHERE id=:id").bind("id", deleted).then().block(TIMEOUT);
+        database.sql("UPDATE project_files SET original_name='quoted \"표\".pdf' WHERE id=:id")
+                .bind("id", embed).then().block(TIMEOUT);
+        long outsider = createUser();
+        long foreignProject = database.sql("""
+                INSERT INTO projects(user_id,title) VALUES (:u,'other') RETURNING id
+                """).bind("u", outsider).mapValue(Long.class).one().block(TIMEOUT);
+        String foreignKey = ProjectFileFixtures.insertPdf(database, foreignProject, "RFP", "private.pdf", "UPLOADED");
+        long foreignFile = database.sql("SELECT id FROM project_files WHERE storage_key=:key")
+                .bind("key", foreignKey).mapValue(Long.class).one().block(TIMEOUT);
+        parsing(foreignFile, "FAILED");
+        database.sql("""
+                UPDATE project_document_jobs SET files=files || jsonb_build_array(files->0,
+                    jsonb_build_object('fileId',CAST(:foreign AS text))) WHERE project_id=:p
+                """).bind("foreign", Long.toString(foreignFile)).bind("p", project).then().block(TIMEOUT);
+
+        detail().jsonPath("$.data.failureDetail.fileIndexingEnabled").isEqualTo(true)
+                .jsonPath("$.data.failureDetail.successfulFileCount").isEqualTo(1)
+                .jsonPath("$.data.failureDetail.failedFiles.length()").isEqualTo(3)
+                .jsonPath("$.data.failureDetail.failedFiles[0].fileId").isEqualTo(Long.toString(parse))
+                .jsonPath("$.data.failureDetail.failedFiles[0].stage").isEqualTo("FILE_PARSING")
+                .jsonPath("$.data.failureDetail.failedFiles[0].errorCode").isEmpty()
+                .jsonPath("$.data.failureDetail.failedFiles[1].fileId").isEqualTo(Long.toString(embed))
+                .jsonPath("$.data.failureDetail.failedFiles[1].fileType").isEqualTo("EXPECTED_QA")
+                .jsonPath("$.data.failureDetail.failedFiles[1].originalName").isEqualTo("quoted \"표\".pdf")
+                .jsonPath("$.data.failureDetail.failedFiles[1].stage").isEqualTo("FILE_EMBEDDING")
+                .jsonPath("$.data.failureDetail.failedFiles[1].errorCode").isEqualTo("EMBEDDING_FAILED")
+                .jsonPath("$.data.failureDetail.failedFiles[2].fileId").isEqualTo(Long.toString(index))
+                .jsonPath("$.data.failureDetail.failedFiles[2].stage").isEqualTo("FILE_INDEXING")
+                .jsonPath("$.data.failureDetail.failedFiles[2].errorCode").isEqualTo("INDEX_FAILED")
+                .jsonPath("$.data.canRetry").isEqualTo(true);
+        client.get().uri("/api/project/{id}", project).headers(h -> h.setBearerAuth(token(outsider)))
+                .exchange().expectStatus().isNotFound();
+    }
+
+    @Test
+    void resolvesLegacySubmittedStorageKeysWithoutGuessingFromFileType() {
+        long file = addFile("RFP");
+        parsing(file, "FAILED");
+        draft("FAILED", 0);
+        database.sql("UPDATE project_document_jobs SET files=jsonb_build_array((files->0)-'fileId') WHERE project_id=:p")
+                .bind("p", project).then().block(TIMEOUT);
+        detail().jsonPath("$.data.failureDetail.failedFiles[0].fileId").isEqualTo(Long.toString(file))
+                .jsonPath("$.data.canRetry").isEqualTo(false);
+        database.sql("""
+                UPDATE project_document_jobs SET files='[{"fileType":"RFP","storageKey":"unresolved"}]' WHERE project_id=:p
+                """).bind("p", project).then().block(TIMEOUT);
+        detail().jsonPath("$.data.failureDetail").isEmpty();
+    }
+
+    private WebTestClient.BodyContentSpec detail() {
+        return client.get().uri("/api/project/{id}", project).headers(h -> h.setBearerAuth(token(owner)))
+                .exchange().expectStatus().isOk().expectBody();
+    }
+
     @Test
     @DisplayName("같은 실패 회차를 동시에 요청해도 분석 회차는 한 번만 증가한다")
     void retriesOnceAndDoesNotRestartASecondFailureOnReplay() {
@@ -144,6 +282,7 @@ class ProjectAnalysisRetryIntegrationTest {
         var parsed = parsingState(invalid);
         draft("FAILED", 0);
         var frozenFiles = draftState().get("files");
+        detail().jsonPath("$.data.failureStage").isEqualTo("FILE_EMBEDDING");
 
         expectProcessing(post(owner, 1));
 
@@ -176,6 +315,7 @@ class ProjectAnalysisRetryIntegrationTest {
         client.get().uri("/api/project/{id}", project).headers(headers -> headers.setBearerAuth(token(owner)))
                 .exchange().expectStatus().isOk().expectBody()
                 .jsonPath("$.data.canRetry").isEqualTo(false);
+        detail().jsonPath("$.data.failureStage").isEqualTo("FILE_INDEXING");
         post(owner, 1).expectStatus().isEqualTo(409).expectBody()
                 .jsonPath("$.message").isEqualTo("임베딩 결과가 적재 크기 한도를 초과했습니다. 더 작은 파일로 새 프로젝트를 만들어 주세요.");
         assertThat(embeddingState(oversized)).containsEntry("job_id", oversizedJob)
@@ -343,6 +483,7 @@ class ProjectAnalysisRetryIntegrationTest {
                 RETURNING persona_id
                 """).bind("project", project).bind("job", job).mapValue(Long.class).all().collectList().block(TIMEOUT);
 
+        detail().jsonPath("$.data.failureStage").isEqualTo("QUESTION_GENERATION");
         expectProcessing(post(owner, 1));
         assertThat(draftState()).containsEntry("job_id", documentId).containsEntry("status", "SUCCEEDED");
         database.sql("""

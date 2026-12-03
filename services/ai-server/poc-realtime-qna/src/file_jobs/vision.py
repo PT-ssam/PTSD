@@ -10,6 +10,8 @@
   FILE_FIGURE_INCLUDE_SCAN        스캔 쪽 전체 이미지도 분석할지 (기본 off)
   FILE_SCAN_OCR                   스캔 쪽(글자층 없는 쪽) 글자 옮기기 on/off (기본 on)
   FILE_SCAN_OCR_MAX               문서당 글자를 옮길 스캔 쪽 수 상한 (기본 300)
+  FILE_SCAN_OCR_RETRY_MAX         표 칸 수가 안 맞아 한 번 더 부를 스캔 쪽 수 상한 (기본 10, 0이면 다시 부르지 않음)
+  FILE_SCAN_OCR_LOW_CONF_UNREADABLE  읽지 못한 곳([?])이 이 수 이상인 스캔 쪽은 신뢰도 낮음 표시 (기본 5)
   FILE_VISION_CONCURRENCY         동시 호출 수 (기본 8)
   FILE_VISION_TIMEOUT_SECONDS     호출 하나 제한 시간 (기본 90)
   FILE_VISION_DEADLINE_SECONDS    문서 하나의 그림·표 단계 전체 제한 시간. 비우면 자동:

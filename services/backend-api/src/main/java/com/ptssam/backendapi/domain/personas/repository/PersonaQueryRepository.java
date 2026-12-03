@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.personas.repository;
 
+import com.ptssam.backendapi.domain.projects.service.PreparationProgressReader;
+import com.ptssam.backendapi.domain.projects.dto.ProgressRead;
 import com.ptssam.backendapi.domain.personas.dto.PersonaAvatarResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetStatusResponse;
 import com.ptssam.backendapi.domain.personas.dto.PersonaSetResponse.Choice;
@@ -12,6 +14,8 @@ import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+
+import java.util.List;
 
 @Repository
 @RequiredArgsConstructor
@@ -92,9 +96,9 @@ public class PersonaQueryRepository {
                 LEFT JOIN persona_affinities a ON a.persona_affinity_id = p.persona_affinity_id
                 """;
 
-    public Mono<PersonaSetStatusResponse> findOwnedSetStatus(long projectId, long userId, long personaSetId) {
+    public Mono<ProgressRead<PersonaSetStatusResponse>> findOwnedSetStatus(long projectId, long userId, long personaSetId) {
         return database.sql("""
-                SELECT s.persona_set_id, j.status::text AS generation_status,
+                SELECT s.persona_set_id, j.persona_generation_job_id, j.attempt_no, j.status::text AS generation_status,
                        CASE WHEN j.status = 'FAILED' THEN j.error_code END AS error_code
                 FROM persona_sets s
                 JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL
@@ -104,8 +108,18 @@ public class PersonaQueryRepository {
                 LEFT JOIN persona_generation_jobs j ON j.persona_set_id = src.persona_set_id
                 WHERE s.persona_set_id = :set AND s.project_id = :project AND p.user_id = :owner
                 """).bind("set", personaSetId).bind("project", projectId).bind("owner", userId)
-                .map((row, metadata) -> new PersonaSetStatusResponse(row.get("persona_set_id", Long.class).toString(),
-                        row.get("generation_status", String.class), row.get("error_code", String.class)))
+                .map((row, metadata) -> {
+                    String id = row.get("persona_set_id", Long.class).toString();
+                    String status = row.get("generation_status", String.class);
+                    String error = row.get("error_code", String.class);
+                    var job = row.get("persona_generation_job_id", java.util.UUID.class);
+                    String trackingKey = job == null ? null : PreparationProgressReader.questionTrackingKey(job,
+                            row.get("attempt_no", Integer.class));
+                    String key = "PENDING".equals(status) || "DISPATCHED".equals(status)
+                            ? "ptssam:prep:" + trackingKey : null;
+                    return new ProgressRead<PersonaSetStatusResponse>(key, percent -> new PersonaSetStatusResponse(id,
+                            status, error, "SUCCEEDED".equals(status) ? Integer.valueOf(100) : percent, trackingKey));
+                })
                 .one();
     }
 
@@ -178,6 +192,38 @@ public class PersonaQueryRepository {
         return query.map((row, metadata) -> new SessionMemberRow(row.get("session_id", Long.class),
                 row.get("persona_set_id", Long.class), member(row), row.get("participated", Boolean.class),
                 row.get("participant_count", Long.class), row.get("real_mode", Boolean.class))).all();
+    }
+
+    public Flux<SessionMemberRow> findSessionMembersBySessionIds(long projectId, long userId, List<Long> sessionIds) {
+        if (sessionIds == null || sessionIds.isEmpty()) return Flux.empty();
+        return database.sql("""
+                WITH selected AS (
+                    SELECT s.id, s.project_id, s.persona_set_id, s.mode
+                    FROM sessions s
+                    JOIN projects pr ON pr.id = s.project_id AND pr.user_id = s.user_id AND pr.deleted_at IS NULL
+                    JOIN users u ON u.id = pr.user_id AND u.deleted_at IS NULL
+                    WHERE s.project_id = :projectId AND s.user_id = :userId AND s.id = ANY(:sessionIds)
+                )
+                SELECT s.id AS session_id, ps.persona_set_id, s.mode = 'REAL' AS real_mode,
+                       roster.participant_count, actual.persona_id IS NOT NULL AS participated,
+                """ + MEMBER_COLUMNS + """
+                FROM selected s
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS participant_count FROM session_personas WHERE session_id = s.id
+                ) roster
+                LEFT JOIN persona_sets ps ON ps.persona_set_id = s.persona_set_id AND ps.project_id = s.project_id
+                LEFT JOIN persona_set_members m ON m.persona_set_id = ps.persona_set_id
+                LEFT JOIN personas p ON p.persona_id = m.persona_id AND p.project_id = s.project_id
+                LEFT JOIN session_personas actual ON actual.session_id = s.id AND actual.persona_id = p.persona_id
+                """ + CHOICE_JOINS + """
+                ORDER BY s.id, m.display_order
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .bind("sessionIds", sessionIds.toArray(Long[]::new))
+                .map((row, metadata) -> new SessionMemberRow(row.get("session_id", Long.class),
+                        row.get("persona_set_id", Long.class), member(row), row.get("participated", Boolean.class),
+                        row.get("participant_count", Long.class), row.get("real_mode", Boolean.class))).all();
     }
 
     public record SessionMemberRow(long sessionId, Long setId, Member member, boolean participated,

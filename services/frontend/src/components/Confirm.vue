@@ -9,7 +9,7 @@
         <slot />
         <div class="ma">
           <button v-if="cancel" class="btn grow" @click="emit('cancel')">{{ cancel }}</button>
-          <button v-if="ok" class="btn grow" :class="tone === 'red' && danger ? 'redf' : 'pri'" @click="emit('ok')">{{ ok }}</button>
+          <button v-if="ok" :disabled="okDisabled" class="btn grow" :class="tone === 'red' && danger ? 'redf' : 'pri'" @click="emit('ok')">{{ ok }}</button>
         </div>
       </div>
     </div>
@@ -24,7 +24,7 @@ const swap = modalOpened()
 onBeforeUnmount(markModalClose)
 defineProps({
   title: String, icon: { type: String, default: 'info' }, tone: { type: String, default: '' }, ok: String, cancel: String,
-  width: { type: Number, default: 440 }, danger: Boolean, dismissable: { type: Boolean, default: true },
+  width: { type: Number, default: 440 }, danger: Boolean, okDisabled: Boolean, dismissable: { type: Boolean, default: true },
 })
 const emit = defineEmits(['ok', 'cancel'])
 </script>

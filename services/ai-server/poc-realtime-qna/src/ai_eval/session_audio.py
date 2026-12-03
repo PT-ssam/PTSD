@@ -27,7 +27,10 @@ BE(SessionWebSocketHandler)가 `Authorization: Bearer ${DOCUMENT_JOB_DISPATCH_TO
 
 턴 하나의 흐름
   question.ask 송출(+TTS) → 듣기 시작 → Silero VAD로 말 시작·끝 감지 → 무음이 PTSSAM_VAD_SILENCE_MS 이어지면
-  Smart Turn이 "말이 끝났나" 판단 → 끝났으면 turn.end(VAD) → SenseVoice 전사 → TurnHandler.on_turn_end(...)
+  "말이 끝났나" 판단 → 끝났으면 turn.end(VAD) → 전사 → TurnHandler.on_turn_end(...)
+  · 판단 모델(turn_model): namo = 실시간 전사(①) 글자를 Namo 가 본다(모델 파일이 있고 스트리밍 전사가 열린 턴).
+    무음 동안 글자가 바뀔 때마다 다시 보고, 계속 "아직"이어도 무음이 PTSSAM_TURN_FALLBACK_MS 이어지면 끝낸다.
+    smart-turn = 그때까지의 음성을 Smart Turn 이 본다("아직"이면 다음 무음에서 다시). Namo 를 못 쓸 때 쓴다.
   · 질문 뒤 말이 없으면 NO_SPEECH(SessionContext.no_speech_timeout_sec, 기본 15초)
   · 답변이 PTSSAM_MAX_ANSWER_SEC를 넘으면 MAX_ANSWER
   · TTS 송출 중에는 듣지 않는다(끼어들기 없음)
@@ -37,16 +40,22 @@ STT 두 갈래(12/01, deepgram_stt 모듈 설명)
      판단(luna)은 이것만 쓴다.
   ② 보고서용: 턴이 끝나면 그 턴의 PCM 을 on_turn_end(audio=, stt=)로 넘긴다. 턴 로직(rounds 'stt' 작업)이 WAV 로 저장하고
      Deepgram REST 로 다시 전사한다. 끼어들기로 끊긴 턴도 on_turn_interrupted(audio=)로 넘긴다(그것도 대답).
+     ② 음성은 ①(스트리밍)에 보낸 것과 같은 프레임 전부다(듣기 시작 ~ 턴 종료, _answer_audio). VAD 가 말 시작을 늦게 잡거나
+     짧은 소리를 잡음으로 지워도(TurnCollector.audio) ② 는 잘리지 않는다. 턴 종료 판단은 예전처럼 TurnCollector 가 한다.
+     상한: (PTSSAM_MAX_ANSWER_SEC × 2 + 60)초. 넘으면 앞쪽(대개 말하기 전 무음)부터 버린다.
      이 인자 · 훅을 받지 않는 예전 턴 로직에는 넘기지 않는다.
 
 환경 변수
   DOCUMENT_JOB_DISPATCH_TOKEN  WS 핸드셰이크 Bearer(없으면 PTSSAM_INTERNAL_TOKEN). 둘 다 없으면
                                PTSSAM_WS_ALLOW_NO_TOKEN=on(로컬)일 때만 접속을 받는다
-  PTSSAM_VAD_SILENCE_MS      Smart Turn 판단을 부르는 무음 길이(기본 600)
+  PTSSAM_VAD_SILENCE_MS      턴 끝 판단을 시작하는 무음 길이(기본 1200)
+  PTSSAM_TURN_MODEL          namo | smart-turn(비우면 <voice>/namo-korean 모델이 있을 때 namo, namo_turn.py)
+  PTSSAM_NAMO_THRESHOLD      Namo p(말이 끝남) 기준(기본 0.5)
+  PTSSAM_TURN_FALLBACK_MS    Namo 가 "아직"이라고 해도 무음이 이만큼 이어지면 끝낸다(기본 5000)
   PTSSAM_MIC_CALIBRATION     on 이면 모든 세션 시작 때 마이크 보정(기본 off; session.start calibration:true 로도 켬)
   PTSSAM_MAX_ANSWER_SEC      답변 최대 길이(기본 120)
   PTSSAM_NO_SPEECH_SEC       무응답 제한 덮어쓰기(초, 기본은 session.start limits.noSpeechTimeoutSec)
-  PTSSAM_SMART_TURN_THRESHOLD  Smart Turn p(complete) 기준(기본 0.5)
+  PTSSAM_SMART_TURN_THRESHOLD  Smart Turn p(complete) 기준(기본 0.65)
   PTSSAM_SESSION_STT         deepgram(DEEPGRAM_API_KEY 가 있으면 기본) | sensevoice. deepgram 은 턴마다 스트리밍 전사하고,
                                실패하면 턴 전체를 REST → SenseVoice 순으로 다시 전사한다(설정은 deepgram_stt.py)
   PTSSAM_INTERRUPTIONS       on(기본)|off. 답변 중 다른 위원 끼어들기(PTSSAM_INTERRUPT_CHECK_SEC마다 턴 로직에 묻는다)
@@ -86,7 +95,8 @@ IN_RATE, OUT_RATE = 16000, 24000
 FRAME_BYTES = 640                      # 20 ms @ 16 kHz s16le
 FRAME_MS = 20
 OUT_CHUNK_BYTES = 4800                 # 100 ms @ 24 kHz s16le
-PRE_ROLL_FRAMES = 10                   # 말 시작 앞 200 ms도 전사에 넣는다
+PRE_ROLL_FRAMES = 50                   # 말 시작 앞 1초도 전사에 넣는다(턴 판단 · 대체 전사용 VAD 버퍼)
+BYTES_PER_SEC = 32000                  # 16 kHz · s16le · 모노
 
 
 def _env_float(name: str, default: float) -> float:
@@ -107,6 +117,8 @@ class AudioSettings:
     max_answer_sec: float = 120.0
     no_speech_sec: float | None = None          # None → SessionContext.no_speech_timeout_sec
     smart_turn_threshold: float = 0.65
+    namo_threshold: float = 0.5
+    turn_fallback_ms: int = 5000                # Namo "아직"이 이어질 때 턴을 끝내는 무음 길이
     watchdog_sec: float = 0.1
     calibration: bool = False                   # 모든 세션 시작 때 마이크 보정
 
@@ -118,6 +130,8 @@ class AudioSettings:
                    max_answer_sec=_env_float('PTSSAM_MAX_ANSWER_SEC', 120.0),
                    no_speech_sec=float(raw) if raw else None,
                    smart_turn_threshold=_env_float('PTSSAM_SMART_TURN_THRESHOLD', 0.65),
+                   namo_threshold=_env_float('PTSSAM_NAMO_THRESHOLD', 0.5),
+                   turn_fallback_ms=int(_env_float('PTSSAM_TURN_FALLBACK_MS', 5000)),
                    calibration=os.environ.get('PTSSAM_MIC_CALIBRATION', '').strip().lower() in ('1', 'on', 'true', 'yes'))
 
 
@@ -134,6 +148,8 @@ class AudioEngines:
     stream_factory: Callable[[Callable[[str], Awaitable[None]] | None], Any] | None = None
     # (글자, 목소리, 연출) → 24 kHz PCM. 있으면 먼저 쓰고, 실패하면 synthesize로 대체한다(PTSSAM_TTS_PROVIDER=elevenlabs)
     synthesize_directed: Callable[[str, str | None, dict | None], bytes | None] | None = None
+    # 실시간 전사 글자 → p(말이 끝남)(Namo). 있으면 스트리밍 전사가 열린 턴은 이걸로 판단하고, 아니면 turn_probability(음성).
+    text_turn_probability: Callable[[str], float] | None = None
 
 
 def voice_models_dir() -> Path:
@@ -277,6 +293,19 @@ def session_stt() -> str:
     return 'deepgram' if deepgram_stt.configured() else 'sensevoice'
 
 
+def turn_model() -> str:
+    """PTSSAM_TURN_MODEL: namo | smart-turn. 비우면 Namo 모델 파일(<voice>/namo-korean)이 있을 때 namo."""
+    from . import namo_turn
+    raw = os.environ.get('PTSSAM_TURN_MODEL', '').strip().lower()
+    if raw in ('smart-turn', 'smart_turn', 'smartturn'):
+        return 'smart-turn'
+    if namo_turn.available():
+        return 'namo'
+    if raw == 'namo':
+        logger.warning('PTSSAM_TURN_MODEL=namo but the model is missing in %s; using Smart Turn', namo_turn.model_dir())
+    return 'smart-turn'
+
+
 def deepgram_transcribe(pcm: bytes, keyterms: list[str] | None = None) -> str:
     """턴 전체 REST 전사(스트림 실패 · 스트리밍 꺼짐). 그것도 실패하면 SenseVoice.
     keyterms: 세션의 제안 용어 keyterm(없으면 고정 용어만)."""
@@ -312,6 +341,11 @@ def default_engines() -> AudioEngines:
         from . import deepgram_stt
         transcribe = deepgram_transcribe
         stream_factory = deepgram_stt.open_stream if deepgram_stt.streaming_enabled() else None
+    text_turn = None
+    if stream_factory is not None and turn_model() == 'namo':     # Namo 는 실시간 전사 글자가 있어야 판단한다
+        from . import namo_turn
+        namo_turn.warm()                       # 첫 질문 TTS 가 나가는 동안 모델을 올려 둔다
+        text_turn = namo_turn.probability
     directed = None
     if tts_on:
         # 우호도 · 압박 단계에 따른 감정 연출. ElevenLabs(감정 태그)를 먼저, 실패하거나 없으면 OpenAI 말투 지시로 낸다.
@@ -326,7 +360,8 @@ def default_engines() -> AudioEngines:
         directed = chain_directed(*engines)
     return AudioEngines(vad_factory=silero_vad_factory(), transcribe=transcribe,
                         turn_probability=smart_turn_probability, synthesize=openai_tts if tts_on else None,
-                        synthesize_directed=directed, stream_factory=stream_factory)
+                        synthesize_directed=directed, stream_factory=stream_factory,
+                        text_turn_probability=text_turn)
 
 
 # ---------------------------------------------------------------- 턴 수집기 (동기 · 프레임 단위)
@@ -453,10 +488,16 @@ class AudioSession:
         self._watchdog: asyncio.Task | None = None
         self._stream: Any = None                   # 지금 턴의 스트리밍 전사(engines.stream_factory)
         self._stream_turn: str | None = None
-        self.partial_text = ''                     # 지금 턴의 중간 전사(화면에 보내지 않는다. 끼어들기 판단 등 내부용)
+        self.partial_text = ''                     # 지금 턴의 중간 전사(화면에 보내지 않는다. 끼어들기 · Namo 판단 등 내부용)
+        self._text_check: dict[str, Any] = {}      # Namo: 마지막으로 본 (턴, 말 끝, 글자) · 판단 중인지
         self._pre_synthesized: dict[str, tuple[bytes | None, float]] = {}  # 끼어들기 사전 합성 PCM
         self._base_elapsed_sec = 0.0
         self._session_started_at: float | None = None
+        # ② 보고서용 음성: 듣는 동안 받은 프레임 전부(스트리밍 ①과 같은 소리). VAD 와 무관하게 모은다.
+        self._answer_audio = bytearray()
+        self._answer_audio_turn: str | None = None
+        cap = int((self.settings.max_answer_sec * 2 + 60) * BYTES_PER_SEC)
+        self._answer_audio_cap = max(FRAME_BYTES, cap - cap % FRAME_BYTES)
 
     # ------------------------------------------------------------ 보내기
 
@@ -627,9 +668,12 @@ class AudioSession:
             self._open_stream(turn_id)
         if self._stream is not None and self._stream_turn == turn_id:
             self._stream.send(frame)
+        self._keep_answer_audio(turn_id, frame)
         event = self._collector.feed(frame, self._is_speech(frame))
         if event == 'MAX_ANSWER':
             self._end_turn(turn_id, 'MAX_ANSWER')
+        elif self._uses_text_turn(turn_id):
+            self._text_turn_step(turn_id)
         elif event == 'CHECK':
             self._spawn(self._check_turn(turn_id, bytes(self._collector.audio), self._collector.speech_end_ms))
 
@@ -800,12 +844,29 @@ class AudioSession:
         self._spawn(self._finish_turn(turn_id, reason, b'', data.get('speechEndMs'),
                                       transcript=str(data.get('transcript') or '')))
 
+    def _keep_answer_audio(self, turn_id: str, frame: bytes) -> None:
+        """② 보고서용 음성에 프레임을 더한다. 상한을 넘으면 앞쪽(대개 말하기 전 무음)부터 버린다."""
+        if self._answer_audio_turn != turn_id:
+            self._answer_audio, self._answer_audio_turn = bytearray(), turn_id
+        self._answer_audio.extend(frame)
+        excess = len(self._answer_audio) - self._answer_audio_cap
+        if excess > 0:
+            del self._answer_audio[:excess]
+
+    def _take_answer_audio(self, turn_id: str) -> bytes:
+        """이 턴의 ② 음성을 꺼내고 버퍼를 비운다(다른 턴 것이면 빈 바이트)."""
+        audio = bytes(self._answer_audio) if self._answer_audio_turn == turn_id else b''
+        self._answer_audio, self._answer_audio_turn = bytearray(), None
+        return audio
+
     def _start_listening(self, turn_id: str, *, playback_sec: float = 0.0) -> None:
         if self.ended or self.closed:
             return
         self._drop_stream()
         self.partial_text = ''
+        self._text_check = {}
         self._collector.start(turn_id)
+        self._answer_audio, self._answer_audio_turn = bytearray(), turn_id
         # 질문 TTS 재생이 끝난 시점부터 무응답 제한(NO_SPEECH)을 센다
         self._listen_since = time.monotonic() + max(0.0, playback_sec)
         self._listening = turn_id
@@ -885,8 +946,10 @@ class AudioSession:
         self._pre_synthesized[question.turn_id] = (pcm, started)
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
         # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
-        if hasattr(self.handler, 'on_turn_interrupted') and captured_audio:
-            self._spawn(self._hand_over_interrupted(turn_id, captured_audio,
+        # ② 음성은 듣기 시작부터 받은 프레임 전부(_answer_audio). 없으면 VAD 버퍼(captured_audio).
+        answer_audio = self._take_answer_audio(turn_id) or captured_audio
+        if hasattr(self.handler, 'on_turn_interrupted') and captured_audio and answer_audio:
+            self._spawn(self._hand_over_interrupted(turn_id, answer_audio,
                                                     {'source': 'interrupted-partial', 'keyterms': None}))
         try:
             await self.handler.send_interruption(question)
@@ -929,11 +992,60 @@ class AudioSession:
         # Smart Turn 추론 중 사용자가 다시 말하기 시작했으면 스테일 결과를 폐기한다
         if speech_end_ms is not None and self._collector.speech_end_ms != speech_end_ms:
             return
-        self._metrics.setdefault(turn_id, {})['smart_turn_ts'] = _epoch_ms()
+        self._metrics.setdefault(turn_id, {}).update(smart_turn_ts=_epoch_ms(), turn_model='smart-turn',
+                                                     turn_prob=round(probability, 4))
         if probability >= self.settings.smart_turn_threshold:
             self._end_turn(turn_id, 'VAD', audio)       # 판단한 그 오디오를 전사한다(판단 중 들어온 무음 제외)
         else:
             self._collector.reopen_silence()
+
+    def _uses_text_turn(self, turn_id: str) -> bool:
+        """이 턴을 Namo(글자)로 판단하나: 엔진이 있고 이 턴의 스트리밍 전사가 열려 있을 때. 아니면 Smart Turn(음성)."""
+        return (self.engines.text_turn_probability is not None and self._stream is not None
+                and self._stream_turn == turn_id)
+
+    def _text_turn_step(self, turn_id: str) -> None:
+        """Namo 판단(프레임마다 부른다). 무음이 silence_ms 를 넘으면 실시간 전사 글자가 바뀔 때마다 판단하고,
+        "아직"이 이어져 무음이 turn_fallback_ms 에 닿으면 턴을 끝낸다."""
+        collector = self._collector
+        if not collector.speech_started or collector.silence_run_ms < self.settings.silence_ms:
+            return
+        if collector.silence_run_ms >= self.settings.turn_fallback_ms:
+            self._metrics.setdefault(turn_id, {}).update(turn_model='namo', turn_decision='FALLBACK',
+                                                         turn_check_ts=_epoch_ms())
+            logger.info('turn %s: namo fallback after %d ms of silence', turn_id, collector.silence_run_ms)
+            self._end_turn(turn_id, 'VAD')
+            return
+        text = self.partial_text.strip()
+        key = (turn_id, collector.speech_end_ms, text)
+        if not text or self._text_check.get('busy') or self._text_check.get('key') == key:
+            return
+        self._text_check.update(key=key, busy=True)
+        self._spawn(self._check_text_turn(turn_id, text, collector.speech_end_ms, collector.silence_run_ms))
+
+    async def _check_text_turn(self, turn_id: str, text: str, speech_end_ms: int | None, silence_ms: int) -> None:
+        started = time.perf_counter()
+        try:
+            probability = await asyncio.to_thread(self.engines.text_turn_probability, text)
+        except Exception:
+            logger.warning('namo turn check failed for turn %s; waiting for the silence fallback', turn_id,
+                           exc_info=True)
+            probability = None
+        finally:
+            self._text_check['busy'] = False
+        if self._listening != turn_id or self._collector.speech_end_ms != speech_end_ms:
+            return                                 # 판단 중 다시 말했거나 턴이 이미 끝났다(늦게 온 판단은 버린다)
+        if probability is None:
+            return
+        done = probability >= self.settings.namo_threshold
+        check_ms = round((time.perf_counter() - started) * 1000)
+        self._metrics.setdefault(turn_id, {}).update(turn_model='namo', turn_prob=round(probability, 4),
+                                                     turn_decision='END' if done else 'WAIT',
+                                                     turn_check_ts=_epoch_ms(), turn_check_ms=check_ms)
+        logger.info('turn %s: namo p=%.3f -> %s (silence %d ms, %d ms)', turn_id, probability,
+                    'END' if done else 'WAIT', silence_ms, check_ms)
+        if done:
+            self._end_turn(turn_id, 'VAD')
 
     def _end_turn(self, turn_id: str, reason: str, audio: bytes | None = None) -> None:
         if self._listening != turn_id:
@@ -942,17 +1054,21 @@ class AudioSession:
         if audio is None:
             audio = bytes(self._collector.audio) if self._collector.speech_started else b''
         speech_end = self._collector.speech_end_ms if reason != 'NO_SPEECH' else None
+        answer_audio = self._take_answer_audio(turn_id)
         stream = self._take_stream(turn_id)
         if stream is not None and (reason == 'NO_SPEECH' or not audio):
             self._spawn(stream.aclose())
             stream = None
-        self._spawn(self._finish_turn(turn_id, reason, audio, speech_end, stream=stream))
+        self._spawn(self._finish_turn(turn_id, reason, audio, speech_end, stream=stream, answer_audio=answer_audio))
 
     async def _finish_turn(self, turn_id: str, reason: str, audio: bytes, speech_end_ms: int | None,
-                           transcript: str | None = None, stream: Any = None) -> None:
+                           transcript: str | None = None, stream: Any = None, answer_audio: bytes | None = None) -> None:
+        """audio = VAD 버퍼(턴 판단 · 스트림 실패 때 대체 전사), answer_audio = ② 보고서용 음성(듣는 동안 받은 프레임 전부)."""
         await self.send_json('turn.end', {'turnId': turn_id, 'reason': reason, 'speechEndMs': speech_end_ms})
         metrics = self._metrics.setdefault(turn_id, {})
-        metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms())
+        metrics.update(reason=reason, speech_end=speech_end_ms, turn_end_sent_ts=_epoch_ms(),
+                       vad_audio_ms=len(audio or b'') * 1000 // BYTES_PER_SEC,
+                       answer_audio_ms=len(answer_audio or b'') * 1000 // BYTES_PER_SEC)
         if transcript is None and stream is not None:
             started = time.perf_counter()
             try:
@@ -988,14 +1104,17 @@ class AudioSession:
             if _accepts(self.handler.on_turn_end, 'stt'):
                 if reason == 'NO_SPEECH':
                     stt = {'source': 'no-speech'}
-                elif not audio and metrics.get('stt') is None:
+                elif not audio and not answer_audio and metrics.get('stt') is None:
                     stt = {'source': 'text'}            # answer.text(개발용)
+                elif not audio and metrics.get('stt') is None:
+                    stt = {'source': 'none'}            # VAD 가 말을 못 잡아 실시간 전사 없음(② 음성은 있음)
                 else:
                     stt = self._live_stt(metrics)
                 if metrics.get('stt_model_versions'):
                     stt['model_versions'] = metrics['stt_model_versions']
+                report_audio = (answer_audio or audio) if reason != 'NO_SPEECH' else None
                 await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms,
-                                               audio=audio if audio and reason != 'NO_SPEECH' else None, stt=stt)
+                                               audio=report_audio or None, stt=stt)
             else:
                 await self.handler.on_turn_end(turn_id, transcript, reason, speech_end_ms)
         except Exception:

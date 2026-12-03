@@ -218,7 +218,7 @@ class ScanOcrTests(unittest.TestCase):
             self.assertNotIn("ocr", s2["figure"])
             self.assertEqual(summary["scans"]["ocr"], 1)
             self.assertEqual(summary["scans"]["empty"], 1)
-            self.assertEqual(summary["scans"]["prompt_version"], "ocr-v1")
+            self.assertEqual(summary["scans"]["prompt_version"], "ocr-v3")
 
     def test_scan_ocr_can_be_turned_off(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,3 +267,89 @@ class TaggedPdfTests(unittest.TestCase):
             opened.close()
             original = pymupdf.open(src)                                # 원본 파일은 그대로
             self.assertNotEqual(original.xref_get_key(original.pdf_catalog(), "StructTreeRoot")[0], "null")
+
+
+GOOD_TABLE = "# 재무\n| 항목 | 2031 | 2032 | 2033 |\n|---|---|---|---|\n| 영업이익 | [?] | 2,469,250,664 | 2,469,127,352 |"
+SHIFTED_TABLE = "# 재무\n| 항목 | 2031 | 2032 | 2033 |\n|---|---|---|---|\n| 영업이익 | [?] | 2,469,127,352 |"
+
+
+class ScanRunMixin:
+    def run_scan(self, results, pages=1, env=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = make_scan_doc(Path(tmp), pages=pages)
+            client = FakeClient(results)
+            with patch.dict("os.environ", dict(ONLY_SCAN, **(env or {}))):
+                summary = enrich.enrich_document(path, client=client)
+            return client, summary, json.loads(path.read_text(encoding="utf-8"))["elements"]
+
+    def ocr(self, text):
+        return dict(OCR_OK, text=text, has_table=True)
+
+
+class ScanOcrTableRetryTests(ScanRunMixin, unittest.TestCase):
+    def test_table_mismatch_counts_only_short_or_long_rows(self):
+        from src.file_jobs.scan_ocr import table_mismatches
+        self.assertEqual(table_mismatches(GOOD_TABLE), 0)
+        self.assertEqual(table_mismatches(SHIFTED_TABLE), 1)
+        self.assertEqual(table_mismatches("| a | b |\n|---|---|\n| 1 | 2 |\n\n| c |\n|---|\n| 3 |"), 0)   # 표 두 개
+        self.assertEqual(table_mismatches("표 없음"), 0)
+
+    def test_shifted_table_is_read_again_once_and_replaced(self):
+        client, summary, (s1,) = self.run_scan([self.ocr(SHIFTED_TABLE), self.ocr(GOOD_TABLE)])
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(s1["text"], GOOD_TABLE)
+        self.assertTrue(s1["figure"]["ocr"]["retried"])
+        self.assertNotIn("table_mismatch", s1["figure"]["ocr"])
+        self.assertEqual(summary["scans"]["retried"], 1)
+        self.assertAlmostEqual(summary["scans"]["cost_usd"], 0.002)            # 다시 부른 비용까지 기록
+
+    def test_still_shifted_after_retry_is_marked_not_called_again(self):
+        client, summary, (s1,) = self.run_scan([self.ocr(SHIFTED_TABLE), self.ocr(SHIFTED_TABLE)])
+        self.assertEqual(client.calls, 2)                                          # 한 번만 더 부름
+        self.assertEqual(s1["figure"]["ocr"]["table_mismatch"], 1)
+        self.assertEqual(summary["scans"]["table_mismatch"], 1)
+
+    def test_retry_budget_caps_extra_calls(self):
+        client, summary, els = self.run_scan([self.ocr(SHIFTED_TABLE)] * 3, pages=3,
+                                             env={"FILE_SCAN_OCR_RETRY_MAX": "0"})
+        self.assertEqual(client.calls, 3)                                          # 0이면 다시 부르지 않음
+        self.assertEqual(summary["scans"]["table_mismatch"], 3)
+        client, summary, els = self.run_scan([self.ocr(SHIFTED_TABLE), self.ocr(GOOD_TABLE),
+                                              self.ocr(SHIFTED_TABLE)], pages=2,
+                                             env={"FILE_SCAN_OCR_RETRY_MAX": "1"})
+        self.assertEqual(client.calls, 3)                                          # 2쪽 + 다시 부르기 1번
+        self.assertEqual(summary["scans"]["retried"], 1)
+        self.assertEqual(summary["scans"]["table_mismatch"], 1)
+
+    def test_good_tables_are_not_called_again(self):
+        client, summary, (s1,) = self.run_scan([self.ocr(GOOD_TABLE)])
+        self.assertEqual(client.calls, 1)
+        self.assertNotIn("retried", s1["figure"]["ocr"])
+
+
+class ScanOcrConfidenceTests(ScanRunMixin, unittest.TestCase):
+    """[?]가 많거나 표 칸 수가 안 맞는 쪽은 low_confidence 표시(숫자를 그대로 인용하지 않도록)."""
+
+    def test_many_unreadable_marks_low_confidence(self):
+        text = "| 항목 | 2028 | 2029 |\n|---|---|---|\n" + "\n".join(f"| 행{i} | [?] | [?] |" for i in range(3))
+        _, summary, (s1,) = self.run_scan([dict(OCR_OK, text=text, unreadable_count=0)])   # 모델이 0이라 해도 [?] 6개
+        ocr = s1["figure"]["ocr"]
+        self.assertEqual(ocr["unreadable"], 6)
+        self.assertTrue(ocr["low_confidence"])
+        self.assertEqual(ocr["low_confidence_reasons"], ["unreadable"])
+        self.assertEqual(summary["scans"]["low_confidence"], 1)
+
+    def test_few_unreadable_is_normal(self):
+        _, summary, (s1,) = self.run_scan([dict(OCR_OK, text="# 제목\n본문 [?] 한 곳", unreadable_count=1)])
+        self.assertNotIn("low_confidence", s1["figure"]["ocr"])
+        self.assertNotIn("low_confidence", summary["scans"])
+
+    def test_threshold_is_configurable_and_mismatch_also_counts(self):
+        _, _, (s1,) = self.run_scan([dict(OCR_OK, text="본문 [?] [?]")], env={"FILE_SCAN_OCR_LOW_CONF_UNREADABLE": "2"})
+        self.assertTrue(s1["figure"]["ocr"]["low_confidence"])
+        _, _, (s2,) = self.run_scan([self.ocr(SHIFTED_TABLE), self.ocr(SHIFTED_TABLE)])
+        self.assertEqual(s2["figure"]["ocr"]["low_confidence_reasons"], ["table_mismatch"])
+
+    def test_prompt_keeps_company_logos_inside_tables(self):
+        from src.file_jobs.scan_ocr import SYSTEM
+        self.assertIn("표 칸 안에 들어 있는 로고는 그 회사·기관 이름", SYSTEM)

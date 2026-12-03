@@ -166,6 +166,16 @@ class FileParsingResultReconcilerTest {
     }
 
     @Test
+    void preservesPermanentInputCodeFromLookupAndMatchingCallback() {
+        String code = "EXPECTED_QA_FORMAT_INVALID";
+        overdue("PROCESSING");
+        worker(200, resultBody(jobId, projectId, fileId, "FAILED", code), realResults, Mono.empty()).recover().block(WAIT);
+        realResults.applyFileResult(jobId, new DocumentJobResult(DocumentJobStatus.FAILED, code)).block(WAIT);
+        assertParsing("FAILED", code);
+        assertThat(embeddingCount()).isZero();
+    }
+
+    @Test
     @DisplayName("전송 한도를 소진한 대기 작업의 성공 조회가 파싱을 완료하고 같은 콜백 재전송에도 임베딩 한 건만 남긴다")
     void depletedPendingSuccessCreatesOneEmbedding() {
         overdue("PENDING");

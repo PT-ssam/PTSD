@@ -316,6 +316,7 @@
 import { computed, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMD, fmtMDHM, fmtDur } from '../lib/store'
+import { LIVE } from '../lib/mode'
 import { MODES, affinityOf, seatName } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
 import { sessionResult, weakest, avgScore, LOW, meanOf, minScore, minIdx, nn } from '../lib/scoring'
@@ -328,7 +329,8 @@ import Icon from '../components/Icon.vue'
 const route = useRoute()
 const router = useRouter()
 
-const isServerRoute = computed(() => Boolean(route.params.sessionId))
+const serverSessionId = computed(() => route.params.sessionId || (LIVE && route.name === 'session-pdf' ? route.params.no : null))
+const isServerRoute = computed(() => Boolean(serverSessionId.value))
 const serverResult = ref(null)
 const serverError = ref('')
 const retry = ref(0)
@@ -336,7 +338,7 @@ const bookmarkError = ref('')
 const pendingBookmarks = ref(new Set())
 const bookmarkedRefs = computed(() => new Set(serverResult.value?.bookmarkedQuestionRefs ?? []))
 
-watch([() => route.params.sessionId, retry], ([sessionId], _, onCleanup) => {
+watch([serverSessionId, retry], ([sessionId], _, onCleanup) => {
   serverResult.value = null
   serverError.value = ''
   bookmarkError.value = ''
@@ -366,12 +368,12 @@ watch([() => route.params.sessionId, retry], ([sessionId], _, onCleanup) => {
 // 위원 이름: 보고서엔 번호만 있어서 회차 위원 구성을 따로 받음. projectId가 없으면(알림 등) 내 제안 중 회차가 있는 곳에서 찾음
 const personaNames = ref(null)
 // 새로고침 직후엔 제안 목록이 아직 없을 수 있어 목록 개수도 함께 봄
-watch([() => route.params.sessionId, () => store.proposals.length], async ([sessionId], _, onCleanup) => {
+watch([serverSessionId, () => store.proposals.length], async ([sessionId], _, onCleanup) => {
   if (!sessionId || personaNames.value?.sid === sessionId) return
   personaNames.value = null
   let active = true
   onCleanup(() => { active = false })
-  const given = route.query.projectId
+  const given = route.query.projectId || (route.name === 'session-pdf' ? route.params.id : null)
   const ids = given ? [given] : store.proposals.filter((x) => x.live && x.sessionCount).map((x) => x.id)
   for (const pid of ids) {
     try {

@@ -29,6 +29,7 @@ PoC 한계(정직하게):
 from __future__ import annotations
 
 import contextvars
+from functools import partial
 import hashlib
 import json
 import logging
@@ -47,7 +48,8 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import be_chunk_search, be_contract, be_evidence, be_registry, field_data, lab_store
+from .expected_qa import EXPECTED_QA_FORMAT_INVALID
+from . import be_chunk_search, be_contract, be_evidence, be_registry, field_data, lab_store, prep_progress
 from .agent_loop import flag_on
 from .ai_records import Table, key, now_seq
 
@@ -226,8 +228,8 @@ def latest_attempt(job_id: str) -> int:
 _latest_attempt = latest_attempt
 
 
-def _set_persona(job_id: str, attempt_no: int, **fields) -> None:
-    PERSONA_JOBS.set(_persona_key(job_id, attempt_no), updated_at=_now(), **fields)
+def _set_persona(job_id: str, attempt_no: int, **fields) -> bool:
+    return PERSONA_JOBS.set(_persona_key(job_id, attempt_no), updated_at=_now(), **fields)
 
 
 def persona_status_body(row: dict) -> dict:
@@ -363,8 +365,10 @@ def run_persona_job(job_id: str, attempt_no: int) -> dict:
     except Exception:
         logger.exception('persona job %s/%s crashed', job_id, attempt_no)
         result = _failed(attempt_no, 'INTERNAL_ERROR')
-    _set_persona(job_id, attempt_no, status=result['status'], error_code=result.get('errorCode'),
-                 result_json=json.dumps(result, ensure_ascii=False))
+    stored = _set_persona(job_id, attempt_no, status=result['status'], error_code=result.get('errorCode'),
+                          result_json=json.dumps(result, ensure_ascii=False))
+    if stored and result['status'] == 'SUCCEEDED':
+        prep_progress.publish(f'question:{job_id}:{attempt_no}', 99)
     if _latest_attempt(job_id) > attempt_no:
         logger.info('persona job %s attempt %s superseded; result kept, no callback', job_id, attempt_no)
         _set_persona(job_id, attempt_no, callback_status='SUPERSEDED')
@@ -542,7 +546,7 @@ def _needs_own_questions(judge: dict, persona: dict, pid, pool: list[dict],
 
 
 def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona: dict, pid, job_id: str,
-                          attempt_no: int, pool: list[dict]) -> list[dict]:
+                          attempt_no: int, pool: list[dict], progress) -> list[dict]:
     """위원 설정을 반영한 새 질문(위원 에이전트 1회). 같은 작업으로 이미 만든 게 있으면 그대로 쓴다(재실행·재전송)."""
     saved = be_registry.persona_questions(job_id, pid, attempt_no)
     if saved:
@@ -564,7 +568,7 @@ def _generate_for_persona(project_id: str, analysis: dict, judge: dict, persona:
         generated, _ = agents.run_judge_agent(
             configured_gateway(), judge=custom, items=analysis.get('evaluation_items') or [],
             crosswalk=analysis.get('crosswalk') or [], summaries=summaries, search=_project_search(project_id, analysis),
-            presenter_qas=avoid, field_questions=field_questions, flow=f'persona:{project_id}')
+            presenter_qas=avoid, field_questions=field_questions, flow=f'persona:{project_id}', progress=progress)
     except Exception as exc:
         raise JobFailed('QUESTION_GENERATION_FAILED', f'persona {pid}: {type(exc).__name__}: {exc}') from exc
     known = {_norm(item.get('question_text', '')) for item in pool}
@@ -620,7 +624,7 @@ def _persona_plan(persona: dict, judges: dict, analysis: dict, job_id: str, atte
 
 
 def _generate_all(project_id: str, analysis: dict, job_id: str, attempt_no: int,
-                  plans: list[tuple]) -> dict[int, list[dict]]:
+                  plans: list[tuple], progress: prep_progress.QuestionProgress) -> dict[int, list[dict]]:
     """새 질문이 필요한 위원마다 위원 에이전트를 동시에 돌린다(예전에는 위원 5명 × 1.5~2분을 한 명씩 돌렸다).
 
     결과는 위원 순서(index)로 돌려준다. 실패가 있으면 앞 순서 위원의 오류를 올린다. 먼저 끝난 위원의 질문은
@@ -629,15 +633,18 @@ def _generate_all(project_id: str, analysis: dict, job_id: str, attempt_no: int,
     if not targets:
         return {}
 
-    def one(plan: tuple) -> list[dict]:
+    def one(index: int, plan: tuple) -> list[dict]:
         persona, judge, pid, pool, _ = plan
-        return _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool)
+        report = partial(progress.update, index)
+        questions = _generate_for_persona(project_id, analysis, judge, persona, pid, job_id, attempt_no, pool, report)
+        report(80)
+        return questions
 
     workers = min(len(targets), persona_concurrency())
     if workers == 1:
-        return {index: one(plan) for index, plan in targets}
+        return {index: one(index, plan) for index, plan in targets}
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f'persona-{job_id[:8]}') as executor:
-        futures = [(index, executor.submit(contextvars.copy_context().run, one, plan)) for index, plan in targets]
+        futures = [(index, executor.submit(contextvars.copy_context().run, one, index, plan)) for index, plan in targets]
         return {index: future.result() for index, future in futures}
 
 
@@ -687,14 +694,18 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
     from . import be_initial_drafts
     initial_specs = be_initial_drafts.initial_specialty_names(str(request['projectId']))
     plans = [_persona_plan(persona, judges, analysis, job_id, attempt_no, initial_specs) for persona in targets]
-    generated = _generate_all(project_id, analysis, job_id, attempt_no, plans)
+    progress = prep_progress.QuestionProgress(job_id, attempt_no, len(plans))
+    for index, plan in enumerate(plans):
+        if not plan[4]:
+            progress.update(index, 80)
+    generated = _generate_all(project_id, analysis, job_id, attempt_no, plans, progress)
     for index, (persona, judge, pid, pool, own) in enumerate(plans):
         field = persona['field']
         role = FIELD_ROLE.get(field, '')
         key = judge['key']
         source = generated[index] if own else pool
         questions = []
-        for item in source:
+        for completed, item in enumerate(source, 1):
             # 기본·커스텀 모두 실제 반환할 질문의 인용을 원본 파일에서 확인한다.
             if search_client is not None:
                 native = [ref for ref in item.get('evidence_refs') or [] if be_evidence.is_native(ref)][:3]
@@ -704,6 +715,7 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
                     refs = _resolve_be_evidence(request, item['evidence_refs'], runs_by_type, evidence_cache,
                                                 search_client)
                 if not refs:
+                    progress.update(index, 80 + 15 * completed // len(source))
                     continue
                 question = be_contract.generated_question(_boundary_item({**item, 'evidence_refs': refs}), field)
             else:
@@ -712,6 +724,7 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
             used_refs.add(question['questionRef'])
             questions.append(question)
             links.append((question['questionRef'], item['id'], str(pid)))
+            progress.update(index, 80 + 15 * completed // len(source))
         if not questions:
             raise JobFailed('QUESTION_GENERATION_FAILED', f'judge {key} has no questions with evidence')
         voice = _voice(persona.get('gender'), index)
@@ -900,15 +913,25 @@ def build_file_map(be_files: list[dict], poc_files: list[dict]) -> dict[str, str
     return mapping
 
 
-def _wait_ready(project_id: str) -> dict:
+def _wait_ready(project_id: str, draft_job_id: str | None = None) -> dict:
+    last_percent = -1
     deadline = time.monotonic() + float(os.environ.get('PTSSAM_BE_ANALYSIS_WAIT_SEC', '1200') or 1200)
     while True:
         proposal = lab_store.get_proposal(project_id, None)
         if not proposal:
             raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', f'PoC project {project_id} missing')
+        if draft_job_id and proposal.get('status') in ('ANALYZING', 'READY'):
+            value = proposal.get('progress')
+            if type(value) is int:
+                percent = min(99, max(0, value))
+                if percent > last_percent:
+                    prep_progress.publish(f'draft-raw:{draft_job_id}', percent)
+                    last_percent = percent
         if proposal.get('status') == 'READY':
             return _ready_analysis(project_id)
         if proposal.get('status') != 'ANALYZING':
+            if proposal.get('status') == 'FAILED' and proposal.get('error_code') == EXPECTED_QA_FORMAT_INVALID:
+                raise JobFailed(EXPECTED_QA_FORMAT_INVALID)
             raise JobFailed('ANALYSIS_LLM_FAILED', f"PoC analysis status {proposal.get('status')}")
         if time.monotonic() >= deadline:
             raise JobFailed('ANALYSIS_TIMEOUT')

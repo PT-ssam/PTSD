@@ -11,8 +11,8 @@
         <div class="mhr">
           <!-- 종합 탭에서만. 결과가 나온 회차가 2개 이상이면 누적 보고서, 1개면 그 회차의 보고서 -->
           <button v-if="allTab || none" class="btn" :class="{ off: !doneN }" :disabled="!doneN" @click="print"><Icon n="pdf" :s="15" />{{ doneN === 1 ? '회차 보고서' : '누적 보고서' }}</button>
-          <PrepButton v-if="prepStep(p) === 'gen' || p.personaQuestionsGenerating" :p="p" />
-          <button v-else class="btn pri" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
+          <PrepButton v-if="prepStep(p) === 'gen'" :p="p" />
+          <button v-else class="btn pri" :disabled="p.live && p.server !== 'READY'" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
         </div>
       </div>
 
@@ -100,7 +100,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, generating, toast, sessLabel, prepStep, genLabel, openStart } from '../lib/store'
+import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, generating, toast, sessLabel, prepStep, genLabel, openStart, loadPreparationDetail } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { bookmarks, projects as projectApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
@@ -121,6 +121,23 @@ const router = useRouter()
 const COLORS = ['#7c5cff', '#3a8bf5', '#e0448f', '#22a565']
 const p = computed(() => getProposal(route.params.id))
 watchEffect(() => { if (!p.value) router.replace('/') })
+watch([() => p.value?.id, () => p.value?.live && prepStep(p.value) === 'gen'], ([id], _, onCleanup) => {
+  if (!LIVE || !id) return
+  let active = true
+  let timer
+  const controller = new AbortController()
+  onCleanup(() => { active = false; controller.abort(); clearTimeout(timer) })
+  async function refresh() {
+    const project = p.value
+    try {
+      await loadPreparationDetail(project, controller.signal)
+    } catch { /* 다음 조회에서 다시 확인한다. */ }
+    if (active && (prepStep(p.value) === 'gen' || p.value.status === 'analyzing')) {
+      timer = setTimeout(refresh, 5000)
+    }
+  }
+  refresh()
+}, { immediate: true })
 const dd = computed(() => dday(p.value.date))
 const gen = computed(() => generating(p.value))
 const tpl = computed(() => TEMPLATES[p.value.template])
@@ -206,7 +223,7 @@ const allRes = computed(() => (LIVE
   ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber }))
   : modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) }))))
 const openSessionReport = (r) => {
-  if (LIVE && r.sessionId) return router.push({ name: 'server-report', params: { sessionId: r.sessionId } })
+  if (LIVE && r.sessionId) return router.push(`/proposals/${p.value.id}/sessions/${r.sessionId}`)
   return router.push(`/proposals/${p.value.id}/sessions/${r.no}`)
 }
 const results = allRes
@@ -260,7 +277,7 @@ const doneN = computed(() => (LIVE ? liveScores.value.length : p.value.sessions.
 // 보고서: 2회 이상이면 누적, 1회면 그 회차 보고서
 function print() {
   if (doneN.value >= 2) return router.push(`/proposals/${p.value.id}/summary`)
-  if (LIVE) { const s = liveScores.value[0]; return s && router.push({ name: 'server-report', params: { sessionId: s.sessionId } }) }
+  if (LIVE) { const s = liveScores.value[0]; return s && router.push(`/proposals/${p.value.id}/sessions/${s.sessionId}/pdf`) }
   const s = p.value.sessions.find((x) => x.report >= 100)
   if (s) router.push(`/proposals/${p.value.id}/sessions/${s.no}/pdf`)
 }

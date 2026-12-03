@@ -3,8 +3,9 @@
 //   - 세부분야: 제안마다 다름 (GET /project/{id}/persona-specialties)
 //   - 저장: '확인' 한 번에 전체 명단을 보냄 (POST /project/{id}/persona-sets) → 새 구성 ID
 //   - 바뀐 위원이 있으면 서버가 질문을 다시 만들고, 상태(GET …/persona-sets/{id}/status)가 끝날 때까지 '질문 생성 중'
-import { markRegen } from './prepProgress.js'
-import { reactive } from 'vue'
+import { pendingPercent, rememberProgress } from './livePreparation.js'
+import { reactive, watch } from 'vue'
+import { getProposal, store } from './store.js'
 import { request } from './api.js'
 import { affinityCodeOf, normalizeSubs } from './panel.js'
 
@@ -65,23 +66,8 @@ export async function loadLivePrep(p) {
   p.prep = { panel, progress: 100, personaSetId: src.personaSetId, knownSetId: src.personaSetId, knownPanel: panel }
   const savedId = rememberedSetId(p)
   if (!savedId || savedId === String(src.personaSetId)) return
-  try {
-    const status = await request('GET', `${setPath(p, savedId)}/status`)
-    const panel = await readSavedPanel(p, savedId, options)
-    if (status.generationStatus === 'SUCCEEDED') {
-      Object.assign(p.prep, { panel, personaSetId: savedId, knownSetId: savedId, knownPanel: panel })
-    } else if (status.generationStatus === 'FAILED') {
-      Object.assign(p.prep, { panel, personaSetId: savedId, failed: status.errorCode || 'FAILED' })
-    } else {
-      Object.assign(p.prep, { panel, personaSetId: savedId, progress: 0 })
-      watchGeneration(p, options)
-    }
-  } catch (error) {
-    if ([404, 409].includes(error?.status)) return
-    // 재접속 뒤에도 상태 확인 전에는 저장한 구성을 시작하지 않는다.
-    Object.assign(p.prep, { personaSetId: savedId, progress: 0 })
-    watchGeneration(p, options)
-  }
+  Object.assign(p.prep, { personaSetId: savedId, pending: true, progress: null })
+  await watchGeneration(p, options, true)
 }
 
 // 세부분야: 제안별로 받아 둠. specialties[제안 id][분야 이름] = [{ specialtyId, name }]
@@ -147,8 +133,8 @@ function rememberSet(p, setId) {
 }
 
 const setPath = (p, setId) => `/project/${p.id}/persona-sets/${setId}`
-async function readSavedPanel(p, setId, options) {
-  const saved = await request('GET', setPath(p, setId))
+async function readSavedPanel(p, setId, options, signal) {
+  const saved = await request('GET', setPath(p, setId), { signal })
   return fillAvatars(order(saved.personas).map(seatFromServer), options)
 }
 
@@ -172,53 +158,77 @@ export async function saveLivePanel(p, panel, options) {
     body: { sourcePersonaSetId: prep.knownSetId ?? prep.personaSetId, members },
   })
   if (!personaSetId) throw new Error('새 심사위원 구성 ID를 확인할 수 없습니다.')
+  if (getProposal(p.id) !== p || p.prep !== prep) return false
   rememberSet(p, personaSetId)
-  const status = await request('GET', `${setPath(p, personaSetId)}/status`)
-  if (status.generationStatus === 'SUCCEEDED') {
-    const savedPanel = await readSavedPanel(p, personaSetId, options)
-    Object.assign(prep, {
-      panel: savedPanel, progress: 100, personaSetId, knownSetId: personaSetId, knownPanel: savedPanel, failed: null,
-    })
-    return false
-  }
-  if (status.generationStatus === 'FAILED') {
-    throw new Error('질문을 만들지 못한 구성입니다. 심사위원 설정을 확인해 주세요.')
-  }
-  Object.assign(prep, { panel, progress: 0, personaSetId, failed: null })
-  markRegen(p.id)
-  watchGeneration(p, options)
-  return true
+  Object.assign(prep, { panel, progress: null, trackingKey: null, personaSetId, pending: true, failed: null })
+  await watchGeneration(p, options)
+  if (prep.failed) throw new Error('질문을 만들지 못한 구성입니다. 심사위원 설정을 확인해 주세요.')
+  return prep.pending
 }
 
 // 생성 완료 후 실제 위원 ID를 가져온 뒤 시작 버튼을 열어 준다.
-export function watchGeneration(p, options) {
+const selectedPolls = new WeakMap()
+export function watchGeneration(p, options, restorePanel = false) {
   const prep = p.prep
   const setId = prep.personaSetId
-  const current = () => p.prep === prep && prep.personaSetId === setId
+  const user = store.user
+  const attempt = p.analysisAttempt
+  const attached = () => !!user && store.user === user && getProposal(p.id) === p &&
+    p.analysisAttempt === attempt && p.prep === prep && prep.personaSetId === setId
+  selectedPolls.get(p)?.()
+  if (!attached()) return
+
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer
   let tries = 0
+  const stop = () => {
+    clearTimeout(timer)
+    controller.abort()
+    unwatch()
+    selectedPolls.delete(p)
+  }
+  const unwatch = watch(attached, current => { if (!current) stop() }, { flush: 'sync' })
+  selectedPolls.set(p, stop)
   const tick = async () => {
-    if (!current()) return
+    if (signal.aborted) return
     try {
-      const status = await request('GET', `${setPath(p, setId)}/status`)
-      if (!current()) return
+      const status = await request('GET', `${setPath(p, setId)}/status`, { signal })
+      if (signal.aborted) return
       if (status.generationStatus === 'SUCCEEDED') {
-        const savedPanel = await readSavedPanel(p, setId, options)
-        if (current()) Object.assign(prep, { panel: savedPanel, progress: 100, knownSetId: setId, knownPanel: savedPanel })
+        const savedPanel = await readSavedPanel(p, setId, options, signal)
+        if (signal.aborted) return
+        Object.assign(prep, { panel: savedPanel, pending: false, progress: 100, knownSetId: setId, knownPanel: savedPanel })
+        stop()
         return
       }
       if (status.generationStatus === 'FAILED') {
-        Object.assign(prep, { progress: 100, failed: status.errorCode || 'FAILED' })
+        if (restorePanel) {
+          try {
+            const panel = await readSavedPanel(p, setId, options, signal)
+            if (!signal.aborted) prep.panel = panel
+          } catch { /* 기존 구성으로 편집 가능 */ }
+          if (signal.aborted) return
+        }
+        Object.assign(prep, { pending: false, progress: null, failed: status.errorCode || 'FAILED' })
+        stop()
         return
       }
+      const stage = 'QUESTION_REGENERATION'
+      const previous = { stage, trackingKey: prep.trackingKey, percent: prep.progress }
+      const next = { stage, trackingKey: status.trackingKey, percent: pendingPercent(status.progressPercent) }
+      const progress = rememberProgress(user.id, p.id, previous, next)
+      prep.progress = progress.percent
+      prep.trackingKey = progress.trackingKey ?? null
     } catch (e) {
-      if (!current()) return
+      if (signal.aborted) return
       if ([401, 403, 404].includes(e?.status)) {
-        Object.assign(prep, { progress: 100, failed: 'UNAVAILABLE' })
+        Object.assign(prep, { pending: false, progress: null, failed: 'UNAVAILABLE' })
+        stop()
         return
       }
     }
-    if (++tries > 200) Object.assign(prep, { progress: 100, failed: 'TIMEOUT' })
-    else setTimeout(tick, 3000)
+    timer = setTimeout(tick, ++tries > 200 ? 30000 : 3000)
   }
-  tick()
+  return tick()
 }

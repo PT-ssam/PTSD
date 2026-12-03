@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.personas.service;
 
+import com.ptssam.backendapi.domain.projects.service.PreparationProgressReader;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 
 import com.ptssam.backendapi.domain.personas.dto.PersonaOptionsResponse;
@@ -24,6 +25,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class PersonaQueryService {
     private final PersonaQueryRepository repository;
+    private final PreparationProgressReader progress;
 
     // 프로젝트별 세부분야는 제외하고 모든 프로젝트에서 공유하는 선택지만 반환한다.
     public Mono<PersonaOptionsResponse> listOptions() {
@@ -49,6 +51,7 @@ public class PersonaQueryService {
     public Mono<PersonaSetStatusResponse> getSetStatus(long projectId, long userId, long personaSetId) {
         return repository.findOwnedSetStatus(projectId, userId, personaSetId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "심사위원 구성을 찾을 수 없습니다.")))
+                .flatMap(progress::readOne)
                 .filter(status -> status.generationStatus() != null)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "구성의 생성 작업 기록이 없습니다.")));
     }

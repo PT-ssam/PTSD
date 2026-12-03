@@ -551,7 +551,7 @@ def run_draft_job(job_id: str) -> dict:
         project_id = row.get('poc_project_id') or resolve_project(body)
         file_map = build_file_map(body['files'], lab_store.list_project_files(project_id))
         _set(job_id, poc_project_id=project_id)
-        bundle = build_drafts_bundle(_wait_ready(project_id), body['options'])
+        bundle = build_drafts_bundle(_wait_ready(project_id, draft_job_id=job_id), body['options'])
         drafts = bundle['personas']
         tech_specs = bundle['technologySpecialties']
         callback = {'jobId': job_id, 'technologySpecialties': tech_specs, 'personas': drafts}
@@ -571,8 +571,8 @@ def run_draft_job(job_id: str) -> dict:
                 _set(job_id, status='FAILED', error_code='PERSONA_DRAFT_REJECTED',
                      personas_json=None, tech_specialties_json=None)
     except JobFailed as exc:
-        logger.warning('draft job %s failed: %s', job_id, exc)
         code = exc.code if ERROR_CODE.fullmatch(exc.code or '') else 'INTERNAL_ERROR'
+        logger.warning('draft job %s failed: %s', job_id, code)
         _set(job_id, status='FAILED', error_code=code, personas_json=None, tech_specialties_json=None)
     except Exception:
         logger.exception('draft job %s crashed', job_id)

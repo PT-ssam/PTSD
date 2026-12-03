@@ -87,7 +87,7 @@ watch(unread, (v, o) => { if (v > o) shake() })
 // 문구 · 아이콘은 type으로 프론트가 만듦 (서버는 type + 대상 id + 이름만)
 const KIND = {
   PROJECT_ANALYSIS_DONE: { icon: 'n-doc', tone: 'pri', t: () => '심사 준비가 끝났습니다.' }, // 자료 분석 → 심사위원 → 질문까지 끝난 알림
-  PROJECT_ANALYSIS_FAILED: { icon: 'n-alert', tone: 'bad', t: () => '자료 분석에 실패했습니다. 파일을 확인해 주세요.' },
+  PROJECT_ANALYSIS_FAILED: { icon: 'n-alert', tone: 'bad', t: () => '자료 분석에 실패했습니다. 실패 상세를 확인해 주세요.' },
   QUESTIONS_READY: { icon: 'n-user', tone: 'pri', t: (n) => (n.regen ? '바꾼 심사위원 구성에 맞춰 질문을 다시 만들었습니다.' : '질문을 다 만들었습니다.') },
   SESSION_REPORT_READY: { icon: 'n-chart', tone: 'ok', t: (n) => `${n.slabel} 결과가 나왔습니다.` },
   SESSION_REPORT_FAILED: { icon: 'n-alert', tone: 'bad', t: (n) => `${n.slabel} 결과를 만들지 못했습니다.` },

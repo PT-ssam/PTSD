@@ -6,12 +6,22 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectSessionSummary;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.projects.dto.ProjectDetailResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectInfoResponse;
+import com.ptssam.backendapi.domain.projects.dto.ProjectFailureDetail;
+import tools.jackson.databind.ObjectMapper;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.entity.DocumentJobStatus;
+import com.ptssam.backendapi.domain.projects.entity.FailureStage;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
+import com.ptssam.backendapi.domain.projects.dto.PreparationProgress;
+import com.ptssam.backendapi.domain.projects.service.PreparationProgressReader;
+import com.ptssam.backendapi.domain.projects.dto.ProgressRead;
+import static com.ptssam.backendapi.domain.projects.dto.PreparationProgress.Stage.*;
+import java.util.UUID;
+import java.util.function.Function;
+import com.ptssam.backendapi.domain.projects.dto.ProjectPreparationResponse;
 import io.r2dbc.spi.Row;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -33,6 +43,7 @@ import java.util.Optional;
 public class ProjectRepository {
 
     private final DatabaseClient databaseClient;
+    private final ObjectMapper objectMapper;
 
     public Mono<Long> insert(long userId, String title, OffsetDateTime presentationAt) {
         // 활성 사용자만 생성할 수 있고, 저장 중에는 해당 계정의 탈퇴 갱신을 막는다.
@@ -145,6 +156,91 @@ public class ProjectRepository {
                 .filter(rows -> !rows.isEmpty())
                 .map(rows -> rows.stream().flatMap(Optional::stream).toList());
     }
+
+    public Mono<List<DashboardOverviewSessionRow>> findDashboardOverviewSessions(long projectId, long userId) {
+        // 프로젝트 접근 권한을 확인하고, 평가 완료된 회차의 보고서 원문을 시작 순서대로 일괄 조회한다.
+        return databaseClient.sql("""
+                SELECT h.id, h.mode::text AS mode, h.round_number, h.started_at, h.ended_at, h.completed_at,
+                       h.report_version, h.report::text AS report_json
+                FROM projects p
+                JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                LEFT JOIN LATERAL (
+                    SELECT n.id, n.mode, n.started_at, n.ended_at, n.round_number, job.completed_at,
+                           report.report_version, report.report
+                    FROM (
+                        SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
+                               ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
+                        FROM sessions s
+                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                    ) n
+                    JOIN evaluation_jobs job ON job.session_id = n.id AND job.status = 'SUCCEEDED'
+                    JOIN session_reports report ON report.session_id = n.id
+                    WHERE n.status = 'EVALUATED'
+                ) h ON TRUE
+                WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
+                ORDER BY h.started_at ASC, h.id ASC
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .<Optional<DashboardOverviewSessionRow>>map((row, metadata) -> {
+                    Long id = row.get("id", Long.class);
+                    if (id == null) return Optional.empty();
+                    return Optional.of(new DashboardOverviewSessionRow(id,
+                            SessionMode.valueOf(row.get("mode", String.class)), row.get("round_number", Long.class),
+                            utc(row, "started_at"), utc(row, "ended_at"), utc(row, "completed_at"),
+                            row.get("report_version", String.class), row.get("report_json", String.class)));
+                })
+                .all().collectList()
+                .filter(rows -> !rows.isEmpty())
+                .map(rows -> rows.stream().flatMap(Optional::stream).toList());
+    }
+
+    public Mono<Map<String, String>> findProjectPersonaFieldNames(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT p.persona_id, pf.name AS field_name
+                FROM personas p
+                JOIN projects pr ON pr.id = p.project_id AND pr.user_id = :userId AND pr.deleted_at IS NULL
+                JOIN persona_fields pf ON pf.persona_field_id = p.persona_field_id
+                WHERE p.project_id = :projectId
+                ORDER BY p.persona_id
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> Map.entry(
+                        Long.toString(row.get("persona_id", Long.class)),
+                        row.get("field_name", String.class)))
+                .all()
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
+    }
+
+    public Mono<Map<String, String>> findProjectQuestionTopics(long projectId, long userId) {
+        return databaseClient.sql("""
+                SELECT q.metadata->>'questionRef' AS question_ref,
+                       COALESCE(NULLIF(q.metadata->>'criterionKey', ''), NULLIF(q.metadata->'meta'->>'criterionKey', '')) AS criterion_key
+                FROM questions q
+                JOIN personas p ON p.persona_id = q.persona_id
+                JOIN projects pr ON pr.id = p.project_id AND pr.user_id = :userId AND pr.deleted_at IS NULL
+                WHERE p.project_id = :projectId
+                  AND q.metadata->>'questionRef' IS NOT NULL
+                  AND COALESCE(NULLIF(q.metadata->>'criterionKey', ''), NULLIF(q.metadata->'meta'->>'criterionKey', '')) IS NOT NULL
+                ORDER BY q.id
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .map((row, metadata) -> {
+                    String ref = row.get("question_ref", String.class);
+                    String raw = row.get("criterion_key", String.class);
+                    int slash = raw.lastIndexOf('/');
+                    String topic = (slash >= 0 && slash + 1 < raw.length()) ? raw.substring(slash + 1).trim() : raw.trim();
+                    return Map.entry(ref, topic);
+                })
+                .all()
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
+    }
+
+    public record DashboardOverviewSessionRow(long sessionId, SessionMode mode, long roundNumber,
+                                              String startedAt, String endedAt,
+                                              String completedAt, String reportVersion, String reportJson) {}
 
     public Mono<ProjectInfoResponse> updateInfo(long userId, long projectId, String title,
                                                 boolean hasPresentationAt, OffsetDateTime presentationAt) {
@@ -297,27 +393,16 @@ public class ProjectRepository {
                 .one();
     }
 
-    public Flux<ProjectSearchResponse> findAllOwned(long userId, boolean fileIndexingEnabled) {
-        // 파일과 회차를 따로 집계해 여러 파일과 회차가 있는 프로젝트도 한 행으로 반환한다.
-        // 회차 번호는 모드별 시작 순서, 점수 순서는 모드와 무관하게 평가 완료 시각을 기준으로 한다.
-        return databaseClient.sql("""
-            SELECT p.id, p.title, p.status::text AS status, p.analysis_attempt, p.created_at, p.presentation_at,
-                   f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed, f.embedded, f.indexed,
-                   p.status = 'READY' AND EXISTS (
-                       SELECT 1
-                       FROM persona_sets ps
-                       JOIN persona_generation_jobs pg ON pg.persona_set_id = ps.persona_set_id
-                       WHERE ps.project_id = p.id AND ps.revision_key IS NOT NULL
-                         AND pg.status IN ('PENDING', 'DISPATCHED')
-                   ) AS persona_questions_generating,
-                   s.*
-            FROM projects p
-            JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+    private static final String FILE_TYPES = """
+                COUNT(*) FILTER (WHERE file_type = 'RFP') AS rfp,
+                COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') AS proposal,
+                COUNT(*) FILTER (WHERE file_type = 'EXPECTED_QA') AS expected_qa,
+                COUNT(*) FILTER (WHERE file_type = 'ADDITIONAL') AS additional,
+                """;
+
+    private static final String FILE_COUNTS = """
             CROSS JOIN LATERAL (
-                SELECT COUNT(*) FILTER (WHERE file_type = 'RFP') AS rfp,
-                       COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') AS proposal,
-                       COUNT(*) FILTER (WHERE file_type = 'EXPECTED_QA') AS expected_qa,
-                       COUNT(*) FILTER (WHERE file_type = 'ADDITIONAL') AS additional,
+                SELECT %s
                        COUNT(*) FILTER (WHERE pf.status = 'UPLOADED') AS uploaded,
                        COUNT(*) FILTER (WHERE j.status = 'SUCCEEDED') AS parsed,
                        COUNT(*) FILTER (WHERE e.status = 'SUCCEEDED') AS embedded,
@@ -327,6 +412,122 @@ public class ProjectRepository {
                 LEFT JOIN project_file_embedding_jobs e ON e.file_id = pf.id
                 WHERE pf.project_id = p.id AND pf.deleted_at IS NULL
             ) f
+            """;
+
+    private static final String PROGRESS_JOINS = """
+                LEFT JOIN project_document_jobs j ON j.project_id = p.id
+                LEFT JOIN LATERAL (
+                    SELECT count(*) AS candidate_count, min(c.persona_set_id) AS set_id
+                    FROM (
+                        SELECT ps.persona_set_id FROM persona_sets ps
+                        WHERE ps.project_id = p.id AND
+                              (p.initial_persona_set_id IS NULL OR ps.persona_set_id = p.initial_persona_set_id)
+                        LIMIT 2
+                    ) c
+                ) candidates ON true
+                LEFT JOIN persona_generation_jobs pg ON candidates.candidate_count = 1
+                        AND pg.persona_set_id = candidates.set_id
+                LEFT JOIN LATERAL (
+                    SELECT g.persona_generation_job_id, g.attempt_no
+                    FROM persona_sets ps JOIN persona_generation_jobs g USING (persona_set_id)
+                    WHERE p.status = 'READY' AND ps.project_id = p.id AND ps.revision_key IS NOT NULL
+                      AND g.status IN ('PENDING', 'DISPATCHED')
+                    ORDER BY ps.persona_set_id DESC LIMIT 1
+                ) custom ON true
+                """;
+
+    private static final String PROGRESS_COLUMNS = """
+            j.job_id AS draft_job, j.status::text AS job_status,
+            pg.persona_set_id, candidates.candidate_count, p.initial_persona_set_id,
+            pg.persona_generation_job_id AS initial_job, pg.attempt_no AS initial_attempt,
+            pg.status::text AS generation_status, custom.persona_generation_job_id AS custom_job,
+            custom.attempt_no AS custom_attempt
+            """;
+
+    // Rounded local elapsed-time shares: files 5%, draft through panel 25%,
+    // bundled question generation 45%, final persona-set questions 25%.
+    private static final int FILE_END = 5;
+    private static final int PANEL_END = 30;
+    private static final int DRAFT_END = 75;
+    // The AI analysis switches from panel composition to judge agents at 50.
+    private static final int AI_PANEL_END = 50;
+
+    private static <T> ProgressRead<T> progress(Row row, boolean index, Function<PreparationProgress, T> response) {
+        String status = row.get("status", String.class);
+        UUID draft = row.get("draft_job", UUID.class);
+        String analysisKey = "analysis:" + row.get("id", Long.class) + ":" + row.get("analysis_attempt", Long.class);
+        String draftKey = draft == null ? analysisKey : "draft:" + draft;
+        if ("READY".equals(status)) {
+            UUID custom = row.get("custom_job", UUID.class);
+            if (custom == null) return new ProgressRead<>(null, p -> response.apply(new PreparationProgress(READY, 100, analysisKey)));
+            String key = PreparationProgressReader.questionTrackingKey(custom, row.get("custom_attempt", Integer.class));
+            return new ProgressRead<>("ptssam:prep:" + key, p -> response.apply(new PreparationProgress(QUESTION_REGENERATION, p, key)));
+        }
+        String doc = row.get("job_status", String.class);
+        String generation = row.get("generation_status", String.class);
+        if (!"PROCESSING".equals(status) || "FAILED".equals(doc) || "FAILED".equals(generation)
+                || row.get("candidate_count", Long.class) > 1) {
+            return new ProgressRead<>(null, p -> response.apply(null));
+        }
+        long total = row.get("uploaded", Long.class);
+        long done = Math.min(total, row.get("parsed", Long.class)) + Math.min(total, row.get("embedded", Long.class));
+        if (index) done += Math.min(total, row.get("indexed", Long.class));
+        Integer filePercent = total == 0 ? null : (int) (FILE_END * done / (total * (index ? 3 : 2)));
+        if (filePercent != null && filePercent < FILE_END) {
+            return new ProgressRead<>(null, p -> response.apply(new PreparationProgress(FILE_ANALYSIS, filePercent, analysisKey)));
+        }
+        if ("PENDING".equals(generation) || "DISPATCHED".equals(generation)) {
+            String key = PreparationProgressReader.questionTrackingKey(row.get("initial_job", UUID.class),
+                    row.get("initial_attempt", Integer.class));
+            return new ProgressRead<>("ptssam:prep:" + key, p -> response.apply(new PreparationProgress(QUESTION_GENERATION,
+                    DRAFT_END + (p == null ? 0 : p * (100 - DRAFT_END) / 100), key)));
+        }
+        if ("SUCCEEDED".equals(doc)) {
+            return new ProgressRead<>(null, p -> response.apply(new PreparationProgress(QUESTION_GENERATION, DRAFT_END, draftKey)));
+        }
+        boolean filesComplete = Integer.valueOf(FILE_END).equals(filePercent);
+        if (!filesComplete && !"DISPATCHED".equals(doc)) {
+            return new ProgressRead<>(null, p -> response.apply(new PreparationProgress(FILE_ANALYSIS, null, analysisKey)));
+        }
+        String key = draft == null ? null : "ptssam:prep:draft-raw:" + draft;
+        return new ProgressRead<>(key, p -> {
+            int raw = p == null ? 0 : p;
+            if (raw < AI_PANEL_END) {
+                int percent = FILE_END + raw * (PANEL_END - FILE_END) / AI_PANEL_END;
+                return response.apply(new PreparationProgress(PERSONA_GENERATION, percent, draftKey));
+            }
+            int percent = PANEL_END + (raw - AI_PANEL_END) * (DRAFT_END - PANEL_END) / (100 - AI_PANEL_END);
+            return response.apply(new PreparationProgress(QUESTION_GENERATION, percent, draftKey));
+        });
+    }
+
+    public Flux<ProgressRead<ProjectPreparationResponse>> findOwnedProgress(long userId, List<Long> ids, boolean index) {
+        return databaseClient.sql("""
+                SELECT p.id, p.status::text AS status, p.analysis_attempt, %s, f.uploaded, f.parsed, f.embedded, f.indexed
+                FROM projects p JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+                %s
+                WHERE p.user_id = :owner AND p.deleted_at IS NULL AND p.id IN (:ids)
+                ORDER BY p.id
+                """.formatted(PROGRESS_COLUMNS, FILE_COUNTS.formatted("") + PROGRESS_JOINS))
+                .bind("owner", userId).bind("ids", ids)
+                .map((row, metadata) -> {
+                    String id = row.get("id", Long.class).toString();
+                    ProjectStatus status = ProjectStatus.valueOf(row.get("status", String.class));
+                    return progress(row, index, value -> new ProjectPreparationResponse(id, status, value));
+                }).all();
+    }
+
+    public Flux<ProgressRead<ProjectSearchResponse>> findAllOwned(long userId, boolean fileIndexingEnabled) {
+        // 파일과 회차를 따로 집계해 여러 파일과 회차가 있는 프로젝트도 한 행으로 반환한다.
+        // 회차 번호는 모드별 시작 순서, 점수 순서는 모드와 무관하게 평가 완료 시각을 기준으로 한다.
+        return databaseClient.sql("""
+            SELECT p.id, p.title, p.status::text AS status, p.analysis_attempt, p.created_at, p.presentation_at,
+                   f.rfp, f.proposal, f.expected_qa, f.additional, f.uploaded, f.parsed, f.embedded, f.indexed,
+                   %s,
+                   s.*
+            FROM projects p
+            JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
+            %s
             CROSS JOIN LATERAL (
                 WITH numbered AS (
                     SELECT id, mode, status, started_at,
@@ -398,54 +599,88 @@ public class ProjectRepository {
             ) s
             WHERE p.user_id = :userId AND p.deleted_at IS NULL
             ORDER BY p.created_at DESC, p.id DESC
-            """)
+            """.formatted(PROGRESS_COLUMNS, FILE_COUNTS.formatted(FILE_TYPES) + PROGRESS_JOINS))
                 .bind("userId", userId)
-                .map((row, metadata) -> mapSummary(row, fileIndexingEnabled))
+                .map((row, metadata) -> progress(row, fileIndexingEnabled, mapSummary(row, fileIndexingEnabled)::withPreparationProgress))
                 .all();
     }
 
+    // CASE keeps this correlated aggregate off the normal polling path. Older submissions used storageKey only.
+    private static final String FAILURE_DETAIL = """
+            CASE WHEN p.status = 'FAILED' THEN (
+                WITH submitted AS (
+                    SELECT pf.id, pf.file_type, pf.original_name, min(item.ordinal) AS ordinal
+                    FROM jsonb_array_elements(j.files) WITH ORDINALITY item(file, ordinal)
+                    JOIN project_files pf ON pf.project_id = p.id AND pf.deleted_at IS NULL
+                        AND (pf.id = (item.file->>'fileId')::bigint OR
+                             (item.file->>'fileId' IS NULL AND pf.storage_key = item.file->>'storageKey'))
+                    GROUP BY pf.id
+                )
+                SELECT jsonb_build_object(
+                    'failedFiles', COALESCE(jsonb_agg(jsonb_build_object(
+                        'fileId', s.id::text, 'fileType', s.file_type, 'originalName', s.original_name,
+                        'stage', failed.stage, 'errorCode', failed.code
+                    ) ORDER BY s.ordinal, failed.priority) FILTER (WHERE failed.stage IS NOT NULL), '[]'::jsonb),
+                    'successfulFileCount', count(*) FILTER (WHERE failed.stage IS NULL AND parsing.status = 'SUCCEEDED'
+                        AND embedding.status = 'SUCCEEDED' AND (NOT :requireIndex OR embedding.index_status = 'SUCCEEDED')),
+                    'fileIndexingEnabled', :requireIndex
+                )::text
+                FROM submitted s
+                LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = s.id
+                LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = s.id
+                LEFT JOIN LATERAL %s ON failed.active
+                HAVING count(*) > 0
+            ) END AS failure_detail
+            """.formatted(DocumentJobRepository.FILE_FAILURE_STAGES);
+
     // 최초 공개 전에는 등록 서비스와 동일하게 프로젝트의 유일한 구성만 후보로 인정한다.
-    public Mono<ProjectDetailResponse> findOwnedDetail(long projectId, long userId, boolean retryEnabled, boolean requireIndex) {
+    public Mono<ProgressRead<ProjectDetailResponse>> findOwnedDetail(long projectId, long userId, boolean retryEnabled, boolean requireIndex) {
         return databaseClient.sql("""
                 SELECT p.id, p.title, p.status::text AS status, p.created_at, p.presentation_at,
-                       j.status AS job_status, j.error_code, pg.persona_set_id, candidates.candidate_count, p.initial_persona_set_id,
-                       pg.status::text AS generation_status, pg.error_code AS generation_error,
+                       %s, CASE WHEN failure.error_code = 'EXPECTED_QA_FORMAT_INVALID' THEN failure.error_code
+                                ELSE j.error_code END AS error_code, f.uploaded, f.parsed, f.embedded, f.indexed,
+                       pg.error_code AS generation_error, %s,
+                       CASE WHEN p.status = 'FAILED' THEN
+                           CASE WHEN pg.status = 'FAILED' AND j.status IS DISTINCT FROM 'FAILED' THEN 'QUESTION_GENERATION'
+                                WHEN j.status = 'FAILED' THEN COALESCE(failure.stage,
+                                     CASE WHEN j.files->0->>'fileId' IS NOT NULL THEN 'INITIAL_DRAFT' END)
+                           END
+                       END AS failure_stage,
                        p.analysis_attempt, COALESCE(
                            :retryEnabled AND p.status = 'FAILED' AND p.initial_persona_set_id IS NULL AND (%s)
-                           AND ((j.status = 'FAILED' AND NOT (%s))
-                               OR (j.status = 'SUCCEEDED' AND pg.status = 'FAILED')),
+                           AND ((j.status = 'FAILED' AND j.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID'
+                                   AND failure.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID' AND NOT (%s))
+                               OR (j.status = 'SUCCEEDED' AND pg.status = 'FAILED'
+                                   AND pg.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID')),
                            false) AS can_retry
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                LEFT JOIN project_document_jobs j ON j.project_id = p.id
-                LEFT JOIN LATERAL (
-                    SELECT count(*) AS candidate_count, min(c.persona_set_id) AS set_id
-                    FROM (
-                        SELECT ps.persona_set_id FROM persona_sets ps
-                        WHERE ps.project_id = p.id AND
-                              (p.initial_persona_set_id IS NULL OR ps.persona_set_id = p.initial_persona_set_id)
-                        LIMIT 2
-                    ) c
-                ) candidates ON true
-                LEFT JOIN persona_generation_jobs pg ON candidates.candidate_count = 1
-                        AND pg.persona_set_id = candidates.set_id
+                %s
+                LEFT JOIN LATERAL (%s) failure ON p.status = 'FAILED' AND j.status = 'FAILED'
+                    AND j.initial_draft_request IS NULL
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
-                """.formatted(ProjectAnalysisRetryRepository.FILE_JOB_SNAPSHOT,
-                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT))
+                """.formatted(PROGRESS_COLUMNS, FAILURE_DETAIL, ProjectAnalysisRetryRepository.FILE_JOB_SNAPSHOT,
+                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT, FILE_COUNTS.formatted("") + PROGRESS_JOINS,
+                        DocumentJobRepository.SUBMITTED_FILE_FAILURE))
                 .bind("retryEnabled", retryEnabled)
                 .bind("requireIndex", requireIndex)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .map((row, metadata) -> {
                     String jobStatus = row.get("job_status", String.class);
-                    return new ProjectDetailResponse(
+                    String failureStage = row.get("failure_stage", String.class);
+                    String failureJson = row.get("failure_detail", String.class);
+                    var detail = new ProjectDetailResponse(
                             row.get("id", Long.class).toString(), row.get("title", String.class),
                             ProjectStatus.valueOf(row.get("status", String.class)),
                             createdAt(row), utc(row, "presentation_at"),
                             jobStatus == null ? null : DocumentJobStatus.valueOf(jobStatus),
                             row.get("error_code", String.class),
                             initialGeneration(row), row.get("analysis_attempt", Long.class),
-                            Boolean.TRUE.equals(row.get("can_retry", Boolean.class)));
+                            Boolean.TRUE.equals(row.get("can_retry", Boolean.class)),
+                            failureStage == null ? null : FailureStage.valueOf(failureStage),
+                            failureJson == null ? null : objectMapper.readValue(failureJson, ProjectFailureDetail.class), null);
+                    return progress(row, requireIndex, detail::withPreparationProgress);
                 })
                 .one();
     }
@@ -477,7 +712,7 @@ public class ProjectRepository {
                         ProjectFileType.ADDITIONAL, row.get("additional", Long.class)),
                 row.get("uploaded", Long.class), row.get("parsed", Long.class),
                 row.get("embedded", Long.class), row.get("indexed", Long.class), fileIndexingEnabled,
-                Boolean.TRUE.equals(row.get("persona_questions_generating", Boolean.class)),
+                row.get("custom_job", UUID.class) != null,
                 row.get("session_count", Long.class),
                 Map.of(SessionMode.PRACTICE, row.get("practice_session_count", Long.class),
                         SessionMode.REAL, row.get("real_session_count", Long.class)),
@@ -486,7 +721,7 @@ public class ProjectRepository {
                         row.get("scoring_no", Long.class), SessionMode.valueOf(row.get("scoring_mode", String.class)), null),
                 pausedId == null ? null : new ProjectSearchResponse.PausedSession(pausedId.toString(),
                         row.get("paused_no", Long.class), SessionMode.valueOf(row.get("paused_mode", String.class)),
-                        row.get("paused_elapsed_sec", Integer.class)));
+                        row.get("paused_elapsed_sec", Integer.class)), null);
     }
 
     private static ProjectSearchResponse.Score mapScore(Row row, String prefix) {

@@ -52,7 +52,7 @@ from .documents import (MAX_UPLOAD_BYTES, PARSER_VERSION, ParsedDocument, Unsupp
                         check_supported_extension, extract_units, parse_document)
 from .embeddings import EmbeddingConfigurationError, configured_embedding_provider
 from .lab_auth import current_user
-from .lab_backend import parse_qas
+from .expected_qa import EXPECTED_QA_FORMAT_INVALID, FORMAT_HELP, parse_qas
 from .mariadb_vector_store import (CompositeVectorStore, VectorStoreConfigurationError, document_namespaces,
                                    open_vector_store)
 from .question_generation import (BASE_ROLES, JUDGE_KEYS, EvidenceExcerpt, QuestionGenerator, QuestionQualityError,
@@ -90,6 +90,11 @@ _jobs: dict[str, threading.Thread] = {}
 
 class AnalysisError(RuntimeError):
     """Failure whose message is already user-readable Korean."""
+
+
+class ExpectedQAFormatError(AnalysisError):
+    def __init__(self):
+        super().__init__(FORMAT_HELP)
 
 
 class _Superseded(Exception):
@@ -461,7 +466,7 @@ def create_proposal(owner_id: str | None, title: str, presentation_date: str | N
 
 def _restart_analysis(project_id: str) -> str:
     token = _now()
-    lab_store.update_proposal(project_id, status='ANALYZING', progress=0, stage='문서 읽기', error=None,
+    lab_store.update_proposal(project_id, status='ANALYZING', progress=0, stage='문서 읽기', error=None, error_code=None,
                               analysis_started_at=token)
     _start_analysis(project_id, token)
     return token
@@ -614,10 +619,14 @@ def run_analysis(project_id: str, token: str) -> None:
         if lab_store.get_proposal(project_id, None) is None:
             _cleanup_deleted_vectors(project_id, [])
     except Exception as exc:
-        logger.exception('proposal analysis failed for %s (stage %s)', project_id, progress.stage)
+        code = EXPECTED_QA_FORMAT_INVALID if isinstance(exc, ExpectedQAFormatError) else None
+        if code:
+            logger.warning('proposal %s failed: %s', project_id, code)
+        else:
+            logger.exception('proposal analysis failed for %s (stage %s)', project_id, progress.stage)
         try:
             lab_store.update_proposal(project_id, expect_started_at=token, status='FAILED',
-                                      error=_user_error(exc), stage=progress.stage)
+                                      error=_user_error(exc), error_code=code, stage=progress.stage)
         except Exception:
             logger.exception('could not record analysis failure for %s', project_id)
     finally:
@@ -640,7 +649,7 @@ def _requeue_analysis(payload: dict) -> dict | None:
     progress write instead of racing the retry. None when the proposal was deleted or re-analysed meanwhile."""
     token = _now()
     if not lab_store.update_proposal(payload['project_id'], expect_started_at=payload['token'], status='ANALYZING',
-                                     progress=0, stage='문서 읽기', error=None, analysis_started_at=token):
+                                     progress=0, stage='문서 읽기', error=None, error_code=None, analysis_started_at=token):
         return None
     return {**payload, 'token': token}
 
@@ -1063,7 +1072,7 @@ def _node_document_parse(state: AnalysisState) -> dict:
         return {}
     parsed_qas = parse_qas('\n'.join(excerpt.quote for excerpt in run.parsed['EXPECTED_QA'].excerpts))
     if not parsed_qas:
-        raise AnalysisError('예상 Q&A에서 "Q1. 질문 / A: 답변" 형식의 문항을 찾지 못했습니다. 형식을 확인해 다시 올려 주세요.')
+        raise ExpectedQAFormatError()
     run.qas, duplicates, dropped = limit_expected_qas(parsed_qas, max_expected_qa())
     if duplicates or dropped:
         logger.warning('proposal %s: expected QA %d parsed, %d duplicates removed, %d over the cap of %d dropped',
