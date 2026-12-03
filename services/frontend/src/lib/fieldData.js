@@ -12,6 +12,7 @@ export const fieldDataRow = (summary) => ({
   at: Date.parse(summary.createdAt),
   extracted: summary.questionCount,
   personaFieldIds: summary.personaFieldIds,
+  result: summary.result?.toLowerCase() ?? 'unknown',
   status: 'ready',
 })
 

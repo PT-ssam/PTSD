@@ -47,6 +47,9 @@
             <button class="btn sm" :disabled="restoring === t.id" @click="restore(t)">되돌리기</button>
             <button v-if="!LIVE" class="btn sm tr-x" @click="purging = t">완전 삭제</button>
           </li>
+          <li v-if="LIVE && trTab === 'field' && hasMoreFieldTrash">
+            <button class="btn sm" :disabled="fieldTrashLoading || restoring !== null" @click="loadFieldTrash(false)">더 보기</button>
+          </li>
         </ul>
         <div v-else-if="LIVE && trLoading" class="tr-none">삭제 내역을 불러오는 중입니다.</div>
         <div v-else-if="LIVE && trTab === 'field' && !fieldTrashReady" class="tr-none">현장데이터 삭제 내역은 서버 준비 중입니다. 지금은 지운 현장데이터를 여기서 되돌릴 수 없습니다.</div>
@@ -138,16 +141,41 @@ const serverTrash = ref([])
 const serverFieldTrash = ref([])
 const fieldTrashReady = ref(true) // 현장데이터 휴지통 API가 아직 없으면(404 · 405) false → 안내 문구
 const trLoading = ref(false)
+const fieldTrashLoading = ref(false)
+const hasMoreFieldTrash = ref(false)
+const fieldTrashSize = 50
+let fieldTrashCursor = null
+async function loadFieldTrash(reset) {
+  if (fieldTrashLoading.value) return
+  fieldTrashLoading.value = true
+  const cursor = reset ? null : fieldTrashCursor
+  try {
+    const rows = await fieldDataApi.trash(0, fieldTrashSize, cursor)
+    const items = rows.map(x => ({ id: x.fieldDataId, name: x.title, deletedAt: Date.parse(x.deletedAt),
+      extracted: x.qaCount, kind: 'field', live: true }))
+    serverFieldTrash.value = reset ? items : [...serverFieldTrash.value,
+      ...items.filter(item => !serverFieldTrash.value.some(existing => existing.id === item.id))]
+    fieldTrashCursor = rows.at(-1) ?? null
+    hasMoreFieldTrash.value = rows.length === fieldTrashSize
+    fieldTrashReady.value = true
+  } catch (error) {
+    if ([404, 405].includes(error.status)) fieldTrashReady.value = false
+    else toast(error.message || '현장데이터 삭제 내역을 불러오지 못했습니다.')
+  } finally {
+    fieldTrashLoading.value = false
+  }
+}
 async function loadTrash() {
   if (!LIVE) return
   trLoading.value = true
-  const [p, f] = await Promise.allSettled([projectApi.trash(), fieldDataApi.trash()])
-  if (p.status === 'fulfilled') serverTrash.value = (p.value || []).map((x) => ({ id: x.projectId, name: x.title, deletedAt: Date.parse(x.deletedAt), live: true }))
-  else toast(p.reason?.message || '삭제 내역을 불러오지 못했습니다.')
-  if (f.status === 'fulfilled') serverFieldTrash.value = (f.value || []).map((x) => ({ id: x.fieldDataId ?? x.id, name: x.title, deletedAt: Date.parse(x.deletedAt), extracted: x.qaCount ?? null, kind: 'field', live: true }))
-  else if ([404, 405].includes(f.reason?.status)) fieldTrashReady.value = false // 서버에 아직 없음
-  else toast(f.reason?.message || '현장데이터 삭제 내역을 불러오지 못했습니다.')
-  trLoading.value = false
+  try {
+    await Promise.all([projectApi.trash().then(rows => {
+      serverTrash.value = (rows || []).map(x => ({ id: x.projectId, name: x.title,
+        deletedAt: Date.parse(x.deletedAt), live: true }))
+    }).catch(error => toast(error.message || '삭제 내역을 불러오지 못했습니다.')), loadFieldTrash(true)])
+  } finally {
+    trLoading.value = false
+  }
 }
 onMounted(loadTrash)
 const mineP = computed(() => (LIVE ? serverTrash.value : mine.value.filter((t) => !t.kind)))
@@ -164,6 +192,7 @@ async function restoreOne(t) {
   if (t.live && t.kind === 'field') {
     try { await fieldDataApi.restore(t.id) } catch (e) { return toast(e.message || '되돌리지 못했습니다.') }
     serverFieldTrash.value = serverFieldTrash.value.filter((x) => x.id !== t.id)
+    await loadFieldTrash(true)
     return toast(`${t.name} 현장데이터를 되돌렸습니다.`)
   }
   if (t.live) {
