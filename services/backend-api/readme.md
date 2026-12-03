@@ -97,6 +97,8 @@ DB 연결 과정에서 BlockHound 감지가 발생할 수 있어 실제 DB 기�
 
 dev는 기존 DB를 보존하고 Flyway로 `db/migration`의 새 변경분을 기동 시 적용한다. 첫 전환 때 `schema.sql`을 기준으로 버전 0을 등록하고, Flyway 변경분은 `V001`부터 적용한다. [dev DB 전환 절차](../../deploy/README.md#dev-db-마이그레이션)를 참고한다. dev에는 위 개발 계정을 생성하고 prod 스키마는 배포 전에 별도로 적용한다.
 
+운영처럼 Flyway를 비활성화한 환경에서는 채점 진행률을 제공하는 BE를 배포하기 전에 기존 DB에 [V013 평가 진행률 마이그레이션](src/main/resources/db/migration/V013__add_evaluation_job_progress.sql)을 적용한다.
+
 DB(`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, dev의 `DB_JDBC_URL`), JWT(`JWT_SECRET`, `JWT_REFRESH_SECRET`), Redis(`REDIS_HOST`, `REDIS_PORT`) 값을 환경변수로 주입한다. 사용하는 기능의 토큰과 S3 설정도 환경변수로 전달한다. Kubernetes에서는 일반 설정은 ConfigMap, 비밀번호·서명키·토큰은 Secret으로 관리한다. dev/prod 파일만 Git과 Docker 빌드에 포함하고 개인 설정과 `.env`는 제외한다.
 
 로그는 stdout으로 출력한다. 공통 root/Spring Security 레벨은 `INFO`, 시간 표시는 `Asia/Seoul`과 오프셋을 포함한 `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`다. 시스템·JVM·DB 시간대는 바꾸지 않는다. 개인 설정이나 환경변수가 공통 로그 설정을 덮어쓸 수 있다.
