@@ -12,7 +12,8 @@
           <!-- 종합 탭에서만. 결과가 나온 회차가 2개 이상이면 누적 보고서, 1개면 그 회차의 보고서 -->
           <button v-if="allTab || none" class="btn" :class="{ off: !doneN }" :disabled="!doneN" @click="print"><Icon n="pdf" :s="15" />{{ doneN === 1 ? '회차 보고서' : '누적 보고서' }}</button>
           <PrepButton v-if="prepStep(p) === 'gen'" :p="p" />
-          <button v-else class="btn pri" :disabled="p.live && p.server !== 'READY'" :class="{ off: !!p.run || !!gen }" @click="startNext">심사 시작<Icon n="right" :s="15" /></button>
+          <!-- 멈춘 회차가 있으면 '이어서 시작'(누르면 이어서 하기 확인 창). 비활성처럼 흐리게 두지 않음: 누르면 동작하므로 -->
+          <button v-else class="btn pri" :disabled="p.live && p.server !== 'READY'" :class="{ off: !p.run && !!gen }" @click="startNext">{{ p.run ? '이어서 시작' : '심사 시작' }}<Icon n="right" :s="15" /></button>
         </div>
       </div>
 
@@ -57,7 +58,7 @@
       <div v-else-if="!allRes.length" class="db-empty">
         <EmptyArt />
         <b>{{ MODES[mode].long }} 기록이 없습니다.</b>
-        <button class="btn pri lg" @click="startNext">{{ prepStep(p) === 'gen' ? genLabel(p) : '심사 시작' }}</button>
+        <button class="btn pri lg" @click="startNext">{{ startLabel(p) }}</button>
       </div>
 
       <template v-else>
@@ -65,7 +66,7 @@
              분야 · 우호도 · 반복해서 낮은 주제처럼 쌓인 실력은 '종합' 탭에서 -->
         <div class="db-row">
         <!-- 연습: 위원 · 분야가 매번 달라 회차 추이 대신 '주제별 점수 변화' (같은 주제끼리 비교) · 실전: 늘 같은 기본 위원이라 회차 추이 -->
-        <PracticeTopics v-if="mode === 'practice' && !LIVE" class="db-trend" :rs="allRes" @open="openSessionReport" />
+        <PracticeTopics v-if="mode === 'practice' && (!LIVE || liveQs.size)" class="db-trend" :rs="allRes" @open="openSessionReport" />
         <section v-else class="db-card db-trend">
           <!-- 지표는 한 번에 하나만 (기본: 평균). 고르는 칩은 제목 줄 오른쪽 -->
           <div class="db-ch">
@@ -100,12 +101,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, generating, toast, sessLabel, prepStep, genLabel, openStart, loadPreparationDetail } from '../lib/store'
+import { store, ui, getProposal, dday, fmtDate, fmtMDHM, fmtDur, nextSeq, openAdd, generating, toast, sessLabel, prepStep, genLabel, openStart, startLabel, loadPreparationDetail } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { bookmarks, projects as projectApi } from '../lib/api'
 import { createScoreLoader, getCachedScores } from '../lib/dashboardData'
 import { METRICS, TEMPLATES } from '../lib/templates'
-import { sessionResult, LOW, meanOf, nn } from '../lib/scoring'
+import { sessionResult, LOW, meanOf, nn, signed1 } from '../lib/scoring'
 import { MODES, affinityOf } from '../lib/panel'
 import { seatFromServer } from '../lib/livePanel'
 import AppShell from '../components/AppShell.vue'
@@ -116,6 +117,7 @@ import PrepButton from '../components/PrepButton.vue'
 import EmptyArt from '../components/EmptyArt.vue'
 import DashboardOverview from '../components/DashboardOverview.vue'
 import PracticeTopics from '../components/PracticeTopics.vue'
+import { overviewSessions } from '../lib/overviewReport'
 
 const route = useRoute()
 const router = useRouter()
@@ -222,8 +224,9 @@ const setMode = (m) => router.replace({ query: { mode: m } })
 
 // 실서버: 회차 점수 목록엔 위원 구성이 없음 → 종합 API에서 회차별 참여 위원(우호도 점)을 받아 붙임
 const livePanels = ref(new Map())
+const liveQs = ref(new Map()) // 회차별 질문 · 점수 (연습 탭 '주제별 점수 변화'용)
 watch(() => (LIVE && p.value?.id && liveScores.value.length ? `${p.value.id}:${liveScores.value.map((x) => x.sessionId).join(',')}` : ''), async (key, _, onCleanup) => {
-  if (!key) { livePanels.value = new Map(); return }
+  if (!key) { livePanels.value = new Map(); liveQs.value = new Map(); return }
   let active = true
   onCleanup(() => { active = false })
   try {
@@ -234,10 +237,11 @@ watch(() => (LIVE && p.value?.id && liveScores.value.length ? `${p.value.id}:${l
       const seats = (x.personas || []).map(seatFromServer)
       return [String(x.sessionId), joined.size ? seats.filter((j) => joined.has(String(j.personaId))) : seats]
     }))
+    liveQs.value = new Map(overviewSessions(data).map((x) => [x.sessionId, x.questions]))
   } catch { /* 못 받으면 점 없이 */ }
 }, { immediate: true })
 const allRes = computed(() => (LIVE
-  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber, setup: livePanels.value.has(String(s.sessionId)) ? { panel: livePanels.value.get(String(s.sessionId)) } : s.setup }))
+  ? modeDone(mode.value).map((s) => ({ ...s, seq: s.roundNumber, no: s.roundNumber, setup: livePanels.value.has(String(s.sessionId)) ? { panel: livePanels.value.get(String(s.sessionId)) } : s.setup, questions: liveQs.value.get(String(s.sessionId)) || [] }))
   : modeDone(mode.value).map((s) => ({ ...s, ...sessionResult(p.value, s.no) }))))
 const openSessionReport = (r) => {
   if (LIVE && r.sessionId) return router.push(`/proposals/${p.value.id}/sessions/${r.sessionId}`)
@@ -256,8 +260,8 @@ const lastAvg = computed(() => avg4(lastR.value))
 // 비교 기준 = 직전 회차 (같은 모드)
 const prevR = computed(() => results.value.at(-2))
 // 변화: ▲ 1 / ▼ 0.5 / 같음 (빼기 기호만 쓰면 '-1회차'처럼 읽혀서 화살표로)
-const chg = (x) => { const v = Math.round(x * 10) / 10; return v === 0 ? '-' : `${v > 0 ? '▲' : '▼'} ${Math.abs(v)}` }
-const signedN = (x) => { const v = Math.round(x * 10) / 10; return v === 0 ? '±0' : (v > 0 ? '+' : '') + v }
+const chg = (x) => { const v = Math.round(x * 10) / 10; return v === 0 ? '-' : `${v > 0 ? '▲' : '▼'} ${Math.abs(v).toFixed(1)}` }
+const signedN = signed1
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'dn' : '')
 // 둘 중 하나라도 '해당 없음'이면 비교하지 않음(0으로 표시)
 
