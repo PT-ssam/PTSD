@@ -139,6 +139,8 @@ export const projects = {
   // 보낸 항목만 바뀜. presentationAt 를 빼면 유지, null 이면 해제
   update: (id, patch) => request('PATCH', `/project/${id}`, { body: patch }),
   files: (id) => request('GET', `/project/${id}/files`),
+  // 보고서 근거의 원문 요소 + 앞뒤 한 요소씩 (fileId · elementId는 보고서 evidence 값 그대로)
+  elementContext: (id, fileId, elementId) => request('GET', `/project/${id}/files/${encodeURIComponent(fileId)}/elements/${encodeURIComponent(elementId)}?context=1`),
   // 파일 하나씩. FormData 필드 이름은 file, Content-Type 은 브라우저가 정함(boundary)
   upload(id, fileType, file) {
     const form = new FormData()
@@ -236,6 +238,8 @@ export function sessionSocketUrl(sessionId, ticket) {
 }
 
 export const sessions = {
+  connectionConflict: (id, signal) => request('GET', `/sessions/${encodeURIComponent(id)}/connection-conflict`, { signal }),
+  cancel: (id) => request('POST', `/sessions/${encodeURIComponent(id)}/cancel`),
   create: (body) => request('POST', '/sessions', { body }),
   ticket: (id) => request('POST', `/ws/sessions/${encodeURIComponent(id)}/ticket`),
   report: (sessionId, signal) => request('GET', `/sessions/${encodeURIComponent(sessionId)}/report`, { signal }),
@@ -258,6 +262,33 @@ async function changeBookmark(method, sessionId, questionRef) {
   const result = await request(method, `/sessions/${encodeURIComponent(sessionId)}/bookmarks/${encodeURIComponent(questionRef)}`)
   bookmarkChangeHandlers.forEach(handler => handler())
   return result
+}
+
+const ratingPath = (sessionId) => `/sessions/${encodeURIComponent(sessionId)}/question-ratings`
+const ratingWrites = new Map()
+
+function writeRating(method, sessionId, questionRef, body) {
+  const path = ratingPath(sessionId)
+  const pending = ratingWrites.get(path) || new Set()
+  ratingWrites.set(path, pending)
+  const write = request(method, `${path}/${encodeURIComponent(questionRef)}`, { body })
+  pending.add(write)
+  return write.finally(() => {
+    pending.delete(write)
+    if (!pending.size) ratingWrites.delete(path)
+  })
+}
+
+export const questionRatings = {
+  async list(sessionId, signal) {
+    const path = ratingPath(sessionId)
+    // A report can reopen while its previous view is still saving.
+    const pending = ratingWrites.get(path)
+    if (pending) await Promise.allSettled(pending)
+    return request('GET', path, { signal })
+  },
+  save: (sessionId, questionRef, rating) => writeRating('PUT', sessionId, questionRef, { rating }),
+  remove: (sessionId, questionRef) => writeRating('DELETE', sessionId, questionRef),
 }
 
 export const bookmarks = {

@@ -343,13 +343,25 @@ def _table_server(path, directory, channel):
     global _FAULT_DIR
     _FAULT_DIR = directory
     with channel, pymupdf.open(path) as document:
+        # 태그 PDF는 레이아웃 모델 표 찾기에서 segfault가 날 수 있어 처음부터 끈다
+        try:
+            cat = document.pdf_catalog()
+            tagged = cat > 0 and document.xref_get_key(cat, "StructTreeRoot")[0] != "null"
+        except Exception:
+            tagged = False  # 카탈로그를 못 읽으면 기존 방식(레이아웃 모델 사용)으로 둔다
         while True:
             try:
                 request = channel.recv_bytes()
             except EOFError:
                 return
             number, clips = json.loads(request)
-            result = _page_tables(document[number], clips)
+            try:
+                result = _page_tables(document[number], clips, layout_off=tagged)
+            except Exception:
+                # 태그 PDF(layout_off)에서 표 추출 중 예외가 난 쪽. 빈 표로 넘기면 배점표 등이 빠진 채
+                # 임베딩까지 가므로, null 로 알려 부모가 이 쪽 번호로 TableFallbackFailed 를 내게 한다.
+                # (표가 없는 쪽은 예외 없이 빈 목록이 온다. 태그 없는 PDF 는 _page_tables 가 예외를 삼킨다)
+                result = None
             channel.send_bytes(json.dumps(result, ensure_ascii=False).encode())
 
 
@@ -416,7 +428,10 @@ def _isolated_table_reader(path):
                     process.join()
                     reply = None
             if reply is not None:
-                tables, counts = json.loads(reply)
+                result = json.loads(reply)
+                if result is None:
+                    raise TableFallbackFailed(number)
+                tables, counts = result
                 return tables, counts, False
             report = Path(directory) / f"{process.pid}.fault"
             confirmed = (process.exitcode == -signal.SIGSEGV and report.is_file()

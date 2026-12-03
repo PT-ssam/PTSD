@@ -172,7 +172,7 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
     } catch (e) {
       if (micLifetime.signal.aborted) return
       state.phase = 'closed'
-      state.error = { code: 'TICKET', message: e.message, fatal: true }
+      state.error = { code: e.status === 0 || e.status >= 500 ? 'TICKET_RETRY' : 'TICKET', message: e.message, fatal: true }
       return
     }
     if (micLifetime.signal.aborted) return
@@ -180,11 +180,13 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
       const sock = new WebSocketImpl(sessionSocketUrl(state.sessionId, ticket))
       sock.binaryType = 'arraybuffer'
       ws = sock
-      sock.onmessage = onMessage
+      sock.onmessage = event => { if (ws === sock) onMessage(event) }
       sock.onopen = () => resolve()
       sock.onerror = () => resolve()
       sock.onclose = (e) => {
-        if (ws === sock) ws = null
+        if (ws !== sock) { resolve(); return }
+        ws = null
+        player.stop()
         mic?.setSending(false)
         applyClose(state, e.code, e.reason)
         resolve()

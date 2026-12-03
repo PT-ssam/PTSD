@@ -21,7 +21,7 @@
         </div>
         <table class="rp-meta">
           <tr><th>발표 예정일</th><td>{{ p.date ? `${fmtDate(p.date)} (${dd.label})` : '미정' }}</td></tr>
-          <tr><th>기간</th><td>{{ fmtMD(all[0].at) }} ~ {{ fmtMD(all.at(-1).at) }}</td></tr>
+          <tr><th>기간</th><td>{{ mdOr(all[0].at) }} ~ {{ mdOr(all.at(-1).at) }}</td></tr>
           <tr><th>작성일</th><td>{{ fmtDate(todayYmd()) }}</td></tr>
           <tr><th>연습자</th><td>{{ store.user?.name }}<template v-if="store.user?.dept"> ({{ store.user.dept }})</template></td></tr>
         </table>
@@ -33,12 +33,12 @@
         <div class="rp-kpis">
           <div class="rp-kpi main">
             <span>평균 점수 · {{ base.label }} 최근</span>
-            <b>{{ last.score }}<small>/10</small></b>
+            <b>{{ f1(last.score) }}<small>/10</small></b>
             <em v-if="base.list.length > 1" :class="cls(last.score - base.list[0].score)">첫 {{ base.label }} 대비 {{ signed(last.score - base.list[0].score) }}</em>
           </div>
-          <div class="rp-kpi"><span>실전</span><b>{{ real.length }}<small>회</small></b><em>{{ real.length ? `최고 ${Math.max(...real.map((r) => r.score))}점` : '아직 없음' }}</em></div>
+          <div class="rp-kpi"><span>실전</span><b>{{ real.length }}<small>회</small></b><em>{{ real.length ? (real.some((r) => r.score != null) ? `최고 ${f1(Math.max(...real.filter((r) => r.score != null).map((r) => r.score)))}점` : '채점 전') : '아직 없음' }}</em></div>
           <div class="rp-kpi"><span>연습</span><b>{{ prac.length }}<small>회</small></b><em>{{ total(prac.reduce((a, r) => a + r.dur, 0)) }}</em></div>
-          <div class="rp-kpi" :class="{ lo: weakItems.length }"><span>보완 필요 항목</span><b>{{ weakItems.length }}<small>/{{ items.length }}</small></b><em>{{ weakItems.length ? `${LOW}점 미만 항목` : `모두 ${LOW}점 이상` }}</em></div>
+          <div class="rp-kpi" :class="{ lo: weakItems.length }"><span>보완 필요 {{ unit }}</span><template v-if="items.length"><b>{{ weakItems.length }}<small>/{{ items.length }}</small></b><em>{{ weakItems.length ? `${LOW}점 미만 ${unit}` : `모두 ${LOW}점 이상` }}</em></template><template v-else><b>-</b><em>{{ unit }} 집계 전</em></template></div>
         </div>
         <p class="rp-sum">{{ verdict }}</p>
       </section>
@@ -51,31 +51,32 @@
             <line :x1="CL" :x2="CW - 8" :y1="cy(v)" :y2="cy(v)" stroke="#e5e5ea" />
             <text :x="CL - 6" :y="cy(v) + 3" text-anchor="end">{{ v }}</text>
           </g>
-          <polyline v-for="m in ['practice', 'real']" :key="m" :points="all.map((r, i) => [r, i]).filter(([r]) => r.mode === m).map(([r, i]) => `${cx(i)},${cy(r.score)}`).join(' ')" fill="none" :stroke="MC[m]" stroke-width="2" :stroke-dasharray="m === 'practice' ? '4 3' : ''" />
+          <polyline v-for="m in ['practice', 'real']" :key="m" :points="all.map((r, i) => [r, i]).filter(([r]) => r.mode === m && r.score != null).map(([r, i]) => `${cx(i)},${cy(r.score)}`).join(' ')" fill="none" :stroke="MC[m]" stroke-width="2" :stroke-dasharray="m === 'practice' ? '4 3' : ''" />
           <g v-for="(r, i) in all" :key="r.no">
-            <circle :cx="cx(i)" :cy="cy(r.score)" :r="r.mode === 'real' ? 4 : 3" :fill="MC[r.mode]" />
+            <circle v-if="r.score != null" :cx="cx(i)" :cy="cy(r.score)" :r="r.mode === 'real' ? 4 : 3" :fill="MC[r.mode]" />
             <!-- 회차가 많으면 글자가 겹치지 않게: 점수는 실전 · 마지막 회차만, 아래 이름은 몇 칸마다 -->
-            <text v-if="showVal(r, i)" :x="cx(i)" :y="cy(r.score) - 8" text-anchor="middle" class="v">{{ r.score }}</text>
+            <text v-if="r.score != null && showVal(r, i)" :x="cx(i)" :y="cy(r.score) - 8" text-anchor="middle" class="v">{{ f1(r.score) }}</text>
             <text v-if="showX(i)" :x="cx(i)" :y="CH - 4" text-anchor="middle">{{ MODES[r.mode].label }} {{ r.seq }}회</text>
           </g>
         </svg>
         <p class="rp-legend"><span><i :style="{ background: MC.real }" />실전</span><span><i class="dash" />연습</span></p>
       </section>
 
-      <!-- 3. RFP 항목별 -->
-      <section>
-        <h2><i>3</i>RFP 평가 항목별 준비도 <small>{{ base.label }} 최근 회차 · 배점 순</small></h2>
+      <!-- 3. RFP 항목별 (실서버는 질문의 평가 항목(itemKey)이 아직 안 와서 항목이 없으면 뺌) -->
+      <section v-if="items.length">
+        <h2 v-if="LIVE"><i>3</i>분야별 준비도 <small>연습 · 실전 모든 회차 · 점수 낮은 순</small></h2>
+        <h2 v-else><i>3</i>RFP 평가 항목별 준비도 <small>{{ base.label }} 최근 회차 · 배점 순</small></h2>
         <!-- 평가 항목은 좌측 정렬, 나머지는 가운데. 판정은 글자색만 (준비됨 초록 · 보완 필요 빨강) -->
         <table class="rp-t ctr rp-items">
           <colgroup><col /><col style="width:12%" /><col style="width:12%" /><col style="width:18%" /><col style="width:14%" /><col style="width:13%" /></colgroup>
-          <thead><tr><th class="l">평가 항목</th><th>배점</th><th>평균</th><th>가장 낮은 지표</th><th>{{ base.list.length > 1 ? `첫 ${base.label} 대비` : '' }}</th><th>판정</th></tr></thead>
+          <thead><tr><th class="l">{{ LIVE ? '분야' : '평가 항목' }}</th><th>{{ LIVE ? '받은 질문' : '배점' }}</th><th>평균</th><th>가장 낮은 지표</th><th>{{ LIVE ? '처음 대비' : base.list.length > 1 ? `첫 ${base.label} 대비` : '' }}</th><th>판정</th></tr></thead>
           <tbody>
             <tr v-for="it in items" :key="it.name">
-              <td class="l">{{ it.name }}</td><td class="n">{{ it.pts }}점</td>
+              <td class="l">{{ it.name }}</td><td class="n">{{ LIVE ? `${it.n}개` : `${it.pts}점` }}</td>
               <template v-if="it.got != null">
-                <td class="n b">{{ it.got }}</td>
-                <td :class="{ lo: it.lowV < LOW }">{{ it.lowM }} {{ it.lowV }}</td>
-                <td class="n"><span v-if="it.diff != null" :class="cls(it.diff)">{{ signed(it.diff) }}</span></td>
+                <td class="n b">{{ f1(it.got) }}</td>
+                <td :class="{ lo: it.lowV < LOW }">{{ it.lowM }} {{ f1(it.lowV) }}</td>
+                <td class="n"><span v-if="it.diff != null" :class="cls(it.diff)">{{ signed(it.diff) }}</span><span v-else-if="LIVE" class="mut">-</span></td>
                 <td class="jd" :class="it.ok ? 'ok' : 'bad'">{{ it.ok ? '준비됨' : '보완 필요' }}</td>
               </template>
               <td v-else colspan="4" class="mut">최근 회차에 질문 없음</td>
@@ -85,19 +86,22 @@
       </section>
 
       <!-- 4. 여러 번 막힌 질문 (예전 5 '발표 전 할 일'은 3 · 4와 내용이 겹쳐서 뺌) -->
-      <section>
-        <h2><i>4</i>여러 번 막힌 질문 <small>{{ LOW }}점 미만이 두 번 이상</small></h2>
+      <!-- 실서버는 회차마다 질문이 새로 만들어져 같은 질문 비교가 안 됨. 평가 항목 · 주제 정보가 오기 전까지 뺌 -->
+      <section v-if="!LIVE || items.length">
+        <h2 v-if="LIVE"><i>4</i>점수가 낮았던 질문 <small>{{ LOW }}점 미만 · 여러 번 낮은 주제 먼저 · 최대 5개</small></h2>
+        <h2 v-else><i>4</i>여러 번 막힌 질문 <small>{{ LOW }}점 미만이 두 번 이상</small></h2>
         <table v-if="repeat.length" class="rp-t ctr rp-rep">
           <colgroup><col /><col style="width:20%" /><col style="width:16%" /><col style="width:16%" /></colgroup>
-          <thead><tr><th class="l">질문 주제</th><th>가장 자주 낮은 지표</th><th>낮았던 회차</th><th>최근 점수</th></tr></thead>
+          <thead><tr><th class="l">질문 주제</th><th>{{ LIVE ? '가장 낮은 지표' : '가장 자주 낮은 지표' }}</th><th>{{ LIVE ? '낮은 횟수' : '낮았던 회차' }}</th><th>최근 점수</th></tr></thead>
           <tbody><tr v-for="r in repeat" :key="r.title">
             <td class="l"><b>{{ r.title }}</b><br><small class="mut">{{ r.who }}</small></td>
             <td>{{ r.top.name }}</td>
-            <td><b>{{ r.cnt }}</b> / {{ all.length }}회</td>
-            <td><b :class="{ lo: r.last != null && r.last < LOW }">{{ r.last ?? '-' }}</b></td>
+            <td v-if="LIVE"><b>{{ r.cnt }}</b>{{ r.asked > 1 ? ` / ${r.asked}회` : '회' }}</td>
+            <td v-else><b>{{ r.cnt }}</b> / {{ all.length }}회</td>
+            <td><b :class="{ lo: r.last != null && r.last < LOW }">{{ f1(r.last) }}</b></td>
           </tr></tbody>
         </table>
-        <p v-else class="mut">두 번 이상 낮게 나온 질문이 없습니다.</p>
+        <p v-else class="mut">{{ LIVE ? `${LOW}점 미만 질문이 없습니다.` : '두 번 이상 낮게 나온 질문이 없습니다.' }}</p>
       </section>
 
       <!-- 맨 아래 안내: 쪽 아래 끝에 고정(내용이 적어도 같은 자리). 줄마다 하나씩 -->
@@ -120,10 +124,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { store, getProposal, dday, fmtDate, fmtMD, fmtDur, todayYmd } from '../lib/store'
 import { LIVE } from '../lib/mode'
 import { projects as projectApi } from '../lib/api'
-import { createScoreLoader, getCachedScores, summarizeScores } from '../lib/dashboardData'
+import { createScoreLoader, getCachedOverview, getCachedScores, setCachedOverview, summarizeScores } from '../lib/dashboardData'
+import { fieldReadiness, lowQuestions, overviewSessions } from '../lib/overviewReport'
 import { MODES } from '../lib/panel'
 import { METRICS, TEMPLATES, judgeOf } from '../lib/templates'
-import { LOW } from '../lib/scoring'
+import { LOW, f1, signed1 } from '../lib/scoring'
 import { prepPlan } from '../lib/prep'
 
 const route = useRoute()
@@ -168,26 +173,44 @@ watch(() => p.value?.id, (id) => {
 }, { immediate: true })
 onBeforeUnmount(() => scoreLoader.cancel())
 
+// 실서버: 분야별 준비도 · 점수가 낮았던 질문은 종합 API(대시보드 종합 탭과 같은 응답)로 계산
+const liveOv = ref([])
+watch(() => (LIVE && p.value?.id && liveScores.value.length ? `report:${p.value.id}:${liveScores.value.map((r) => r.sessionId).join(',')}` : ''), async (key, _, onCleanup) => {
+  if (!key) { liveOv.value = []; return }
+  const cached = getCachedOverview(key)
+  if (cached) { liveOv.value = cached; return }
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const list = overviewSessions(await projectApi.dashboardOverview(p.value.id))
+    if (!active) return
+    setCachedOverview(key, list)
+    liveOv.value = list
+  } catch { /* 못 받으면 3 · 4번 없이 */ }
+}, { immediate: true })
+
 // 준비 현황 · 항목별 준비도 · 여러 번 막힌 질문 · 발표 전 할 일은 대시보드와 같은 계산(lib/prep.js)
 const plan = computed(() => {
   if (!p.value) return null
   if (!LIVE) return prepPlan(p.value)
   const s = summarizeScores(liveScores.value)
-  const mapRow = (r) => ({ ...r, no: r.sessionId, seq: r.roundNumber, score: r.average ?? 0 })
+  const mapRow = (r) => ({ ...r, no: r.sessionId, seq: r.roundNumber, score: r.average ?? null }) // 채점이 안 된 회차는 0점이 아니라 빈 값(그래프에서 점을 빼고 이름만)
   const allRows = s.all.list.map(mapRow)
   const realRows = s.real.list.map(mapRow)
   const pracRows = s.practice.list.map(mapRow)
-  const baseList = realRows.length ? realRows : pracRows
-  const baseLabel = realRows.length ? '실전' : '연습'
+  const scored = (rows) => rows.filter((r) => r.score != null)
+  const baseList = scored(realRows).length ? scored(realRows) : scored(pracRows)
+  const baseLabel = scored(realRows).length ? '실전' : '연습'
+  const fields = fieldReadiness(liveOv.value)
   return {
     all: allRows,
     real: realRows,
     prac: pracRows,
     base: { label: baseLabel, list: baseList },
-    last: baseList.at(-1) || allRows.at(-1) || { score: 0 },
-    items: [],
-    weakItems: [],
-    repeat: [],
+    last: baseList.at(-1) || scored(allRows).at(-1) || { score: null },
+    items: fields,
+    weakItems: fields.filter((i) => !i.ok),
+    repeat: lowQuestions(liveOv.value),
     todo: [{ h: '상세 약점·반복 질문 집계는 서버 누적 분석 API 연동 후 자동 표시됩니다.', d: '' }],
   }
 })
@@ -206,7 +229,7 @@ const last = computed(() => plan.value.last)
 
 const round1 = (x) => Math.round(x * 10) / 10
 const avgOf = (xs) => round1(xs.reduce((a, b) => a + b, 0) / xs.length)
-const signed = (x) => (round1(x) === 0 ? '±0' : (x > 0 ? '+' : '') + round1(x))
+const signed = signed1
 const cls = (d) => (d > 0 ? 'up' : d < 0 ? 'dn' : '')
 
 const items = computed(() => plan.value.items)
@@ -214,17 +237,24 @@ const weakItems = computed(() => plan.value.weakItems)
 
 const verdict = computed(() => {
   const s = last.value.score
-  const f = base.value.list[0].score
-  const head = `최근 ${base.value.label} 평균 ${s}점(10점 만점)입니다.` + (base.value.list.length > 1 ? ` 첫 ${base.value.label}보다 ${signed(s - f)}점.` : '')
+  const f = base.value.list[0]?.score
+  if (s == null) return '아직 채점된 회차가 없습니다. 채점이 끝나면 평균과 보완할 분야를 보여 드립니다.' // 회차는 있지만 모두 채점 전
+  const head = `최근 ${base.value.label} 평균 ${f1(s)}점(10점 만점)입니다.` + (base.value.list.length > 1 && f != null ? (signed(s - f) === '-' ? ` 첫 ${base.value.label}과 같습니다.` : ` 첫 ${base.value.label}보다 ${signed(s - f)}점.`) : '')
+  if (LIVE) {
+    const w = weakItems.value[0] // 점수 낮은 순
+    return head + (w ? ` 가장 낮은 분야는 '${w.name}'(평균 ${f1(w.got)}점)이고, 가장 낮은 지표는 ${w.lowM} ${f1(w.lowV)}점입니다.` : items.value.length ? ' 모든 분야가 기준 이상입니다.' : '') + (!real.value.length ? ' 아직 실전 모드 기록이 없습니다.' : '')
+  }
   const w = [...weakItems.value].sort((a, b) => b.pts - a.pts)[0]
-  return head + (w ? ` 배점이 가장 큰 보완 항목은 '${w.name}'(배점 ${w.pts}점)이고, 가장 낮은 지표는 ${w.lowM} ${w.lowV}점(10점 만점)입니다.` : ' 모든 항목이 기준 이상입니다.') + (!real.value.length ? ' 아직 실전 모드 기록이 없습니다.' : '')
+  return head + (w ? ` 배점이 가장 큰 보완 항목은 '${w.name}'(배점 ${w.pts}점)이고, 가장 낮은 지표는 ${w.lowM} ${f1(w.lowV)}점(10점 만점)입니다.` : items.value.length ? ' 모든 항목이 기준 이상입니다.' : '') + (!real.value.length ? ' 아직 실전 모드 기록이 없습니다.' : '')
 })
 
 const repeat = computed(() => plan.value.repeat)
+const unit = LIVE ? '분야' : '항목'
+const mdOr = (ts) => (ts && !Number.isNaN(Date.parse(ts)) ? fmtMD(ts) : '-')
 
 // 추이 그래프
 const CW = 640, CH = 200, CL = 30, CT = 16, CB = 20
-const lo = computed(() => Math.max(0, Math.floor(Math.min(...all.value.map((r) => r.score)) - 1)))
+const lo = computed(() => Math.max(0, Math.floor(Math.min(10, ...all.value.filter((r) => r.score != null).map((r) => r.score)) - 1)))
 const TICKS = computed(() => Array.from({ length: 10 - lo.value + 1 }, (_, i) => lo.value + i))
 const cx = (i) => (all.value.length === 1 ? (CL + CW) / 2 : CL + 16 + (i * (CW - CL - 40)) / (all.value.length - 1))
 const cy = (v) => CT + ((10 - v) / (10 - lo.value)) * (CH - CT - CB)

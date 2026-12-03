@@ -60,7 +60,7 @@
       <rect x="94" y="55" width="21" height="22" rx="7" fill="#fff" fill-opacity=".22" :stroke="c.eye" stroke-width="3" />
       <path d="M82 63 Q88 59 94 63" fill="none" :stroke="c.eye" stroke-width="3" stroke-linecap="round" />
     </g>
-    <path v-if="mood === 'sad'" d="M158 24 Q171 44 158 52 Q145 44 158 24Z" :fill="c.drop" />
+    <path v-if="mood === 'sad'" class="mm-drop" d="M158 24 Q171 44 158 52 Q145 44 158 24Z" :fill="c.drop" />
     <!-- 볼터치: 기분 좋은 표정 -->
     <template v-if="['happy', 'wink', 'love'].includes(mood)"><ellipse cx="58" cy="82" rx="6" ry="3.5" fill="#ff8fb0" opacity=".55" /><ellipse cx="118" cy="82" rx="6" ry="3.5" fill="#ff8fb0" opacity=".55" /></template>
   </svg>

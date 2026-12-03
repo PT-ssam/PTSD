@@ -32,7 +32,7 @@
       <div v-if="hover >= 0" class="tc-tip" :style="tipStyle">
         <b>{{ xs[hover].full }}</b>
         <small v-if="xs[hover].sub">{{ xs[hover].sub }}</small>
-        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b :class="{ na: s.values[hover] == null }">{{ s.values[hover] ?? '-' }}</b></div>
+        <div v-for="s in series" :key="s.label" class="tc-row"><i :style="{ background: s.color }" />{{ s.label }}<b :class="{ na: s.values[hover] == null }">{{ f1(s.values[hover]) }}</b></div>
       </div>
     </div>
   </div>
@@ -40,6 +40,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { f1 } from '../lib/scoring'
 
 // maxLabels: 아래 회차 글자를 모두 보여 줄 최대 회차 수(넘으면 건너뛰며)
 // fit: 첫 선의 추세선(선형 회귀, 점선)을 함께 그림

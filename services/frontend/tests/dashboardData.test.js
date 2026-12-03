@@ -59,3 +59,14 @@ test('프로젝트를 빠르게 전환할 때 늦게 도착한 이전 응답은 
   assert.equal(r1.stale, true)
   assert.equal(r1.rows, null)
 })
+
+test('이미 정규화된 행을 다시 요약해도 날짜 · 시간 · 지표가 그대로 남는다', () => {
+  const once = normalizeSessionScores([
+    { sessionId: 1, mode: 'PRACTICE', roundNumber: 1, completedAt: '2026-12-01T10:00:00Z', durationMs: 60000, metrics: { accuracy: 8, logic: 7, persuasiveness: 6, attitude: 9 } },
+    { sessionId: 2, mode: 'REAL', roundNumber: 1, endedAt: '2026-12-02T10:00:00Z', durationMs: 120000, metrics: { accuracy: 9 } },
+  ])
+  const s = summarizeScores(once)
+  assert.deepEqual(s.all.list.map((r) => r.at), ['2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z'])
+  assert.deepEqual(s.all.list.map((r) => r.dur), [60, 120])
+  assert.deepEqual(s.all.list[0].metrics, [8, 7, 6, 9])
+})

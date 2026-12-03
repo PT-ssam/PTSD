@@ -79,7 +79,7 @@ public class ProjectRepository {
                     SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
                            ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
                     FROM sessions s
-                    WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                    WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.status <> 'CANCELLED' AND s.started_at IS NOT NULL
                       AND (CAST(:mode AS session_mode) IS NULL OR s.mode = CAST(:mode AS session_mode))
                 ) h ON h.status = 'EVALUATED'
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
@@ -121,7 +121,7 @@ public class ProjectRepository {
                         SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
                                ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
                         FROM sessions s
-                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.status <> 'CANCELLED' AND s.started_at IS NOT NULL
                     ) n
                     JOIN evaluation_jobs job ON job.session_id = n.id AND job.status = 'SUCCEEDED'
                     JOIN session_reports report ON report.session_id = n.id
@@ -178,7 +178,7 @@ public class ProjectRepository {
                         SELECT s.id, s.mode, s.status, s.started_at, s.ended_at,
                                ROW_NUMBER() OVER (PARTITION BY s.mode ORDER BY s.started_at, s.id) AS round_number
                         FROM sessions s
-                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.started_at IS NOT NULL
+                        WHERE s.project_id = p.id AND s.user_id = p.user_id AND s.status <> 'CANCELLED' AND s.started_at IS NOT NULL
                     ) n
                     JOIN evaluation_jobs job ON job.session_id = n.id AND job.status = 'SUCCEEDED'
                     JOIN session_reports report ON report.session_id = n.id
@@ -514,7 +514,7 @@ public class ProjectRepository {
                 SELECT active.id AS scoring_id, active.mode::text AS scoring_mode, active.progress AS scoring_progress,
                        (SELECT COUNT(*) FROM sessions earlier
                         WHERE earlier.project_id = p.id AND earlier.user_id = p.user_id AND earlier.mode = active.mode
-                          AND earlier.started_at IS NOT NULL
+                          AND earlier.status <> 'CANCELLED' AND earlier.started_at IS NOT NULL
                           AND (earlier.started_at, earlier.id) <= (active.started_at, active.id)) AS scoring_no
                 FROM (
                     SELECT s.id, s.mode, s.started_at,
@@ -565,7 +565,7 @@ public class ProjectRepository {
                     SELECT id, mode, status, started_at,
                            ROW_NUMBER() OVER (PARTITION BY mode ORDER BY started_at, id) AS session_no
                     FROM sessions
-                    WHERE project_id = p.id AND user_id = p.user_id AND started_at IS NOT NULL
+                    WHERE project_id = p.id AND user_id = p.user_id AND status <> 'CANCELLED' AND started_at IS NOT NULL
                 ), scores AS (
                     SELECT n.id, n.mode, n.session_no, metrics.*,
                            ROW_NUMBER() OVER (ORDER BY job.completed_at DESC, n.id DESC) AS score_rank

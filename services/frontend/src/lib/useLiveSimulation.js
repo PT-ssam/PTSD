@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { getProposal, fmtDur, loadProjects, toast } from '../lib/store'
 import { loadLivePrep } from '../lib/livePanel'
+import { sessions } from './api'
+import { useSessionCancellation } from './useSessionCancellation'
 import { MODES } from '../lib/panel'
 import { createLiveSession } from '../lib/liveSession'
 import { counts, kindOf } from '../lib/liveProtocol'
@@ -23,6 +25,25 @@ export function useLiveSimulation() {
 
   const live = createLiveSession(sessionId)
   const st = live.state
+  const conflict = ref(null)
+  watch(() => [st.phase, st.error?.code], async ([phase, code], _, onCleanup) => {
+    if (phase !== 'closed' || !['SESSION_IN_USE', 'TICKET', '1006', 'STREAM_FAILED'].includes(code)) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const detail = await sessions.connectionConflict(sessionId, controller.signal)
+      if (detail && !controller.signal.aborted) {
+        conflict.value = detail
+        st.phase = 'blocked'
+      }
+    } catch { /* 조회 실패 시 기존 연결 오류 안내를 유지한다. */ }
+  })
+  function openPausedRound() {
+    const target = conflict.value
+    if (target?.reason !== 'OTHER_SESSION_PAUSED') return
+    leaving = true
+    return router.replace({ name: 'live-sim', params: { id: target.projectId, sessionId: target.sessionId } })
+  }
   const cnt = computed(() => counts(st))
   const showText = ref(false)
   const draft = ref('')
@@ -63,6 +84,13 @@ export function useLiveSimulation() {
   function finish() { live.finishAnswer() }
   function askPause() { if (!live.pause()) toast('연결이 끊겨 일시정지할 수 없습니다.') }
   async function resume() { await live.connect() }
+  const { cancelling, cancelRound: requestCancel } = useSessionCancellation()
+  function cancelRound() {
+    return requestCancel(sessionId, () => {
+      live.close()
+      leave()
+    })
+  }
   function endNow() {
     modal.value = null
     if (ending.value) return
@@ -76,7 +104,7 @@ export function useLiveSimulation() {
   // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 일시정지 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
   let leaving = false, nextTo = null
   onBeforeRouteLeave((to) => {
-    if (leaving || ['paused', 'ended', 'error', 'closed'].includes(st.phase) || to.name === 'login' || to.name === 'server-report') {
+    if (leaving || ['paused', 'ended', 'error', 'closed', 'blocked'].includes(st.phase) || to.name === 'login' || to.name === 'server-report') {
       if (st.phase === 'paused') loadProjects().catch(() => {})
       return true
     }
@@ -134,10 +162,10 @@ export function useLiveSimulation() {
   })
   onBeforeUnmount(() => { disposed = true; clearInterval(timer); cancelAnimationFrame(raf); live.close() })
   return {
-    p, seats, label: modeLabel, left: computed(() => 1800 - elapsed.value),
+    conflict, openPausedRound, p, seats, label: modeLabel, left: computed(() => 1800 - elapsed.value),
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
+    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
   }
 }

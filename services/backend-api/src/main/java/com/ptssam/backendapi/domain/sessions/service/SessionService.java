@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.service;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest.FieldDataSelection;
@@ -215,6 +216,21 @@ public class SessionService {
     }
 
     // 티켓 소비 후에도 사용자 행을 잠그고, 탈퇴나 비밀번호 변경이 먼저 반영됐으면 시작을 거부한다.
+    public Mono<SessionConnectionConflict> findConnectionConflict(long sessionId, long userId, int authVersion) {
+        return sessionRepository.findConnectionConflict(sessionId, userId, authVersion);
+    }
+
+    @Transactional
+    public Mono<Void> cancel(long sessionId, long userId, int authVersion) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(locked -> sessionRepository.findOwnedSessionStatus(sessionId, locked, authVersion))
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "세션을 찾을 수 없습니다.")))
+                .flatMap(status -> sessionRepository.cancel(sessionId, userId))
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "취소할 수 없는 회차입니다.")))
+                .then();
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)
@@ -327,6 +343,26 @@ public class SessionService {
     }
 
     // 종료 확인 전에 중계가 끝나면 회차 종료 시각만 기록한다.
+    public Mono<Boolean> saveCheckpoint(long sessionId, UUID token, String snapshot) {
+        return sessionRepository.saveCheckpoint(sessionId, token, snapshot);
+    }
+
+    @Transactional
+    public Mono<Void> completeRecoveredEvaluation(long sessionId, long userId, int authVersion, UUID token) {
+        return confirmResume(sessionId, userId, authVersion, token)
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new IllegalStateException("회차 복구 권한이 만료됐습니다.")))
+                .then(Mono.defer(() -> sessionRepository.endAndQueueEvaluation(sessionId)));
+    }
+
+    public Mono<Void> endLostCheckpoint(long sessionId, UUID token) {
+        return sessionRepository.endLostCheckpoint(sessionId, token);
+    }
+
+    public Mono<Void> disconnectInitial(long sessionId) {
+        return sessionRepository.disconnectInitial(sessionId);
+    }
+
     public Mono<Void> end(long sessionId) {
         return sessionRepository.end(sessionId);
     }

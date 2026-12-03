@@ -48,6 +48,7 @@
             <form @submit.prevent="sendText"><input v-model="draft" aria-label="글 답변" placeholder="답변을 입력해 주세요."><button class="vc-btn pri" :disabled="!draft.trim()">보내기</button></form>
           </details>
         </template>
+        <button v-if="isLive" class="vc-btn" :disabled="cancelling" @click="cancelRound">회차 취소</button>
         <button type="button" class="vc-pz" aria-label="일시정지" title="일시정지" :disabled="isLive && !canControl" @click="pause('pause')"><Icon n="pause" :s="18" /></button>
       </div>
       <button v-if="isLive" class="btn sim-end" :disabled="!canControl" @click="modal = 'confirm-end'">종료</button>
@@ -58,9 +59,11 @@
       <p class="note2">{{ isLive ? '나가면 자동으로 일시정지되어 메인에서 이어서 할 수 있습니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
     </Confirm>
     <Confirm v-if="modal === 'confirm-end'" title="질의응답을 끝낼까요?" ok="종료" cancel="계속" @ok="endNow" @cancel="modal = null"><p>지금까지 답한 내용으로 보고서를 만듭니다.</p></Confirm>
-    <Confirm v-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
+    <Confirm v-if="st?.question && ['closed', 'error'].includes(st.phase) && ['1006', 'TICKET_RETRY', 'RESUME_FAILED', 'STREAM_FAILED'].includes(st.error?.code)" title="회차 연결이 끊겼습니다." ok="다시 연결" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave"><p>같은 회차의 마지막 저장 지점에서 다시 연결을 시도합니다.</p></Confirm>
+    <Confirm v-else-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
     <Confirm v-if="modal === 'pause' || st?.phase === 'paused'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
+      <button v-if="isLive" class="btn" :disabled="cancelling" @click="cancelRound">회차 취소</button>
       <p class="note2">멈춘 동안에는 시간이 흐르지 않습니다.<br>나가도 메인에서 이어서 할 수 있습니다.</p>
     </Confirm>
     <Confirm v-if="modal === 'mic'" title="마이크 연결이 끊겼습니다." icon="micoff" tone="red" ok="마이크 다시 확인" cancel="나가기" :dismissable="false" @ok="recheckMic" @cancel="leave">
@@ -71,6 +74,13 @@
       <div class="rcn"><i class="spin" />다시 연결하고 있습니다.</div>
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
       <p class="note2">연결되면 멈춘 곳부터 이어서 진행합니다.<br>끊긴 동안에는 시간이 흐르지 않습니다.</p>
+    </Confirm>
+    <Confirm v-if="st?.phase === 'blocked' && conflict" :title="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차가 있습니다.' : '다른 탭에서 진행 중입니다.'"
+      :ok="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차로 이동' : '내 제안으로'"
+      :cancel="conflict.reason === 'OTHER_SESSION_PAUSED' ? '내 제안으로' : ''" :dismissable="false"
+      @ok="conflict.reason === 'OTHER_SESSION_PAUSED' ? openPausedRound() : leave()" @cancel="leave">
+      <p v-if="conflict.reason === 'OTHER_SESSION_PAUSED'">「{{ conflict.projectTitle }}」의 일시정지한 회차를 이어서 종료하거나 취소한 뒤 새 회차를 시작하세요.</p>
+      <p v-else>「{{ conflict.projectTitle }}」의 이 회차가 이미 열려 있습니다. 진행 중인 탭에서 계속하세요.</p>
     </Confirm>
     <Confirm v-if="modal === 'end' || st?.phase === 'ended'" title="질의응답이 끝났습니다." icon="check" tone="ok" ok="다음" :width="460" :dismissable="false" @ok="toReport">
       <div class="kv">
@@ -95,9 +105,9 @@ import Confirm from '../components/Confirm.vue'
 import Icon from '../components/Icon.vue'
 
 const isLive = Boolean(useRoute().params.sessionId)
-const { ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
+const { conflict, openPausedRound, ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
   pause, resume, leave, recheckMic, counts, endCount, toReport, st, micOn, phaseText,
-  canControl, showText, draft, sendText, endNow, NOTICE, END_TEXT, stay, leaveNow,
+  canControl, showText, draft, sendText, cancelRound, cancelling, endNow, NOTICE, END_TEXT, stay, leaveNow,
 } = isLive ? useLiveSimulation() : useMockSimulation()
 const WAVE = [8, 16, 26, 14, 30, 20, 10, 24, 12, 6]
 const seatList = computed(() => unref(seats) || [])
@@ -142,6 +152,12 @@ const tileFace = (j, i) => faceSvg(speaker.value === i ? j : { ...j, affinityCod
 .vc-chip { position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(255, 255, 255, .94); color: var(--chipT); font-size: 12px; font-weight: 800 }
 .vc-chip .wv2 { height: 14px; gap: 2px } .vc-chip .wv2 i { width: 3px }
 .vc-chip.o { color: #c2410c } .vc-chip.g { color: var(--ok); background: color-mix(in srgb, var(--okBg) 90%, #fff) }
+/* 다크: 흰 바탕에 연보라 글자라 거의 안 보였음 → 어두운 바탕 + 밝은 글자 · 진한 음파 */
+:global([data-theme=dark] .vc-chip) { background: rgba(18, 14, 36, .9); color: #e6deff; box-shadow: 0 0 0 1px rgba(155, 128, 255, .55) }
+:global([data-theme=dark] .vc-chip .wv2 i) { background: #b8a2ff }
+:global([data-theme=dark] .vc-chip.o) { color: #ffb27a; box-shadow: 0 0 0 1px rgba(255, 122, 48, .6) }
+:global([data-theme=dark] .vc-chip.o .wv2 i) { background: #ff8a45 }
+:global([data-theme=dark] .vc-chip.g) { background: rgba(10, 30, 22, .9); color: #6fe3b0; box-shadow: 0 0 0 1px rgba(79, 211, 154, .45) }
 .vc-name { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 1px; padding: 22px 12px 10px; background: linear-gradient(transparent, rgba(20, 12, 50, .72)); color: #fff }
 .vc-name b { font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .vc-name small { font-size: 12px; line-height: 1.45; color: rgba(255, 255, 255, .85); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }

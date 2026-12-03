@@ -32,6 +32,10 @@ from .interfaces import OutgoingQuestion, SessionContext, SessionTransport
 logger = logging.getLogger('ptssam.session_turns')
 
 
+class CheckpointLost(ValueError):
+    code = 'CHECKPOINT_LOST'
+
+
 def _spoken(turn: dict) -> str:
     """말할 문장. 쿠션어(끼어들기 첫마디 포함)는 턴을 만들 때 cushions.py 가 정해 spoken_text 에 넣어 두었다."""
     return turn.get('spoken_text') or turn['text']
@@ -275,11 +279,18 @@ class TurnLogic:
         self.ended = True
         self._base_elapsed_sec = float(accumulated)
         self._segment_started_at = None
+        return self.recovery_snapshot(elapsed_sec=accumulated, voices=voices)
+
+    def on_transport_loss(self) -> None:
+        # 이 연결의 턴 처리를 중지하고 저장된 라운드는 재접속에 남긴다.
+        self.ended = True
+
+    def recovery_snapshot(self, *, elapsed_sec: int, voices: dict | None = None) -> dict:
         return {
             'roundId': self.round_id,
             'projectId': self.project_id,
             'mode': self.ctx.mode if self.ctx else 'PRACTICE',
-            'elapsedSec': accumulated,
+            'elapsedSec': elapsed_sec,
             'currentTurnId': self.current_turn_id,
             'mainAsked': self._main_asked,
             'followupsAsked': self._followups_asked,
@@ -291,14 +302,40 @@ class TurnLogic:
 
     async def on_session_resume(self, ctx: SessionContext, snapshot: dict) -> dict:
         round_id = str(snapshot.get('roundId') or '').strip()
-        if not round_id:
-            raise ValueError('체크포인트에 roundId가 없습니다.')
         resumed_elapsed = max(0, int(snapshot.get('elapsedSec') or 0))
-        await asyncio.to_thread(rounds.resume_round, round_id, self.owner, elapsed_sec=resumed_elapsed)
+        # 시작 때 저장한 서버 매핑만 신뢰한다. 레거시 저장본도 매핑이 없으면 재시도 가능한 실패다.
+        binding = await asyncio.to_thread(be_registry.session_for, ctx.session_id) if ctx else None
+        if not binding or str(binding.get('round_id')) != round_id or binding.get('project_id') != snapshot.get('projectId'):
+            raise rounds.RoundConflict('회차의 세션 연결 정보를 확인할 수 없습니다.')
+        row = await asyncio.to_thread(rounds.get_round, round_id, self.owner)
+        if row is None:
+            raise CheckpointLost('저장된 회차를 찾을 수 없습니다.')
+        if snapshot.get('projectId') != row.get('project_id'):
+            raise rounds.RoundConflict('저장된 회차의 프로젝트가 일치하지 않습니다.')
+        self.owner = row.get('owner_id')
         self.ctx = ctx
         self.round_id = round_id
-        self.project_id = str(snapshot.get('projectId') or '') or None
+        self.project_id = row['project_id']
         self.persona_by_judge = dict(snapshot.get('personaByJudge') or {})
+        state = row['state']
+        if state['status'] == 'IN_PROGRESS' and not state.get('current_turn_id'):
+            state = await asyncio.to_thread(rounds.recover_between_turns, round_id, self.owner)
+            if not state.get('current_turn_id'):
+                await asyncio.to_thread(self._persist_dynamic_questions, state)
+                await asyncio.to_thread(rounds.end_round, round_id, self.owner, duration_sec=resumed_elapsed,
+                                        reason='completed', verify_exhaustion=True)
+                state = (await asyncio.to_thread(rounds.get_round, round_id, self.owner))['state']
+                be_registry.end_session(ctx.session_id)
+        if state['status'] != 'IN_PROGRESS':
+            reason = {'user': 'USER', 'completed': 'QUESTIONS_EXHAUSTED'}.get(state.get('end_reason'))
+            if not (reason and state.get('ended_at') and rounds.answered_count(state)):
+                raise rounds.RoundConflict('이미 종료된 회차입니다.')
+            self.ended = True
+            self.round_id = round_id
+            return {'recoveredEnd': {'sessionId': ctx.session_id, 'roundId': round_id, 'reason': reason, 'completedTurns': rounds.answered_count(state),
+                                     'mainAsked': sum(t['kind'] == 'QUESTION' for t in state['turns']),
+                                     'followupsAsked': sum(t['kind'] == 'FOLLOWUP' for t in state['turns'])}}
+        state = await asyncio.to_thread(rounds.resume_round, round_id, self.owner, elapsed_sec=resumed_elapsed)
         self._main_asked = int(snapshot.get('mainAsked') or 0)
         self._followups_asked = int(snapshot.get('followupsAsked') or 0)
         self._asked_turns = list(snapshot.get('askedTurns') or [])
@@ -307,12 +344,11 @@ class TurnLogic:
         self._segment_started_at = time.monotonic()
         self.ended = False
         if self.project_id:
-            be_registry.link_session(ctx.session_id, self.round_id, self.project_id, ctx.mode)
             self._spawn(self._load_stt_keyterms())
-        turn_id = snapshot.get('currentTurnId')
+        turn_id = state.get('current_turn_id')
         if turn_id:
-            question = await asyncio.to_thread(self._turn_question, str(turn_id))
-            await self._send(question, count=False)
+            question = self._outgoing(state, rounds._turn(state, turn_id))
+            await self._send(question, count=all(t['turnId'] != turn_id for t in self._asked_turns))
         return {
             'sessionId': ctx.session_id,
             'mode': ctx.mode,

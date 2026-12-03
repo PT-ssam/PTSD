@@ -1,8 +1,8 @@
 // 화면 상태 저장소. 실제 서비스에서는 API 호출로 바꿉니다.
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
-import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
-import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
+import { defaultPanel, deduplicatePresetLibrary, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
+import { legacyAvatarId, FACE_IDS } from './faces.js'
 import { canRetryFailure } from './failureDetail.js'
 import { LIVE } from './mode.js'
 import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
@@ -270,7 +270,7 @@ function migrate(st) {
   for (const p of st.proposals) {
     p.panels ||= []
     p.marks ||= []
-    for (const r of Object.values(p.qrate || {})) r.reason = null // 세부 이유는 없앰 (좋아요 · 별로예요만)
+    for (const r of Object.values(p.qrate || {})) delete r.reason
     if (!p.panels.length && p.sessions.length) p.panels = panelsFrom(p.sessions) // 연습 기록이 있으면 구성 기록도 보이게
     // 예전 구성 기록엔 모드가 없어서 '연습 3회차' 같은 이름으로 채움
     for (const k of p.panels) k.mode ||= k.from?.startsWith('실전') ? 'real' : 'practice'
@@ -318,8 +318,7 @@ function migrate(st) {
   if (!st.libSeeded) { st.library = [...seedLibrary(), ...(st.library || [])]; st.libSeeded = true }
   { const names = Object.fromEntries(seedLibrary().map((k) => [k.id, k.projectName])); for (const k of st.library || []) { delete k.official; if (!k.projectName && names[k.id]) k.projectName = names[k.id] } } // 예전 저장분: '공식' 없앰 · 제안 이름 채움
   // 같은 사람이 똑같은 구성을 두 번 저장한 것(중복 막기 전에 생긴 것)은 최근 것 하나만 남김
-  { const seen = new Set(); const sig = (k) => k.ownerEmail + '|' + k.panel.map((j) => [j.key, j.sub, j.rank, j.affinityCode || j.stance, FACE_META[j.avatarId]?.genderLabel || ''].join('/')).sort().join(',')
-    st.library = [...(st.library || [])].sort((a, b) => b.at - a.at).filter((k) => !seen.has(sig(k)) && seen.add(sig(k))) }
+  st.library = deduplicatePresetLibrary(st.library || [])
   delete st.site
   st.skin = 'basic' // 시트형 · 토스풍은 쓰지 않기로 함 (토스풍 시안은 _보관/2026-11-18_토스풍)
   // 목업 계정 목록에 없는 사용자(예전에 저장된 실제 로그인 정보)는 로그아웃 상태로
@@ -863,48 +862,14 @@ export function deleteEvent(id) { store.events = store.events.filter((e) => e.id
 export function toggleDone(id) { const e = store.events.find((x) => x.id === id); if (e) e.done = !e.done }
 // 질문 북마크: 제안마다 따로 모읍니다. 같은 질문(제목)은 하나만. { title, no(북마크한 회차), at }
 export const isMarked = (p, title) => !!p.marks?.some((m) => m.title === title)
-// ───────── 질문 평가 (사용자가 받은 질문에 좋아요 · 별로예요 + 이유 하나)
-//   p.qrate[질문 제목] = { v: 'up' | 'down', reason: 이유 | null, at }
-//   다음 회차 반영은 '좋아요 · 별로예요'가 아니라 고른 이유로 정합니다. (이유가 없으면 기록만)
-//   skip: 회차를 시작할 때 setup.skip 으로 넘겨 그 질문을 뺌 (시안에서 바로 동작)
-//   include · more · deeper · easier · harder · reword: 질문 생성(서버)에 넘김
-//   너무 쉬워요(harder): 이 질문을 어려운 질문으로 바꿈 / 더 깊게(deeper): 이 질문은 두고 꼬리질문을 깊게
-export const QRATE = {
-  up: [
-    { r: '실전에 나올 법해요.', act: 'more', say: '이 질문과 관련된 질문을 더 냅니다.' },
-    { r: '다시 연습하고 싶어요.', act: 'include', say: '다음 회차에 이 질문을 포함합니다.' },
-    { r: '더 깊게 물어봐 주세요.', act: 'deeper', say: '(꼬리)질문을 더 깊게 합니다.' },
-  ],
-  down: [
-    { r: '실전에 안 나올 것 같아요.', act: 'skip', say: '다음 회차부터 이 질문을 뺍니다.' },
-    { r: '이미 충분히 준비했어요.', act: 'skip', say: '다음 회차부터 이 질문을 뺍니다.' },
-    { r: '너무 어려워요.', act: 'easier', say: '같은 주제의 쉬운 질문을 냅니다.' },
-    { r: '너무 쉬워요.', act: 'harder', say: '같은 주제의 어려운 질문을 냅니다.' },
-    { r: '질문이 이해하기 어려워요.', act: 'reword', say: '같은 내용을 다른 표현으로 묻습니다.' },
-  ],
-}
+// 질문 평가 (좋아요 · 별로예요)
 export const qRate = (p, title) => p.qrate?.[title]
-export const rateInfo = (x) => (x?.reason ? QRATE[x.v].find((o) => o.r === x.reason) : null)
 export function rateQuestion(p, title, v, no) {
-  p.qrate ||= {}
-  if (p.qrate[title]?.v === v) return delete p.qrate[title] // 같은 버튼을 다시 누르면 취소
-  p.qrate[title] = { v, reason: null, at: Date.now(), no } // no: 평가한 회차
+  const bag = (p.qrate ||= {})
+  if (bag[title]?.v === v) return delete bag[title] // 같은 버튼을 다시 누르면 취소
+  bag[title] = { v, at: Date.now(), no } // no: 평가한 회차
 }
 export function unrate(p, title) { if (p.qrate) delete p.qrate[title] }
-export function pickRateReason(p, title, r) {
-  const x = p.qrate?.[title]
-  if (x) x.reason = x.reason === r ? null : r
-}
-const titlesBy = (p, act) => Object.entries(p.qrate || {}).filter(([, x]) => rateInfo(x)?.act === act).map(([t]) => t)
-export const skipTitles = (p) => titlesBy(p, 'skip')
-// 시작 창 요약: 다음 회차에 바뀌는 것만
-export function rateSummary(p) {
-  const n = (...acts) => acts.reduce((t, a) => t + titlesBy(p, a).length, 0)
-  return [
-    n('skip') && `빼기 ${n('skip')}개`, n('include') && `포함 ${n('include')}개`, n('more') && `관련 질문 더 ${n('more')}개`,
-    n('deeper') && `더 깊게 ${n('deeper')}개`, n('easier', 'harder', 'reword') && `바꿔 묻기 ${n('easier', 'harder', 'reword')}개`,
-  ].filter(Boolean).join(' · ')
-}
 export function toggleMark(p, title, no) {
   p.marks ||= []
   if (isMarked(p, title)) { p.marks = p.marks.filter((m) => m.title !== title); toast('북마크를 해제했습니다.') }
@@ -946,7 +911,7 @@ export function savePanel(p, setup, from, mode = 'practice') {
 
 // ───────── 심사위원 구성 라이브러리 (회사 안 공유, 목업 시안)
 //   구성 하나 = 심사위원 세트(분야 · 세부분야 · 직책 · 우호도 · 얼굴). 저장하면 회사 사람들이 '공유 구성'에서 불러올 수 있음(공개 범위 없음)
-//   불러오면 내 제안에 복사됨(원본은 그대로). 원본을 지울 수 있는 사람은 만든 사람뿐. 저장할 때 그 제안 이름(projectName)도 함께 남김
+//   불러오면 내 제안에 복사됨(원본은 그대로). 만든 사람이 지워도 그 사람 '내 구성'에서만 빠지고 공유 구성에는 남음. 저장할 때 그 제안 이름(projectName)도 함께 남김
 // function 으로 선언: 모듈을 읽는 중(load → migrate)에 불려도 쓸 수 있게
 function seat(key, sub, rank, stance, avatarId) { return { key, sub, rank, stance, affinityCode: affinityCodeOf({ stance }), avatarId } }
 function seedLibrary() {
@@ -964,11 +929,15 @@ function seedLibrary() {
       panel: [seat('기술', '품질 · 테스트', '팀장', '공격', 'm3'), seat('수행', '개인정보', '실무진', '공격', 'f1'), seat('재무', '원가 · 예산', '임원', '공격', 'm6'), seat('사업', '정책 · 제도', '대학교수', '공격', 'f4'), seat('운영', '장애 대응', '팀장', '공격', 'm8')] },
   ]
 }
+const SEED_LIB_IDS = new Set(['L1', 'L2', 'L3', 'L4', 'L5']) // seedLibrary() 예시 구성
 // 내 구성(내가 저장한 것) · 공유 구성(회사 다른 사람이 저장한 것)
 export function libraryFor(tab) {
   const me = store.user
   if (!me) return []
-  return (store.library || []).filter((k) => (tab === 'mine' ? k.ownerEmail === me.email : k.ownerEmail !== me.email))
+  // 만든 사람이 지운 구성(ownerHidden)은 그 사람 '내 구성'에서만 빠지고, 다른 사람 '공유 구성'에는 그대로 남음
+  // 실서버: 목업 예시 구성(L1~L5)은 빼고, 이 브라우저에 저장한 것만 (서버 API 전 임시)
+  const mine = (store.library || []).filter((k) => !(LIVE && SEED_LIB_IDS.has(k.id)))
+  return mine.filter((k) => (tab === 'mine' ? k.ownerEmail === me.email && !k.ownerHidden : k.ownerEmail !== me.email))
 }
 export function saveToLibrary({ name, panel, projectName = '' }) {
   const me = store.user
@@ -977,8 +946,9 @@ export function saveToLibrary({ name, panel, projectName = '' }) {
   store.library = [k, ...(store.library || [])]
   return k
 }
+// 내 구성에서 빼기: 이미 공유된 구성은 다른 사람이 쓰고 있을 수 있어 공유 구성에서는 지우지 않음
 export function deleteFromLibrary(id) {
-  store.library = (store.library || []).filter((k) => !(k.id === id && k.ownerEmail === store.user?.email))
+  store.library = (store.library || []).map((k) => (k.id === id && k.ownerEmail === store.user?.email ? { ...k, ownerHidden: true } : k))
 }
 
 // ───────── 회차 준비
@@ -1016,6 +986,7 @@ export async function openStart(p, mode, cats) {
 }
 export const startMode = () => 'practice' // 모드는 시작 모달에서 고릅니다. 지난 기록과 상관없이 연습이 기본
 export function startLabel(p) {
+  if (p?.run) return '이어서 시작' // 멈춘 회차가 있으면 누르면 이어서 하기 확인 창
   return prepStep(p) === 'gen' ? genLabel(p) : '심사 시작'
 }
 // 준비 중인 단계와 서버가 제공한 진행률을 표시한다.

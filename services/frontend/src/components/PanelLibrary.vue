@@ -1,11 +1,11 @@
 <!-- 심사위원 구성 불러오기: 기록(이 제안 회차) · 내 구성 · 공유 구성(회사 사람들이 저장한 구성)을 탭으로.
-     불러오면 지금 심사위원 설정에 복사됨(원본은 그대로). 내가 만든 구성만 지울 수 있음.
-     같은 분야 위원은 한 칩으로 묶어 '재무 2'처럼 보여 줌(마우스를 올리면 세부분야 · 직책). 목업 시안: 공유 API 연결 전 -->
+     불러오면 지금 심사위원 설정에 복사됨(원본은 그대로). 내가 만든 구성만 지울 수 있고, 지워도 내 구성에서만 빠짐(공유 구성에는 남음).
+     같은 분야 위원은 한 칩으로 묶어 '재무 2'처럼 보여 줌(마우스를 올리면 세부분야 · 직책). -->
 <template>
   <Modal title="심사위원 구성 불러오기" :sub="p.name" icon="users" :width="980" body-class="jfix" @close="emit('closeAll')"><!-- X: 설정 창까지 모두 닫기 / 이전: 심사위원 설정으로 -->
     <div class="pl-bar">
       <div class="pl-tabs" role="tablist">
-        <button v-for="t in TABS" :key="t.v" role="tab" :aria-selected="tab === t.v" :class="{ on: tab === t.v }" @click="tab = t.v">
+        <button v-for="t in TABS" :key="t.v" role="tab" :disabled="busy" :aria-selected="tab === t.v" :class="{ on: tab === t.v }" @click="tab = t.v">
           <span>{{ t.t }}</span><em>{{ all(t.v).length }}</em>
         </button>
       </div>
@@ -21,17 +21,18 @@
           <span v-if="k.mode" class="pl-badge" :class="k.mode">{{ MODES[k.mode].label }}</span>
           <b>{{ k.mode ? `${k.seq}회차` : k.name }}</b>
           <!-- 내 구성: 날짜 · 인원만 / 공유 구성: 만든 사람도 -->
-          <small>{{ tab === 'shared' ? `${k.ownerName} · ` : '' }}{{ fmtMD(k.at) }} · {{ k.panel.length }}인</small>
+          <small>{{ tab === 'shared' ? `${k.ownerName} · ` : '' }}{{ fmtMD(k.at) }} · {{ size(k) }}인</small>
           <span class="pl-act">
-            <button v-if="!k.mode && k.ownerEmail === store.user?.email" class="pl-del" :aria-label="`${k.name} 지우기`" @click="dropping = dropping === k.id ? null : k.id"><Icon n="x" :s="15" /></button>
-            <button class="btn sm pri" @click="emit('load', k)">불러오기</button>
+            <button v-if="p.live && k.mine" class="btn sm" :disabled="busy" @click="changeSharing(k)">{{ k.shared ? '공유 해제' : '공유' }}</button>
+            <button v-if="!k.mode && (p.live ? k.mine && tab === 'mine' : k.ownerEmail === store.user?.email)" :disabled="busy" class="pl-del" :aria-label="`${k.name} 지우기`" @click="dropping = dropping === k.id ? null : k.id"><Icon n="x" :s="15" /></button>
+            <button class="btn sm pri" :disabled="busy" @click="load(k)">불러오기</button>
           </span>
         </div>
         <!-- 지우기 확인: 화면 전체 창 대신 그 줄 안에 작게 -->
-        <div v-if="dropping === k.id" class="pl-warn"><span>'{{ k.name }}'을(를) 지울까요? 다른 사람들도 더 이상 불러올 수 없습니다.</span>
-          <button class="btn sm" @click="dropping = null">취소</button><button class="btn sm redf" @click="drop(k)">지우기</button></div>
+        <div v-if="dropping === k.id" class="pl-warn"><span>'{{ k.name }}'을(를) 내 구성에서 지울까요? {{ k.shared || !p.live ? '공유 중인 구성은 공유 목록에 남습니다.' : '' }}</span>
+          <button class="btn sm" @click="dropping = null">취소</button><button class="btn sm redf" :disabled="busy" @click="drop(k)">지우기</button></div>
         <!-- 분야별로 묶은 위원: 얼굴(겹쳐서) · 분야 · 인원 · 우호도 점 -->
-        <ul class="pl-js">
+        <ul v-if="k.panel" class="pl-js">
           <li v-for="g in byField(k.panel)" :key="g.key" :title="g.members.map((j) => `${j.sub} · ${j.rank} · ${affinityOf(j).k}`).join('\n')">
             <span class="pl-fs"><span v-for="(j, i) in g.members.slice(0, 3)" :key="i" class="pl-f" v-html="faceSvg(j)" /></span>
             <span class="pl-t"><b>{{ g.key }}</b><small v-if="g.members.length > 1">{{ g.members.length }}</small></span>
@@ -39,7 +40,9 @@
           </li>
         </ul>
       </div>
-      <div v-if="!list.length" class="pl-none">
+      <p v-if="tab !== 'history' && listError" role="alert">{{ listError }} <button @click="refresh">다시 시도</button></p>
+      <p v-else-if="busy && !list.length">불러오는 중…</p>
+      <div v-else-if="!list.length" class="pl-none">
         <!-- 비어 있음: 로고 + 빈 기록지(기록) / 빈 폴더(내 구성 · 공유 구성) -->
         <EmptyArt v-if="!q.trim()" />
         <b>{{ q.trim() ? `'${q.trim()}'에 맞는 구성이 없습니다.` : EMPTY[tab] }}</b>
@@ -53,8 +56,11 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { fmtMD, libraryFor, deleteFromLibrary, store, toast, sessLabel } from '../lib/store'
+import { projects as projectApi } from '../lib/api'
+import { personaPresets } from '../lib/personaPresets'
+import { seatFromServer } from '../lib/livePanel'
 import { MODES, affinityOf, faceSvg } from '../lib/panel'
 import Modal from './Modal.vue'
 import SelectBox from './SelectBox.vue'
@@ -66,13 +72,66 @@ const emit = defineEmits(['close', 'closeAll', 'load'])
 const TABS = [{ v: 'history', t: '기록' }, { v: 'mine', t: '내 구성' }, { v: 'shared', t: '공유 구성' }]
 const SORTS = [{ v: 'recent', t: '최근 순' }, { v: 'name', t: '제안 이름 순' }, { v: 'size', t: '인원 많은 순' }]
 const EMPTY = { history: '아직 심사 기록이 없습니다.', mine: '저장한 구성이 없습니다.', shared: '공유된 구성이 없습니다.' }
-const tab = ref(props.p.sessions?.length ? 'history' : 'shared')
+const tab = ref((props.p.live ? props.p.sessionCount > 0 : props.p.sessions?.length) ? 'history' : 'shared')
 const q = ref('')
 const sort = ref('recent')
 const dropping = ref(null)
 // 이 제안 기록: 회차마다 한 줄(연습 3회차 · 실전 1회차 …). 숫자 = 이 제안에서 한 회차 수
-const history = computed(() => (props.p.sessions || []).map((s) => ({ id: 's' + s.no, mode: s.mode || 'practice', seq: s.seq || s.no, from: sessLabel(s), at: s.at, panel: s.setup?.full || s.setup?.panel || [] })).filter((k) => k.panel.length))
-const all = (t) => (t === 'history' ? history.value : libraryFor(t))
+// 실서버: 제안 목록에 회차가 안 오므로 종합 API(dashboard-overview)의 회차별 참여 위원으로 채움
+const liveHistory = ref([])
+if (props.p.live && props.p.sessionCount > 0) {
+  projectApi.dashboardOverview(props.p.id).then((data) => {
+    liveHistory.value = (data?.sessions || []).map((x) => {
+      const joined = new Set((x.participantPersonaIds || []).map(String))
+      const seats = (x.personas || []).map(seatFromServer)
+      const mode = String(x.mode).toUpperCase() === 'REAL' ? 'real' : 'practice'
+      const seq = Number(x.roundNumber) || 1
+      return {
+        id: 's' + x.sessionId, mode, seq, from: `${MODES[mode].label} ${seq}회차`,
+        at: Date.parse(x.startedAt || x.completedAt || x.endedAt) || 0,
+        panel: joined.size ? seats.filter((j) => joined.has(String(j.personaId))) : seats,
+      }
+    }).filter((k) => k.panel.length)
+  }).catch(() => toast('지난 회차 구성을 불러오지 못했습니다.'))
+}
+const history = computed(() => props.p.live ? liveHistory.value : (props.p.sessions || []).map((s) => ({ id: 's' + s.no, mode: s.mode || 'practice', seq: s.seq || s.no, from: sessLabel(s), at: s.at, panel: s.setup?.full || s.setup?.panel || [] })).filter((k) => k.panel.length))
+const presets = ref({ mine: [], shared: [] })
+const busy = ref(false)
+const listError = ref('')
+let active = true
+onBeforeUnmount(() => { active = false })
+async function refresh() {
+  busy.value = true
+  listError.value = ''
+  try {
+    const [mine, shared] = await Promise.all(['mine', 'shared'].map(scope => personaPresets.list(scope)))
+    const rows = list => list.map(({ id, name, ownerName, mine, shared, createdAt, memberCount }) =>
+      ({ id, name, ownerName, mine, shared, at: Date.parse(createdAt), memberCount }))
+    presets.value = { mine: rows(mine), shared: rows(shared) }
+  } catch (error) { presets.value = { mine: [], shared: [] }; listError.value = error.message }
+  finally { busy.value = false }
+}
+if (props.p.live) refresh()
+async function load(k) {
+  if (!props.p.live || k.mode) { emit('load', k); return }
+  if (busy.value) return
+  busy.value = true
+  try {
+    const detail = await personaPresets.detail(k.id)
+    if (active) emit('load', detail)
+  } catch (error) { toast(error.message) }
+  finally { busy.value = false }
+}
+async function mutate(action) {
+  if (busy.value) return
+  busy.value = true
+  try { await action(); await refresh() }
+  catch (error) { toast(error.message) }
+  finally { busy.value = false; dropping.value = null }
+}
+const changeSharing = k => mutate(() => personaPresets.sharing(k.id, !k.shared))
+const size = k => k.memberCount ?? k.panel.length
+const all = (t) => (t === 'history' ? history.value : props.p.live ? presets.value[t] : libraryFor(t))
 // 내 구성: 이름으로만 / 공유 구성: 이름 또는 만든 사람
 const hit = (k) => {
   const w = q.value.trim()
@@ -84,7 +143,7 @@ const title = (k) => (k.mode ? k.from : k.projectName || k.name) || ''
 const ORDER = {
   recent: (a, b) => b.at - a.at,
   name: (a, b) => title(a).localeCompare(title(b), 'ko'),
-  size: (a, b) => b.panel.length - a.panel.length || b.at - a.at,
+  size: (a, b) => size(b) - size(a) || b.at - a.at,
 }
 const list = computed(() => all(tab.value).filter(hit).sort(ORDER[sort.value]))
 // 같은 분야끼리 묶음(처음 나온 순서)
@@ -98,9 +157,10 @@ function byField(panel) {
   return out
 }
 function drop(k) {
+  if (props.p.live) return mutate(() => personaPresets.hide(k.id))
   deleteFromLibrary(k.id)
   dropping.value = null
-  toast(`'${k.name}' 구성을 지웠습니다.`)
+  toast(`'${k.name}' 구성을 내 구성에서 지웠습니다.`)
 }
 </script>
 

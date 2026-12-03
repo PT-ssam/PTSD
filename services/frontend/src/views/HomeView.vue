@@ -58,7 +58,7 @@
               <span v-else class="mut">-</span>
             </td>
             <td class="hm-act" @click.stop>
-              <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 하기</button>
+              <button v-if="r.p.run" class="btn sm hm-wide hm-resume" @click="ui.resume = r.p.id">이어서 시작</button>
               <button v-else-if="r.p.status === 'nofiles'" class="btn pri sm hm-wide" @click="openAdd(r.p.id)">자료 등록</button>
               <!-- 분석 실패: 붉은 버튼. 누르면 실패 이유를 보여 주고 거기서 다시 시도 -->
               <button v-else-if="r.p.status === 'failed'" class="btn sm hm-wide hm-fail" @click="failingId = r.p.id"><Icon n="alert" :s="13" />실패 상세</button>
@@ -146,7 +146,8 @@ import { MODES } from '../lib/panel'
 import { inbox } from '../lib/notifications'
 import { LIVE } from '../lib/mode'
 import { loadProjects, pollHomeProjects } from '../lib/store'
-import { sessionResult, avgScore } from '../lib/scoring'
+import { sessionResult, avgScore, f1 } from '../lib/scoring'
+import { normalizeSessionScores } from '../lib/dashboardData'
 import { habits } from '../lib/habits'
 import { mapServerReport } from '../lib/sessionReportData'
 import { projects as projectApi } from '../lib/api'
@@ -255,8 +256,33 @@ const soon = computed(() => {
     return { ...e, d: label, w }
   })
 })
-// 최근 기록: 모든 제안의 마지막 회차 5개
-const recent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s })))
+// 최근 기록: 모든 제안의 회차 중 최근 5개
+// 실서버: 제안 목록에는 회차가 안 옴(sessions 가 늘 빈 배열) → 회차가 있는 제안마다 회차 점수 목록을 받아서 모음
+//         (회차 수 · 마지막 회차 시각이 바뀐 제안만 다시 받음)
+const liveRecentRows = ref([])
+const liveRecentCache = new Map()
+watch(() => (LIVE ? store.proposals.filter((p) => p.live && p.sessionCount > 0).map((p) => `${p.id}:${p.sessionCount}:${p.lastSessionAt}`).join(',') : ''), async (key, _, onCleanup) => {
+  if (!key) { liveRecentRows.value = []; return }
+  let active = true
+  onCleanup(() => { active = false })
+  const lists = await Promise.all(key.split(',').map(async (k) => {
+    if (liveRecentCache.has(k)) return liveRecentCache.get(k)
+    const pid = k.split(':')[0]
+    try {
+      const rows = normalizeSessionScores(await projectApi.sessionScores(pid)).map((r) => ({ ...r, pid }))
+      liveRecentCache.set(k, rows)
+      return rows
+    } catch { return [] } // 못 받은 제안은 빼고 (다음 변경 때 다시 시도)
+  }))
+  if (active) liveRecentRows.value = lists.flat()
+}, { immediate: true })
+const liveRecent = computed(() => liveRecentRows.value
+  .filter((r) => r.average != null) // 채점이 끝난 회차만 (목업 report >= 100 과 같게)
+  .map((r) => ({ r, p: getProposal(r.pid) })).filter((x) => x.p)
+  .sort((a, b) => (Date.parse(b.r.at) || 0) - (Date.parse(a.r.at) || 0)).slice(0, 5)
+  .map(({ p, r }) => ({ key: `${p.id}:${r.sessionId}`, name: p.name, mode: r.mode, ml: MODES[r.mode].label, seq: r.roundNumber, when: r.at ? fmtMD(r.at) : '-', score: f1(r.average), to: `/proposals/${p.id}/sessions/${r.sessionId}` })))
+const recent = computed(() => (LIVE ? liveRecent.value : mockRecent.value))
+const mockRecent = computed(() => store.proposals.flatMap((p) => p.sessions.filter((s) => s.report >= 100).map((s) => ({ p, s })))
   .sort((a, b) => b.s.at - a.s.at).slice(0, 5)
   .map(({ p, s }) => ({ key: p.id + s.no, name: p.name, mode: s.mode, ml: MODES[s.mode].label, label: sessLabel(s), seq: s.seq || s.no, when: fmtMD(s.at), score: avgScore(sessionResult(p, s.no)).toFixed(1), to: `/proposals/${p.id}/sessions/${s.no}` })))
 

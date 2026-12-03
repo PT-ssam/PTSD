@@ -10,7 +10,7 @@ export function message(n) {
   const round = (n.sessionMode === 'REAL' ? '실전' : '연습') + ' ' + n.sessionSeq + '회차'
   return ({
     PROJECT_ANALYSIS_DONE: project + ' 자료 분석이 끝났습니다.',
-    PROJECT_ANALYSIS_FAILED: project + ' 자료 분석에 실패했습니다. 실패 상세를 확인해 주세요.',
+    PROJECT_ANALYSIS_FAILED: project + ' 자료 분석에 실패했습니다.',
     QUESTIONS_READY: project + ' 질문을 다 만들었습니다.',
     SESSION_REPORT_READY: project + ' ' + round + ' 결과가 나왔습니다.',
     SESSION_REPORT_FAILED: project + ' ' + round + ' 결과를 만들지 못했습니다.',

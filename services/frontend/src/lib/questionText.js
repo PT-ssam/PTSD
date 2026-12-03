@@ -42,11 +42,79 @@ function dropTail(t) {
   return t
 }
 
+// 낱말 하나씩 보고 조사 · 꾸밈말을 가림. '평가 · 성과 · 권한 · 역할 · 확인'처럼 명사 끝 글자가 조사 · 어미와 같은 말은 건드리지 않음
+const NOUN_GA = /^(평가|참가|부가|대가|단가|원가|증가|추가|물가|정가|고가|저가|시가|국가|휴가|전문가|작가)$/
+const NOUN_I = /^(차이|높이|길이|나이|사이|넓이|깊이|아이|놀이)$/
+const NOUN_GWA = /^(결과|성과|효과|교과|학과|통과|경과|초과|부과|사과|전과)$/
+const NOUN_UI = /^(회의|논의|합의|동의|강의|정의|주의|협의|건의|문의|의의)$/
+// 주어 '…이/…가' (사용자가 · 기준이)
+const isSubj = (w) => w.length >= 2 && ((w.endsWith('가') && !NOUN_GA.test(w)) || (w.endsWith('이') && !NOUN_I.test(w)))
+// 이음 '…과/…와' (보고와 · 가능성과)
+const isAnd = (w) => w.length >= 2 && ((w.endsWith('과') && !NOUN_GWA.test(w)) || w.endsWith('와'))
+// 꾸밈말 '…의 · …는 · …던 · …된 · …될', 3글자 이상 '…한 · …할'(필요한 · 판단할). 2글자 '권한 · 기한 · 역할'은 명사
+const isMod = (w) => (w.endsWith('의') && w.length >= 2 && !NOUN_UI.test(w)) || (/[는던된될]$/.test(w) && w.length >= 2) || (/[한할]$/.test(w) && w.length >= 3)
+const dropLast = (w) => w.slice(0, -1)
+
+// 꾸밈말을 걷어 낸 끝 명사구: '기존 시뮬레이터 경험의 활용 가능성' → '활용 가능성', '…데 필요한 학습·구현 시간' → '학습·구현 시간'
+function coreNoun(t) {
+  const ws = t.trim().split(/\s+/)
+  for (let i = ws.length - 2; i >= 0; i--) if (isMod(ws[i])) return ws.slice(i + 1).join(' ')
+  return ws.join(' ')
+}
+// '…기준이 명확' → '기준 명확 여부' (주어가 있으면 주어의 끝 명사구 + 나머지)
+function ynTopic(body) {
+  const ws = body.trim().split(' ')
+  const i = ws.findIndex((w, k) => k < ws.length - 1 && isSubj(w))
+  return i >= 0 ? `${coreNoun([...ws.slice(0, i), dropLast(ws[i])].join(' '))} ${ws.slice(i + 1).join(' ')} 여부` : `${ws.join(' ')} 여부`
+}
+const YN_END = '(?:했는지|하였는지|됐는지|되었는지|하는지|되는지|한지|인지|는지)'
+// 묻는 말 앞부분을 주제 모양으로 다듬기
+function shapeHead(h) {
+  // '…고를 때 / …반영할 때, ' 처럼 조건이 앞에 오고 뒤에 본론이 있으면 본론만
+  const w = h.match(/^.*\s때,?\s(.+)$/)
+  if (w && w[1].length >= 6) h = w[1]
+  // '2027년 1월 교육 시작을 기준으로, 학습에서 …' 처럼 쉼표 앞이 조건이면 뒤 본론만
+  const c = h.match(/^.*,\s(.+)$/)
+  if (c && c[1].length >= 8) h = c[1]
+  h = h.replace(/^그\s/, '') // '그 영향을 받는 …' → '영향을 받는 …'
+  // 길면 앞의 장소 · 범위 말('12개월 계획에서 ', '시뮬레이터에서 ')과 '각 '은 뺌
+  if (h.length > 30) h = h.replace(/^\S{1,10}(?:\s\S{1,6})?에서\s(?=\S)/, '')
+  h = h.replace(/^각\s/, '')
+  // 'A와 B 중 (어느 쪽)' → 'A vs B'
+  if (/\s중$/.test(h)) {
+    const ws = h.replace(/\s중$/, '').split(' ')
+    for (let i = ws.length - 2; i >= 0; i--) {
+      if (isAnd(ws[i])) return `${coreNoun([...ws.slice(0, i), dropLast(ws[i])].join(' '))} vs ${coreNoun(ws.slice(i + 1).join(' '))}`
+    }
+    return ws.join(' ')
+  }
+  // '…사용자가 결과물을 사용했는지' → '…사용자의 결과물 사용 여부'
+  const did = h.match(/^(.*?)(\S+)[을를]\s(\S+?)(?:했는|하였는|됐는|되었는|하는|되는|한|된)지(?:는|를|가)?$/)
+  if (did) {
+    const ws = did[1].trim() ? did[1].trim().split(' ') : []
+    for (let i = ws.length - 1; i >= 0; i--) if (isSubj(ws[i])) { ws[i] = `${dropLast(ws[i])}의`; break } // 사용자가 → 사용자의
+    return `${ws.length ? ws.join(' ') + ' ' : ''}${did[2]} ${did[3]} 여부`
+  }
+  // '평가 기준이 명확한지 (어떻게)' → '평가 기준 명확 여부'
+  const ynEnd = h.match(new RegExp(`^(.+?)${YN_END}(?:는|를|가)?$`))
+  if (ynEnd) return ynTopic(ynEnd[1])
+  // 'X를 혼동하지 않도록' → 'X 구분'
+  const mix = h.match(/^(.+?)[을를] 혼동하지 않도록(?:\s각각)?$/)
+  if (mix) return `${mix[1]} 구분`
+  // '…시간을 프로젝트별로' → '프로젝트별 시간'
+  const per = h.match(/^(.+?)[을를]\s(\S+별)(?:로)?$/)
+  if (per) return `${per[2]} ${coreNoun(per[1])}`
+  return h
+}
+
 export function topicOf(text, max = 60) {
   const s = stripCushion(text).replace(/\s+/g, ' ')
   if (!s) return ''
   const m = s.match(ASK)
   let head = m ? s.slice(0, m.index) : s.replace(/[?？.]+$/, '')
+  // 묻는 말 없이 '…10만원 이내인지 산출표로 확인해 주시겠습니까' → '장비비 … 10만원 이내 여부'
+  const yn = !m && head.match(new RegExp(`^(.+?)${YN_END}\\s`))
+  if (yn) head = ynTopic(yn[1])
   // '…첫 마일스톤을 12개월 일정의 어느 시점에' 처럼 묻는 말 바로 앞이 '…의'면 그 앞 낱말은 꾸밈말 → 목적어('…첫 마일스톤')까지만
   if (m && /의$/.test(head)) {
     const obj = head.search(/[을를]\s(?!.*[을를]\s)/)
@@ -54,8 +122,11 @@ export function topicOf(text, max = 60) {
   }
   // '…별도 도메인이라는 점은 무엇을' → '…별도 도메인이라는 점'
   head = head.replace(/(이?라는|다는) 점[은이]$/, '$1 점')
+  head = shapeHead(head.replace(/[\s,，]+$/, ''))
   let t = dropTail(head)
   if (t.length < 6) t = s.replace(/[?？.]+$/, '')
+  // 그래도 길면 끝 명사구만 ('…별도로 판단할 기능적 완료 기준' → '기능적 완료 기준'). 너무 짧아지면 그대로
+  if (t.length > 32) { const core = coreNoun(t); if (core.length >= 9 && core !== t) t = core }
   // 너무 길면 쉼표 · '~하고/~하며' 같은 이음 앞까지만 (낱말 중간에서 자르지 않음)
   if (t.length > max) {
     const parts = t.split(/,\s*|\s(?=그리고\s)/)

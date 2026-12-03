@@ -339,9 +339,11 @@ let typeT = 0, waitT = 0
 async function scrollEnd() { await nextTick(); logEl.value?.scrollTo({ top: logEl.value.scrollHeight }) }
 const restart = () => { clearInterval(typeT); clearTimeout(waitT); typing.value = false; log.value = []; menu.value = true; cat.value = 0 }
 // 대시보드: 보고 있는 제안, 없으면 최근 연습한 제안
+// 실서버는 제안 목록에 회차가 안 와서(sessions 빈 배열) 회차 수(sessionCount)로 봄
+const hasRuns = (p) => (p.live ? p.sessionCount > 0 : p.sessions.length > 0)
 function dashId() {
-  const cur = store.proposals.find((p) => p.id === route.params.id && p.sessions.length)
-  return cur?.id || store.proposals.filter((p) => p.sessions.length).sort((a, b) => lastAt(b) - lastAt(a))[0]?.id
+  const cur = store.proposals.find((p) => String(p.id) === String(route.params.id) && hasRuns(p))
+  return cur?.id || store.proposals.filter(hasRuns).sort((a, b) => lastAt(b) - lastAt(a))[0]?.id
 }
 function act(a) {
   if (a.to) { open.value = false; return router.push(a.to) }
