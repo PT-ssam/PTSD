@@ -196,6 +196,18 @@ class SessionDrainTest(unittest.IsolatedAsyncioTestCase):
         watchdog.cancel.assert_not_called()
         self.assertEqual(error.await_args.args[0], 'PAUSE_FAILED')
 
+    async def test_disconnect_preserves_round_for_resume(self):
+        session, logic = self.owners()
+        session.handler = logic
+        session.started = True
+        logic.round_id = 'round-1'
+        logic.current_turn_id = 'turn-2'
+        snapshot = logic.recovery_snapshot(elapsed_sec=9)
+        with mock.patch.object(logic, 'on_session_end', new_callable=mock.AsyncMock) as end:
+            await session.close()
+        end.assert_not_awaited()
+        self.assertEqual((snapshot['roundId'], snapshot['currentTurnId']), ('round-1', 'turn-2'))
+
     async def test_finished_round_cannot_be_resumed(self):
         """종료된 라운드를 가리키는 체크포인트로는 진행 상태를 복원하지 않는다."""
         _, logic = self.owners()
@@ -544,7 +556,7 @@ class SessionAudioTest(unittest.TestCase):
         self.assertEqual(self.engines.stt_inputs, [])
 
     def test_error_events(self):
-        with self.client() as client, self.connect(client) as ws:
+        with self.client(n=1) as client, self.connect(client) as ws:
             ws.send_text(json.dumps({'v': 1, 'type': 'answer.text', 'data': {'turnId': 't', 'transcript': 'x'}}))
             error = ws.receive_json()
             self.assertEqual((error['data']['code'], error['data']['fatal']), ('INVALID_EVENT', False))
@@ -560,6 +572,11 @@ class SessionAudioTest(unittest.TestCase):
                 self.assertEqual((error['type'], error['data']['code'], error['data']['fatal']), ('error', code, False))
             self.answer(ws)                                  # 오류 뒤에도 회차는 계속된다
             self.assertEqual(self.recv_turn_end(ws)['turnId'], ask['data']['turnId'])
+            ended = ws.receive_json()
+            self.assertEqual((ended['type'], ended['data']['reason'], ended['data']['completedTurns']),
+                             ('session.ended', 'QUESTIONS_EXHAUSTED', 1))
+            close = ws.receive()
+            self.assertEqual((close['type'], close['code']), ('websocket.close', 1000))
 
     def test_resume_is_not_supported_yet(self):
         with self.client() as client, self.connect(client) as ws:

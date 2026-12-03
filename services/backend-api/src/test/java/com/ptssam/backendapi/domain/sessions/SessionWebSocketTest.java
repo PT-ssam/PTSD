@@ -94,9 +94,13 @@ class SessionWebSocketTest {
     private static final String AI_READY = "{\"v\":1,\"type\":\"stream.ready\",\"data\":{}}";
     private static final String AI_ACK = "{\"v\":1,\"type\":\"answer.ack\",\"data\":{}}";
     private static final String FE_END = "{\"v\":1,\"type\":\"session.end\",\"data\":{}}";
+    private static final String AI_RECOVERED_END = """
+            {"v":1,"type":"session.recoveredEnd","data":{"sessionId":"SESSION_ID","roundId":"round-2","reason":"USER","completedTurns":1}}""";
+    private static final String AI_RESUME_FAILED = """
+            {"v":1,"type":"error","data":{"code":"RESUME_FAILED","fatal":true}}""";
     private static final String FE_PAUSE = "{\"v\":1,\"type\":\"session.pause\",\"data\":{}}";
     private static final String AI_PAUSED = """
-            {"v":1,"type":"session.paused","data":{"checkpoint":{"schemaVersion":1,"snapshot":{"nextQuestionNo":5}}}}""";
+            {"v":1,"type":"session.paused","data":{"checkpoint":{"schemaVersion":1,"snapshot":{"nextQuestionNo":5,"roundId":"round-1"}}}}""";
     private static final String AI_RESUMED = "{\"v\":1,\"type\":\"session.resumed\",\"data\":{}}";
     private static final String AI_ENDED = """
             {"v":1,"type":"session.ended","data":{"reason":"USER","completedTurns":1,"mainAsked":1,"followupsAsked":0}}""";
@@ -115,6 +119,7 @@ class SessionWebSocketTest {
     private static final AtomicBoolean AI_ENDS_ON_START = new AtomicBoolean();
     private static final AtomicBoolean AI_CLOSES_AFTER_END = new AtomicBoolean();
     private static final AtomicReference<String> AI_RESUME_REPLY = new AtomicReference<>();
+    private static final AtomicReference<reactor.netty.Connection> resumeAiSocket = new AtomicReference<>();
     private static DisposableServer ai;
 
     @Autowired DatabaseClient database;
@@ -150,8 +155,16 @@ class SessionWebSocketTest {
                                     if (frame instanceof TextWebSocketFrame text) {
                                         AI_TEXT.add(text.text());
                                         String response;
+                                        if (FE_END.equals(text.text()) && AI_END_REPLY.get() == null) {
+                                            in.withConnection(reactor.netty.Connection::dispose);
+                                            return Mono.empty();
+                                        }
                                         if (text.text().contains("\"type\":\"session.resume\"")) {
+                                            in.withConnection(resumeAiSocket::set);
                                             response = AI_RESUME_REPLY.get();
+                                            if (response.contains("\"type\":\"session.recoveredEnd\"")) {
+                                                return Flux.just(new TextWebSocketFrame(response), new TextWebSocketFrame(response));
+                                            }
                                         } else if (FE_PAUSE.equals(text.text())) {
                                             response = AI_PAUSED;
                                         } else if (FE_EVENT.equals(text.text())) {
@@ -175,7 +188,7 @@ class SessionWebSocketTest {
                                     return Mono.empty();
                             });
                             return out.sendObject(replies.takeUntil(frame -> frame instanceof TextWebSocketFrame text
-                                    && (AI_PAUSED.equals(text.text())
+                                    && (AI_PAUSED.equals(text.text()) || AI_RESUME_FAILED.equals(text.text())
                                     || (AI_CLOSES_AFTER_END.get()
                                         && text.text().contains("\"type\":\"session.ended\"")))))
                                     .then(out.sendClose());
@@ -458,6 +471,11 @@ class SessionWebSocketTest {
             assertThat(sessionService.confirmResume(sessionId, userId, 0, first.token()).block(TIMEOUT)).isFalse();
             sessionService.releaseResume(sessionId, userId, first.token()).block(TIMEOUT);
             assertThat(sessionService.confirmResume(sessionId, userId, 0, second.token()).block(TIMEOUT)).isTrue();
+            var saved = savedCheckpoint(sessionId);
+            assertThat(sessionService.saveCheckpoint(sessionId, first.token(), "{\"wrong\":true}").block(TIMEOUT)).isFalse();
+            sessionService.releaseResume(sessionId, userId, first.token()).block(TIMEOUT);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
+            assertThat(savedCheckpoint(sessionId)).isEqualTo(saved);
             sessionService.releaseResume(sessionId, userId, second.token()).block(TIMEOUT);
             assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
@@ -544,14 +562,78 @@ class SessionWebSocketTest {
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
         }
 
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        @DisplayName("AI 재개 응답 후 confirm 저장 전에 TCP를 끊어도 같은 체크포인트로 새 티켓 재요청이 성공한다")
+        void retryAfterDisconnectDuringConfirm(boolean disconnectAi) {
+            long sessionId = pauseSession();
+            long userId = ownerId();
+            var checkpointBefore = savedCheckpoint(sessionId);
+            database.sql("""
+                    CREATE OR REPLACE FUNCTION ws_confirm_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM pg_advisory_xact_lock(69001); RETURN NEW; END $$""")
+                    .fetch().rowsUpdated().block(TIMEOUT);
+            database.sql("""
+                    CREATE TRIGGER ws_confirm_gate BEFORE UPDATE ON sessions FOR EACH ROW
+                    WHEN (OLD.id = %d AND OLD.status = 'PAUSED' AND NEW.status = 'IN_PROGRESS')
+                    EXECUTE FUNCTION ws_confirm_gate()""".formatted(sessionId)).fetch().rowsUpdated().block(TIMEOUT);
+            var allowWrite = Sinks.<Void>one();
+            var locked = new CompletableFuture<Void>();
+            var held = org.springframework.transaction.reactive.TransactionalOperator.create(transactionManager)
+                    .transactional(database.sql("SELECT pg_advisory_xact_lock(69001)").fetch().rowsUpdated()
+                            .then(Mono.defer(() -> {
+                                locked.complete(null);
+                                return allowWrite.asMono();
+                            }))).toFuture();
+            Mono.fromFuture(locked).block(TIMEOUT);
+            var socket = HttpClient.newHttpClient().newWebSocketBuilder().header("Origin", ORIGIN)
+                    .buildAsync(URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))),
+                            new WebSocket.Listener() {}).join();
+            java.util.UUID oldToken;
+            try {
+                assertThat(database.sql("""
+                        SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                                      AND objid = 69001 AND NOT granted)""").mapValue(Boolean.class).one()
+                        .filter(Boolean.TRUE::equals).repeatWhenEmpty(r -> r.delayElements(Duration.ofMillis(10)))
+                        .block(TIMEOUT)).isTrue();
+                oldToken = database.sql("SELECT resume_token FROM session_checkpoints WHERE session_id = :id")
+                        .bind("id", sessionId).mapValue(java.util.UUID.class).one().block(TIMEOUT);
+                assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
+                if (disconnectAi) resumeAiSocket.get().disposeNow();
+                else socket.abort();
+            } finally {
+                allowWrite.tryEmitEmpty();
+                Mono.fromFuture(held).block(TIMEOUT);
+                database.sql("DROP TRIGGER ws_confirm_gate ON sessions").fetch().rowsUpdated().block(TIMEOUT);
+            }
+            assertThat(database.sql("SELECT resume_token IS NULL FROM session_checkpoints WHERE session_id = :id")
+                    .bind("id", sessionId).mapValue(Boolean.class).one().filter(Boolean.TRUE::equals)
+                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))).block(TIMEOUT)).isTrue();
+            socket.abort();
+            assertThat(savedCheckpoint(sessionId)).isEqualTo(checkpointBefore);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
+            assertThat(sessionService.confirmResume(sessionId, userId, 0, oldToken).block(TIMEOUT)).isFalse();
+            AI_END_REPLY.set(AI_ENDED);
+            assertThat(exchangeLifecycle(sessionId, AI_RESUMED, FE_END, "IN_PROGRESS"))
+                    .containsExactly(AI_RESUMED, AI_ENDED);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+        }
+
+        private String savedCheckpoint(long sessionId) {
+            return database.sql("SELECT revision::text || ':' || snapshot::text FROM session_checkpoints WHERE session_id = :id")
+                    .bind("id", sessionId).mapValue(String.class).one().block(TIMEOUT);
+        }
+
         @Test
         @DisplayName("AI 복원 연결이 거절돼도 체크포인트를 유지하고 새 티켓으로 다시 시도할 수 있다")
         void keepsCheckpointWhenResumeConnectionFails() {
             long sessionId = pauseSession();
             long userId = ownerId();
+            var saved = savedCheckpoint(sessionId);
             REJECT_AI.set(true);
 
             assertThat(serverCloseStatus(sessionId).getCode()).isEqualTo(1011);
+            assertThat(savedCheckpoint(sessionId)).isEqualTo(saved);
 
             assertThat(Flux.interval(Duration.ZERO, Duration.ofMillis(25))
                     .concatMap(tick -> sessionService.claimResume(sessionId, userId, 0))
@@ -680,6 +762,133 @@ class SessionWebSocketTest {
                     .containsExactly(AI_RESUMED, AI_EXHAUSTED);
             assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("AI가 저장본 유실을 확정하면 회차를 닫고 평가 작업은 만들지 않는다")
+        void endsOnlyOnConfirmedCheckpointLoss() {
+            long sessionId = pauseSession();
+            String lost = """
+                    {"v":1,"type":"error","data":{"code":"CHECKPOINT_LOST","fatal":true}}""";
+            AI_RESUME_REPLY.set(lost);
+            assertThat(exchangeLifecycle(sessionId, lost, FE_EVENT, "ENDED")).containsExactly(lost);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @Test
+        @DisplayName("AI 세션 매핑 확인 실패는 기존 체크포인트를 보존하고 재시도할 수 있다")
+        void missingAiBindingKeepsCheckpoint() {
+            long sessionId = pauseSession();
+            String saved = savedCheckpoint(sessionId);
+            AI_RESUME_REPLY.set(AI_RESUME_FAILED);
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+            var frames = new ArrayList<String>();
+            new ReactorNettyWebSocketClient().execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
+                    socket -> socket.receive().map(WebSocketMessage::getPayloadAsText).doOnNext(frames::add).then())
+                    .block(TIMEOUT);
+            assertThat(frames).containsExactly(AI_RESUME_FAILED);
+            assertThat(database.sql("SELECT resume_token IS NULL FROM session_checkpoints WHERE session_id = :id")
+                    .bind("id", sessionId).mapValue(Boolean.class).one().filter(Boolean.TRUE::equals)
+                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))).block(TIMEOUT)).isTrue();
+            assertThat(savedCheckpoint(sessionId)).isEqualTo(saved);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+            AI_RESUME_REPLY.set(AI_RESUMED);
+            AI_END_REPLY.set(AI_ENDED);
+            assertThat(exchangeLifecycle(sessionId, AI_RESUMED, FE_END, "IN_PROGRESS"))
+                    .containsExactly(AI_RESUMED, AI_ENDED);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        @DisplayName("종료 복구 메시지의 세션 또는 라운드가 다르면 평가하지 않고 체크포인트를 보존한다")
+        void rejectsMismatchedRecoveredEnd(boolean wrongSession) {
+            long sessionId = pauseSession();
+            String saved = savedCheckpoint(sessionId);
+            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(wrongSession ? sessionId + 1 : sessionId))
+                    .replace("round-2", wrongSession ? "round-1" : "other-round"));
+            var frames = new ArrayList<String>();
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+            new ReactorNettyWebSocketClient().execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
+                    socket -> socket.receive().map(WebSocketMessage::getPayloadAsText).doOnNext(frames::add).then())
+                    .block(TIMEOUT);
+            assertThat(frames).hasSize(1);
+            assertThat(mapper.readTree(frames.getFirst()).path("data").path("code").asString()).isEqualTo("RESUME_FAILED");
+            assertThat(savedCheckpoint(sessionId)).isEqualTo(saved);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"USER", "QUESTIONS_EXHAUSTED"})
+        @DisplayName("유실된 AI 종료를 재개 중 두 번 받아도 회차 평가 작업은 하나다")
+        void duplicateRecoveredEndQueuesOneJob(String reason) {
+            long sessionId = createSession();
+            pausedFixtureId = sessionId;
+            AI_END_REPLY.set(null);
+            AI_ANSWER_REPLIES.set(List.of("""
+                    {"v":1,"type":"session.checkpoint","data":{"schemaVersion":1,"snapshot":{"currentTurnId":"turn-2","roundId":"round-2"}}}""", AI_ACK));
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+            new ReactorNettyWebSocketClient().execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
+                    socket -> socket.receive().map(WebSocketMessage::getPayloadAsText)
+                            .concatMap(frame -> socket.send(Mono.just(socket.textMessage(
+                                    frame.equals(AI_READY) ? FE_EVENT : FE_END)))).then())
+                    .block(TIMEOUT);
+            assertThat(AI_TEXT).contains(FE_END);
+            assertThat(status(sessionId).filter("PAUSED"::equals)
+                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25))).block(TIMEOUT))
+                    .isEqualTo("PAUSED");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId)).replace("USER", reason));
+            var frames = new java.util.ArrayList<String>();
+            new ReactorNettyWebSocketClient().execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
+                    socket -> socket.receive().map(WebSocketMessage::getPayloadAsText).doOnNext(frames::add).then())
+                    .block(TIMEOUT);
+            assertThat(frames).hasSize(1);
+            assertThat(mapper.readTree(frames.getFirst()).path("type").asString()).isEqualTo("session.ended");
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("질문 전달 후 TCP 단절 시 새 티켓으로 같은 회차와 질문을 복구한다")
+        void resumesCheckpointAfterTransportLoss() {
+            long sessionId = createSession();
+            pausedFixtureId = sessionId;
+            String question = "{\"v\":1,\"type\":\"question.ask\",\"data\":{\"turnId\":\"turn-1\"}}";
+            AI_ANSWER_REPLIES.set(List.of("""
+                    {"v":1,"type":"session.checkpoint","data":{"schemaVersion":1,"snapshot":{"currentTurnId":"turn-1"}}}""",
+                    question));
+            var headers = new HttpHeaders();
+            headers.setOrigin(ORIGIN);
+            var tcp = new AtomicReference<reactor.netty.Connection>();
+            var client = reactor.netty.http.client.HttpClient.create().doOnConnected(tcp::set);
+            new ReactorNettyWebSocketClient(client).execute(
+                    URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
+                    socket -> socket.send(Mono.just(socket.textMessage(FE_EVENT)))
+                            .thenMany(socket.receive().map(WebSocketMessage::getPayloadAsText))
+                            .take(2).collectList().doOnNext(frames -> {
+                                assertThat(frames).containsExactly(AI_READY, question);
+                                tcp.get().dispose();
+                            }).then()).block(TIMEOUT);
+            assertThat(status(sessionId).filter("PAUSED"::equals)
+                    .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25)))
+                    .block(TIMEOUT)).isEqualTo("PAUSED");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+            AI_TEXT.clear();
+            AI_END_REPLY.set(AI_ENDED);
+            assertThat(exchangeLifecycle(sessionId, AI_RESUMED, FE_END, "IN_PROGRESS"))
+                    .containsExactly(AI_RESUMED, AI_ENDED);
+            var data = mapper.readTree(AI_TEXT.remove()).path("data");
+            assertThat(data.path("sessionId").asString()).isEqualTo(String.valueOf(sessionId));
+            assertThat(data.path("checkpoint").path("snapshot").path("currentTurnId").asString()).isEqualTo("turn-1");
         }
 
         @Test

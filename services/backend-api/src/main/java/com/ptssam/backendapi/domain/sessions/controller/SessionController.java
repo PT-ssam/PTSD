@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.controller;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
 import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest;
 import com.ptssam.backendapi.domain.sessions.dto.SessionReportResponse;
 import com.ptssam.backendapi.domain.sessions.service.SessionAudioProxyService;
@@ -40,6 +41,26 @@ public class SessionController {
                         request.fieldDataSelections())
                 .map(id -> ApiResponse.respond(
                         HttpStatus.CREATED, "세션을 생성했습니다.", new SessionResponse(id.toString())));
+    }
+
+    @GetMapping("/sessions/{sessionId}/connection-conflict")
+    public Mono<ResponseEntity<ApiResponse<SessionConnectionConflict>>> connectionConflict(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
+            @PathVariable("sessionId") @Positive long sessionId
+    ) {
+        return sessionService.findConnectionConflict(sessionId, claims.userId(), claims.authVersion())
+                .map(conflict -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .body(ApiResponse.of(HttpStatus.OK, "접속을 차단한 회차입니다.", conflict)))
+                .defaultIfEmpty(ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
+    }
+
+    @PostMapping("/sessions/{sessionId}/cancel")
+    public Mono<ResponseEntity<Void>> cancel(
+            @CurrentSecurityContext(expression = "authentication.details") JwtService.AccessClaims claims,
+            @PathVariable("sessionId") @Positive long sessionId
+    ) {
+        return sessionService.cancel(sessionId, claims.userId(), claims.authVersion())
+                .thenReturn(ResponseEntity.noContent().build());
     }
 
     @PostMapping("/ws/sessions/{sessionId}/ticket")

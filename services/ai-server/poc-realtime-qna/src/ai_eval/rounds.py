@@ -1864,7 +1864,7 @@ def pause_round(round_id: str, owner: str | None, *, elapsed_sec: float) -> None
         _write_state(round_id, owner, state)
 
 
-def resume_round(round_id: str, owner: str | None, *, elapsed_sec: float | None = None) -> None:
+def resume_round(round_id: str, owner: str | None, *, elapsed_sec: float | None = None) -> dict:
     """이어하기 시점의 누적 진행 시간(초)과 재개 시각을 라운드 상태에 기록한다."""
     with round_lock(round_id):
         state = _require_active(get_round(round_id, owner))
@@ -1873,6 +1873,35 @@ def resume_round(round_id: str, owner: str | None, *, elapsed_sec: float | None 
         state['paused_at'] = None
         state['resumed_at'] = _now()
         _write_state(round_id, owner, state)
+        return state
+
+
+def _require_saved_answer_boundary(state: dict) -> None:
+    turns = state.get('turns') or []
+    if ('current_turn_id' not in state or state['current_turn_id'] is not None or state.get('pending_return')
+            or not turns or not (turns[-1].get('answer') or {}).get('parts') or not answered_count(state)):
+        raise RoundConflict('답변 저장 후 질문 전환 상태를 확인할 수 없습니다.')
+
+
+def recover_between_turns(round_id: str, owner: str | None) -> dict:
+    """판정이 추가할 꼬리질문까지 반영한 뒤 기존 선택기로 다음 턴을 복원한다."""
+    with round_lock(round_id):
+        state = _require_active(get_round(round_id, owner))
+        _require_saved_answer_boundary(state)
+        _run_jobs(_recover_orphan_judgments(state, owner, _sync_store(state)))
+    if not wait_background(round_id, kinds=('judge',), timeout=END_OF_SET_WAIT_SEC):
+        raise RoundConflict('답변 판정이 진행 중입니다.')
+    with round_lock(round_id):
+        state = _require_active(get_round(round_id, owner))
+        if state.get('current_turn_id'):
+            return state
+        _require_saved_answer_boundary(state)
+        store = _sync_store(state)
+        if store.pending_jobs(round_id) or any(t.get('judgment_status') == 'pending' for t in state['turns']):
+            raise RoundConflict('답변 판정이 완료되지 않았습니다.')
+        if _pop_turn(state, store) is not None:
+            _write_state(round_id, owner, state)
+        return state
 
 
 def _active_elapsed_sec(state: dict, ended: datetime) -> float:
@@ -1887,7 +1916,7 @@ def _active_elapsed_sec(state: dict, ended: datetime) -> float:
 
 
 def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, reason: str,
-              report_runner: Callable[[str, str | None], None] | None = None) -> dict:
+              report_runner: Callable[[str, str | None], None] | None = None, verify_exhaustion: bool = False) -> dict:
     with round_lock(round_id):
         row = get_round(round_id, owner)
         if row is None:
@@ -1895,6 +1924,19 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
         state = row['state']
         start_job = False
         if state['status'] == 'IN_PROGRESS':
+            if verify_exhaustion:
+                _require_saved_answer_boundary(state)
+                store = _sync_store(state)
+                asked = _asked_ids(state)
+                statuses = state.get('question_status', {})
+                failures = state.get('failure_counts', {})
+                persisted_pending = any(
+                    q['id'] not in asked and q.get('queue_score') is not None
+                    and statuses.get(q['id'], PENDING) == PENDING and failures.get(q['criterion_key'], 0) < MAX_FAILURES
+                    for q in state['questions'])
+                if (persisted_pending or store.peek(round_id, 1) or store.pending_jobs(round_id)
+                        or any(t.get('judgment_status') == 'pending' for t in state['turns'])):
+                    raise RoundConflict('잔여 질문 또는 진행 중인 판정이 있습니다.')
             if not answered_count(state):
                 # Nothing to evaluate: keep the round open (the user may continue or delete it).
                 raise RoundConflict('아직 답변한 질문이 없어 평가 보고서를 만들 수 없습니다. 질문에 한 번 이상 답변한 뒤 끝내 주세요.')
@@ -1904,7 +1946,7 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
                           'duration_sec': round(max(0.0, float(duration_sec if duration_sec is not None else elapsed)), 1),
                           'paused_at': None, 'current_turn_id': None, 'pending_return': None})
             start_job = True
-        elif state['status'] in ('ENDED', 'REPORT_FAILED'):
+        elif not verify_exhaustion and state['status'] in ('ENDED', 'REPORT_FAILED'):
             start_job = True  # retry a failed or never-started report
         jobs: list = []
         if start_job:

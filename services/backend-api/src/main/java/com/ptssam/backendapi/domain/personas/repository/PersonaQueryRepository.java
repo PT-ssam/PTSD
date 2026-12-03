@@ -163,7 +163,7 @@ public class PersonaQueryRepository {
     // 회차를 한 건 먼저 선택한 뒤 그 회차의 구성원 전체에 참여 여부를 붙인다.
     public Flux<SessionMemberRow> findSessionMembers(long projectId, long userId, Long sessionId) {
         String selection = sessionId == null
-                ? "AND s.started_at IS NOT NULL ORDER BY s.started_at DESC, s.id DESC LIMIT 1"
+                ? "AND s.status <> 'CANCELLED' AND s.started_at IS NOT NULL ORDER BY s.started_at DESC, s.id DESC LIMIT 1"
                 : "AND s.id = :sessionId";
         var query = database.sql("""
                 WITH selected AS (

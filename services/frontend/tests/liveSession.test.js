@@ -107,3 +107,33 @@ test('선택한 스피커가 있으면 질문 음성 재생 컨텍스트에 출�
   assert.deepEqual(sinkCalls, ['spk-custom-1'])
   session.close()
 })
+
+test('비정상 단절 후 새 티켓으로 같은 회차에 접속하고 이전 소켓 이벤트를 무시한다', async t => {
+  const { createLiveSession } = await import('../src/lib/liveSession.js')
+  const { sessions } = await import('../src/lib/api.js')
+  const previous = globalThis.window
+  globalThis.window = { location: { origin: 'http://localhost' } }
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous })
+  const tickets = []
+  t.mock.method(sessions, 'ticket', async id => {
+    tickets.push(id)
+    return { ticket: String(tickets.length) }
+  })
+  const sockets = []
+  const session = createLiveSession('42', { WebSocketImpl: class {
+    constructor() { sockets.push(this); queueMicrotask(() => this.onopen()) }
+    close() {}
+  } })
+  await session.connect()
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'question.ask', data: { turnId: 'q1' } }) })
+  sockets[0].onclose({ code: 1006, reason: '' })
+  assert.equal(session.state.phase, 'closed')
+  await session.connect()
+  sockets[1].onmessage({ data: JSON.stringify({ type: 'session.resumed', data: { sessionId: '42' } }) })
+  sockets[0].onmessage({ data: JSON.stringify({ type: 'session.ended', data: {} }) })
+  sockets[0].onclose({ code: 1006, reason: '' })
+  assert.deepEqual(tickets, ['42', '42'])
+  assert.equal(session.state.phase, 'thinking')
+  assert.equal(session.state.question.turnId, 'q1')
+  session.close()
+})

@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
@@ -124,6 +125,45 @@ public class SessionRepository {
                 .map(SessionStatus::valueOf);
     }
 
+    public Mono<SessionConnectionConflict> findConnectionConflict(long sessionId, long userId, int authVersion) {
+        return databaseClient.sql("""
+                SELECT blocker.id::text AS session_id, project.id::text AS project_id, project.title,
+                       CASE WHEN blocker.id = target.id THEN 'SAME_SESSION_IN_USE'
+                            ELSE 'OTHER_SESSION_PAUSED' END AS reason
+                FROM sessions target
+                JOIN users u ON u.id = target.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
+                JOIN projects owner ON owner.id = target.project_id AND owner.user_id = u.id AND owner.deleted_at IS NULL
+                JOIN sessions blocker ON blocker.user_id = u.id
+                JOIN projects project ON project.id = blocker.project_id AND project.user_id = u.id AND project.deleted_at IS NULL
+                LEFT JOIN session_checkpoints ck ON ck.session_id = blocker.id
+                WHERE target.id = :sessionId AND u.id = :userId AND (
+                    (target.id = blocker.id AND (target.status = 'IN_PROGRESS'
+                        OR (target.status = 'PAUSED' AND ck.resume_until > statement_timestamp())))
+                    OR (target.status = 'READY' AND target.id <> blocker.id AND blocker.status = 'PAUSED')
+                )
+                ORDER BY (target.id = blocker.id) DESC, blocker.id DESC
+                LIMIT 1
+                """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
+                .map((row, meta) -> new SessionConnectionConflict(
+                        SessionConnectionConflict.Reason.valueOf(row.get("reason", String.class)),
+                        row.get("project_id", String.class), row.get("title", String.class), row.get("session_id", String.class)))
+                .one();
+    }
+
+    public Mono<Boolean> cancel(long sessionId, long userId) {
+        return databaseClient.sql("""
+                WITH cancelled AS (
+                    UPDATE sessions SET status = 'CANCELLED'
+                    WHERE id = :sessionId AND user_id = :userId
+                      AND status IN ('READY', 'IN_PROGRESS', 'PAUSED', 'CANCELLED')
+                    RETURNING id
+                ), cleared AS (
+                    DELETE FROM session_checkpoints c USING cancelled s WHERE c.session_id = s.id
+                )
+                SELECT EXISTS (SELECT 1 FROM cancelled)
+                """).bind("sessionId", sessionId).bind("userId", userId).mapValue(Boolean.class).one();
+    }
+
     public Mono<Boolean> hasInProgress(long userId) {
         return databaseClient.sql("""
                 SELECT EXISTS (SELECT 1 FROM sessions WHERE user_id = :userId AND status = 'IN_PROGRESS')
@@ -214,7 +254,7 @@ public class SessionRepository {
                        1 + (
                            SELECT count(*) FROM sessions prior
                            WHERE prior.project_id = s.project_id AND prior.user_id = s.user_id AND prior.mode = s.mode
-                             AND prior.started_at IS NOT NULL
+                             AND prior.status <> 'CANCELLED' AND prior.started_at IS NOT NULL
                              AND (prior.started_at, prior.id) < (s.started_at, s.id)
                        ) AS round_no
                 FROM selected s
@@ -361,6 +401,40 @@ public class SessionRepository {
                 .bind("sessionId", sessionId)
                 .fetch().rowsUpdated()
                 .then();
+    }
+
+    public Mono<Boolean> saveCheckpoint(long sessionId, UUID token, String snapshot) {
+        var query = databaseClient.sql("""
+                INSERT INTO session_checkpoints (session_id, schema_version, revision, snapshot)
+                SELECT id, 1, 1, CAST(:snapshot AS jsonb) FROM sessions
+                WHERE id = :id AND status = 'IN_PROGRESS' FOR UPDATE
+                ON CONFLICT (session_id) DO UPDATE SET revision = session_checkpoints.revision + 1,
+                    snapshot = EXCLUDED.snapshot, saved_at = CURRENT_TIMESTAMP
+                WHERE session_checkpoints.resume_token IS NOT DISTINCT FROM CAST(:token AS uuid)
+                """).bind("id", sessionId).bind("snapshot", snapshot);
+        return (token == null ? query.bindNull("token", UUID.class) : query.bind("token", token))
+                .fetch().rowsUpdated().map(count -> count == 1);
+    }
+
+    public Mono<Void> endLostCheckpoint(long sessionId, UUID token) {
+        return databaseClient.sql("""
+                UPDATE sessions s SET status = 'ENDED', ended_at = CURRENT_TIMESTAMP
+                FROM session_checkpoints c WHERE s.id = :id AND c.session_id = s.id
+                  AND s.status = 'PAUSED' AND c.resume_token = :token AND c.resume_until > statement_timestamp()
+                """).bind("id", sessionId).bind("token", token).fetch().rowsUpdated().then();
+    }
+
+    public Mono<Void> disconnectInitial(long sessionId) {
+        return databaseClient.sql("""
+                UPDATE sessions SET status = CASE WHEN EXISTS (
+                    SELECT 1 FROM session_checkpoints WHERE session_id = :id
+                ) THEN 'PAUSED'::session_status ELSE 'ENDED'::session_status END,
+                ended_at = CASE WHEN EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                                THEN NULL ELSE CURRENT_TIMESTAMP END
+                WHERE id = :id AND status = 'IN_PROGRESS' AND NOT EXISTS (
+                    SELECT 1 FROM session_checkpoints WHERE session_id = :id AND resume_token IS NOT NULL
+                )
+                """).bind("id", sessionId).fetch().rowsUpdated().then();
     }
 
     public Mono<Void> end(long sessionId) {

@@ -7,7 +7,8 @@ public enum SessionStatus {
     EVALUATING,
     EVALUATED,
     EVALUATION_FAILED,
-    PAUSED;
+    PAUSED,
+    CANCELLED;
 
     public boolean connectable() {
         return this == READY || this == PAUSED;
