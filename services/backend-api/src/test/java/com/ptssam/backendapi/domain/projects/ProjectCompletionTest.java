@@ -92,7 +92,7 @@ class ProjectCompletionTest {
         @MethodSource("com.ptssam.backendapi.domain.projects.ProjectCompletionTest#claimOrders")
         @DisplayName("구·신 작업이 함께 대기하면 각 선점자는 자기 형식의 작업만 가져간다")
         void claimsOnlyMatchingSnapshot(boolean legacyFirst) {
-            long legacyProject = createProject(ProjectStatus.PROCESSING);
+            long legacyProject = createProject(ProjectStatus.PROCESSING, "기존 문서 분석 프로젝트");
             UUID legacy = database.sql("""
                     INSERT INTO project_document_jobs(project_id, files)
                     VALUES (:id, '[{"fileType":"RFP","storageKey":"old/rfp.pdf"},
@@ -100,7 +100,7 @@ class ProjectCompletionTest {
                     RETURNING job_id
                     """).bind("id", legacyProject).mapValue(UUID.class).one().block(TIMEOUT);
 
-            long project = createProject(ProjectStatus.UPLOADING);
+            long project = createProject(ProjectStatus.UPLOADING, "최초 위원 초안 프로젝트");
             uploadRequiredFiles(project);
             service.completeUploads(userId, project).block(TIMEOUT);
             UUID draft = findJob(project).id();
@@ -325,12 +325,16 @@ class ProjectCompletionTest {
     }
 
     private long createProject(ProjectStatus status) {
+        return createProject(status, "Document processing");
+    }
+
+    private long createProject(ProjectStatus status, String title) {
         return database.sql("""
                 INSERT INTO projects (user_id, title, status)
-                VALUES (:userId, 'Document processing', CAST(:status AS project_status))
+                VALUES (:userId, :title, CAST(:status AS project_status))
                 RETURNING id
                 """)
-                .bind("userId", userId).bind("status", status.name())
+                .bind("userId", userId).bind("title", title).bind("status", status.name())
                 .mapValue(Long.class).one().block(TIMEOUT);
     }
 

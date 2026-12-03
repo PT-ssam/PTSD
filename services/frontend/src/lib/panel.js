@@ -20,6 +20,10 @@ export const RANK_OF = {
   사업: '대학교수', 기술: '실무진', 수행: '팀장', 재무: '임원', 운영: '실무진',
   보안: '팀장', 도메인: '대학교수',
 }
+export function resolvedRank(seat, ranks = RANKS) {
+  return seat.rank || (ranks.includes(RANK_OF[seat.key]) ? RANK_OF[seat.key] : ranks[0] || '')
+}
+
 // 예전 직책 이름 → 새 직책 (2026-11-23 확정: 실무진 · 팀장 · 임원 · 대학교수)
 export const OLD_RANK = { '대학 교수': '대학교수', '발주기관 담당자': '팀장', '업계 전문가': '실무진', '연구기관 연구원': '대학교수', '팀장급': '팀장', 'C-level': '임원' }
 
@@ -45,7 +49,7 @@ export function normalizeSubs(seat) {
   }
   return []
 }
-export const subsKey = (seat) => normalizeSubs(seat).sort().join('|')
+export const subsKey = (seat) => JSON.stringify(normalizeSubs(seat).sort())
 
 // 우호도: 질문의 세기와 꼬리질문 · 끼어들기 횟수를 바꿉니다. 채점 기준은 바꾸지 않습니다.
 export const STANCES = [
@@ -133,8 +137,26 @@ export function stanceCount(panel) {
 export const panelText = (panel) => stanceCount(panel).map((s) => `${s.k} ${s.n}`).join(' · ')
 // 완전히 같은 심사위원: 분야 · 세부분야 · 직책 · 우호도 · 성별이 모두 같음 (얼굴 그림은 달라도 같은 위원으로 봄)
 //   genderOf(avatarId): 얼굴의 성별
-export const sameJudge = (a, b, genderOf) => a.key === b.key && subsKey(a) === subsKey(b) && a.rank === b.rank &&
+export const sameJudge = (a, b, genderOf, ranks = RANKS) => a.key === b.key && subsKey(a) === subsKey(b) && resolvedRank(a, ranks) === resolvedRank(b, ranks) &&
   (affinityCodeOf(a) ?? a.stance) === (affinityCodeOf(b) ?? b.stance) && genderOf(a.avatarId) === genderOf(b.avatarId)
+export function presetRosterKey(panel) {
+  const members = panel.map(seat => JSON.stringify([
+    seat.key, normalizeSubs(seat).sort(), resolvedRank(seat), affinityCodeOf(seat) ?? seat.stance, seat.avatarId,
+  ]))
+  return JSON.stringify(members.sort())
+}
+
+export function deduplicatePresetLibrary(library) {
+  const seen = new Set()
+  return [...library].sort((a, b) => b.at - a.at).filter(entry => {
+    if (entry.ownerHidden) return true
+    const key = JSON.stringify([entry.ownerEmail, presetRosterKey(entry.panel)])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 // 기록 비교용: 얼굴 · id는 빼고 분야 · 직책 · 우호도만
 const sig = (x) => JSON.stringify([x.cats, x.panel.map((j) => [j.key, subsKey(j), j.rank, affinityCodeOf(j) ?? j.stance])])
 export const sameSetup = (a, b) => sig(a) === sig(b)

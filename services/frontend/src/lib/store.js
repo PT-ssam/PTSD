@@ -1,8 +1,8 @@
 // 화면 상태 저장소. 실제 서비스에서는 API 호출로 바꿉니다.
 import { reactive, watch } from 'vue'
 import { TEMPLATES } from './templates.js'
-import { defaultPanel, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
-import { legacyAvatarId, FACE_IDS, FACE_META } from './faces.js'
+import { defaultPanel, deduplicatePresetLibrary, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
+import { legacyAvatarId, FACE_IDS } from './faces.js'
 import { canRetryFailure } from './failureDetail.js'
 import { LIVE } from './mode.js'
 import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
@@ -318,8 +318,7 @@ function migrate(st) {
   if (!st.libSeeded) { st.library = [...seedLibrary(), ...(st.library || [])]; st.libSeeded = true }
   { const names = Object.fromEntries(seedLibrary().map((k) => [k.id, k.projectName])); for (const k of st.library || []) { delete k.official; if (!k.projectName && names[k.id]) k.projectName = names[k.id] } } // 예전 저장분: '공식' 없앰 · 제안 이름 채움
   // 같은 사람이 똑같은 구성을 두 번 저장한 것(중복 막기 전에 생긴 것)은 최근 것 하나만 남김
-  { const seen = new Set(); const sig = (k) => k.ownerEmail + '|' + k.panel.map((j) => [j.key, j.sub, j.rank, j.affinityCode || j.stance, FACE_META[j.avatarId]?.genderLabel || ''].join('/')).sort().join(',')
-    st.library = [...(st.library || [])].sort((a, b) => b.at - a.at).filter((k) => k.ownerHidden || (!seen.has(sig(k)) && seen.add(sig(k)))) } // 내 구성에서 지운 것(공유 구성에 남은 것)은 그대로 둠
+  st.library = deduplicatePresetLibrary(st.library || [])
   delete st.site
   st.skin = 'basic' // 시트형 · 토스풍은 쓰지 않기로 함 (토스풍 시안은 _보관/2026-11-18_토스풍)
   // 목업 계정 목록에 없는 사용자(예전에 저장된 실제 로그인 정보)는 로그아웃 상태로

@@ -33,7 +33,7 @@ class NotificationMigrationTest {
                 sql.execute("CREATE TABLE projects (id bigint PRIMARY KEY)");
                 sql.execute("CREATE TABLE evaluation_jobs (job_id uuid PRIMARY KEY)");
                 Flyway flyway = Flyway.configure().dataSource(url, user, password)
-                        .schemas(schema).baselineVersion("3").load();
+                        .schemas(schema).baselineVersion("3").target("5").load();
                 flyway.baseline();
                 String orphan = null;
                 if (hasOrphan) {
