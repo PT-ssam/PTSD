@@ -477,6 +477,16 @@ class EvaluationJobResultIntegrationTest {
         markLookupDue(job, "DISPATCHED");
         reconciler.recover().block(TIMEOUT);
         assertThat(savedProgress(job)).isEqualTo(25);
+
+        sample.set(Map.of("done", 0, "total", 1, "percent", 62));
+        markLookupDue(job, "DISPATCHED");
+        reconciler.recover().block(TIMEOUT);
+        assertThat(savedProgress(job)).isEqualTo(62);
+
+        sample.set(Map.of("done", 0, "total", 1, "percent", 40));
+        markLookupDue(job, "DISPATCHED");
+        reconciler.recover().block(TIMEOUT);
+        assertThat(savedProgress(job)).isEqualTo(62);
     }
 
     @Test

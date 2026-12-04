@@ -73,10 +73,29 @@ class SessionReportIntegrationTest {
                 .expectBody()
                 .jsonPath("$.data.sessionId").isEqualTo(Long.toString(sessionId))
                 .jsonPath("$.data.status").isEqualTo("EVALUATED")
+                .jsonPath("$.data.progressPercent").isEqualTo(100)
                 .jsonPath("$.data.reportVersion").isEqualTo("ptssam.report/v1")
                 .jsonPath("$.data.report.sessionId").isEqualTo(Long.toString(sessionId))
                 .jsonPath("$.data.report.questions[0].questionRef").isEqualTo("q1")
                 .jsonPath("$.data.errorCode").isEmpty();
+    }
+
+    @Test
+    @DisplayName("보고서 조회는 현재 평가 시도의 진행률만 반환한다")
+    void returnsOnlyCurrentAttemptProgress() {
+        long sessionId = session("EVALUATING");
+        UUID jobId = job(sessionId, "DISPATCHED");
+        database.sql("""
+                UPDATE evaluation_jobs SET progress_attempt_no = attempt_no, progress_percent = 62 WHERE job_id = :jobId
+                """).bind("jobId", jobId).fetch().rowsUpdated().block(TIMEOUT);
+        get(sessionId, owner(1)).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("EVALUATING")
+                .jsonPath("$.data.progressPercent").isEqualTo(62);
+
+        database.sql("UPDATE evaluation_jobs SET attempt_no = attempt_no + 1 WHERE job_id = :jobId")
+                .bind("jobId", jobId).fetch().rowsUpdated().block(TIMEOUT);
+        get(sessionId, owner(1)).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.progressPercent").isEmpty();
     }
 
     @Test

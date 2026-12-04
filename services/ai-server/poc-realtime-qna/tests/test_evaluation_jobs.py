@@ -402,12 +402,12 @@ class EvaluationJobTest(_Base):
 
     def test_heartbeat_and_progress_while_running(self):
         T.FakeGateway.dynamic_count = 0
-        rid = self.play(2)
+        rid = self.play(1)
         gate = threading.Event()
         real = E._round_report
 
         def slow(round_id, deadline, progress):
-            progress(0, 2)
+            progress(0, 1, 62)
             gate.wait(5)
             return real(round_id, deadline, progress)
 
@@ -419,7 +419,7 @@ class EvaluationJobTest(_Base):
             time.sleep(0.3)
             running = self.c.get('/internal/evaluation-jobs/c3d2a1b0-0000-4000-8000-000000000001').json()
             self.assertEqual(running['status'], 'RUNNING')
-            self.assertEqual(running['progress'], {'done': 0, 'total': 2})
+            self.assertEqual(running['progress'], {'done': 0, 'total': 1, 'percent': 62})
             self.assertNotIn('report', running)
             first = running['heartbeatAt']
             time.sleep(1.1)
@@ -429,6 +429,21 @@ class EvaluationJobTest(_Base):
             worker.join(10)
         self.assertEqual(self.result_body()['status'], 'SUCCEEDED')
         self.assertEqual(rounds.get_round(rid, None)['state']['status'], 'REPORTED')
+        self.assertEqual(E._get('c3d2a1b0-0000-4000-8000-000000000001')['progress_percent'], 100)
+
+    def test_single_answer_passes_report_step_percent_before_completion(self):
+        state = {'status': 'REPORTING', 'report_progress': 62,
+                 'turns': [{'kind': 'QUESTION', 'question_id': 'q1', 'answer': {'transcript': '답변'}}]}
+        row = {'project_id': 'p1', 'owner_id': None, 'state': state}
+        completed = {**row, 'state': {**state, 'status': 'REPORTED'}}
+        recorded = []
+        with (
+            patch.object(rounds, 'get_round', side_effect=[row, row, completed]),
+            patch.object(round_reports, 'load_report', return_value={'summary': '완료'}),
+            patch.object(E, 'poll_sec', return_value=0),
+        ):
+            E._round_report('r1', time.monotonic() + 5, lambda *values: recorded.append(values))
+        self.assertEqual(recorded, [(0, 1, 62), (1, 1, 99)])
 
     def test_timeout(self):
         T.FakeGateway.dynamic_count = 0
