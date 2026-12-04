@@ -283,13 +283,15 @@ class SessionAudioTurnLogicTest(unittest.TestCase):
             frames = self.receive_until(ws, 'question.ask')
             checkpoint = frames[-2]['data']
             turn_id = frames[-1]['data']['turnId']
-        checkpoint['snapshot']['elapsedSec'] = rounds.TIME_LIMIT_SEC
+        checkpoint['snapshot'].update(elapsedSec=1780, activeElapsedMs=1805000, lastDeliveredTurnId=turn_id)
         request = self.start_message()
         request['type'] = 'session.resume'
         request['data']['checkpoint'] = checkpoint
         with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
             ws.send_json(request)
-            self.assertEqual(self.receive_until(ws, 'question.ask')[-1]['data']['turnId'], turn_id)
+            resumed = self.receive_until(ws, 'question.ask')
+            self.assertEqual(resumed[0]['data']['elapsedSec'], 1805)
+            self.assertEqual(resumed[-1]['data']['turnId'], turn_id)
             ws.send_json({'v': 1, 'type': 'answer.text', 'data': {
                 'turnId': turn_id, 'transcript': '복구한 질문에 답했습니다.'}})
             frames = self.receive_until(ws, 'session.ended')
@@ -344,9 +346,12 @@ class SessionAudioTurnLogicTest(unittest.TestCase):
     def test_resume_at_time_limit_discards_a_question_that_was_not_sent(self):
         request = self.disconnect_after_save(ending=False)
         snapshot = request['data']['checkpoint']['snapshot']
-        snapshot['elapsedSec'] = rounds.TIME_LIMIT_SEC
         previous_turn_id = snapshot['currentTurnId']
-        self.assertNotEqual(rounds.get_round(snapshot['roundId'], None)['state']['current_turn_id'], previous_turn_id)
+        pending_turn = rounds.get_round(snapshot['roundId'], None)['state']['current_turn_id']
+        self.assertNotEqual(pending_turn, previous_turn_id)
+        snapshot.update(elapsedSec=1780, activeElapsedMs=1805000, lastDeliveredTurnId=previous_turn_id,
+                        currentTurnId=pending_turn)
+        snapshot['askedTurns'].append({'turnId': pending_turn, 'kind': 'MAIN', 'questionNo': 2})
 
         with self.ws_client.websocket_connect(SA.WS_PATH, headers={'Authorization': 'Bearer ws-token'}) as ws:
             ws.send_json(request)
