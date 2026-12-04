@@ -126,13 +126,19 @@ public class ProjectService {
     // 프로젝트를 PROCESSING으로 바꾸고 PENDING 작업을 같은 트랜잭션에 저장한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ProjectStatus> completeUploads(long userId, long projectId) {
+        return completeUploads(userId, projectId, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<ProjectStatus> completeUploads(long userId, long projectId, Long analysisAttempt) {
         return projectRepository.lockOwnedStatus(projectId, userId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
                 .flatMap(status -> switch (status) {
-                    case UPLOADING -> projectRepository.startProcessing(projectId)
+                    case UPLOADING -> projectRepository.startProcessing(projectId, analysisAttempt)
                             .switchIfEmpty(Mono.error(new ResponseStatusException(
-                                    HttpStatus.CONFLICT, "필수 파일과 진행 중인 업로드를 확인해 주세요.")));
+                                    HttpStatus.CONFLICT, "필수 파일, 진행 중인 업로드 또는 분석 회차를 확인해 주세요.")))
+                            .delayUntil(started -> projectRepository.retireFailedSubmission(projectId));
                     case PROCESSING, READY -> Mono.just(status);
                     case FAILED -> Mono.error(new ResponseStatusException(
                             HttpStatus.CONFLICT, "업로드가 실패한 프로젝트입니다."));

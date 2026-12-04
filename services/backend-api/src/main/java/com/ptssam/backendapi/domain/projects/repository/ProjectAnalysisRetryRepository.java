@@ -5,8 +5,10 @@ import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -16,6 +18,14 @@ public class ProjectAnalysisRetryRepository {
 
     // 초안·질문 생성에는 프로젝트에 고정된 제출 스냅샷을 가진 작업만 사용한다.
     static final String FILE_JOB_SNAPSHOT = "j.files->0->>'fileId' IS NOT NULL";
+
+    // 자료를 바꾸면 질문 근거도 바뀌므로 최초 위원 구성이나 회차가 생기기 전까지만 허용한다.
+    static final String FILE_REPAIR_SCOPE = """
+            p.status = 'FAILED' AND p.initial_persona_set_id IS NULL
+            AND j.status = 'FAILED' AND (j.initial_draft_request IS NULL OR j.error_code = 'EXPECTED_QA_FORMAT_INVALID')
+            AND NOT EXISTS (SELECT 1 FROM persona_sets ps WHERE ps.project_id = p.id)
+            AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = p.id)
+            """;
 
     // 적재가 켜진 환경에서만 제출한 파일의 크기 초과를 재시도 제한에 반영한다.
     static final String HAS_OVERSIZED_ARTIFACT = """
@@ -142,6 +152,37 @@ public class ProjectAnalysisRetryRepository {
     public Mono<Long> startRetry(long projectId, long attempt) {
         return database.sql("""
                 UPDATE projects SET status = 'PROCESSING', analysis_attempt = analysis_attempt + 1, updated_at = now()
+                WHERE id = :project AND status = 'FAILED' AND analysis_attempt = :attempt
+                RETURNING analysis_attempt
+                """).bind("project", projectId).bind("attempt", attempt).mapValue(Long.class).one();
+    }
+
+    // 프로젝트 잠금 이후 별도 문장에서 현재 제출본에 실패가 확정된 파일만 읽는다.
+    public Flux<Long> findRepairFileIds(long projectId, boolean requireIndex) {
+        return database.sql("""
+                SELECT DISTINCT failure.file_id
+                FROM projects p JOIN project_document_jobs j ON j.project_id = p.id
+                CROSS JOIN LATERAL (%s) failure
+                WHERE p.id = :project AND (%s)
+                """.formatted(DocumentJobRepository.SUBMITTED_FILE_FAILURES, FILE_REPAIR_SCOPE))
+                .bind("project", projectId).bind("requireIndex", requireIndex)
+                .mapValue(Long.class).all();
+    }
+
+    // 재요청은 이전 제출본에서 실제로 취소된 파일 명단이 같을 때 확인 응답만 보낸다.
+    public Flux<Long> findCanceledSubmissionFileIds(long projectId) {
+        return database.sql("""
+                SELECT DISTINCT f.id
+                FROM project_document_jobs j
+                CROSS JOIN LATERAL jsonb_array_elements(j.files) submitted(file)
+                JOIN project_files f ON f.id = (file->>'fileId')::bigint AND f.project_id = j.project_id
+                WHERE j.project_id = :project AND j.status = 'FAILED' AND f.deleted_at IS NOT NULL
+                """).bind("project", projectId).mapValue(Long.class).all();
+    }
+
+    public Mono<Long> reopenUploads(long projectId, long attempt) {
+        return database.sql("""
+                UPDATE projects SET status = 'UPLOADING', analysis_attempt = analysis_attempt + 1, updated_at = now()
                 WHERE id = :project AND status = 'FAILED' AND analysis_attempt = :attempt
                 RETURNING analysis_attempt
                 """).bind("project", projectId).bind("attempt", attempt).mapValue(Long.class).one();

@@ -13,6 +13,7 @@ import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectPreparationResponse;
 import com.ptssam.backendapi.domain.projects.dto.ProjectSearchResponse;
+import com.ptssam.backendapi.domain.projects.dto.RepairProjectFilesRequest;
 import com.ptssam.backendapi.domain.projects.dto.RetryProjectRequest;
 import com.ptssam.backendapi.domain.projects.dto.TrashedProjectResponse;
 import com.ptssam.backendapi.domain.projects.dto.UpdateProjectRequest;
@@ -80,8 +81,9 @@ public class ProjectController {
     @PostMapping("/project/{projectId}/complete")
     public Mono<ResponseEntity<ApiResponse<ProjectResponse>>> completeUploads(
             @AuthenticationPrincipal Long userId,
-            @PathVariable("projectId") long projectId) {
-        return projectService.completeUploads(userId, projectId)
+            @PathVariable("projectId") long projectId,
+            @RequestParam(value = "analysisAttempt", required = false) Long analysisAttempt) {
+        return projectService.completeUploads(userId, projectId, analysisAttempt)
                 .map(status -> ApiResponse.respond(
                         HttpStatus.OK,
                         "프로젝트 업로드를 완료했습니다.",
@@ -98,6 +100,15 @@ public class ProjectController {
                 .map(result -> ApiResponse.respond(
                         result.status() == ProjectStatus.PROCESSING ? HttpStatus.ACCEPTED : HttpStatus.OK,
                         "프로젝트 분석 상태를 확인했습니다.", result));
+    }
+
+    // 제안 수정에서 실패 파일을 취소하고, 같은 프로젝트에서 다시 자료를 등록할 수 있게 한다.
+    @PostMapping("/project/{projectId}/repair-files")
+    public Mono<ResponseEntity<ApiResponse<ProjectAnalysisResponse>>> repairFiles(
+            @AuthenticationPrincipal Long userId, @PathVariable("projectId") long projectId,
+            @Valid @RequestBody RepairProjectFilesRequest request) {
+        return analysisRetry.repairFiles(userId, projectId, request.analysisAttempt(), request.fileIds())
+                .map(result -> ApiResponse.respond(HttpStatus.OK, "실패한 자료를 취소했습니다.", result));
     }
 
     // 로그인한 사용자의 프로젝트 목록을 최신 생성 순으로 반환한다.
