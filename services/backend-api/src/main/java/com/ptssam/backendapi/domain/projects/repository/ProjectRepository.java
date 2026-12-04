@@ -348,7 +348,7 @@ public class ProjectRepository {
             WHERE id = :projectId AND status = 'UPLOADING'
               AND (
                   SELECT COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
-                     AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
+                     AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') >= 1
                   FROM project_files
                   WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'
               )
@@ -385,7 +385,7 @@ public class ProjectRepository {
                     WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'
                       AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL')
                     HAVING COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
-                       AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
+                       AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') >= 1
                        AND NOT EXISTS (
                            SELECT 1 FROM project_files
                            WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADING'

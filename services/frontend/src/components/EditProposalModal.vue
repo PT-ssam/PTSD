@@ -1,6 +1,6 @@
 <template>
   <!-- 제안 수정: 제안 추가 모달과 같은 폭(820, 긴 파일 이름은 … 으로) · 같은 자료 칸 -->
-  <Modal title="제안 수정" :sub="p.name" icon="edit" big :width="820" @close="emit('close')">
+  <Modal title="제안 수정" :sub="p.name" icon="edit" big :width="820" @close="!busy && !checking && emit('close')">
     <div v-if="err" class="badbar" style="margin-bottom:14px"><Icon n="alert" :s="16" />{{ err }}</div>
     <div v-if="LIVE" class="infobar" style="margin-bottom:14px"><Icon n="info" :s="16" />{{ uploading ? 'RFP와 제안서를 올리고 저장하면 자료 등록이 끝나고 분석을 시작합니다.' : '등록한 자료는 바꿀 수 없습니다. 이름과 발표 예정일만 바꿀 수 있습니다.' }}</div>
     <div v-else-if="locked" class="infobar" style="margin-bottom:14px"><Icon n="info" :s="16" />연습 기록이 있어 이름과 발표 예정일만 바꿀 수 있습니다.</div>
@@ -13,7 +13,7 @@
         <p v-if="dateBad" class="ferr">오늘 이후 날짜를 골라 주세요.</p></div>
     </div>
     <div class="slots ep-slots">
-      <FileSlot v-for="s in SLOTS" :key="s.key" v-model="files[s.key]" :def="s" :lock="locked || restoring || restoreFailed" :before-remove="uploading ? beforeRemove : null" />
+      <FileSlot v-for="s in SLOTS" :key="s.key" v-model="files[s.key]" :def="s" @pending="pending[s.key] = $event" :lock="busy || locked || restoring || restoreFailed" :before-remove="uploading ? beforeRemove : null" />
     </div>
     <template #foot>
       <span class="h">{{ changedFiles && !LIVE ? '자료를 바꾸면 다시 분석합니다.' : locked ? '' : `${FORMAT_TEXT.replaceAll(', ', ' · ')} · 파일당 ${MAX_MB}MB` }}</span>
@@ -26,7 +26,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { updateProposal, nameTaken, registerFiles, toast, todayYmd, isPast, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
 import { LIVE } from '../lib/mode'
-import { SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
+import { canCompleteFiles, SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
 import Modal from './Modal.vue'
 import FileSlot from './FileSlot.vue'
 import DatePicker from './DatePicker.vue'
@@ -43,9 +43,11 @@ const date = ref(props.p.date)
 const orig = JSON.stringify(props.p.files)
 const files = reactive(JSON.parse(orig))
 const changedFiles = computed(() => !locked && JSON.stringify(files) !== orig)
-const bad = computed(() => Object.values(files).flat().some((f) => f.err))
+const bad = computed(() => Object.values(files).flat().some((f) => f.err || (uploading && f.state === 'reselect')))
 // 이미 지난 날짜를 그대로 두는 것은 허용, 새로 과거 날짜로 바꾸는 것만 막음
 const dateBad = computed(() => date.value !== props.p.date && isPast(date.value))
+const pending = reactive({})
+const checking = computed(() => Object.values(pending).some(Boolean))
 const busy = ref(false)
 const err = ref('')
 const restoring = ref(false)
@@ -68,9 +70,10 @@ async function beforeRemove(f) {
   return true
 }
 const dupName = computed(() => nameTaken(name.value.trim(), props.p.id))
-const ok = computed(() => !dupName.value && (LIVE ? name.value.trim() && !dateBad.value && !bad.value && !restoring.value : name.value.trim() && !dateBad.value && !bad.value && SLOTS.every((s) => !s.req || files[s.key].length || props.p.status === 'nofiles')))
+const ok = computed(() => !checking.value && !dupName.value && (LIVE ? name.value.trim() && !dateBad.value && !bad.value && !restoring.value : name.value.trim() && !dateBad.value && !bad.value && SLOTS.every((s) => !s.req || files[s.key].length || props.p.status === 'nofiles')))
 
 async function save() {
+  if (!ok.value || busy.value) return
   const info = { name: name.value.trim(), date: date.value }
   if (LIVE) {
     busy.value = true
@@ -79,7 +82,7 @@ async function save() {
       // 고른 파일을 올리고, 필수 자료(RFP · 제안서)가 모두 있으면 등록 완료 → 분석 시작
       const failed = await uploadPending(props.p.id, files)
       if (failed.length) err.value = failText(failed)
-      else if (SLOTS.every((s) => !s.req || files[s.key].length)) {
+      else if (canCompleteFiles(files)) {
         err.value = (await completeProject(props.p.id)) || ''
         if (!err.value) { busy.value = false; toast('자료 분석을 시작했습니다.'); return emit('close') }
       }
@@ -90,7 +93,7 @@ async function save() {
     return emit('close')
   }
   updateProposal(props.p.id, info)
-  if (changedFiles.value && SLOTS.every((s) => !s.req || files[s.key].length)) {
+  if (changedFiles.value && canCompleteFiles(files)) {
     registerFiles(props.p.id, JSON.parse(JSON.stringify(files, (k, v) => (k === 'err' || k === 'file' ? undefined : v))))
   }
   toast('저장했습니다.')

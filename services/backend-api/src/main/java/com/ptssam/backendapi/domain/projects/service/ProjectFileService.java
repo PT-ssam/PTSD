@@ -54,7 +54,7 @@ public class ProjectFileService {
 
     // 최초 등록 중에만 파일을 추가한다. 같은 내용·형식의 재전송은 기존 파일을 재사용한다.
     // TODO: 등록 완료 후 추가자료 추가·교체·삭제와 재분석 정책 확정
-    public Mono<UploadResult> upload(long userId, long projectId, ProjectFileType type, FilePart file) {
+    public Mono<UploadResult> upload(long userId, long projectId, ProjectFileType type, FilePart file, Long retryFileId) {
         String originalName = StringUtils.getFilename(file.filename().replace('\\', '/'));
         if (originalName == null || originalName.isBlank() || originalName.length() > 255) {
             return Mono.error(new ResponseStatusException(
@@ -73,7 +73,7 @@ public class ProjectFileService {
                                 .subscribeOn(Schedulers.boundedElastic()),
                         path -> file.transferTo(path)
                                 .then(fileInspector.inspect(path, originalName))
-                                .flatMap(inspected -> store(path, userId, projectId, type, originalName, inspected)),
+                                .flatMap(inspected -> store(path, userId, projectId, type, originalName, inspected, retryFileId)),
                         this::deleteTemp,
                         (path, error) -> deleteTemp(path),
                         this::deleteTemp));
@@ -95,10 +95,11 @@ public class ProjectFileService {
 
     // 같은 내용·형식이면 기존 ID와 키를 재사용한다. 예약이 끝난 뒤 S3에 전송한다.
     private Mono<UploadResult> store(
-            Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected) {
-        return repository.reserve(projectId, userId, type, name, inspected)
+            Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected, Long retryFileId) {
+        return repository.reserve(projectId, userId, type, name, inspected, retryFileId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
-                        HttpStatus.CONFLICT, "이미 다른 파일이 등록되었거나 프로젝트 상태가 변경됐습니다.")))
+                        HttpStatus.CONFLICT, retryFileId == null ? "종류별 파일 한도에 도달했거나 프로젝트 상태가 변경됐습니다."
+                                : "재시도할 파일이 현재 등록 정보와 일치하지 않습니다.")))
                 .flatMap(reservedFile -> {
                     var response = new ProjectFileResponse(
                             Long.toString(reservedFile.fileId()), type, reservedFile.originalName(), inspected.size(), "UPLOADED");

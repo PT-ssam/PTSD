@@ -1485,7 +1485,7 @@
   },
   {
    "schema": "initialDraftJobRequest",
-   "why": "조직 BE InitialDraftRequest",
+   "why": "제안서 2개와 예상 Q&A 생략을 포함한 조직 BE InitialDraftRequest",
    "body": {
     "jobId": "9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10",
     "projectId": "42",
@@ -1499,6 +1499,11 @@
       "fileId": "103",
       "fileType": "PROPOSAL",
       "embeddingJobId": "e3"
+     },
+     {
+      "fileId": "105",
+      "fileType": "PROPOSAL",
+      "embeddingJobId": "e5"
      }
     ],
     "options": {

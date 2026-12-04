@@ -197,21 +197,15 @@ _KIND_FIELD = {'RFP': ('rfp', 'RFP'), 'PROPOSAL': ('proposal', 'PROPOSAL'),
 
 
 def materialize_project(body: dict, fetch: Callable[[str, str], dict] | None = None) -> str:
-    """Create a PoC proposal from the files' doc.json (one md per kind; several RFPs are joined) and start the
-    agent analysis. Returns the PoC project id."""
-    from .proposals import create_proposal
-    texts: dict[str, list[str]] = {}
+    """Parse and index each submitted doc.json separately, keeping its original BE file ID."""
+    from .proposals import ProposalSource, create_proposal
+    sources = []
     for item in body['files']:
         project_id, file_id = str(body['projectId']), str(item['fileId'])
         doc = fetch(project_id, file_id) if fetch else fetch_doc_json(project_id, file_id, item.get('docJsonKey'))
-        texts.setdefault(item['fileType'], []).append(doc_to_markdown(doc))
-    sources = {}
-    for be_kind, parts in texts.items():
-        field, kind = _KIND_FIELD.get(be_kind, (None, None))
-        if not field:
-            continue
-        data = '\n\n---\n\n'.join(parts).encode('utf-8')
-        sources[kind] = (field, f'{field}.md', io.BytesIO(data))
+        field, kind = _KIND_FIELD[item['fileType']]
+        sources.append(ProposalSource(kind, field, f'{field}-{file_id}.md',
+                                      io.BytesIO(doc_to_markdown(doc).encode('utf-8')), file_id))
     try:
         from .be_evidence import scope_from_request
         return create_proposal(None, f"BE 프로젝트 {body['projectId']}", None, sources,
@@ -236,8 +230,14 @@ def resolve_report_paragraphs(report: dict, be_project_id: str, project_id: str)
         return
     draft = _row(link['draft_job_id']) or {}
     files = json.loads(draft.get('body_json') or '{}').get('files', [])
+    original_ids = {row['be_file_id'] for row in lab_store.list_project_files(project_id) if row.get('be_file_id')}
+
+    def citation_key(ref):
+        file_id = ref.get('fileId')
+        return ref['quote'], file_id if file_id in original_ids else None
+
     for kind, refs in by_kind.items():
-        matches = {ref['quote']: [] for ref in refs}
+        matches = {citation_key(ref): [] for ref in refs}
         try:
             for file in files:
                 if file['fileType'] != kind:
@@ -246,14 +246,16 @@ def resolve_report_paragraphs(report: dict, be_project_id: str, project_id: str)
                 doc = fetch_doc_json(be_project_id, file_id, file.get('docJsonKey'))
                 for element in doc.get('elements', []):
                     text = element.get('text') or ''
-                    for quote, hits in matches.items():
+                    for (quote, source_id), hits in matches.items():
+                        if source_id and source_id != file_id:
+                            continue
                         if len(hits) < 2 and element.get('id') and quote in text:
                             hits.append((file_id, element))
         except JobFailed:
             logger.warning('원문 확인 보류 project=%s fileType=%s', be_project_id, kind)
             continue
         for ref in refs:
-            hits = matches[ref['quote']]
+            hits = matches[citation_key(ref)]
             if len(hits) == 1:
                 file_id, element = hits[0]
                 loc = element.get('loc') or {}
@@ -268,6 +270,9 @@ def resolve_project(body: dict) -> str:
         return materialize_project(body)
     linked = be_registry.project_for(str(body['projectId']))
     if linked:
+        proposals = [str(item['fileId']) for item in body['files'] if item['fileType'] == 'PROPOSAL']
+        if len(proposals) > 1 and any(file_id not in linked[1] for file_id in proposals):
+            return materialize_project(body)
         return linked[0]
     if body.get('pocProjectId'):
         return str(body['pocProjectId'])
