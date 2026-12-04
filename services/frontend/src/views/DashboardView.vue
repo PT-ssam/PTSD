@@ -271,7 +271,7 @@ const TREND_KEYS = ['평균', ...METRICS]
 // 평균은 지표 4색(보라 · 파랑 · 분홍 · 초록)과 확실히 구분되게 검정 (다크 모드는 흰색)
 const TREND_C = computed(() => [store.theme === 'dark' ? '#f2f0f8' : '#1f1b2e', ...COLORS])
 const tPick = ref(0)
-const series = computed(() => [{ label: TREND_KEYS[tPick.value], color: TREND_C.value[tPick.value], values: results.value.map((r) => (tPick.value ? r.metrics[tPick.value - 1] : avg4(r))) }])
+const series = computed(() => [{ label: TREND_KEYS[tPick.value], color: TREND_C.value[tPick.value], fill: tPick.value ? undefined : 'var(--pri)', values: results.value.map((r) => (tPick.value ? r.metrics[tPick.value - 1] : avg4(r))) }])
 const xs = computed(() => results.value.map((r) => ({
   label: `${r.seq}회`, full: `${LIVE ? `${MODES[r.mode].label} ${r.seq}회차` : sessLabel(r)} · ${fmtMDHM(r.at)}`,
   sub: r.setup?.cats?.length ? `분야 ${r.setup.cats.join('·')}` : '',
@@ -416,4 +416,16 @@ function print() {
 .db-empty b { font-size: 16px; color: var(--ink) }
 .db-empty p { font-size: 13px; color: var(--ink3); margin-bottom: 8px }
 .hm-ei { width: 52px; height: 52px; border-radius: 50%; background: var(--chip); color: var(--chipT); display: flex; align-items: center; justify-content: center; margin-bottom: 4px }
+
+@media screen and (max-width: 719px) {
+  .db-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+  .db-row { grid-template-columns: minmax(0, 1fr) }
+  .db-cells { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .db-tw { max-width: 100%; overflow-x: auto }
+  /* 탭 4개를 한 줄에 같은 폭으로 (아이콘은 빼고 글자 · 숫자만) */
+  .db-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 }
+  .db-tabs button { justify-content: center; gap: 4px; padding: 0 2px; font-size: 13px; white-space: nowrap }
+  .db-tabs button svg { display: none }
+  .db-tabs em { min-width: 18px; padding: 0 4px }
+}
 </style>

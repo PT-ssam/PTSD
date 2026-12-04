@@ -8,6 +8,8 @@ import com.ptssam.backendapi.global.config.FileStoragePaths;
 import io.r2dbc.spi.Row;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -18,6 +20,16 @@ public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
     private final String storagePrefix;
 
+    // 최초 제출본에서 계속 쓰는 파일은 수정 중에도 취소할 수 없다.
+    private static final String LOCKED_DURING_REPAIR = """
+            p.status = 'UPLOADING' AND EXISTS (
+                SELECT 1 FROM project_document_jobs previous
+                CROSS JOIN LATERAL jsonb_array_elements(previous.files) submitted(file)
+                WHERE previous.project_id = p.id AND previous.status = 'FAILED'
+                  AND submitted.file->>'fileId' = f.id::text
+            )
+            """;
+
     public ProjectFileRepository(DatabaseClient databaseClient, FileStoragePaths storagePaths) {
         this.databaseClient = databaseClient;
         this.storagePrefix = storagePaths.prefix();
@@ -26,14 +38,15 @@ public class ProjectFileRepository {
     public Mono<List<ProjectFileListItem>> findAllOwned(long projectId, long userId) {
         return databaseClient.sql("""
                 SELECT f.id, f.file_type::text AS file_type, f.original_name, f.file_size, f.status,
-                       j.status AS parsing_status, j.error_code AS parsing_error_code
+                       j.status AS parsing_status, j.error_code AS parsing_error_code,
+                       (%s) AS locked_during_repair
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 LEFT JOIN project_files f ON f.project_id = p.id AND f.deleted_at IS NULL
                 LEFT JOIN project_file_parsing_jobs j ON j.file_id = f.id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 ORDER BY f.file_type, f.id
-                """)
+                """.formatted(LOCKED_DURING_REPAIR))
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .<Optional<ProjectFileListItem>>map((row, metadata) -> {
@@ -46,7 +59,8 @@ public class ProjectFileRepository {
                             ProjectFileType.valueOf(row.get("file_type", String.class)),
                             row.get("original_name", String.class), row.get("file_size", Long.class),
                             row.get("status", String.class), row.get("parsing_status", String.class),
-                            row.get("parsing_error_code", String.class)));
+                            row.get("parsing_error_code", String.class),
+                            Boolean.TRUE.equals(row.get("locked_during_repair", Boolean.class))));
                 })
                 .all()
                 .collectList()
@@ -92,33 +106,56 @@ public class ProjectFileRepository {
                 .one();
     }
 
-    public Mono<String> findOwnedStatus(long projectId, long userId) {
+    public Mono<Boolean> isOwnedUploadAllowed(long projectId, long userId, long analysisAttempt) {
+        return checkUploadAccess(projectId, userId, analysisAttempt, false);
+    }
+
+    private Mono<Boolean> checkUploadAccess(long projectId, long userId, long analysisAttempt, boolean lock) {
         return databaseClient.sql("""
-                SELECT p.status::text
+                SELECT p.status = 'UPLOADING' AND p.analysis_attempt = :attempt
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
-                """)
+                """ + (lock ? "FOR NO KEY UPDATE OF p FOR SHARE OF u" : ""))
                 .bind("projectId", projectId)
                 .bind("userId", userId)
-                .mapValue(String.class)
+                .bind("attempt", analysisAttempt)
+                .mapValue(Boolean.class)
                 .one();
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ReservedProjectFile> reserve(long projectId, long userId, ProjectFileType type,
-                                         String name, InspectedFile file) {
-        // 단일 종류는 다른 내용의 두 번째 파일을 거절한다.
-        String conflictTarget = (type == ProjectFileType.RFP || type == ProjectFileType.ADDITIONAL)
-                ? "(project_id, file_type, content_sha256, file_extension) WHERE file_type IN ('RFP', 'ADDITIONAL')"
-                : "(project_id, file_type) WHERE file_type IN ('PROPOSAL', 'EXPECTED_QA')";
+                                             String name, InspectedFile file, Long retryFileId, long analysisAttempt) {
+        // 프로젝트 잠금을 얻은 뒤 회차를 확인한다. 파일 수는 잠금 대기 중 커밋된 예약까지 별도 문장에서 읽는다.
+        return checkUploadAccess(projectId, userId, analysisAttempt, true)
+                .filter(Boolean.TRUE::equals)
+                .flatMap(allowed -> retryFileId == null ? reserveUnderLock(projectId, type, name, file)
+                        : findRetryUnderLock(projectId, type, retryFileId, file));
+    }
+
+    private Mono<ReservedProjectFile> findRetryUnderLock(long projectId, ProjectFileType type,
+                                                         long retryFileId, InspectedFile file) {
         return databaseClient.sql("""
-                WITH candidate AS MATERIALIZED (
-                    SELECT p.id AS project_id, nextval(pg_get_serial_sequence('project_files', 'id')) AS file_id
-                    FROM projects p
-                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                    WHERE p.id = :projectId AND p.user_id = :userId
-                      AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
-                    FOR SHARE OF p, u
+                SELECT id, original_name, storage_key, status FROM project_files
+                WHERE id = :id AND project_id = :project AND file_type = CAST(:type AS project_file_type)
+                  AND deleted_at IS NULL AND content_sha256 = :sha AND file_extension = :extension
+                """).bind("id", retryFileId).bind("project", projectId).bind("type", type.name())
+                .bind("sha", file.sha256()).bind("extension", file.format().extension())
+                .map((row, metadata) -> mapReservedFile(row)).one();
+    }
+
+    private Mono<ReservedProjectFile> reserveUnderLock(long projectId, ProjectFileType type,
+                                                       String name, InspectedFile file) {
+        String conflictTarget = type == ProjectFileType.EXPECTED_QA
+                ? "(project_id, file_type) WHERE file_type = 'EXPECTED_QA'"
+                : "(project_id, file_type, content_sha256, file_extension) WHERE file_type IN ('RFP', 'PROPOSAL', 'ADDITIONAL')";
+        return databaseClient.sql("""
+                WITH candidate AS (
+                    SELECT CAST(:projectId AS bigint) AS project_id, nextval(pg_get_serial_sequence('project_files', 'id')) AS file_id
+                    FROM project_files
+                    WHERE project_id = :projectId AND file_type = CAST(:type AS project_file_type) AND deleted_at IS NULL
+                    HAVING count(*) < :fileLimit OR bool_or(content_sha256 = :sha256 AND file_extension = :extension)
                 )
                 INSERT INTO project_files
                     (id, project_id, file_type, original_name, storage_key, content_sha256,
@@ -137,7 +174,7 @@ public class ProjectFileRepository {
                 RETURNING id, original_name, storage_key, status
                 """.formatted(conflictTarget))
                 .bind("projectId", projectId)
-                .bind("userId", userId)
+                .bind("fileLimit", type == ProjectFileType.EXPECTED_QA ? 1 : 5)
                 .bind("type", type.name())
                 .bind("name", name)
                 .bind("prefix", storagePrefix)
@@ -150,7 +187,7 @@ public class ProjectFileRepository {
     }
 
     // 상태가 UPLOADING에서 바뀐 파일만 같은 SQL 문에서 파싱 작업을 등록한다.
-    public Mono<Boolean> markUploadedAndEnqueueParsing(long fileId, long projectId, long userId, String key) {
+    public Mono<Boolean> markUploadedAndEnqueueParsing(long fileId, long projectId, long userId, String key, long analysisAttempt) {
         return databaseClient.sql("""
                 WITH owned AS MATERIALIZED (
                     SELECT p.id
@@ -158,6 +195,7 @@ public class ProjectFileRepository {
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                     WHERE p.id = :projectId AND p.user_id = :userId
                       AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
+                      AND p.analysis_attempt = :attempt
                     FOR SHARE OF p, u
                 ), target AS MATERIALIZED (
                     SELECT f.id, f.status
@@ -180,6 +218,7 @@ public class ProjectFileRepository {
                 .bind("fileId", fileId)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
+                .bind("attempt", analysisAttempt)
                 .bind("key", key)
                 .mapValue(Boolean.class)
                 .one();
@@ -201,6 +240,16 @@ public class ProjectFileRepository {
                 """)
                 .bind("projectId", projectId).bind("fileId", fileId)
                 .fetch().rowsUpdated();
+    }
+
+    public Mono<Boolean> isLockedDuringRepair(long projectId, long fileId) {
+        return databaseClient.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM projects p JOIN project_files f ON f.project_id = p.id
+                    WHERE p.id = :projectId AND f.id = :fileId AND f.deleted_at IS NULL AND (%s)
+                )
+                """.formatted(LOCKED_DURING_REPAIR))
+                .bind("projectId", projectId).bind("fileId", fileId).mapValue(Boolean.class).one();
     }
 
     private static ReservedProjectFile mapReservedFile(Row row) {

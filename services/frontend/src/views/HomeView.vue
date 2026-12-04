@@ -38,17 +38,17 @@
                 <div><b :title="r.p.name">{{ r.p.name }}</b><small v-if="r.files">{{ r.files }}</small></div>
               </div>
             </td>
-            <td>
+            <td data-mobile-label="발표일">
               <span v-if="r.p.date" class="hm-dw"><span class="hm-d">{{ fmtDate(r.p.date) }}</span><span class="bdg" :class="{ bad: r.dd.n <= 3 && r.dd.n >= 0 }">{{ r.dd.label }}</span></span>
               <span v-else class="mut">미정</span>
             </td>
-            <td>
+            <td data-mobile-label="기록">
               <template v-if="r.counts.length">
                 <div class="hm-cnt"><span v-for="c in r.counts" :key="c.k" :class="c.k">{{ c.l }} <b>{{ c.n }}</b></span></div>
               </template>
               <span v-else class="mut">-</span>
             </td>
-            <td>
+            <td data-mobile-label="최근 점수">
               <div v-if="r.latest" class="hm-sc">
                 <RouterLink class="hm-score-link" :to="r.latest.to" aria-label="최근 평가 보고서 보기" @click.stop>
                   <span class="mdb" :class="r.latest.mode">{{ MODES[r.latest.mode].label }}</span>
@@ -497,4 +497,34 @@ async function doRemove() {
 /* 이어서 하기: 연보라로 채워 '심사 시작'(진한 보라)과 구별 */
 .hm-resume { background: var(--chip); border-color: color-mix(in srgb, var(--pri) 35%, transparent); color: var(--chipT); font-weight: 700 }
 .hm-resume:hover { border-color: var(--pri) }
+
+@media screen and (max-width: 719px) {
+  .hm-wrap, .hm-side { grid-template-columns: minmax(0, 1fr); gap: 12px }
+  .hm-left, .hm-box { height: auto; max-height: none; min-width: 0 }
+  .hm-hd { padding: 14px; gap: 10px }
+  .hm-tools { width: 100%; flex-wrap: wrap }
+  .hm-tools .hm-q { width: auto; flex: 1 0 100% }
+  .hm-sort { width: auto; flex: 1 }
+  .hm-scroll { overflow: visible; scrollbar-gutter: auto; padding: 0 12px 12px }
+  .hm-head, .hm-t colgroup { display: none }
+  .hm-t, .hm-t tbody { display: block }
+  .hm-t tbody { display: grid; gap: 8px }
+  .hm-t tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px }
+  .hm-t td, .hm-t td:first-child, .hm-t td:last-child, .hm-t td:nth-child(2) { padding: 0; border: 0; min-width: 0; text-align: left; visibility: visible; overflow: visible }
+  .hm-t td:first-child { grid-column: 1 / 3; grid-row: 1 }
+  .hm-t td:last-child { grid-column: 3; grid-row: 1; justify-self: end }
+  .hm-t td:nth-child(2) { white-space: normal }
+  .hm-t td[data-mobile-label]::before { content: attr(data-mobile-label); display: block; font-size: 11px; color: var(--ink3) }
+  .hm-t td.hm-act { grid-column: 1 / -1 }
+  .hm-act .btn.hm-wide { max-width: none; min-height: 40px }
+  .hm-t td[colspan] { grid-column: 1 / -1 }
+  .hm-name { gap: 8px }
+  /* 카드 아래 세 칸: 발표일은 왼쪽, 기록은 가운데, 최근 점수는 오른쪽 (이름과 값을 같은 쪽에 맞춤) */
+  .hm-dw { flex-wrap: wrap; justify-content: flex-start; row-gap: 2px }
+  .hm-d { margin-right: 6px }
+  .hm-t td[data-mobile-label="기록"] { text-align: center }
+  .hm-cnt { flex-direction: column; align-items: center; gap: 2px }
+  .hm-t td[data-mobile-label="최근 점수"] { text-align: right }
+  .hm-sc { justify-content: flex-end; gap: 6px }
+}
 </style>

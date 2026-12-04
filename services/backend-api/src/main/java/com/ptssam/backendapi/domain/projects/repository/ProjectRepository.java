@@ -341,14 +341,17 @@ public class ProjectRepository {
     }
 
     // 프로젝트 잠금을 잡은 뒤 필수 종류별 업로드 완료 여부와 진행 중인 업로드를 검사한다.
-    public Mono<ProjectStatus> startProcessing(long projectId) {
-        return databaseClient.sql("""
-            UPDATE projects
+    public Mono<ProjectStatus> startProcessing(long projectId, Long expectedAttempt) {
+        var update = databaseClient.sql("""
+            UPDATE projects p
             SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
             WHERE id = :projectId AND status = 'UPLOADING'
+              AND (p.analysis_attempt = :attempt OR NOT EXISTS (
+                  SELECT 1 FROM project_document_jobs j WHERE j.project_id = p.id AND j.status = 'FAILED'
+              ))
               AND (
                   SELECT COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
-                     AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
+                     AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') >= 1
                   FROM project_files
                   WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'
               )
@@ -358,11 +361,19 @@ public class ProjectRepository {
                   WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADING'
               )
             RETURNING status::text
-            """)
-                .bind("projectId", projectId)
+            """).bind("projectId", projectId);
+        update = expectedAttempt == null ? update.bindNull("attempt", Long.class) : update.bind("attempt", expectedAttempt);
+        return update
                 .mapValue(String.class)
                 .one()
                 .map(ProjectStatus::valueOf);
+    }
+
+    // 수정 전 제출본을 지운 뒤 같은 트랜잭션에서 현재 파일 명단으로 새 작업을 만든다.
+    public Mono<Void> retireFailedSubmission(long projectId) {
+        return databaseClient.sql("""
+                DELETE FROM project_document_jobs WHERE project_id = :project AND status = 'FAILED'
+                """).bind("project", projectId).fetch().rowsUpdated().then();
     }
 
     /**
@@ -385,7 +396,7 @@ public class ProjectRepository {
                     WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADED'
                       AND file_type IN ('RFP', 'PROPOSAL', 'EXPECTED_QA', 'ADDITIONAL')
                     HAVING COUNT(*) FILTER (WHERE file_type = 'RFP') >= 1
-                       AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') = 1
+                       AND COUNT(*) FILTER (WHERE file_type = 'PROPOSAL') >= 1
                        AND NOT EXISTS (
                            SELECT 1 FROM project_files
                            WHERE project_id = :projectId AND deleted_at IS NULL AND status = 'UPLOADING'
@@ -452,11 +463,10 @@ public class ProjectRepository {
             custom.attempt_no AS custom_attempt
             """;
 
-    // Rounded local elapsed-time shares: files 5%, draft through panel 25%,
-    // bundled question generation 45%, final persona-set questions 25%.
-    private static final int FILE_END = 5;
-    private static final int PANEL_END = 30;
-    private static final int DRAFT_END = 75;
+    // 배포 실측을 반영한 누적 경계. 파일 25%, 위원 25%, 초안 질문 30%, 최종 질문 20%.
+    private static final int FILE_END = 25;
+    private static final int PANEL_END = 50;
+    private static final int DRAFT_END = 80;
     // The AI analysis switches from panel composition to judge agents at 50.
     private static final int AI_PANEL_END = 50;
 
@@ -641,16 +651,16 @@ public class ProjectRepository {
                 )
                 SELECT jsonb_build_object(
                     'failedFiles', COALESCE(jsonb_agg(jsonb_build_object(
-                        'fileId', s.id::text, 'fileType', s.file_type, 'originalName', s.original_name,
+                        'fileId', pf.id::text, 'fileType', pf.file_type, 'originalName', pf.original_name,
                         'stage', failed.stage, 'errorCode', failed.code
-                    ) ORDER BY s.ordinal, failed.priority) FILTER (WHERE failed.stage IS NOT NULL), '[]'::jsonb),
+                    ) ORDER BY pf.ordinal, failed.priority) FILTER (WHERE failed.stage IS NOT NULL), '[]'::jsonb),
                     'successfulFileCount', count(*) FILTER (WHERE failed.stage IS NULL AND parsing.status = 'SUCCEEDED'
                         AND embedding.status = 'SUCCEEDED' AND (NOT :requireIndex OR embedding.index_status = 'SUCCEEDED')),
                     'fileIndexingEnabled', :requireIndex
                 )::text
-                FROM submitted s
-                LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = s.id
-                LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = s.id
+                FROM submitted pf
+                LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = pf.id
+                LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = pf.id
                 LEFT JOIN LATERAL %s ON failed.active
                 HAVING count(*) > 0
             ) END AS failure_detail
@@ -675,15 +685,17 @@ public class ProjectRepository {
                                    AND failure.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID' AND NOT (%s))
                                OR (j.status = 'SUCCEEDED' AND pg.status = 'FAILED'
                                    AND pg.error_code IS DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID')),
-                           false) AS can_retry
+                           false) AS can_retry,
+                       COALESCE((%s) AND failure.file_id IS NOT NULL, false) AS can_repair_files
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 %s
                 LEFT JOIN LATERAL (%s) failure ON p.status = 'FAILED' AND j.status = 'FAILED'
-                    AND j.initial_draft_request IS NULL
+                    AND (j.initial_draft_request IS NULL OR j.error_code = 'EXPECTED_QA_FORMAT_INVALID')
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 """.formatted(PROGRESS_COLUMNS, FAILURE_DETAIL, ProjectAnalysisRetryRepository.FILE_JOB_SNAPSHOT,
-                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT, FILE_COUNTS.formatted("") + PROGRESS_JOINS,
+                        ProjectAnalysisRetryRepository.HAS_OVERSIZED_ARTIFACT, ProjectAnalysisRetryRepository.FILE_REPAIR_SCOPE,
+                        FILE_COUNTS.formatted("") + PROGRESS_JOINS,
                         DocumentJobRepository.SUBMITTED_FILE_FAILURE))
                 .bind("retryEnabled", retryEnabled)
                 .bind("requireIndex", requireIndex)
@@ -701,6 +713,7 @@ public class ProjectRepository {
                             row.get("error_code", String.class),
                             initialGeneration(row), row.get("analysis_attempt", Long.class),
                             Boolean.TRUE.equals(row.get("can_retry", Boolean.class)),
+                            Boolean.TRUE.equals(row.get("can_repair_files", Boolean.class)),
                             failureStage == null ? null : FailureStage.valueOf(failureStage),
                             failureJson == null ? null : objectMapper.readValue(failureJson, ProjectFailureDetail.class), null);
                     return progress(row, requireIndex, detail::withPreparationProgress);

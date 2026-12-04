@@ -144,6 +144,11 @@ public class EvaluationJobReconciler {
     }
 
     private static Integer readProgress(JsonNode progress) {
+        JsonNode percent = progress.path("percent");
+        if (percent.isIntegralNumber() && percent.canConvertToInt()
+                && percent.asInt() >= 0 && percent.asInt() <= 100) {
+            return Math.min(99, percent.asInt());
+        }
         JsonNode done = progress.path("done");
         JsonNode total = progress.path("total");
         if (!done.isIntegralNumber() || !done.canConvertToInt() || !total.isIntegralNumber() || !total.canConvertToInt()) {

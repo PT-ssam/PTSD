@@ -35,7 +35,7 @@ const pos = ref({})
 function place() {
   const r = props.anchor?.getBoundingClientRect()
   if (!r) return
-  const W = 300, H = 320
+  const W = Math.min(300, window.innerWidth - 16), H = 320
   const left = Math.max(8, Math.min(r.right - W, window.innerWidth - W - 8))
   const below = window.innerHeight - r.bottom > H
   pos.value = below ? { left: left + 'px', top: r.bottom + 6 + 'px' } : { left: left + 'px', bottom: window.innerHeight - r.top + 6 + 'px' }
@@ -56,7 +56,7 @@ onBeforeUnmount(() => { clearTimeout(armT); document.removeEventListener('click'
 </script>
 
 <style scoped>
-.dp { position: fixed; z-index: 1200; width: 280px; padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .45); animation: dropIn .18s cubic-bezier(.2, .7, .2, 1) both }
+.dp { position: fixed; z-index: 1200; width: 280px; max-width: calc(100vw - 16px); padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .45); animation: dropIn .18s cubic-bezier(.2, .7, .2, 1) both }
 ul { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto }
 label { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border-radius: 8px; cursor: pointer }
 label:hover { background: var(--soft) }

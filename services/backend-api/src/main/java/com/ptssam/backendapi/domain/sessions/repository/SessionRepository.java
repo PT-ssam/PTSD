@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
 import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
@@ -125,23 +126,40 @@ public class SessionRepository {
                 .map(SessionStatus::valueOf);
     }
 
+    // 시작과 재개는 서비스에서 같은 사용자 행을 잠근 뒤 이 조건을 평가한다.
+    private static final String BLOCKS_CONNECTION = """
+                (blocker.status = 'IN_PROGRESS'
+                 OR (project.deleted_at IS NULL AND blocker.status = 'PAUSED'
+                     AND (ck.resume_until > statement_timestamp()
+                          OR (s.status = 'READY' AND blocker.project_id = s.project_id))))
+                """;
+
+    private static final String NO_OTHER_BLOCKER = """
+                AND NOT EXISTS (
+                    SELECT 1 FROM sessions blocker
+                    JOIN projects project ON project.id = blocker.project_id AND project.user_id = s.user_id
+                    LEFT JOIN session_checkpoints ck ON ck.session_id = blocker.id
+                    WHERE blocker.user_id = s.user_id AND blocker.id <> s.id AND
+                """ + BLOCKS_CONNECTION + ")";
+
     public Mono<SessionConnectionConflict> findConnectionConflict(long sessionId, long userId, int authVersion) {
         return databaseClient.sql("""
                 SELECT blocker.id::text AS session_id, project.id::text AS project_id, project.title,
-                       CASE WHEN blocker.id = target.id THEN 'SAME_SESSION_IN_USE'
+                       CASE WHEN blocker.id = s.id THEN 'SAME_SESSION_IN_USE'
+                            WHEN blocker.status = 'IN_PROGRESS' OR ck.resume_until > statement_timestamp()
+                                THEN 'OTHER_SESSION_IN_USE'
                             ELSE 'OTHER_SESSION_PAUSED' END AS reason
-                FROM sessions target
-                JOIN users u ON u.id = target.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
-                JOIN projects owner ON owner.id = target.project_id AND owner.user_id = u.id AND owner.deleted_at IS NULL
+                FROM sessions s
+                JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
+                JOIN projects owner ON owner.id = s.project_id AND owner.user_id = u.id AND owner.deleted_at IS NULL
                 JOIN sessions blocker ON blocker.user_id = u.id
-                JOIN projects project ON project.id = blocker.project_id AND project.user_id = u.id AND project.deleted_at IS NULL
+                JOIN projects project ON project.id = blocker.project_id AND project.user_id = u.id
                 LEFT JOIN session_checkpoints ck ON ck.session_id = blocker.id
-                WHERE target.id = :sessionId AND u.id = :userId AND (
-                    (target.id = blocker.id AND (target.status = 'IN_PROGRESS'
-                        OR (target.status = 'PAUSED' AND ck.resume_until > statement_timestamp())))
-                    OR (target.status = 'READY' AND target.id <> blocker.id AND blocker.status = 'PAUSED')
-                )
-                ORDER BY (target.id = blocker.id) DESC, blocker.id DESC
+                WHERE s.id = :sessionId AND u.id = :userId AND s.status IN ('READY','PAUSED','IN_PROGRESS') AND
+                """ + BLOCKS_CONNECTION + """
+                ORDER BY (s.id = blocker.id) DESC,
+                         (blocker.status = 'IN_PROGRESS' OR COALESCE(ck.resume_until > statement_timestamp(), false)) DESC,
+                         blocker.id DESC
                 LIMIT 1
                 """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
                 .map((row, meta) -> new SessionConnectionConflict(
@@ -155,13 +173,39 @@ public class SessionRepository {
                 WITH cancelled AS (
                     UPDATE sessions SET status = 'CANCELLED'
                     WHERE id = :sessionId AND user_id = :userId
-                      AND status IN ('READY', 'IN_PROGRESS', 'PAUSED', 'CANCELLED')
+                      AND (status IN ('READY', 'CANCELLED') OR (status = 'PAUSED' AND NOT EXISTS (
+                        SELECT 1 FROM session_checkpoints ck WHERE ck.session_id = :sessionId
+                          AND ck.resume_until > statement_timestamp())))
                     RETURNING id
                 ), cleared AS (
                     DELETE FROM session_checkpoints c USING cancelled s WHERE c.session_id = s.id
                 )
                 SELECT EXISTS (SELECT 1 FROM cancelled)
                 """).bind("sessionId", sessionId).bind("userId", userId).mapValue(Boolean.class).one();
+    }
+
+    public Mono<Boolean> cancelRelay(long sessionId, long userId, UUID resumeToken) {
+        var query = databaseClient.sql("""
+                WITH cancelled AS (
+                    UPDATE sessions SET status = 'CANCELLED'
+                    WHERE id = :id AND user_id = :user AND status = 'IN_PROGRESS'
+                      AND (SELECT ck.resume_token FROM session_checkpoints ck WHERE ck.session_id = :id)
+                          IS NOT DISTINCT FROM CAST(:token AS uuid)
+                    RETURNING id
+                ), cleared AS (
+                    DELETE FROM session_checkpoints c USING cancelled s WHERE c.session_id = s.id
+                ) SELECT EXISTS (SELECT 1 FROM cancelled)
+                """).bind("id", sessionId).bind("user", userId);
+        return (resumeToken == null ? query.bindNull("token", UUID.class) : query.bind("token", resumeToken))
+                .mapValue(Boolean.class).one();
+    }
+
+    public Mono<Boolean> resetUnconnectedStart(long sessionId) {
+        return databaseClient.sql("""
+                UPDATE sessions SET status = 'READY', started_at = NULL
+                WHERE id = :id AND status = 'IN_PROGRESS' AND ended_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                """).bind("id", sessionId).fetch().rowsUpdated().map(count -> count == 1);
     }
 
     public Mono<Boolean> hasInProgress(long userId) {
@@ -178,6 +222,7 @@ public class SessionRepository {
         return databaseClient.sql("""
                 SELECT s.status::text AS session_status, j.status::text AS job_status,
                        r.report_version, r.report::text AS report_json, j.error_code,
+                       CASE WHEN j.progress_attempt_no = j.attempt_no THEN j.progress_percent END AS progress_percent,
                        ARRAY(SELECT b.question_ref FROM session_question_bookmarks b
                              WHERE b.session_id = r.session_id ORDER BY b.question_ref) AS bookmarked_question_refs
                 FROM sessions s
@@ -190,7 +235,7 @@ public class SessionRepository {
                 .map((row, metadata) -> new SessionReportRow(SessionStatus.valueOf(row.get("session_status", String.class)),
                         row.get("job_status", String.class), row.get("report_version", String.class),
                         row.get("report_json", String.class), row.get("error_code", String.class),
-                        List.of(row.get("bookmarked_question_refs", String[].class))))
+                        List.of(row.get("bookmarked_question_refs", String[].class)), row.get("progress_percent", Integer.class)))
                 .one();
     }
 
@@ -206,9 +251,8 @@ public class SessionRepository {
                       AND s.persona_set_id IS NOT NULL
                       AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
                       AND u.id = :userId AND u.auth_version = :authVersion
-                      AND NOT EXISTS (SELECT 1 FROM sessions paused
-                                      JOIN projects active ON active.id = paused.project_id AND active.deleted_at IS NULL
-                                      WHERE paused.user_id = s.user_id AND paused.status = 'PAUSED')
+                """ + NO_OTHER_BLOCKER + """
+
                     RETURNING s.id, s.project_id, s.user_id, s.mode, s.persona_set_id, s.started_at
                 )
                 """ + CONNECTION_DATA)
@@ -231,6 +275,8 @@ public class SessionRepository {
                       AND (c.resume_until IS NULL OR c.resume_until <= statement_timestamp())
                       AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
                       AND u.id = :userId AND u.auth_version = :authVersion
+                """ + NO_OTHER_BLOCKER + """
+
                     RETURNING c.*
                 ), selected AS (
                     SELECT s.*, c.resume_token, c.resume_until, c.schema_version, c.revision,
@@ -302,12 +348,13 @@ public class SessionRepository {
                   AND c.resume_token = :token AND c.resume_until > statement_timestamp()
                   AND s.user_id = :userId AND u.id = :userId AND u.auth_version = :authVersion
                   AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
-                """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
+                """ + NO_OTHER_BLOCKER).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
                 .bind("token", token).fetch().rowsUpdated().map(count -> count == 1);
     }
 
     // 복원 실패나 재접속 뒤 연결 유실은 기존 저장본으로 다시 이어 갈 수 있게 한다.
-    public Mono<Void> releaseResume(long sessionId, UUID token) {
+    public Mono<Void> releaseResume(long sessionId, UUID token,
+                                    SessionDisconnectCheckpoint checkpoint) {
         return databaseClient.sql("""
                 WITH released AS (
                     UPDATE sessions s SET status = 'PAUSED'
@@ -316,9 +363,13 @@ public class SessionRepository {
                       AND c.session_id = s.id AND c.resume_token = :token
                     RETURNING s.id
                 )
-                UPDATE session_checkpoints c SET resume_token = NULL, resume_until = NULL
+                UPDATE session_checkpoints c SET resume_token = NULL, resume_until = NULL,
+                """ + SAVE_ACTIVE_ELAPSED + """
+
                 FROM released r WHERE c.session_id = r.id AND c.resume_token = :token
-                """).bind("sessionId", sessionId).bind("token", token).fetch().rowsUpdated().then();
+                """).bind("sessionId", sessionId).bind("token", token)
+                .bind("activeElapsedMillis", checkpoint.activeElapsedMillis())
+                .bind("lastDeliveredTurnId", nullableTurnId(checkpoint)).fetch().rowsUpdated().then();
     }
 
     // 진행 중인 회차의 실제 참여 위원 질문만 AI 초기화에 사용한다.
@@ -424,17 +475,42 @@ public class SessionRepository {
                 """).bind("id", sessionId).bind("token", token).fetch().rowsUpdated().then();
     }
 
-    public Mono<Void> disconnectInitial(long sessionId) {
+    // 세션 상태와 시간을 한 문장에서 확정하고, 이미 다른 연결이 소유한 체크포인트는 건드리지 않는다.
+    private static final String SAVE_ACTIVE_ELAPSED = """
+                snapshot = (CASE WHEN :activeElapsedMillis > COALESCE(
+                    CASE WHEN jsonb_typeof(c.snapshot->'activeElapsedMs') = 'number'
+                         THEN (c.snapshot->>'activeElapsedMs')::numeric END, 0)
+                    THEN jsonb_set(c.snapshot, '{activeElapsedMs}', to_jsonb(CAST(:activeElapsedMillis AS bigint)))
+                    ELSE c.snapshot END) ||
+                    CASE WHEN CAST(:lastDeliveredTurnId AS text) IS NULL THEN '{}'::jsonb
+                         ELSE jsonb_build_object('lastDeliveredTurnId', CAST(:lastDeliveredTurnId AS text)) END
+                """;
+
+    private static Object nullableTurnId(SessionDisconnectCheckpoint checkpoint) {
+        return checkpoint.lastDeliveredTurnId() != null ? checkpoint.lastDeliveredTurnId()
+                : io.r2dbc.spi.Parameters.in(io.r2dbc.spi.R2dbcType.VARCHAR);
+    }
+
+    public Mono<Void> disconnectInitial(long sessionId,
+                                         SessionDisconnectCheckpoint checkpoint) {
         return databaseClient.sql("""
-                UPDATE sessions SET status = CASE WHEN EXISTS (
-                    SELECT 1 FROM session_checkpoints WHERE session_id = :id
-                ) THEN 'PAUSED'::session_status ELSE 'ENDED'::session_status END,
-                ended_at = CASE WHEN EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
-                                THEN NULL ELSE CURRENT_TIMESTAMP END
-                WHERE id = :id AND status = 'IN_PROGRESS' AND NOT EXISTS (
-                    SELECT 1 FROM session_checkpoints WHERE session_id = :id AND resume_token IS NOT NULL
+                WITH disconnected AS (
+                    UPDATE sessions SET status = CASE WHEN EXISTS (
+                        SELECT 1 FROM session_checkpoints WHERE session_id = :id
+                    ) THEN 'PAUSED'::session_status ELSE 'ENDED'::session_status END,
+                    ended_at = CASE WHEN EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                                    THEN NULL ELSE CURRENT_TIMESTAMP END
+                    WHERE id = :id AND status = 'IN_PROGRESS' AND NOT EXISTS (
+                        SELECT 1 FROM session_checkpoints WHERE session_id = :id AND resume_token IS NOT NULL
+                    )
+                    RETURNING id
                 )
-                """).bind("id", sessionId).fetch().rowsUpdated().then();
+                UPDATE session_checkpoints c SET
+                """ + SAVE_ACTIVE_ELAPSED + """
+
+                FROM disconnected d WHERE c.session_id = d.id AND c.resume_token IS NULL
+                """).bind("id", sessionId).bind("activeElapsedMillis", checkpoint.activeElapsedMillis())
+                .bind("lastDeliveredTurnId", nullableTurnId(checkpoint)).fetch().rowsUpdated().then();
     }
 
     public Mono<Void> end(long sessionId) {

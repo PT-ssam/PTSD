@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.websocket;
 
 import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionData;
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,6 +41,11 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private final ObjectMapper objectMapper;
     private final URI aiUrl;
     private final String aiDispatchToken;
+    @Value("${app.ws.ai-connect-timeout:5s}")
+    private Duration aiConnectTimeout = Duration.ofSeconds(5);
+
+    private enum Upgrade { WAITING, CONNECTED, EXPIRED }
+
     private final ReactorNettyWebSocketClient aiClient = new ReactorNettyWebSocketClient();
 
     public SessionWebSocketHandler(
@@ -65,6 +71,7 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .switchIfEmpty(Mono.error(new IllegalStateException("세션 인증 정보 없음")))
                 .flatMap(principal -> relaySession(browser, principal))
                 .onErrorResume(error -> {
+                    if (error instanceof InitialConnectFailure) return closeIfOpen(browser, CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY"));
                     if (error instanceof ResponseStatusException response
                             && SessionService.FIELD_DATA_CHANGED.equals(response.getReason())) {
                         return closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason(SessionService.FIELD_DATA_CHANGED));
@@ -77,10 +84,13 @@ public class SessionWebSocketHandler implements WebSocketHandler {
 
     // DB에서 세션을 시작한 뒤 BE ↔ AI 웹소켓을 열어 FE ↔ AI 메시지를 중계한다.
     // AI 연결이 실패하거나 중계가 끝나면 FE ↔ BE 웹소켓도 닫는다.
+    private static final class InitialConnectFailure extends RuntimeException {}
+
     private Mono<Void> relaySession(WebSocketSession browser, SessionPrincipal principal) {
         long sessionId = principal.sessionId();
         var terminalEvent = new AtomicReference<Mono<String>>();
         var resumeConfirmation = new AtomicReference<Mono<Void>>();
+        var activeClock = new SessionActiveClock();
         // 시작 결과를 공유해 소켓이 커밋을 기다리다 끊겨도 실제로 시작된 세션을 종료한다.
         return Mono.usingWhen(
                 Mono.fromSupplier(() -> sessionService.start(
@@ -91,12 +101,13 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                                 .map(resume -> new SessionConnectionData(resume.session(), resume))))
                         .map(Optional::of).defaultIfEmpty(Optional.empty()).cache()),
                 start -> start.flatMap(started -> started.isPresent()
-                        ? connectToAi(browser, principal, started.orElseThrow(), terminalEvent, resumeConfirmation)
+                        ? connectToAi(browser, principal, started.orElseThrow(), terminalEvent, resumeConfirmation, activeClock)
                         : closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"))),
                 start -> start.onErrorReturn(Optional.empty())
                         .filter(Optional::isPresent)
                         .flatMap(started -> {
-                            Mono<Void> discard = disconnect(principal, started.orElseThrow(), resumeConfirmation.get());
+                            Mono<Void> discard = disconnect(principal, started.orElseThrow(), resumeConfirmation.get(),
+                                    activeClock.disconnect());
                             Mono<String> end = terminalEvent.updateAndGet(existing -> existing == null
                                     ? discard.then(Mono.<String>empty()).cache()
                                     : existing);
@@ -104,18 +115,19 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                         }));
     }
 
-    private Mono<Void> disconnect(SessionPrincipal principal, SessionConnectionData data, Mono<Void> confirmation) {
+    private Mono<Void> disconnect(SessionPrincipal principal, SessionConnectionData data, Mono<Void> confirmation,
+                                  SessionDisconnectCheckpoint checkpoint) {
         if (data.resume() == null) {
-            return Mono.defer(() -> sessionService.disconnectInitial(principal.sessionId()));
+            return Mono.defer(() -> sessionService.disconnectInitial(principal.sessionId(), checkpoint));
         }
         Mono<Void> confirmed = confirmation == null ? Mono.empty() : confirmation.onErrorComplete();
         return confirmed.then(Mono.defer(() -> sessionService.releaseResume(
-                principal.sessionId(), principal.userId(), data.resume().token())));
+                principal.sessionId(), principal.userId(), data.resume().token(), checkpoint)));
     }
 
     private Mono<Void> connectToAi(WebSocketSession browser, SessionPrincipal principal, SessionConnectionData connection,
                                    AtomicReference<Mono<String>> terminalEvent,
-                                   AtomicReference<Mono<Void>> resumeConfirmation) {
+                                   AtomicReference<Mono<Void>> resumeConfirmation, SessionActiveClock activeClock) {
         var resume = connection.resume();
         ObjectNode data = objectMapper.valueToTree(connection.session());
         if (resume != null) {
@@ -123,6 +135,7 @@ public class SessionWebSocketHandler implements WebSocketHandler {
             checkpoint.put("schemaVersion", resume.schemaVersion());
             checkpoint.put("revision", resume.revision());
             checkpoint.set("snapshot", objectMapper.readTree(resume.snapshotJson()));
+            activeClock.restore(checkpoint.path("snapshot"));
         }
         String roundId = data.path("checkpoint").path("snapshot").path("roundId").asString("");
         String logRoundId = roundId.matches("[a-zA-Z0-9_-]{1,80}") ? roundId : "unknown";
@@ -144,9 +157,28 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .publish(1).refCount(2);
         Sinks.One<Boolean> resumeReady = Sinks.one();
         var resumeExpired = new AtomicBoolean();
-        Mono<Void> exchange = aiClient.execute(aiUrl, headers,
-                        ai -> relay(browser, ai, fromBrowser, principal, connection, start,
-                                terminalEvent, resumeConfirmation, resumeReady, resumeExpired, roundId, logRoundId))
+        var upgrade = new AtomicReference<>(Upgrade.WAITING);
+        // DNS/TCP와 HTTP 101까지 함께 제한하고, 이미 열린 음성 연결에는 읽기 제한을 걸지 않는다.
+        Mono<Void> deadline = Mono.delay(aiConnectTimeout).flatMap(ignored ->
+                upgrade.compareAndSet(Upgrade.WAITING, Upgrade.EXPIRED)
+                        ? Mono.error(new java.util.concurrent.TimeoutException("AI WebSocket handshake"))
+                        : Mono.never());
+        Mono<Void> transport = aiClient.execute(aiUrl, headers,
+                        ai -> {
+                            if (!upgrade.compareAndSet(Upgrade.WAITING, Upgrade.CONNECTED)) return Mono.empty();
+                            return relay(browser, ai, fromBrowser, principal, connection, start,
+                                terminalEvent, resumeConfirmation, resumeReady, resumeExpired, roundId, logRoundId, activeClock);
+                        });
+        Mono<Void> exchange = Mono.firstWithSignal(deadline, transport)
+                .onErrorResume(error -> {
+                    if (upgrade.get() == Upgrade.CONNECTED || resume != null) return Mono.error(error);
+                    // 같은 캐시를 cleanup에서도 기다려 다음 티켓의 시작을 이전 연결이 종료하지 못하게 한다.
+                    Mono<String> reset = Mono.defer(() -> sessionService.resetUnconnectedStart(principal.sessionId()))
+                            .filter(Boolean.TRUE::equals).switchIfEmpty(Mono.error(error))
+                            .then(Mono.<String>empty()).cache();
+                    if (!terminalEvent.compareAndSet(null, reset)) return Mono.error(error);
+                    return reset.then(Mono.error(new InitialConnectFailure()));
+                })
                 .onErrorResume(AbortedException.class, error -> {
                     if (resumeExpired.get()) {
                         return Mono.never();
@@ -185,16 +217,30 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                              SessionPrincipal principal, SessionConnectionData connection, String start,
                              AtomicReference<Mono<String>> terminalEvent,
                              AtomicReference<Mono<Void>> resumeConfirmation, Sinks.One<Boolean> resumeReady,
-                             AtomicBoolean resumeExpired, String roundId, String logRoundId) {
+                             AtomicBoolean resumeExpired, String roundId, String logRoundId, SessionActiveClock activeClock) {
         long sessionId = principal.sessionId();
         var endRequested = new AtomicBoolean();
         var pauseRequested = new AtomicBoolean();
         var resumed = new AtomicBoolean(connection.resume() == null);
+        Mono<Void> closeAi = Mono.defer(() -> closeIfOpen(ai, CloseStatus.NORMAL)).cache();
+        var cancelRelay = Sinks.<Void>empty();
         // AI가 세션을 초기화할 수 있게 FE 메시지보다 시작 이벤트를 먼저 보낸다.
         Mono<Void> toAi = ai.send(Flux.concat(
                 Mono.fromSupplier(() -> ai.textMessage(start)),
                 fromBrowser
-                        .filter(message -> resumed.get() && !resumeExpired.get())
+                        .filter(message -> resumed.get() && !resumeExpired.get() && terminalEvent.get() == null)
+                        .filter(message -> {
+                            if (!"session.cancel".equals(event(message).path("type").asString())) return true;
+                            if (endRequested.get() || pauseRequested.get()) return false;
+                            String ack = objectMapper.writeValueAsString(Map.of("v", 1, "type", "session.cancelled",
+                                    "data", Map.of("sessionId", connection.session().sessionId())));
+                            var token = connection.resume() == null ? null : connection.resume().token();
+                            Mono<String> cancelled = closeAi
+                                    .then(Mono.defer(() -> sessionService.cancelRelay(sessionId, principal.userId(), token)))
+                                    .thenReturn(ack).cache();
+                            if (terminalEvent.compareAndSet(null, cancelled)) cancelRelay.tryEmitEmpty();
+                            return false;
+                        })
                         .doOnNext(message -> {
                             String type = event(message).path("type").asString();
                             if ("session.end".equals(type)) {
@@ -209,19 +255,27 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .<WebSocketMessage>handle((message, sink) -> {
                     JsonNode event = event(message);
                     String type = event.path("type").asString();
+                    if ("session.cancelled".equals(type)) return;
+                    if ("error".equals(type) && !event.path("data").path("fatal").asBoolean()) {
+                        String code = event.path("data").path("code").asString();
+                        if ("PAUSE_FAILED".equals(code) || ("UNSUPPORTED_EVENT".equals(code)
+                                && event.path("data").path("message").asString("").contains("session.pause"))) pauseRequested.set(false);
+                        if ("END_FAILED".equals(code)) endRequested.set(false);
+                    }
                     if (resumed.get() && "session.ended".equals(type)
-                            && shouldQueueEvaluation(event.path("data"), endRequested.get())) {
-                        // 평가 작업을 저장한 뒤 종료 이벤트를 보낼 수 있도록 수신 버퍼에서 문자열만 꺼낸다.
+                            && (shouldQueueEvaluation(event.path("data"), endRequested.get()) || isEmptyTimeout(event.path("data")))) {
+                        // 답변이 있는 회차는 평가를 등록하고, 답변 없는 시간 초과 회차는 종료 상태만 저장한다.
                         String ack = message.getPayloadAsText();
-                        terminalEvent.compareAndSet(null,
-                                Mono.defer(() -> sessionService.endAndQueueEvaluation(sessionId))
-                                        .thenReturn(ack).cache());
+                        boolean emptyTimeout = isEmptyTimeout(event.path("data"));
+                        terminalEvent.compareAndSet(null, Mono.defer(() -> emptyTimeout
+                                        ? sessionService.end(sessionId) : sessionService.endAndQueueEvaluation(sessionId))
+                                .thenReturn(ack).cache());
                         sink.complete();
                     } else if ("session.recoveredEnd".equals(type)) {
                         var data = event.path("data");
-                        if (!resumed.get() && connection.resume() != null && shouldQueueEvaluation(data, true)
-                                && data.path("completedTurns").isIntegralNumber()
-                                && data.path("completedTurns").asInt() > 0) {
+                        boolean emptyTimeout = isEmptyTimeout(data);
+                        if (!resumed.get() && connection.resume() != null
+                                && (emptyTimeout || (shouldQueueEvaluation(data, true) && hasCompletedTurns(data)))) {
                             if (!String.valueOf(sessionId).equals(data.path("sessionId").asString())
                                     || roundId.isBlank() || !roundId.equals(data.path("roundId").asString())) {
                                 String failure = objectMapper.writeValueAsString(Map.of("v", 1, "type", "error", "data",
@@ -236,8 +290,10 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                             ended.remove("sessionId");
                             ended.remove("roundId");
                             String ack = objectMapper.writeValueAsString(Map.of("v", 1, "type", "session.ended", "data", ended));
-                            terminalEvent.compareAndSet(null, Mono.defer(() -> sessionService.completeRecoveredEvaluation(
-                                            sessionId, principal.userId(), principal.authVersion(), connection.resume().token()))
+                            terminalEvent.compareAndSet(null, Mono.defer(() -> emptyTimeout
+                                            ? sessionService.endLostCheckpoint(sessionId, connection.resume().token())
+                                            : sessionService.completeRecoveredEvaluation(
+                                                    sessionId, principal.userId(), principal.authVersion(), connection.resume().token()))
                                     .thenReturn(ack).cache());
                             sink.complete();
                         }
@@ -261,8 +317,9 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                             // 체크포인트는 BE에 저장하고 FE에는 일시정지가 확정됐다는 결과만 보낸다.
                             String ack = objectMapper.writeValueAsString(Map.of("v", 1, "type", "session.paused",
                                     "data", Map.of("sessionId", connection.session().sessionId())));
+                            String timedSnapshot = activeClock.checkpoint((ObjectNode) snapshot).toString();
                             terminalEvent.compareAndSet(null, Mono.defer(() -> sessionService.pause(
-                                            sessionId, principal.userId(), version.asInt(), snapshot.toString()))
+                                            sessionId, principal.userId(), version.asInt(), timedSnapshot))
                                     .filter(Boolean.TRUE::equals)
                                     .switchIfEmpty(Mono.error(new IllegalStateException("회차를 일시정지할 수 없습니다.")))
                                     .thenReturn(ack).cache());
@@ -274,7 +331,14 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 });
         Mono<Void> toBrowser = browser.send(relayed.concatMap(message -> {
             var envelope = event(message);
-            if ("session.checkpoint".equals(envelope.path("type").asString())) {
+            String type = envelope.path("type").asString();
+            if (connection.resume() == null && "session.ready".equals(type)) {
+                activeClock.start();
+            }
+            if (resumed.get() && "question.ask".equals(type)) {
+                activeClock.deliver(envelope.path("data").path("turnId").asString(""));
+            }
+            if ("session.checkpoint".equals(type)) {
                 var data = envelope.path("data");
                 var snapshot = data.path("snapshot");
                 org.springframework.core.io.buffer.DataBufferUtils.release(message.getPayload());
@@ -282,13 +346,13 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                     return Mono.error(new IllegalStateException("복구 체크포인트가 유효하지 않습니다."));
                 }
                 var token = connection.resume() == null ? null : connection.resume().token();
-                return sessionService.saveCheckpoint(sessionId, token, snapshot.toString())
+                return sessionService.saveCheckpoint(sessionId, token, activeClock.checkpoint((ObjectNode) snapshot).toString())
                         .filter(Boolean.TRUE::equals)
                         .switchIfEmpty(Mono.error(new IllegalStateException("체크포인트 연결 세대가 만료됐습니다.")))
                         .then(Mono.<WebSocketMessage>empty());
             }
             if (connection.resume() == null) return Mono.just(message);
-            if (!"session.resumed".equals(event(message).path("type").asString()) || resumed.get()) {
+            if (!"session.resumed".equals(type) || resumed.get()) {
                 return Mono.just(message);
             }
             String ack = message.getPayloadAsText();
@@ -302,6 +366,7 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                             .switchIfEmpty(Mono.error(new IllegalStateException("회차를 재개할 수 없습니다.")))
                             .then().cache());
             return confirmed.then(Mono.fromSupplier(() -> {
+                activeClock.start();
                 resumed.set(true);
                 resumeReady.tryEmitValue(true);
                 return browser.textMessage(ack);
@@ -309,8 +374,8 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         }, 0));
 
         // AI 소켓이 닫혀 송신이 끝나도 남은 AI 수신 프레임을 처리한다.
-        return Mono.firstWithSignal(toBrowser, toAi.then(Mono.never()))
-                .then(Mono.defer(() -> closeIfOpen(ai, CloseStatus.NORMAL)))
+        return Mono.firstWithSignal(cancelRelay.asMono(), toBrowser, toAi.then(Mono.never()))
+                .then(closeAi)
                 .onErrorResume(error -> closeIfOpen(ai, CloseStatus.SERVER_ERROR)
                         .then(Mono.error(error)));
     }
@@ -318,14 +383,21 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private static boolean shouldQueueEvaluation(JsonNode data, boolean endRequested) {
         return switch (data.path("reason").asString()) {
             case "USER" -> endRequested;
-            case "QUESTIONS_EXHAUSTED" -> {
-                // 자동 종료는 FE 요청 없이 오므로 실제 답변이 한 건 이상 있을 때만 평가한다.
-                JsonNode completedTurns = data.path("completedTurns");
-                yield completedTurns.isIntegralNumber() && completedTurns.canConvertToInt()
-                        && completedTurns.intValue() > 0;
-            }
+            // 자동 종료는 FE 요청 없이 오므로 실제 답변이 한 건 이상 있을 때만 평가한다.
+            case "QUESTIONS_EXHAUSTED", "TIME_LIMIT" -> hasCompletedTurns(data);
             default -> false;
         };
+    }
+
+    private static boolean hasCompletedTurns(JsonNode data) {
+        JsonNode completed = data.path("completedTurns");
+        return completed.isIntegralNumber() && completed.canConvertToInt() && completed.intValue() > 0;
+    }
+
+    private static boolean isEmptyTimeout(JsonNode data) {
+        JsonNode completed = data.path("completedTurns");
+        return "TIME_LIMIT".equals(data.path("reason").asString())
+                && completed.isIntegralNumber() && completed.canConvertToInt() && completed.intValue() == 0;
     }
 
     private JsonNode event(WebSocketMessage message) {

@@ -28,7 +28,7 @@
       <div v-if="badCount" class="badbar" style="margin-bottom:14px"><Icon n="alert" :s="16" />파일 {{ badCount }}개를 바꿔야 등록할 수 있습니다.</div>
       <div class="sum"><b>{{ prop.name }}</b><span v-if="prop.date">발표 예정일 {{ fmtDate(prop.date) }}</span></div>
       <div class="slots">
-        <FileSlot v-for="s in SLOTS" :key="s.key" v-model="files[s.key]" :def="s" :lock="restoring" :before-remove="LIVE ? beforeRemove : null" />
+        <FileSlot v-for="s in SLOTS" :key="s.key" v-model="files[s.key]" :def="s" @pending="pending[s.key] = $event" :lock="busy || restoring || restoreFailed" :before-remove="LIVE ? beforeRemove : null" />
       </div>
     </template>
 
@@ -49,13 +49,14 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ui, getProposal, nameTaken, createProposal, updateProposal, registerFiles, fmtDate, toast, todayYmd, isPast, createProject, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
 import { LIVE } from '../lib/mode'
-import { SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
+import { canCompleteFiles, SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
 import Modal from './Modal.vue'
 import FileSlot from './FileSlot.vue'
 import DatePicker from './DatePicker.vue'
 import Icon from './Icon.vue'
 
 const existing = ui.add?.id ? getProposal(ui.add.id) : null
+const uploadAttempt = existing?.analysisAttempt ?? 1
 const step = ref(existing ? 2 : 1)
 const pid = ref(existing?.id || null)
 const prop = computed(() => getProposal(pid.value))
@@ -65,16 +66,19 @@ const tried = ref(false)
 const nameEl = ref(null)
 const dupName = computed(() => nameTaken(name.value.trim(), pid.value))
 const focus = () => nextTick(() => nameEl.value?.focus())
+const pending = reactive({})
+const checking = computed(() => Object.values(pending).some(Boolean))
 const busy = ref(false)
 const err = ref('')
 // 다시 열었을 때 이미 올라간 파일을 불러오는 동안은 칸을 잠가, 그사이 고른 파일이 덮어써지지 않게
+const restoreFailed = ref(false)
 const restoring = ref(false)
 onMounted(async () => {
   focus()
   // 백엔드 연결 모드에서 '자료 올리기'로 다시 열면: 이미 올라간 파일을 복원하고 빠진 파일만 고르게
   if (LIVE && pid.value) {
     restoring.value = true
-    try { Object.assign(files, await projectFiles(pid.value)) } catch (e) { err.value = e.message }
+    try { Object.assign(files, await projectFiles(pid.value)) } catch (e) { restoreFailed.value = true; err.value = e.message + " 창을 다시 열어 주세요." }
     restoring.value = false
   }
 })
@@ -83,7 +87,7 @@ const files = reactive({ rfp: [], proposal: [], qa: [], deck: [] })
 
 // 파일 이름 길이에 맞춰 창 폭을 늘립니다 (820 ~ 1200px). 제안 수정 모달도 같은 규칙
 const badCount = computed(() => Object.values(files).flat().filter((f) => f.err).length)
-const ready = computed(() => !badCount.value && SLOTS.every((s) => !s.req || files[s.key].length))
+const ready = computed(() => !checking.value && !restoring.value && !restoreFailed.value && canCompleteFiles(files))
 
 async function next() {
   tried.value = true
@@ -118,6 +122,7 @@ async function beforeRemove(f) {
   return true
 }
 async function submit() {
+  if (!ready.value || busy.value) return
   if (LIVE) return submitLive()
   const clean = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, v.map(({ name, meta }) => ({ name, meta }))]))
   registerFiles(pid.value, clean)
@@ -129,17 +134,17 @@ async function submitLive() {
   if (busy.value || restoring.value) return
   busy.value = true
   err.value = ''
-  const failed = await uploadPending(pid.value, files)
+  const failed = await uploadPending(pid.value, files, uploadAttempt)
   if (failed.length) {
     busy.value = false
     err.value = failText(failed)
     return
   }
-  const msg = await completeProject(pid.value)
+  const msg = await completeProject(pid.value, uploadAttempt)
   busy.value = false
   if (msg) return (err.value = msg)
   ui.add = null
   toast('자료 분석을 시작했습니다.')
 }
-function close() { ui.add = null }
+function close() { if (!busy.value && !checking.value) ui.add = null }
 </script>

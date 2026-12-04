@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import (judge_panels, modes, rfp_score, round_aggregates, round_reports, rounds)
+from src.ai_eval import (modes, rfp_score, round_aggregates, round_reports, rounds)
 from src.ai_eval.lab_auth import auth_middleware, router as auth_router
 from tests.test_design1116_backend import _Base, _question, _report, _row
 from tests.test_rounds import FakeProvider, make_analysis
@@ -16,7 +16,7 @@ from tests.test_rounds import FakeProvider, make_analysis
 def _app() -> TestClient:
     app = FastAPI()
     app.middleware('http')(auth_middleware)
-    for router in (auth_router, judge_panels.router, round_aggregates.router, round_reports.router, rounds.router):
+    for router in (auth_router, round_aggregates.router, round_reports.router, rounds.router):
         app.include_router(router)
     return TestClient(app)
 
@@ -178,16 +178,6 @@ class JudgeSetupTest(_Base):
         self.assertEqual(modes.persona_label({'specialty': '클라우드', 'role': '업계 전문가'}), '클라우드 · 업계 전문가')
         self.assertIn('인증 · 접근통제', modes.SPECIALTIES)
         self.assertIn('일반', modes.SPECIALTIES)
-
-    def test_panel_sub_round_trip(self):
-        pid = self.proposal(self.owner)
-        panel = [{'key': 'J1', 'role': '대학 교수', 'stance': 'neutral', 'face': 'm1', 'sub': '원가 · 예산'},
-                 {'key': 'J2', 'role': '', 'stance': 'hostile', 'face': 'f3'}]
-        res = self.client.put(f'/api/proposals/{pid}/judge-panels/prep', json={'panel': panel})
-        self.assertEqual(res.status_code, 200, res.text)
-        self.assertEqual(res.json()['panel'], panel)
-        bad = [{'key': 'J1', 'sub': '없는 분야'}]
-        self.assertEqual(self.client.put(f'/api/proposals/{pid}/judge-panels/prep', json={'panel': bad}).status_code, 422)
 
     def test_seated_subset(self):
         analysis = make_analysis()

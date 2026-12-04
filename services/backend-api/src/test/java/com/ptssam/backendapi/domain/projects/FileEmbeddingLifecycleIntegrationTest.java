@@ -127,9 +127,9 @@ class FileEmbeddingLifecycleIntegrationTest {
     void retryKeepsTheOriginalStorageVersion() {
         var inspected = new InspectedFile(100, "a".repeat(64), DocumentFormat.PDF);
         var first = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.25"))
-                .reserve(project, owner, ProjectFileType.PROPOSAL, "original.pdf", inspected).block(WAIT);
+                .reserve(project, owner, ProjectFileType.PROPOSAL, "original.pdf", inspected, null, 1).block(WAIT);
         var retry = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.26"))
-                .reserve(project, owner, ProjectFileType.PROPOSAL, "retry.pdf", inspected).block(WAIT);
+                .reserve(project, owner, ProjectFileType.PROPOSAL, "retry.pdf", inspected, null, 1).block(WAIT);
         assertThat(first.storageKey()).matches(
                 "dev/2026[.]11[.]25/projects/" + project + "/files/" + first.fileId() + "/[0-9a-f-]{36}/source[.]pdf");
         assertThat(retry).isEqualTo(first);

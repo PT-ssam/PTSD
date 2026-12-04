@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import ai_log, lab_admin, lab_auth
+from src.ai_eval import ai_log, lab_auth
 from src.ai_eval.ai_log import bind, log_context
 from src.ai_eval.bedrock_gateway import OpenAIStructuredGateway, StructuredOutputError
 
@@ -150,91 +150,6 @@ class AppLogHandlerTest(TempDbCase):
     def test_handler_survives_db_errors(self):
         with patch.object(ai_log, 'connect', side_effect=OSError('locked')):
             logging.getLogger('ptssam.test').warning('still fine')  # must not raise
-
-
-class AdminLogApiTest(TempDbCase):
-    def setUp(self):
-        super().setUp()
-        lab_admin.create_user('admin@example.com', 'ADMIN', PASSWORD)
-        app = FastAPI()
-        app.middleware('http')(lab_auth.auth_middleware)
-        app.include_router(lab_auth.router)
-        app.include_router(lab_admin.router)
-        self.app = app
-        self.admin, self.user = TestClient(app), TestClient(app)
-        self.admin.post('/api/auth/login', json={'email': 'admin@example.com', 'password': PASSWORD})
-        self.user.post('/api/auth/register', json={'email': 'user@example.com', 'password': PASSWORD})
-        for i in range(5):
-            ai_log.record_ai_call(task='initial_questions' if i < 3 else 'session_updates', model='terra' if i < 3 else 'luna',
-                                  status='ERROR' if i == 4 else 'OK', error='timeout' if i == 4 else None,
-                                  latency_ms=100 * (i + 1), input_tokens=10, output_tokens=5,
-                                  project_id='p1' if i < 3 else None, round_id='r1' if i >= 3 else None,
-                                  purpose='initial_questions', request={'payload': {'n': i}},
-                                  response={'content': {'question': f'질문 {i} 오렌지라인'}})
-        logging.getLogger('ptssam.x').addHandler(handler := ai_log.DBLogHandler())
-        logging.getLogger('ptssam.x').setLevel(logging.INFO)
-        logging.getLogger('ptssam.x').info('정보 메시지')
-        logging.getLogger('ptssam.x.sub').error('오류 메시지')
-        logging.getLogger('ptssam.x').removeHandler(handler)
-
-    def tearDown(self):
-        self.admin.close(); self.user.close()
-        super().tearDown()
-
-    def test_admin_only(self):
-        for path in ('/api/admin/ai-logs', '/api/admin/ai-logs/stats', '/api/admin/ai-logs/1', '/api/admin/app-logs'):
-            self.assertEqual(TestClient(self.app).get(path).status_code, 401, path)
-            self.assertEqual(self.user.get(path).status_code, 403, path)
-            self.assertEqual(self.admin.get(path).status_code, 200, path)
-
-    def test_list_filters_and_pagination(self):
-        items = self.admin.get('/api/admin/ai-logs').json()['items']
-        self.assertEqual([i['id'] for i in items], [5, 4, 3, 2, 1])
-        self.assertEqual(items[0]['preview'], 'timeout')
-        self.assertIn('오렌지라인', items[1]['preview'])
-        self.assertEqual(items[1]['tokens'], 15)
-        get = lambda **q: [i['id'] for i in self.admin.get('/api/admin/ai-logs', params=q).json()['items']]
-        self.assertEqual(get(task='session_updates'), [5, 4])
-        self.assertEqual(get(status='error'), [5])
-        self.assertEqual(get(project_id='p1'), [3, 2, 1])
-        self.assertEqual(get(round_id='r1', model='luna'), [5, 4])
-        self.assertEqual(get(q='질문 2'), [3])
-        self.assertEqual(get(since='2000-01-01', until='2999-01-01'), [5, 4, 3, 2, 1])
-        self.assertEqual(get(until='2000-01-01'), [])
-        page = self.admin.get('/api/admin/ai-logs', params={'limit': 2}).json()
-        self.assertEqual(([i['id'] for i in page['items']], page['next_before_id']), ([5, 4], 4))
-        self.assertEqual(get(limit=2, before_id=4), [3, 2])
-        self.assertIsNone(self.admin.get('/api/admin/ai-logs', params={'limit': 10}).json()['next_before_id'])
-        ai_log.record_ai_call(task='embedding', model='bge', status='OK', latency_ms=1)
-        self.assertEqual(get(exclude_embeddings='true')[0], 5)
-        self.assertEqual(get(task='embedding'), [6])
-        stats = self.admin.get('/api/admin/ai-logs/stats').json()
-        self.assertEqual((stats['llm']['calls'], stats['embedding']['calls'], stats['total']['calls']), (5, 1, 6))
-
-    def test_detail_and_stats(self):
-        detail = self.admin.get('/api/admin/ai-logs/2').json()
-        self.assertEqual(detail['request'], {'payload': {'n': 1}})
-        self.assertEqual(detail['response']['content']['question'], '질문 1 오렌지라인')
-        self.assertEqual(self.admin.get('/api/admin/ai-logs/999').status_code, 404)
-        stats = self.admin.get('/api/admin/ai-logs/stats').json()
-        self.assertEqual((stats['total']['calls'], stats['total']['errors'], stats['total']['error_rate']), (5, 1, 0.2))
-        self.assertEqual((stats['total']['avg_latency_ms'], stats['total']['p95_latency_ms']), (300, 500))
-        self.assertEqual(stats['total']['input_tokens'], 50)
-        by_task = {g['task']: g for g in stats['by_task']}
-        self.assertEqual((by_task['initial_questions']['calls'], by_task['session_updates']['errors']), (3, 1))
-        self.assertEqual({g['model'] for g in stats['by_model']}, {'terra', 'luna'})
-        self.assertEqual(stats['facets']['tasks'], ['initial_questions', 'session_updates'])
-        self.assertEqual(stats['facets']['projects'], [{'id': 'p1', 'title': None}])
-
-    def test_app_logs_filters(self):
-        get = lambda **q: [i['message'] for i in self.admin.get('/api/admin/app-logs', params=q).json()['items']]
-        self.assertEqual(get(), ['오류 메시지', '정보 메시지'])
-        self.assertEqual(get(level='ERROR'), ['오류 메시지'])
-        self.assertEqual(get(logger='ptssam.x'), ['오류 메시지', '정보 메시지'])
-        self.assertEqual(get(logger='ptssam.x.sub'), ['오류 메시지'])
-        self.assertEqual(get(q='정보'), ['정보 메시지'])
-        page = self.admin.get('/api/admin/app-logs', params={'limit': 1}).json()
-        self.assertEqual(get(limit=1, before_id=page['next_before_id']), ['정보 메시지'])
 
 
 if __name__ == '__main__':

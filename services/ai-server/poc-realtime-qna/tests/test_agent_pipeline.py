@@ -385,6 +385,7 @@ class AgentUnitTest(unittest.TestCase):
                    [EvidenceExcerpt('f', 'RFP', 'page:3:image:1', '[그림 요약] 구성도')]
         chosen = agents.summary_evidence(excerpts)
         self.assertLessEqual(len(chosen), agents.DOC_SUMMARY_EVIDENCE)
+        self.assertEqual({item['file_id'] for item in chosen}, {'f'})
         self.assertEqual(chosen[-1]['locator'], 'page:3:image:1')
         self.assertEqual(chosen[0]['locator'], 'page:0')
 

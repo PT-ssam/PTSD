@@ -1,5 +1,6 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.entity.SessionMode;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
@@ -33,16 +34,17 @@ class SessionWebSocketCancellationTest {
         when(handshake.getPrincipal()).thenReturn(Mono.just(principal));
         var startResult = Sinks.<SessionStartData>one();
         when(sessions.start(3L, 7L, 2)).thenReturn(startResult.asMono());
-        when(sessions.disconnectInitial(3L)).thenReturn(Mono.empty());
+        var checkpoint = new SessionDisconnectCheckpoint(0, null);
+        when(sessions.disconnectInitial(3L, checkpoint)).thenReturn(Mono.empty());
         var handler = new SessionWebSocketHandler(sessions, new ObjectMapper(), URI.create("ws://127.0.0.1:1"), "");
 
         var subscription = handler.handle(browser).subscribe();
         verify(sessions).start(3L, 7L, 2);
         subscription.dispose();
-        verify(sessions, never()).disconnectInitial(3L);
+        verify(sessions, never()).disconnectInitial(3L, checkpoint);
 
         startResult.tryEmitValue(new SessionStartData("3", "5", SessionMode.PRACTICE, 1, "8", List.of("11")));
-        verify(sessions).disconnectInitial(3L);
+        verify(sessions).disconnectInitial(3L, checkpoint);
         verifyNoMoreInteractions(sessions);
     }
 }

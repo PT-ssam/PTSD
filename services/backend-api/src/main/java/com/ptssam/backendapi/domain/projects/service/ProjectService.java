@@ -121,18 +121,24 @@ public class ProjectService {
                 .atTime(LocalTime.NOON).atZone(PRESENTATION_ZONE).toOffsetDateTime();
     }
 
-    // RFP 1개 이상과 제안서 1개가 저장되면 분석을 요청할 수 있다.
+    // RFP와 제안서가 각각 1개 이상 저장되면 분석을 요청할 수 있다.
     // 예상 Q&A와 발표자료는 선택이지만, 등록 중인 파일은 모두 업로드가 끝나야 한다.
     // 프로젝트를 PROCESSING으로 바꾸고 PENDING 작업을 같은 트랜잭션에 저장한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ProjectStatus> completeUploads(long userId, long projectId) {
+        return completeUploads(userId, projectId, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Mono<ProjectStatus> completeUploads(long userId, long projectId, Long analysisAttempt) {
         return projectRepository.lockOwnedStatus(projectId, userId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
                 .flatMap(status -> switch (status) {
-                    case UPLOADING -> projectRepository.startProcessing(projectId)
+                    case UPLOADING -> projectRepository.startProcessing(projectId, analysisAttempt)
                             .switchIfEmpty(Mono.error(new ResponseStatusException(
-                                    HttpStatus.CONFLICT, "필수 파일과 진행 중인 업로드를 확인해 주세요.")));
+                                    HttpStatus.CONFLICT, "필수 파일, 진행 중인 업로드 또는 분석 회차를 확인해 주세요.")))
+                            .delayUntil(started -> projectRepository.retireFailedSubmission(projectId));
                     case PROCESSING, READY -> Mono.just(status);
                     case FAILED -> Mono.error(new ResponseStatusException(
                             HttpStatus.CONFLICT, "업로드가 실패한 프로젝트입니다."));

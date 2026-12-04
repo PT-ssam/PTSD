@@ -134,7 +134,8 @@ def accept(body: dict, *, self_started: bool = False) -> tuple[int, dict, bool]:
         base = row or {'job_id': job_id, 'self_started': int(self_started), 'created_at': now}
         return {**base, 'attempt_no': attempt, 'body_sha': sha, 'body_json': json.dumps(body, ensure_ascii=False),
                 'session_id': str(body['sessionId']), 'status': 'QUEUED', 'started_at': None, 'heartbeat_at': None,
-                'progress_done': 0, 'progress_total': 0, 'error_code': None, 'result_json': None,
+                'progress_done': 0, 'progress_total': 0, 'progress_percent': None,
+                'error_code': None, 'result_json': None,
                 'callback_status': None, 'updated_at': now}
 
     try:
@@ -148,9 +149,12 @@ def accept(body: dict, *, self_started: bool = False) -> tuple[int, dict, bool]:
 
 def status_body(row: dict) -> dict:
     result = json.loads(row['result_json']) if row.get('result_json') else None
+    progress = {'done': row['progress_done'], 'total': row['progress_total']}
+    if row.get('progress_percent') is not None:
+        progress['percent'] = row['progress_percent']
     body = {'jobId': row['job_id'], 'attemptNo': row['attempt_no'], 'status': row['status'],
             'startedAt': row['started_at'], 'heartbeatAt': row['heartbeat_at'],
-            'progress': {'done': row['progress_done'], 'total': row['progress_total']},
+            'progress': progress,
             'errorCode': row['error_code']}
     if row['status'] in TERMINAL and result is not None:
         body['report'] = result.get('report')
@@ -343,7 +347,7 @@ def _answered_roots(state: dict) -> int:
     return len({turn['question_id'] for turn in state.get('turns', []) if turn['kind'] == 'QUESTION' and turn.get('answer')})
 
 
-def _round_report(round_id: str, deadline: float, progress: Callable[[int, int], None], *,
+def _round_report(round_id: str, deadline: float, progress: Callable[[int, int, int], None], *,
                   claim_retriever: ClaimRetriever | None = None) -> tuple[dict, dict, str]:
     """(state, report, project_id) using the existing round report pipeline. Ends the round if still open."""
     from . import rounds as R
@@ -354,6 +358,11 @@ def _round_report(round_id: str, deadline: float, progress: Callable[[int, int],
     owner, state = row['owner_id'], row['state']
     total = _answered_roots(state)
     report_started_here = threading.Event()
+
+    def track_stage(percent: int, total: int) -> None:
+        # 문항 수로 환산한 기존 응답과 별개로 단계 진행률을 그대로 저장한다.
+        percent = max(0, min(99, percent))
+        progress(total * percent // 100, total, percent)
 
     def run_with_be_evidence(rid: str, report_owner: str | None) -> None:
         report_started_here.set()
@@ -384,14 +393,14 @@ def _round_report(round_id: str, deadline: float, progress: Callable[[int, int],
                 def report_progress(percent: int, stage: str) -> None:
                     if time.monotonic() > deadline:
                         raise _Failed('TIMEOUT', 'evaluation exceeded the time limit')
-                    progress(int(total * min(99, percent) / 100), total)
+                    track_stage(percent, total)
 
                 report, _ = generate_report(round_id, owner, report_progress, claim_retriever=claim_retriever)
-            progress(total, total)
+            progress(total, total, 99)
             return state, report, row['project_id']
         if state['status'] == 'REPORT_FAILED':
             raise _Failed('EVALUATION_LLM_FAILED', str(state.get('report_error') or 'report failed'))
-        progress(int(total * min(99, state.get('report_progress') or 0) / 100), total)
+        track_stage(state.get('report_progress') or 0, total)
         if time.monotonic() > deadline:
             raise _Failed('TIMEOUT', 'evaluation exceeded the time limit')
         time.sleep(poll_sec())
@@ -470,8 +479,9 @@ def run_job(job_id: str, attempt_no: int) -> dict | None:
         if session is None:
             raise _Failed('SESSION_RECORD_NOT_FOUND', f"session {body['sessionId']} not linked")
 
-        def progress(done: int, total: int) -> None:
-            _update(job_id, attempt_no, progress_done=done, progress_total=total, heartbeat_at=_now())
+        def progress(done: int, total: int, percent: int) -> None:
+            _update(job_id, attempt_no, progress_done=done, progress_total=total,
+                    progress_percent=percent, heartbeat_at=_now())
 
         report_options = {}
         linked = be_registry.project_for(body.get('projectId') or '')
@@ -503,8 +513,9 @@ def run_job(job_id: str, attempt_no: int) -> dict | None:
                   'report': None}
     finally:
         stop.set()
+    completed_progress = {'progress_percent': 100} if result['status'] == 'SUCCEEDED' else {}
     if not _update(job_id, attempt_no, status=result['status'], error_code=result['errorCode'], heartbeat_at=_now(),
-                   result_json=json.dumps(result, ensure_ascii=False)):
+                   result_json=json.dumps(result, ensure_ascii=False), **completed_progress):
         return None   # a newer attempt took over; discard
     send_callback(job_id, attempt_no, result)
     return result

@@ -137,7 +137,7 @@ async function go() {
       if (!input) return // 요청 도중 시작 화면 자체를 벗어난 경우
       handOffInput(sessionId, input)
       input = null
-      props.p.pending = { sessionId: String(sessionId), mode: mode.value, panel: [...shown.value] }
+      props.p.pending = { sessionId: String(sessionId), mode: mode.value, seq: nextSeq(props.p, mode.value), panel: [...shown.value] } // seq: 상단 바 '실전 N회차'
       emit('started')
       try {
         await router.push({ name: 'live-sim', params: { id: props.p.id, sessionId } })
@@ -212,4 +212,13 @@ const dataName = (j) => j.fieldDataTitle || (store.fieldData || []).find((d) => 
 .sm-wb { height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--seg); font: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink2); cursor: pointer }
 .sm-wb:hover { background: var(--line2) }
 .sm-wb.red { background: var(--bad); color: #fff }
+
+@media screen and (max-width: 719px) {
+  .sm-js { grid-template-columns: minmax(0, 1fr) }
+  /* 모드 카드: 아이콘을 빼고 제목 · 회차를 한 줄로 */
+  .sm-modes { gap: 8px }
+  .sm-mode { padding: 12px; gap: 0 }
+  .sm-mi { display: none }
+  .sm-mode b { white-space: nowrap; gap: 6px }
+}
 </style>

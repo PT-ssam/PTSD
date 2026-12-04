@@ -70,7 +70,7 @@
       <!-- 2. RFP 항목별 -->
       <section v-if="serverVm.items.length">
         <h2><i>2</i>RFP 평가 항목별 점수 <small>배점 순 · 10점 만점</small></h2>
-        <table class="rp-t ctr">
+        <div class="rp-table-scroll"><table class="rp-t ctr">
           <thead><tr><th>평가 항목</th><th>배점</th><th>질문</th><th v-for="m in METRICS" :key="m">{{ m }}</th><th>평균</th></tr></thead>
           <tbody>
             <tr v-for="it in serverVm.items" :key="it.key">
@@ -84,14 +84,14 @@
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
         <p v-if="serverVm.items.some((it) => it.name === '항목 외')" class="rp-note">항목 외: RFP 평가 항목과 연결되지 않은 질문입니다. 질문을 만들 때 평가 항목이 정해지지 않으면 여기로 모입니다.</p>
       </section>
 
       <!-- 3. 위원별 -->
       <section v-if="serverVm.judges.length">
         <h2><i>3</i>심사위원별 결과</h2>
-        <table class="rp-t ctr">
+        <div class="rp-table-scroll"><table class="rp-t ctr">
           <thead><tr><th>위원</th><th>질문</th><th>평균</th><th>점수가 가장 낮은 질문</th></tr></thead>
           <tbody>
             <tr v-for="j in serverVm.judges" :key="j.id">
@@ -101,7 +101,7 @@
               <td class="lt"><div v-if="j.hard" class="hqw"><span class="hq">Q{{ j.hard.no }}</span><span>{{ j.hard.title }}</span></div><template v-else>-</template></td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </section>
 
       <!-- 4. 답변 습관 -->
@@ -218,7 +218,7 @@
       <!-- 2. RFP 항목별 -->
       <section>
         <h2><i>2</i>RFP 평가 항목별 점수 <small>배점 순 · 10점 만점</small></h2>
-        <table class="rp-t ctr">
+        <div class="rp-table-scroll"><table class="rp-t ctr">
           <thead><tr><th>평가 항목</th><th>배점</th><th>질문</th><th v-for="m in METRICS" :key="m">{{ m }}</th><th>평균</th></tr></thead>
           <tbody>
             <tr v-for="it in items" :key="it.name">
@@ -230,13 +230,13 @@
               <td v-else :colspan="METRICS.length + 1" class="mut">이번 회차에 질문 없음</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </section>
 
       <!-- 3. 위원별 -->
       <section>
         <h2><i>3</i>심사위원별 결과</h2>
-        <table class="rp-t ctr">
+        <div class="rp-table-scroll"><table class="rp-t ctr">
           <thead><tr><th>위원</th><th>우호도</th><th>세부분야 · 직책</th><th>질문</th><th>평균</th><th>점수가 가장 낮은 질문</th></tr></thead>
           <tbody>
             <tr v-for="j in judges" :key="j.id">
@@ -248,7 +248,7 @@
               <td class="lt">{{ j.hard?.title || '-' }}</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </section>
 
       <!-- 답변 습관 · 질문별 기록 -->
@@ -578,5 +578,22 @@ h2 small { font-size: 12px; font-weight: 500; color: #55536e }
   tr, .rp-q, .rp-kpi, .rp-box, .rp-top, .rp-todo li { break-inside: avoid }
   thead { display: table-header-group }
   .rp-q dl > * { break-inside: avoid }
+}
+
+/* 태블릿: A4 폭(210mm ≈ 794px)이 화면보다 넓으면 화면 폭에 맞춤 (인쇄는 그대로 A4) */
+@media screen and (min-width: 720px) and (max-width: 860px) {
+  .rp { width: auto; margin: 16px 12px 0; padding: 12mm 10mm }
+}
+@media screen and (max-width: 719px) {
+  .rp { width: auto; min-height: 0; margin: 10px 8px 0; padding: 14px; overflow-wrap: anywhere }
+  .rp-bar { justify-content: space-between; padding: 8px; gap: 6px }
+  .rp-hint { display: none } /* 휴대폰은 인쇄 안내를 빼고 버튼만 */
+  h2 { flex-wrap: wrap; row-gap: 2px }
+  h2 small { flex-basis: 100%; padding-left: 28px } /* 설명은 제목 아래 줄로 */
+  .rp-hd { align-items: stretch; flex-direction: column; gap: 8px }
+  .rp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rp-table-scroll { overflow-x: auto }
+  .rp-table-scroll > table { min-width: 480px }
+  .rp-top, .rp-two { grid-template-columns: minmax(0, 1fr) }
 }
 </style>

@@ -21,6 +21,7 @@ const routes = [
   { path: '/proposals/:id/ready', redirect: '/' },
   { path: '/proposals/:id/live/:sessionId', name: 'live-sim', meta: { t: '질의응답' }, component: () => import('./views/SimView.vue') },
   { path: '/proposals/:id/sim', name: 'sim', meta: { t: '질의응답' }, component: () => import('./views/SimView.vue') },
+  { path: '/proposals/:id/report/:sessionId', name: 'live-report', meta: { t: '결과 분석 중' }, component: () => import('./views/ReportGenView.vue') },
   { path: '/proposals/:id/report', name: 'report', meta: { t: '결과 분석 중' }, component: () => import('./views/ReportGenView.vue') },
   { path: '/sessions/:sessionId/report', name: 'server-report', meta: { t: '회차 보고서' }, component: () => import('./views/SessionReportView.vue') },
   { path: '/proposals/:id/sessions/:no', name: 'result', meta: { t: '결과' }, component: () => import('./views/ResultView.vue') },

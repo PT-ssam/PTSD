@@ -36,7 +36,7 @@
           <div class="ct"><b>RFP 평가 항목</b></div>
           <!-- 항목 | 득점 / 배점 | 가장 높은 지표 | 가장 낮은 지표 (그 항목 질문들에서 가장 높게 · 낮게 받은 지표와 점수).
                항목 이름은 굵지 않게, 숫자는 가운데. 빨강은 가장 낮은 것 하나씩만 (가장 많이 잃은 항목의 득점 · 가장 낮은 지표 점수) -->
-          <table v-if="itemBars.length" class="rs-it2">
+          <div v-if="itemBars.length" class="rs-item-scroll"><table class="rs-it2">
             <colgroup><col /><col style="width:92px" /><col style="width:96px" /><col style="width:96px" /></colgroup>
             <thead><tr><th>항목</th><th>득점 / 배점</th><th>가장 높은 지표</th><th>가장 낮은 지표</th></tr></thead>
             <tbody>
@@ -47,7 +47,7 @@
                 <td class="mt" :class="{ bad: it === lowestMin }">{{ METRICS[it.minI] }} {{ qs(it.min) }}</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
           <p v-else class="rs-empty">항목별 평가 데이터가 없습니다.</p>
         </section>
         <section class="card rs-c rs-jd">
@@ -283,6 +283,8 @@ watch(src, async (r) => {
   srcCtxBusy.value = false // 앞 근거의 요청이 아직 안 끝났어도 새로 연 창은 처음 상태로
   srcCtxFail.value = false
   if (!LIVE || !r?.live || !r.fileId || !r.elementId || !p.value?.id) return
+  // 예전 보고서의 'paragraph:N' 근거는 서버가 문맥을 찾지 못해 항상 404 → 요청하지 않고 근거 글만 보여 줌 (백엔드 요청 18번)
+  if (/^paragraph:/.test(r.elementId)) { if (!r.quote) srcCtxFail.value = true; return }
   srcCtxBusy.value = true
   try {
     const d = await projectApi.elementContext(p.value.id, r.fileId, r.elementId)
@@ -445,6 +447,7 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-lg span { display: inline-flex; align-items: center; gap: 5px }
 .rs-wk { margin-top: 12px }
 /* RFP 표도 카드 높이를 채움: 남는 높이를 줄마다 고르게 */
+.rs-item-scroll { flex: 1; min-width: 0 }
 .rs-c .rs-it2 { flex: 1; height: 100% }
 /* 지표 4개: 숫자 카드 2×2 */
 .rs-mc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
@@ -470,8 +473,8 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .chip-m.bad { background: var(--badBg); color: var(--bad) }
 .wkb .chip-m { background: var(--card) } /* 빨간 띠 안에서는 흰 칩 */
 /* RFP 항목: 배점 대비 득점 막대 */
-@media (max-width: 1200px) { .rs-cards { grid-template-columns: 210px minmax(0, 1fr) } .rs-jd { grid-column: 1 / -1 } .rs-jd ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); column-gap: 24px } }
-@media (max-width: 760px) { .rs-cards { grid-template-columns: 1fr } }
+@media (max-width: 1400px) { .rs-cards { grid-template-columns: 210px minmax(0, 1fr) } .rs-jd { grid-column: 1 / -1 } .rs-jd ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); column-gap: 24px } }
+@media (max-width: 900px) { .rs-cards { grid-template-columns: minmax(0, 1fr) } } /* 태블릿 세로: 점수 · RFP 표를 위아래로 (표 항목 이름이 세 줄로 꺾이지 않게) */
 /* 나머지 질문 줄: 칸 위치를 모든 줄에서 같게 */
 .qr { display: grid !important; grid-template-columns: 34px 84px minmax(0, 1fr) auto 30px 18px; /* 평가 항목 칩 · 재생 버튼은 빼고(재생은 펼치면 있음) 남는 폭은 질문 글에 */ align-items: center; column-gap: 10px }
 .qr .qi { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -536,4 +539,24 @@ const print = () => router.push(`/proposals/${p.value.id}/sessions/${s.value.no}
 .rs-sort { margin-left: auto; width: 140px; flex: none }
 .qrt { margin-left: 6px; vertical-align: -2px }
 .qrt.up { color: var(--ok) } .qrt.down { color: var(--bad) }
+
+@media screen and (max-width: 719px) {
+  .rs-top, .rs-cards { grid-template-columns: minmax(0, 1fr); gap: 10px }
+  /* 휴대폰: 1줄 번호 · 위원 · 북마크 · 펼치기 / 2줄 질문 글 / 3줄 지표 점수 칩 */
+  .qr { grid-template-columns: 30px minmax(0, 1fr) 30px 18px; gap: 6px }
+  .qr > * { min-width: 0 }
+  .qr > .qn { grid-column: 1; grid-row: 1 }
+  .qr > .qw { grid-column: 2; grid-row: 1 }
+  .qr > .bm, .qr > span:empty { grid-column: 3; grid-row: 1 }
+  .qr > .ex { grid-column: 4; grid-row: 1 }
+  .qr > p { grid-column: 1 / -1; grid-row: 2 }
+  .qr .qtx { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+  .qr.open .qtx { display: block; -webkit-line-clamp: none; line-clamp: none } /* 펼치면 두 줄 자르기 해제 (잘린 줄이 점수 칩 위로 겹쳐 보였음) */
+  .qr :deep(.sc4) { grid-column: 1 / -1; grid-row: 3; display: flex; flex-wrap: wrap; gap: 4px }
+  .qr :deep(.sc4 span) { min-width: 0; flex: 1 0 auto }
+  .qd { padding-left: 0 }
+  .qsh { flex-wrap: wrap }
+  .rs-item-scroll { overflow-x: auto }
+  .rs-it2 { min-width: 440px }
+}
 </style>

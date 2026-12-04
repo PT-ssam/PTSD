@@ -46,13 +46,10 @@ def build_temp_schema(dsn: str, schema: str) -> None:
         os.environ['PTSSAM_LAB_DB_PATH'] = f'{tmp}/lab.sqlite3'
         os.environ['PTSSAM_JOB_DB_PATH'] = f'{tmp}/jobs.sqlite3'
         from src.ai_eval import (account, ai_log, be_initial_drafts, be_jobs, be_registry, doc_store, document_jobs,
-                                 evaluation_jobs, jobs, judge_panels, judge_presets, lab_auth, lab_store, practice_quiz,
-                                 question_feedback, schedules, term_dictionary)
-        from src.ai_eval.session_store import SessionStore
-        from src.ai_eval.sqlite_store import LocalEvaluationStore
+                                 evaluation_jobs, jobs, lab_auth, lab_store, term_dictionary)
         openers = [lab_store._connect, lab_auth._db, account._db, ai_log.connect, be_registry._db, be_jobs._db,
-                   be_initial_drafts._ddb, evaluation_jobs._db, doc_store._db, jobs.JobStore()._connect, judge_panels._db,
-                   judge_presets._db, practice_quiz._db, question_feedback._db, schedules._db, term_dictionary._db]
+                   be_initial_drafts._ddb, evaluation_jobs._db, doc_store._db, jobs.JobStore()._connect,
+                   term_dictionary._db]
         for opener in openers:
             result = opener()
             if hasattr(result, '__enter__') and not hasattr(result, 'execute'):
@@ -63,8 +60,6 @@ def build_temp_schema(dsn: str, schema: str) -> None:
                 result.close()
         with document_jobs._db():
             pass
-        SessionStore(f'{tmp}/sessions.sqlite3')
-        LocalEvaluationStore(f'{tmp}/eval.sqlite3')
     dbconn.close_pool()
 
 

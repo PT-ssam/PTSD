@@ -81,6 +81,8 @@ export function useMockSimulation() {
     }
     next()
   }
+  // 마이크 버튼: 답변 중에 누르면 답변을 끝내고 다음으로
+  function finish() { if (answering.value && running()) next() }
   function end() {
     finished.value = true
     hush()
@@ -174,5 +176,5 @@ export function useMockSimulation() {
     removeEventListener('offline', offline); removeEventListener('online', online); removeEventListener('keydown', keys)
     removeEventListener('beforeunload', warnUnload)
   })
-  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn }
+  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish }
 }

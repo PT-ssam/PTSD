@@ -21,6 +21,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
+import { listWidth } from '../lib/listWidth'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -50,10 +51,11 @@ const summary = computed(() => {
 function toggle() {
   if (open.value) return (open.value = false)
   document.dispatchEvent(new Event('click'))
-  const r = btn.value.getBoundingClientRect()
+  // 폭: 가장 긴 세부분야 이름에 맞춰 넓어짐 (동그라미 · 여백 · 세로 스크롤 막대 몫 66px)
+  const { r, w, left } = listWidth(btn.value, opts.value.map((o) => o.t), { min: 170, extra: 66 })
   const h = Math.min(260, (opts.value.length + 1) * 34 + 12)
   const up = r.bottom + 4 + h > window.innerHeight - 8
-  pos.value = { left: r.left + 'px', width: Math.max(r.width, 170) + 'px', top: (up ? r.top - 4 - h : r.bottom + 4) + 'px', maxHeight: h + 'px' }
+  pos.value = { left: left + 'px', width: w + 'px', top: (up ? r.top - 4 - h : r.bottom + 4) + 'px', maxHeight: h + 'px' }
   open.value = true
 }
 
@@ -89,7 +91,8 @@ onBeforeUnmount(() => { document.removeEventListener('click', close); window.rem
 .sb-btn:hover, .sb-btn.on { border-color: var(--pri) }
 .sb-btn.on svg { transform: rotate(180deg) }
 .sb-list { position: fixed; z-index: 1000; overflow: auto; list-style: none; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4) }
-.sb-list li { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px; font-size: 13px; color: var(--ink); cursor: pointer; white-space: nowrap }
+.sb-list { overflow-x: hidden }
+.sb-list li { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px; font-size: 13px; line-height: 1.45; color: var(--ink); cursor: pointer; word-break: keep-all; overflow-wrap: anywhere } /* 가로 스크롤 없이: 폭은 목록이 넓어지고, 화면보다 길면 줄바꿈 */
 .sb-list li.all { border-bottom: 1px solid var(--line); margin-bottom: 3px; padding-bottom: 7px; font-weight: 700 }
 .sb-list li:hover { background: var(--seg) }
 .sb-list li.on { background: var(--chip); color: var(--chipT); font-weight: 700 }

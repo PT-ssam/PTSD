@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
 
-from src import ab_agents
 from src.ai_eval import agent_loop as A, agent_nodes as N, round_reports as RR, rounds
 from src.ai_eval import dbconn
 from src.ai_eval.bedrock_gateway import StructuredOutputError
@@ -290,42 +289,6 @@ class RoundIntegrationTest(T.RoundApiTest):
         (step, status, output), = self.flow_steps(rid)
         self.assertEqual((step, status, json.loads(output)['fallback_reason']),
                          ('followup_generation:agent', 'ERROR', 'invalid_output'))
-
-
-class HarnessTest(unittest.TestCase):
-    def setUp(self):
-        reset_gateway()
-
-    def test_harness_runs_on_a_fake_gateway(self):
-        T.FakeGateway.claim_plan = plan
-        cases = ab_agents.load_cases(ab_agents.DEFAULT_FIXTURES)
-        self.assertTrue({'followup', 'claim'} <= {case['kind'] for case in cases})
-
-        def script(payload):   # one search, then final
-            if payload['observations']:
-                return act('final')
-            if 'sentences' in payload:
-                return act('search_documents', payload['sentences'][0]['text'], '0', 'PROPOSAL')
-            return act('search_proposal_evidence', ' '.join(payload['missing_points']), source_type='PROPOSAL')
-        AgentGateway.actions = [script] * 50
-        with tempfile.TemporaryDirectory() as tmp:
-            result = ab_agents.run_ab(cases, AgentGateway(), out_dir=tmp, limits=FAST)
-            files = sorted(os.listdir(tmp))
-            self.assertEqual(len(files), 2)
-            markdown = open(os.path.join(tmp, [f for f in files if f.endswith('.md')][0]), encoding='utf-8').read()
-        self.assertIn('fallback', markdown)
-        for kind in ('followup', 'claim'):
-            off, on = result['summary'][kind]['off'], result['summary'][kind]['on']
-            self.assertEqual(off['schema_valid_rate'], 1.0)
-            self.assertEqual(on['schema_valid_rate'], 1.0)
-            self.assertEqual(on['fallback_rate'], 0.0)
-            self.assertGreater(on['tool_calls_mean'], 0)
-            self.assertEqual(off['tool_calls_mean'], 0)
-            self.assertIn('latency_ms_p50', on)
-        self.assertIn('duplicate_rate', result['summary']['followup']['on'])
-        self.assertIn('grounded_ratio', result['summary']['claim']['on'])
-        self.assertEqual(len(result['cases']), len(cases))
-        self.assertTrue(all({'off', 'on'} <= set(case) for case in result['cases']))
 
 
 def load_tests(loader, tests, pattern):

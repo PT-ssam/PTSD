@@ -4,6 +4,7 @@ import { TEMPLATES } from './templates.js'
 import { defaultPanel, deduplicatePresetLibrary, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
 import { legacyAvatarId, FACE_IDS } from './faces.js'
 import { canRetryFailure } from './failureDetail.js'
+import { restoredFile, applyUploadResult, rejectReservationRetry } from './files.js'
 import { LIVE } from './mode.js'
 import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
 import { prepView } from './prepProgress.js'
@@ -731,20 +732,19 @@ export async function projectFiles(id) {
   const out = Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, []]))
   for (const f of await projectApi.files(id)) {
     const k = KIND_OF[f.fileType]
-    if (k) out[k].push({ name: f.originalName, meta: fileMeta(f.originalName, f.fileSize), fileId: f.fileId, state: 'done' })
+    if (k) out[k].push({ ...restoredFile(f), lockedDuringRepair: f.lockedDuringRepair === true })
   }
   return out
 }
-const fileMeta = (name, size) => `${(name.split('.').pop() || '').toUpperCase()} · ${size >= 1048576 ? `${(size / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(size / 1024))}KB`}`
 // 파일 하나 올리기: item.state 를 up → done | fail 로 바꿈 (실패하면 item.upErr 에 서버 문구)
-export async function uploadItem(id, kind, item) {
+async function uploadItem(id, kind, item, rows, analysisAttempt) {
   item.state = 'up'
   item.upErr = null
   try {
-    const d = await projectApi.upload(id, FILE_TYPES[kind], item.file)
-    item.fileId = d.fileId
-    item.state = 'done'
+    const d = await projectApi.upload(id, FILE_TYPES[kind], item.file, item.fileId, analysisAttempt)
+    return applyUploadResult(rows, item, d)
   } catch (e) {
+    if (item.fileId != null && e.status === 409) return rejectReservationRetry(item)
     item.state = 'fail'
     item.upErr = uploadErrText(e)
   }
@@ -757,10 +757,10 @@ function uploadErrText(e) {
   return e.message
 }
 // 아직 안 올린 파일만 각각 올림(실패한 것은 다시). 서버가 같은 파일로 본 줄(같은 fileId)은 하나만 남김. 실패한 파일 목록을 돌려줌
-export async function uploadPending(id, files) {
+export async function uploadPending(id, files, analysisAttempt) {
   // 실제로 고른 파일(file 이 있는 줄)만 올림. 서버에서 불러온 줄 · 빈 자리는 건너뜀
   const todo = Object.entries(files).flatMap(([k, list]) => list.filter((f) => f.file && f.state !== 'done').map((f) => [k, f]))
-  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(id, k, f)))
+  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(id, k, f, files[k], analysisAttempt)))
   for (const k of Object.keys(files)) files[k] = files[k].filter((f, i, arr) => !f.fileId || arr.findIndex((g) => g.fileId === f.fileId) === i)
   return todo.filter((_, i) => !ok[i]).map(([, f]) => f)
 }
@@ -770,12 +770,45 @@ export const failText = (failed) => `파일 ${failed.length}개를 올리지 못
 export async function removeUploaded(id, fileId) {
   try { await projectApi.removeFile(id, fileId); return null } catch (e) { return e.message }
 }
-// 고른 파일이 모두 올라간 뒤 등록 완료. 성공하면 null, 실패하면 문구
-export async function completeProject(id) {
+export function applyReopenedUpload({ projectId, status, analysisAttempt }) {
+  const project = getProposal(projectId)
+  if (project && ['failed', 'nofiles'].includes(project.status) && project.analysisAttempt <= analysisAttempt) {
+    Object.assign(project, {
+      server: status, status: STATUS[status], analysisAttempt,
+      preparationProgress: null, personaQuestionsGenerating: false, prep: null, base: null,
+      homeRevision: (project.homeRevision ?? 0) + 1,
+    })
+  }
+  void loadProjects()
+}
+export async function repairProjectFiles(id, analysisAttempt, fileIds) {
+  const user = store.user
   try {
-    const { status } = await projectApi.complete(id)
+    const result = await projectApi.repairFiles(id, analysisAttempt, fileIds)
+    if (user !== store.user) return '로그인 상태가 바뀌었습니다.'
+    if (result?.projectId !== id || result.status !== 'UPLOADING' ||
+        result.analysisAttempt !== analysisAttempt + 1) {
+      return '자료 등록 상태를 확인할 수 없습니다. 다시 시도해 주세요.'
+    }
+    const current = getProposal(id)
+    if (current && (current.analysisAttempt > result.analysisAttempt ||
+        (current.analysisAttempt === result.analysisAttempt && current.server !== 'UPLOADING'))) {
+      return '분석 상태가 바뀌었습니다. 제안을 다시 열어 주세요.'
+    }
+    applyReopenedUpload(result)
+    return null
+  } catch (e) { return e.message }
+}
+// 고른 파일이 모두 올라간 뒤 등록 완료. 성공하면 null, 실패하면 문구
+export async function completeProject(id, analysisAttempt) {
+  try {
+    const current = getProposal(id)
+    if (current && current.analysisAttempt !== analysisAttempt) return '분석 회차가 바뀌었습니다. 제안을 다시 열어 주세요.'
+    // 창을 열 때 확인한 회차로만 제출한다. 최초 등록은 기존 호출을 그대로 쓴다.
+    const attempt = analysisAttempt > 1 ? analysisAttempt : undefined
+    const { status } = await projectApi.complete(id, attempt)
     const project = getProposal(id)
-    if (project) Object.assign(project, { server: status, status: STATUS[status] })
+    if (project?.analysisAttempt === analysisAttempt) Object.assign(project, { server: status, status: STATUS[status] })
     await loadProjects()
     return null
   } catch (e) { return e.message }
@@ -893,7 +926,8 @@ export const catCount = (id) => store.events.filter((e) => e.cat === id).length
 // ───────── 모드 · 회차
 // 회차 번호(no)는 제안 안에서 하나로 이어지는 기록 번호이고, 화면에는 모드별 회차(seq)를 보여 줍니다.
 export const modeSessions = (p, mode) => p.sessions.filter((s) => s.mode === mode)
-export const nextSeq = (p, mode) => modeSessions(p, mode).length + 1
+// 다음 회차 번호(모드별). 백엔드 연결 모드는 회차 목록 대신 제안 목록의 모드별 회차 수(sessionCounts)로 셈
+export const nextSeq = (p, mode) => (p.live ? (Number(p.sessionCounts?.[String(mode).toUpperCase()]) || 0) : modeSessions(p, mode).length) + 1
 export const sessLabel = (s) => `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차`
 export const nextNo = (p) => (p.live ? (p.sessionCount || 0) : (p.sessions.at(-1)?.no || 0)) + 1
 export const generating = (p) => p.sessions.find((s) => s.report < 100)

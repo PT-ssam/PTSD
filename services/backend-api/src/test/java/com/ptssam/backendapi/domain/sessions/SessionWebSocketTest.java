@@ -1,6 +1,9 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
+
 import com.ptssam.backendapi.support.TestHttp;
+import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler;
 import com.ptssam.backendapi.domain.sessions.websocket.SessionWebSocketHandler.SessionPrincipal;
@@ -78,7 +81,7 @@ import static org.mockito.Mockito.when;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.sql.init.data-locations=classpath:db/local/session-seed.sql,classpath:fixtures/session-personas.sql",
         "app.document-jobs.callback-token=test-ai-service",
-        "app.ws.resume-timeout=2s"
+        "app.ws.resume-timeout=2s", "app.ws.ai-connect-timeout=2s"
 })
 @ActiveProfiles({"local", "test"})
 @TestPropertySource("classpath:application-test.properties")
@@ -86,12 +89,14 @@ import static org.mockito.Mockito.when;
 class SessionWebSocketTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final AtomicBoolean HOLD_UPGRADE = new AtomicBoolean();
+    private static final AtomicReference<CompletableFuture<Void>> WATCH_AI_CLOSE = new AtomicReference<>();
     private static final String ORIGIN = "http://localhost:5173";
     private static final String PATH = "/api/ws/sessions/";
     private static final String AI_PATH = "/internal/ws/sessions";
     private static final String DISPATCH_TOKEN = "test-ai-dispatch";
     private static final String FE_EVENT = "{\"v\":1,\"type\":\"answer.finish\",\"data\":{}}";
-    private static final String AI_READY = "{\"v\":1,\"type\":\"stream.ready\",\"data\":{}}";
+    private static final String AI_READY = "{\"v\":1,\"type\":\"session.ready\",\"data\":{}}";
     private static final String AI_ACK = "{\"v\":1,\"type\":\"answer.ack\",\"data\":{}}";
     private static final String FE_END = "{\"v\":1,\"type\":\"session.end\",\"data\":{}}";
     private static final String AI_RECOVERED_END = """
@@ -123,6 +128,7 @@ class SessionWebSocketTest {
     private static DisposableServer ai;
 
     @Autowired DatabaseClient database;
+    @Autowired ProjectRepository projects;
     @Autowired ReactiveStringRedisTemplate redis;
     @Autowired JwtService jwtService;
     @MockitoSpyBean SessionService sessionService;
@@ -147,9 +153,13 @@ class SessionWebSocketTest {
                                     AI_AUTH_REJECTIONS.incrementAndGet();
                                     return response.status(401).send();
                                 })
+                        .route(request -> HOLD_UPGRADE.get() && AI_PATH.equals(request.uri()),
+                                (request, response) -> Mono.never())
                         .route(request -> REJECT_AI.get() && AI_PATH.equals(request.uri()),
                                 (request, response) -> response.status(503).send())
                         .ws(AI_PATH, (in, out) -> {
+                            var closed = WATCH_AI_CLOSE.getAndSet(null);
+                            if (closed != null) in.withConnection(channel -> channel.onDispose(() -> closed.complete(null)));
                             AI_CONNECTIONS.incrementAndGet();
                             var replies = in.receiveFrames().<WebSocketFrame>concatMap(frame -> {
                                     if (frame instanceof TextWebSocketFrame text) {
@@ -174,10 +184,10 @@ class SessionWebSocketTest {
                                                 return writeAiTerminalBatch(out, answers, batchWritten).then(Mono.empty());
                                             }
                                             return Flux.fromIterable(answers).map(TextWebSocketFrame::new);
+                                        } else if (text.text().contains("\"type\":\"session.start\"")) {
+                                            response = AI_ENDS_ON_START.get() ? AI_ENDED : AI_READY;
                                         } else {
-                                            response = AI_TEXT.size() == 1
-                                                    ? (AI_ENDS_ON_START.get() ? AI_ENDED : AI_READY)
-                                                    : (FE_END.equals(text.text()) ? AI_END_REPLY.get() : AI_ACK);
+                                            response = FE_END.equals(text.text()) ? AI_END_REPLY.get() : AI_ACK;
                                         }
                                         return Mono.just(new TextWebSocketFrame(response));
                                     } else if (frame instanceof BinaryWebSocketFrame binary) {
@@ -473,12 +483,197 @@ class SessionWebSocketTest {
             assertThat(sessionService.confirmResume(sessionId, userId, 0, second.token()).block(TIMEOUT)).isTrue();
             var saved = savedCheckpoint(sessionId);
             assertThat(sessionService.saveCheckpoint(sessionId, first.token(), "{\"wrong\":true}").block(TIMEOUT)).isFalse();
-            sessionService.releaseResume(sessionId, userId, first.token()).block(TIMEOUT);
+            sessionService.releaseResume(sessionId, userId, first.token(),
+                    new SessionDisconnectCheckpoint(1_805_000, "stale-turn")).block(TIMEOUT);
             assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
             assertThat(savedCheckpoint(sessionId)).isEqualTo(saved);
             sessionService.releaseResume(sessionId, userId, second.token()).block(TIMEOUT);
             assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @Test
+        @DisplayName("프로젝트 전환 중 시작·재개와 재개·재개 경합은 계정당 한 연결만 허용한다")
+        void switchesProjectsWithoutLosingPausedRounds() {
+            long a = pauseSession();
+            long user = ownerId();
+            long originalOwner = ownerId(2);
+            database.sql("UPDATE projects SET user_id = :user WHERE id = 2")
+                    .bind("user", user).fetch().rowsUpdated().block(TIMEOUT);
+            try {
+                long b = createSession(Map.of("projectId", 2), user);
+                var pending = sessionService.claimResume(a, user, 0).block(TIMEOUT);
+                authenticatedPost("/api/sessions/" + a + "/cancel", user)
+                        .exchange().expectStatus().isEqualTo(409);
+                assertThat(sessionService.start(b, user, 0).block(TIMEOUT)).isNull();
+                assertThat(sessionService.findConnectionConflict(b, user, 0).block(TIMEOUT).reason().name())
+                        .isEqualTo("OTHER_SESSION_IN_USE");
+                database.sql("UPDATE session_checkpoints SET resume_until = now() - interval '1 second' WHERE session_id = :id")
+                        .bind("id", a).fetch().rowsUpdated().block(TIMEOUT);
+                assertThat(sessionService.findConnectionConflict(b, user, 0).block(TIMEOUT)).isNull();
+                assertThat(sessionService.confirmResume(a, user, 0, pending.token()).block(TIMEOUT)).isFalse();
+                var startOrResume = Mono.zip(sessionService.start(b, user, 0).hasElement(),
+                        sessionService.claimResume(a, user, 0).singleOptional()).block(TIMEOUT);
+                assertThat(startOrResume.getT1()).isNotEqualTo(startOrResume.getT2().isPresent());
+                if (startOrResume.getT2().isPresent()) {
+                    var claim = startOrResume.getT2().get();
+                    assertThat(sessionService.findConnectionConflict(b, user, 0).block(TIMEOUT).sessionId())
+                            .isEqualTo(Long.toString(a));
+                    sessionService.releaseResume(a, user, claim.token()).block(TIMEOUT);
+                    assertThat(sessionService.start(b, user, 0).block(TIMEOUT)).isNotNull();
+                }
+                assertThat(serverCloseStatus(a)).isEqualTo(CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"));
+                assertThat(sessionService.claimResume(a, user, 0).block(TIMEOUT)).isNull();
+                http.get().uri("/api/sessions/{id}/connection-conflict", a)
+                        .headers(headers -> headers.setBearerAuth(jwtService.createAccessToken(user, 0)))
+                        .exchange().expectStatus().isOk().expectBody()
+                        .jsonPath("$.data.reason").isEqualTo("OTHER_SESSION_IN_USE")
+                        .jsonPath("$.data.projectId").isEqualTo("2")
+                        .jsonPath("$.data.sessionId").isEqualTo(Long.toString(b));
+                assertThat(sessionService.pause(b, user, 1, "{}").block(TIMEOUT)).isTrue();
+                long anotherB = createSession(Map.of("projectId", 2), user);
+                assertThat(sessionService.start(anotherB, user, 0).block(TIMEOUT)).isNull();
+                assertThat(sessionService.findConnectionConflict(anotherB, user, 0).block(TIMEOUT).reason().name())
+                        .isEqualTo("OTHER_SESSION_PAUSED");
+
+                var claims = Flux.merge(sessionService.claimResume(a, user, 0),
+                        sessionService.claimResume(b, user, 0)).collectList().block(TIMEOUT);
+                assertThat(claims).hasSize(1);
+                var winner = claims.getFirst();
+                long claimedId = Long.parseLong(winner.session().sessionId());
+                sessionService.releaseResume(claimedId, user, winner.token()).block(TIMEOUT);
+                AI_END_REPLY.set(AI_ENDED);
+                assertThat(exchangeLifecycle(a, AI_RESUMED, FE_END, "IN_PROGRESS"))
+                        .containsExactly(AI_RESUMED, AI_ENDED);
+                assertThat(evaluationJobCount(a).block(TIMEOUT)).isEqualTo(1L);
+                sessionService.cancel(b, user, 0).block(TIMEOUT);
+            } finally {
+                database.sql("UPDATE projects SET user_id = :user WHERE id = 2")
+                        .bind("user", originalOwner).fetch().rowsUpdated().block(TIMEOUT);
+            }
+        }
+
+        @Test
+        @DisplayName("프로젝트를 휴지통에 보내도 열린 WS가 끝날 때까지 다른 회차의 시작과 재개를 막는다")
+        void deletedProjectKeepsLiveConnectionClaim() {
+            long paused = pauseSession();
+            long user = ownerId();
+            long originalOwner = ownerId(2);
+            database.sql("UPDATE projects SET user_id = :user WHERE id = 2")
+                    .bind("user", user).fetch().rowsUpdated().block(TIMEOUT);
+            try {
+                long active = createSession(Map.of("projectId", 2), user);
+                var ready = new CompletableFuture<String>();
+                var socket = Mono.fromFuture(HttpClient.newHttpClient().newWebSocketBuilder().header("Origin", ORIGIN)
+                        .buildAsync(URI.create("ws://127.0.0.1:" + port + path(active, issueTicket(active))),
+                                new WebSocket.Listener() {
+                                    @Override
+                                    public CompletionStage<?> onText(WebSocket ws, CharSequence text, boolean last) {
+                                        ready.complete(text.toString());
+                                        ws.request(1);
+                                        return null;
+                                    }
+                                })).block(TIMEOUT);
+                long next = createSession();
+                try {
+                    assertThat(Mono.fromFuture(ready).block(TIMEOUT)).isEqualTo(AI_READY);
+                    assertThat(projects.softDelete(user, 2).block(TIMEOUT)).isEqualTo(1L);
+                    assertThat(status(active).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
+                    assertThat(serverCloseStatus(paused)).isEqualTo(CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"));
+                    sessionService.cancel(paused, user, 0).block(TIMEOUT);
+                    assertThat(serverCloseStatus(next)).isEqualTo(CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"));
+                    var conflict = sessionService.findConnectionConflict(next, user, 0).block(TIMEOUT);
+                    assertThat(conflict.reason().name()).isEqualTo("OTHER_SESSION_IN_USE");
+                    assertThat(conflict.sessionId()).isEqualTo(Long.toString(active));
+                } finally {
+                    socket.abort();
+                }
+                status(active).filter(value -> !value.equals("IN_PROGRESS"))
+                        .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))).block(TIMEOUT);
+                assertThat(sessionService.start(next, user, 0).block(TIMEOUT)).isNotNull();
+                sessionService.end(next).block(TIMEOUT);
+            } finally {
+                database.sql("UPDATE projects SET deleted_at = NULL, user_id = :owner WHERE id = 2")
+                        .bind("owner", originalOwner).fetch().rowsUpdated().block(TIMEOUT);
+            }
+        }
+
+        @Test
+        @DisplayName("활성 회차는 REST 취소를 거절하고 소유 WS 취소 확정 뒤에만 다음 회차가 시작된다")
+        void cancelsOnlyThroughOwningRelay() {
+            long a = createSession();
+            long b = createSession();
+            var ready = new CompletableFuture<String>();
+            var aiClosed = new CompletableFuture<Void>();
+            WATCH_AI_CLOSE.set(aiClosed);
+            var browserClosed = new CompletableFuture<Integer>();
+            var cancelled = new CompletableFuture<String>();
+            var rowLocked = Sinks.<Void>one();
+            var allowCancel = Sinks.<Void>one();
+            var socket = Mono.fromFuture(HttpClient.newHttpClient().newWebSocketBuilder().header("Origin", ORIGIN)
+                    .buildAsync(URI.create("ws://127.0.0.1:" + port + path(a, issueTicket(a))), new WebSocket.Listener() {
+                        public CompletionStage<?> onClose(WebSocket ws, int code, String reason) {
+                            browserClosed.complete(code);
+                            return null;
+                        }
+                        public CompletionStage<?> onText(WebSocket ws, CharSequence text, boolean last) {
+                            if (!ready.complete(text.toString())) cancelled.complete(text.toString());
+                            ws.request(1);
+                            return null;
+                        }
+                    })).block(TIMEOUT);
+            try {
+                assertThat(Mono.fromFuture(ready).block(TIMEOUT)).isEqualTo(AI_READY);
+                http.post().uri("/api/sessions/{id}/cancel", a)
+                        .headers(headers -> headers.setBearerAuth(jwtService.createAccessToken(ownerId(), 0)))
+                        .exchange().expectStatus().isForbidden().expectBody()
+                        .jsonPath("$.message").isEqualTo("CSRF 토큰이 없거나 유효하지 않습니다.");
+                authenticatedPost("/api/sessions/" + a + "/cancel", ownerId())
+                        .exchange().expectStatus().isEqualTo(409);
+                assertThat(serverCloseStatus(b)).isEqualTo(CloseStatus.POLICY_VIOLATION.withReason("SESSION_IN_USE"));
+                var unlock = TransactionalOperator.create(transactionManager).transactional(database.sql(
+                                "SELECT id FROM sessions WHERE id = :id FOR UPDATE").bind("id", a)
+                        .mapValue(Long.class).one().doOnNext(id -> rowLocked.tryEmitEmpty())
+                        .then(allowCancel.asMono())).toFuture();
+                rowLocked.asMono().block(TIMEOUT);
+                socket.sendText("{\"v\":1,\"type\":\"session.cancel\",\"data\":{}}", true).join();
+                Mono.fromFuture(aiClosed).block(TIMEOUT);
+                socket.sendBinary(ByteBuffer.wrap(new byte[]{7}), true).join();
+                socket.sendText(FE_EVENT, true).join();
+                assertThat(cancelled.isDone()).isFalse();
+                assertThat(status(a).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
+                assertThat(sessionService.findConnectionConflict(b, ownerId(), 0).block(TIMEOUT).sessionId())
+                        .isEqualTo(Long.toString(a));
+                allowCancel.tryEmitEmpty();
+                unlock.join();
+                assertThat(mapper.readTree(Mono.fromFuture(cancelled).block(TIMEOUT)).path("type").asString())
+                        .isEqualTo("session.cancelled");
+                assertThat(status(a).block(TIMEOUT)).isEqualTo("CANCELLED");
+                assertThat(evaluationJobCount(a).block(TIMEOUT)).isZero();
+                assertThat(AI_TEXT).noneMatch(frame -> frame.contains("session.cancel") || FE_EVENT.equals(frame));
+                assertThat(AI_AUDIO).isEmpty();
+                assertThat(Mono.fromFuture(browserClosed).block(TIMEOUT)).isEqualTo(1000);
+                AI_TEXT.clear();
+                assertThat(captureStartFrame(b, ownerId()).path("data").path("sessionId").asString())
+                        .isEqualTo(Long.toString(b));
+            } finally {
+                allowCancel.tryEmitEmpty();
+                socket.abort();
+            }
+        }
+
+        @Test
+        @DisplayName("복원 확인을 받은 소유 WS로 취소하면 체크포인트가 지워지고 평가 없이 끝난다")
+        void cancelsConfirmedResume() {
+            long a = pauseSession();
+            String cancel = "{\"v\":1,\"type\":\"session.cancel\",\"data\":{}}";
+            var frames = exchangeLifecycle(a, AI_RESUMED, cancel, "IN_PROGRESS");
+            assertThat(frames).hasSize(2);
+            assertThat(mapper.readTree(frames.getLast()).path("type").asString()).isEqualTo("session.cancelled");
+            assertThat(status(a).block(TIMEOUT)).isEqualTo("CANCELLED");
+            assertThat(database.sql("SELECT count(*) FROM session_checkpoints WHERE session_id=:id")
+                    .bind("id", a).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+            assertThat(evaluationJobCount(a).block(TIMEOUT)).isZero();
         }
 
         @Test
@@ -499,6 +694,9 @@ class SessionWebSocketTest {
                 assertThat(sessionService.confirmResume(sessionId, userId, 0, previous.token()).block(TIMEOUT))
                         .isFalse();
                 assertThat(sessionService.start(other, userId, 0).block(TIMEOUT)).isNotNull();
+                database.sql("UPDATE projects SET deleted_at = NULL WHERE id = 1").fetch().rowsUpdated().block(TIMEOUT);
+                assertThat(sessionService.confirmResume(sessionId, userId, 0, previous.token()).block(TIMEOUT))
+                        .isFalse();
                 sessionService.end(other).block(TIMEOUT);
                 assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("PAUSED");
             } finally {
@@ -670,11 +868,12 @@ class SessionWebSocketTest {
                     .containsEntry("session_status", "EVALUATING").containsEntry("ended", true);
         }
 
-        @ParameterizedTest(name = "AI가 종료 직후 닫는지 여부: {0}")
-        @ValueSource(booleans = {false, true})
+        @ParameterizedTest(name = "{0}, AI 즉시 종료: {1}")
+        @CsvSource({"QUESTIONS_EXHAUSTED, false", "QUESTIONS_EXHAUSTED, true", "TIME_LIMIT, false", "TIME_LIMIT, true"})
         @DisplayName("마지막 답변 후 자동 종료는 최종 이벤트와 평가 작업을 한 건만 만든다")
-        void queuesOneEvaluationAfterQuestionsExhausted(boolean closesAfterEnd) {
+        void queuesOneEvaluationAfterAutomaticEnd(String reason, boolean closesAfterEnd) {
             long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("QUESTIONS_EXHAUSTED", reason);
             var handlerCompleted = Sinks.<Void>one();
             doAnswer(invocation -> ((Mono<?>) invocation.callRealMethod()).then()
                     .doOnSuccess(ignored -> handlerCompleted.tryEmitEmpty())
@@ -683,10 +882,10 @@ class SessionWebSocketTest {
             var batchWritten = Sinks.<Void>one();
             AI_TERMINAL_BATCH_WRITTEN.set(batchWritten);
             AI_CLOSES_AFTER_END.set(closesAfterEnd);
-            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(AI_EXHAUSTED) : List.of(AI_EXHAUSTED, AI_EXHAUSTED));
+            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(ended) : List.of(ended, ended));
 
             assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
-                    .containsExactly(AI_READY, AI_EXHAUSTED);
+                    .containsExactly(AI_READY, ended);
             batchWritten.asMono().block(TIMEOUT);
             assertThat(AI_TEXT).contains(FE_EVENT).doesNotContain(FE_END);
             // usingWhen의 비동기 정리까지 끝나야 종료 작업의 재실행 여부를 판단할 수 있다.
@@ -745,6 +944,20 @@ class SessionWebSocketTest {
             String ended = AI_EXHAUSTED.replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns);
             AI_ANSWER_REPLIES.set(List.of(ended));
             AI_CLOSES_AFTER_END.set(true);
+
+            assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
+                    .containsExactly(AI_READY, ended);
+            assertEnded(sessionId);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @Test
+        @DisplayName("답변 없이 시간 초과 시 평가 없이 회차를 종료한다")
+        void endsEmptyTimeLimitWithoutEvaluation() {
+            long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("QUESTIONS_EXHAUSTED", "TIME_LIMIT")
+                    .replace("\"completedTurns\":1", "\"completedTurns\":0");
+            AI_ANSWER_REPLIES.set(List.of(ended, ended));
 
             assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
                     .containsExactly(AI_READY, ended);
@@ -823,10 +1036,10 @@ class SessionWebSocketTest {
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
         }
 
-        @ParameterizedTest
-        @ValueSource(strings = {"USER", "QUESTIONS_EXHAUSTED"})
-        @DisplayName("유실된 AI 종료를 재개 중 두 번 받아도 회차 평가 작업은 하나다")
-        void duplicateRecoveredEndQueuesOneJob(String reason) {
+        @ParameterizedTest(name = "{0}, 답변 수: {1}")
+        @CsvSource({"USER, 1", "QUESTIONS_EXHAUSTED, 1", "TIME_LIMIT, 1", "TIME_LIMIT, 0"})
+        @DisplayName("재개 중 유실된 종료를 복구하고 답변이 있을 때만 평가를 한 건 등록한다")
+        void duplicateRecoveredEndQueuesEvaluationOnlyWithAnswers(String reason, long completedTurns) {
             long sessionId = createSession();
             pausedFixtureId = sessionId;
             AI_END_REPLY.set(null);
@@ -845,7 +1058,8 @@ class SessionWebSocketTest {
                     .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25))).block(TIMEOUT))
                     .isEqualTo("PAUSED");
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
-            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId)).replace("USER", reason));
+            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId))
+                    .replace("USER", reason).replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns));
             var frames = new java.util.ArrayList<String>();
             new ReactorNettyWebSocketClient().execute(
                     URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
@@ -853,30 +1067,34 @@ class SessionWebSocketTest {
                     .block(TIMEOUT);
             assertThat(frames).hasSize(1);
             assertThat(mapper.readTree(frames.getFirst()).path("type").asString()).isEqualTo("session.ended");
-            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
-            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo(completedTurns == 0 ? "ENDED" : "EVALUATING");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(completedTurns == 0 ? 0 : 1);
         }
 
-        @Test
-        @DisplayName("질문 전달 후 TCP 단절 시 새 티켓으로 같은 회차와 질문을 복구한다")
-        void resumesCheckpointAfterTransportLoss() {
+        @ParameterizedTest(name = "단절 전 질문 송신: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("TCP 단절 시 체크포인트 이후 진행 시간과 질문 송신 여부를 함께 복구한다")
+        void resumesCheckpointAfterTransportLoss(boolean delivered) {
             long sessionId = createSession();
             pausedFixtureId = sessionId;
             String question = "{\"v\":1,\"type\":\"question.ask\",\"data\":{\"turnId\":\"turn-1\"}}";
             AI_ANSWER_REPLIES.set(List.of("""
-                    {"v":1,"type":"session.checkpoint","data":{"schemaVersion":1,"snapshot":{"currentTurnId":"turn-1"}}}""",
-                    question));
+                    {"v":1,"type":"session.checkpoint","data":{"schemaVersion":1,"snapshot":{"currentTurnId":"turn-1","elapsedSec":1799,"activeElapsedMs":1799950}}}""",
+                    delivered ? question : AI_ACK));
             var headers = new HttpHeaders();
             headers.setOrigin(ORIGIN);
             var tcp = new AtomicReference<reactor.netty.Connection>();
             var client = reactor.netty.http.client.HttpClient.create().doOnConnected(tcp::set);
+            var received = new java.util.ArrayList<String>();
             new ReactorNettyWebSocketClient(client).execute(
                     URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
                     socket -> socket.send(Mono.just(socket.textMessage(FE_EVENT)))
                             .thenMany(socket.receive().map(WebSocketMessage::getPayloadAsText))
-                            .take(2).collectList().doOnNext(frames -> {
-                                assertThat(frames).containsExactly(AI_READY, question);
-                                tcp.get().dispose();
+                            .concatMap(frame -> {
+                                received.add(frame);
+                                if (received.size() == 1) return Mono.empty();
+                                assertThat(received).containsExactly(AI_READY, delivered ? question : AI_ACK);
+                                return Mono.delay(Duration.ofMillis(100)).doOnNext(ignored -> tcp.get().dispose());
                             }).then()).block(TIMEOUT);
             assertThat(status(sessionId).filter("PAUSED"::equals)
                     .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25)))
@@ -888,7 +1106,11 @@ class SessionWebSocketTest {
                     .containsExactly(AI_RESUMED, AI_ENDED);
             var data = mapper.readTree(AI_TEXT.remove()).path("data");
             assertThat(data.path("sessionId").asString()).isEqualTo(String.valueOf(sessionId));
-            assertThat(data.path("checkpoint").path("snapshot").path("currentTurnId").asString()).isEqualTo("turn-1");
+            var snapshot = data.path("checkpoint").path("snapshot");
+            assertThat(snapshot.path("currentTurnId").asString()).isEqualTo("turn-1");
+            assertThat(snapshot.path("lastDeliveredTurnId").asString()).isEqualTo(delivered ? "turn-1" : "");
+            assertThat(snapshot.path("activeElapsedMs").asLong()).isGreaterThanOrEqualTo(1_800_000);
+            assertThat(snapshot.path("elapsedSec").asInt()).isEqualTo(1799);
         }
 
         @Test
@@ -940,7 +1162,7 @@ class SessionWebSocketTest {
         }
 
         @Test
-        @DisplayName("같은 모드의 두 시작이 경합하면 세션 ID 순서와 무관하게 번호가 겹치지 않는다")
+        @DisplayName("같은 계정의 두 시작이 경합하면 하나만 시작되고 종료 후 다음 번호를 받는다")
         void concurrentStartsAssignConsecutiveRoundNumbers() {
             long lowerId = createSession();
             long higherId = createSession();
@@ -967,12 +1189,14 @@ class SessionWebSocketTest {
                     .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(20))))
                     .doOnNext(waiting -> allowStart.tryEmitEmpty());
 
-            var starts = Mono.zip(startsFirst, startsSecond, releaseAfterContention).block(TIMEOUT);
+            var starts = Mono.zip(startsFirst, startsSecond.hasElement(), releaseAfterContention).block(TIMEOUT);
             assertThat(starts).isNotNull();
             assertThat(starts.getT1().sessionId()).isEqualTo(Long.toString(higherId));
-            assertThat(starts.getT2().sessionId()).isEqualTo(Long.toString(lowerId));
-            assertThat(starts.getT2().roundNo()).isEqualTo(starts.getT1().roundNo() + 1);
-            Mono.when(sessionService.end(higherId), sessionService.end(lowerId)).block(TIMEOUT);
+            assertThat(starts.getT2()).isFalse();
+            sessionService.end(higherId).block(TIMEOUT);
+            var next = sessionService.start(lowerId, userId, 0).block(TIMEOUT);
+            assertThat(next.roundNo()).isEqualTo(starts.getT1().roundNo() + 1);
+            sessionService.end(lowerId).block(TIMEOUT);
         }
 
         @Test
@@ -991,38 +1215,40 @@ class SessionWebSocketTest {
         }
 
         @Test
-        @DisplayName("AI가 연결을 거절하면 FE에 1011을 보내고 세션을 종료한다")
-        void endsSessionWhenAiRejectsConnection() {
+        @DisplayName("AI 핸드셰이크 거절 후 같은 회차의 새 티켓으로 시작한다")
+        void retriesSessionWhenAiRejectsConnection() {
             REJECT_AI.set(true);
             long sessionId = createSession();
 
-            assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
-            assertEnded(sessionId);
+            assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY"));
+            assertRetryable(sessionId);
+            REJECT_AI.set(false);
+            assertThat(captureStartFrame(sessionId, ownerId()).path("type").asString()).isEqualTo("session.start");
         }
 
         @Test
-        @DisplayName("AI가 잘못된 전송 토큰을 거절하면 시작 프레임 없이 중계와 회차를 종료한다")
+        @DisplayName("AI가 전송 토큰을 거절하면 시작 프레임 없이 READY를 복원한다")
         void rejectsAnIncorrectAiDispatchToken() {
             EXPECTED_AI_AUTH.set("Bearer different-test-token");
             long sessionId = createSession();
 
-            assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED"));
+            assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY"));
             assertThat(AI_AUTH_REJECTIONS.get()).isEqualTo(1);
             assertThat(REJECTED_AI_AUTH.get()).isEqualTo("Bearer " + DISPATCH_TOKEN);
             assertThat(AI_CONNECTIONS.get()).isZero();
             assertThat(AI_TEXT).isEmpty();
-            assertEnded(sessionId);
+            assertRetryable(sessionId);
         }
 
         @Test
-        @DisplayName("전송 토큰이 없으면 빈 Bearer 헤더를 보내지 않고 AI 인증 거절 시 회차를 종료한다")
+        @DisplayName("전송 토큰이 없으면 빈 Bearer 헤더를 보내지 않고 READY를 복원한다")
         void rejectsAnAbsentAiDispatchToken() {
             long sessionId = createSession();
             var browser = mock(WebSocketSession.class);
             var handshake = mock(HandshakeInfo.class);
             var principal = UsernamePasswordAuthenticationToken.authenticated(
                     new SessionPrincipal(sessionId, ownerId(), 0), null, List.of());
-            CloseStatus expectedClose = CloseStatus.SERVER_ERROR.withReason("STREAM_FAILED");
+            CloseStatus expectedClose = CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY");
             when(browser.getHandshakeInfo()).thenReturn(handshake);
             when(handshake.getPrincipal()).thenReturn(Mono.just(principal));
             when(browser.receive()).thenReturn(Flux.never());
@@ -1038,7 +1264,53 @@ class SessionWebSocketTest {
             assertThat(REJECTED_AI_AUTH.get()).isNull();
             assertThat(AI_CONNECTIONS.get()).isZero();
             assertThat(AI_TEXT).isEmpty();
-            assertEnded(sessionId);
+            assertRetryable(sessionId);
+        }
+
+        @Test
+        @DisplayName("AI TCP 접속 거절은 같은 회차를 READY로 되돌린다")
+        void retriesAfterTcpRefusal() throws Exception {
+            long sessionId = createSession();
+            int closedPort;
+            try (var reserved = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+                closedPort = reserved.getLocalPort();
+            }
+            var browser = mock(WebSocketSession.class);
+            var handshake = mock(HandshakeInfo.class);
+            var principal = UsernamePasswordAuthenticationToken.authenticated(
+                    new SessionPrincipal(sessionId, ownerId(), 0), null, List.of());
+            var retry = CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY");
+            when(browser.getHandshakeInfo()).thenReturn(handshake);
+            when(handshake.getPrincipal()).thenReturn(Mono.just(principal));
+            when(browser.receive()).thenReturn(Flux.never());
+            when(browser.isOpen()).thenReturn(true);
+            when(browser.close(retry)).thenReturn(Mono.empty());
+            new SessionWebSocketHandler(sessionService, mapper, URI.create("ws://127.0.0.1:" + closedPort + AI_PATH),
+                    DISPATCH_TOKEN).handle(browser).block(TIMEOUT);
+            verify(browser).close(retry);
+            assertRetryable(sessionId);
+        }
+
+        @Test
+        @DisplayName("AI가 HTTP 업그레이드에 응답하지 않아도 기한 내 같은 ID를 재시도할 수 있다")
+        void boundsStalledInitialUpgrade() {
+            long sessionId = createSession();
+            HOLD_UPGRADE.set(true);
+            try {
+                assertThat(serverCloseStatus(sessionId)).isEqualTo(CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY"));
+                assertThat(AI_TEXT).isEmpty();
+                assertRetryable(sessionId);
+            } finally {
+                HOLD_UPGRADE.set(false);
+            }
+            assertThat(captureStartFrame(sessionId, ownerId()).path("data").path("sessionId").asString())
+                    .isEqualTo(Long.toString(sessionId));
+        }
+
+        private void assertRetryable(long sessionId) {
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("READY");
+            assertThat(database.sql("SELECT started_at IS NULL FROM sessions WHERE id = :id")
+                    .bind("id", sessionId).mapValue(Boolean.class).one().block(TIMEOUT)).isTrue();
         }
 
         private CloseStatus serverCloseStatus(long sessionId) {

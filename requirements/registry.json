@@ -1,24 +1,24 @@
 {
   "schema_version": 1,
   "repository": "PT-ssam/PTSD",
-  "reviewed_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+  "reviewed_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
   "next_numbers": {
     "FR": {
       "01": 14,
-      "02": 25,
+      "02": 26,
       "03": 17,
       "04": 22,
-      "05": 23,
+      "05": 24,
       "06": 17,
-      "07": 13,
+      "07": 15,
       "08": 2
     },
     "NFR": {
       "02": 9,
-      "03": 6,
+      "03": 7,
       "05": 2,
       "06": 2,
-      "04": 2
+      "04": 3
     }
   },
   "requirements": [
@@ -227,18 +227,38 @@
       "kind": "FR",
       "group": "01",
       "name": "관리자 사용자 목록 조회",
-      "description": "관리자가 사용자 계정을 관리합니다.",
-      "implementation": "PoC 코드",
+      "description": "관리자가 서버의 사용자 계정 목록을 조회합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
-          "symbol": "list_users"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "listUsers"
+        },
+        {
+          "path": "services/frontend/src/views/AdminUsersView.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "Java 관리자 API와 실연동 화면 기준입니다. 임의 사용자 정보·상태 편집까지 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
+                "symbol": "list_users"
+              }
+            ],
+            "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
+            "description": "관리자가 사용자 계정을 관리합니다.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0110",
@@ -246,37 +266,78 @@
       "kind": "FR",
       "group": "01",
       "name": "관리자 사용자 등록",
-      "description": "관리자가 사용자 계정을 관리합니다.",
-      "implementation": "PoC 코드",
+      "description": "관리자가 이름·이메일·초기 비밀번호·권한으로 계정을 등록합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
-          "symbol": "add_user"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "createUser"
+        },
+        {
+          "path": "services/frontend/src/views/AdminUsersView.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "Java 관리자 API와 실연동 화면 기준입니다. 임의 사용자 정보·상태 편집까지 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
+                "symbol": "add_user"
+              }
+            ],
+            "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
+            "description": "관리자가 사용자 계정을 관리합니다.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0111",
       "id": "FR-0111",
       "kind": "FR",
       "group": "01",
-      "name": "관리자 사용자 정보·역할·상태 변경",
-      "description": "관리자가 사용자 계정을 관리합니다.",
-      "implementation": "PoC 코드",
+      "name": "사용자 권한 변경(관리자)",
+      "description": "관리자가 다른 사용자의 권한을 변경합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
-          "symbol": "update_user"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "updateRole"
+        },
+        {
+          "path": "services/frontend/src/views/AdminUsersView.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "Java 관리자 API와 실연동 화면 기준입니다. 임의 사용자 정보·상태 편집까지 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
+                "symbol": "update_user"
+              }
+            ],
+            "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
+            "name": "관리자 사용자 정보·역할·상태 변경",
+            "description": "관리자가 사용자 계정을 관리합니다.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0112",
@@ -284,23 +345,42 @@
       "kind": "FR",
       "group": "01",
       "name": "사용자 비밀번호 초기화(관리자)",
-      "description": "관리자가 사용자 계정을 관리합니다.",
-      "implementation": "PoC 코드",
+      "description": "관리자가 지정한 새 비밀번호로 사용자 비밀번호를 초기화합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
-          "symbol": "reset_password"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "resetPassword"
+        },
+        {
+          "path": "services/frontend/src/views/AdminUsersView.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "Java 관리자 API와 실연동 화면 기준입니다. 임의 사용자 정보·상태 편집까지 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "관리자 비밀번호 초기화"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
+                "symbol": "reset_password"
+              }
+            ],
+            "notes": "운영 Vue 관리자 경로는 LIVE 모드에서 차단됨.",
+            "description": "관리자가 사용자 계정을 관리합니다.",
+            "implementation": "PoC 코드"
           }
         }
       ]
@@ -311,18 +391,38 @@
       "kind": "FR",
       "group": "01",
       "name": "관리자 사용자 삭제",
-      "description": "시안의 사용자 목록에서 계정을 삭제합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "관리자가 사용자 계정을 삭제 처리합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "adminDeleteUser"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "deleteUser"
+        },
+        {
+          "path": "services/frontend/src/views/AdminUsersView.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "운영 API의 탈퇴와 구분.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "Java 관리자 API와 실연동 화면 기준입니다. 임의 사용자 정보·상태 편집까지 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "adminDeleteUser"
+              }
+            ],
+            "notes": "운영 API의 탈퇴와 구분.",
+            "description": "시안의 사용자 목록에서 계정을 삭제합니다.",
+            "implementation": "화면·로컬 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0201",
@@ -337,11 +437,29 @@
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
           "symbol": "create"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectService.java",
+          "symbol": "title"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "동일 사용자 내 활성 제안 이름은 앞뒤 공백 제거 후 중복을 제한합니다. 복구 시 이름 충돌도 거절합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
+                "symbol": "create"
+              }
+            ],
+            "notes": ""
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0202",
@@ -394,11 +512,29 @@
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
           "symbol": "update"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectService.java",
+          "symbol": "title"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "동일 사용자 내 활성 제안 이름은 앞뒤 공백 제거 후 중복을 제한합니다. 복구 시 이름 충돌도 거절합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
+                "symbol": "update"
+              }
+            ],
+            "notes": ""
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0205",
@@ -451,11 +587,29 @@
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
           "symbol": "restore"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectService.java",
+          "symbol": "title"
         }
       ],
-      "notes": "프론트 restoreProposal은 로컬 상태 처리.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "동일 사용자 내 활성 제안 이름은 앞뒤 공백 제거 후 중복을 제한합니다. 복구 시 이름 충돌도 거절합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
+                "symbol": "restore"
+              }
+            ],
+            "notes": "프론트 restoreProposal은 로컬 상태 처리."
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0208",
@@ -465,16 +619,24 @@
       "name": "제안 영구 삭제",
       "description": "휴지통의 제안을 영구 삭제합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
           "symbol": "purge"
         }
       ],
-      "notes": "운영 Java API에서 확인되지 않음.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: 운영 영구 삭제 API·화면이 없어 제출용 활성 목록에서 제외합니다. 로컬 휴지통 제거와 구분합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "운영 Java API에서 확인되지 않음."
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0209",
@@ -501,21 +663,21 @@
       "kind": "FR",
       "group": "02",
       "name": "일정 조회",
-      "description": "기간 내 일정을 조회합니다. Java 운영 API에서는 월별 내 제안 발표 예정일을 조회합니다.",
+      "description": "저장된 제안 발표일과 브라우저 개인 일정을 달력에서 조회합니다.",
       "implementation": "서버 API·연결 확인",
       "status": "active",
       "evidence": [
         {
-          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/calendar/CalendarController.java",
-          "symbol": "GET /calendar / months"
+          "path": "services/frontend/src/lib/calendarApi.js",
+          "symbol": "request"
         },
         {
-          "path": "services/frontend/src/lib/calendarApi.js",
-          "symbol": "request / loadAround"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/calendar/CalendarController.java",
+          "symbol": "calendar"
         }
       ],
-      "notes": "운영 월별 조회는 발표일에 한정됩니다. Vue calendarApi.request는 여전히 로컬 계산이며, 사용자 추가 일정의 서버 CRUD는 확인되지 않았습니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "운영 캘린더 API는 제안 발표 예정일을 제공합니다. 현재 화면은 불러온 제안과 브라우저 일정을 조합합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -531,6 +693,24 @@
               }
             ]
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/calendar/CalendarController.java",
+                "symbol": "GET /calendar / months"
+              },
+              {
+                "path": "services/frontend/src/lib/calendarApi.js",
+                "symbol": "request / loadAround"
+              }
+            ],
+            "notes": "운영 월별 조회는 발표일에 한정됩니다. Vue calendarApi.request는 여전히 로컬 계산이며, 사용자 추가 일정의 서버 CRUD는 확인되지 않았습니다.",
+            "description": "기간 내 일정을 조회합니다. Java 운영 API에서는 월별 내 제안 발표 예정일을 조회합니다."
+          }
         }
       ]
     },
@@ -541,17 +721,32 @@
       "group": "02",
       "name": "일정 등록",
       "description": "제안 연결·기간·시간·종일 여부를 지정합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "create_event"
+          "path": "services/frontend/src/lib/store.js",
+          "symbol": "addEvent"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "create_event"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0212",
@@ -560,17 +755,32 @@
       "group": "02",
       "name": "일정 수정",
       "description": "일정 내용을 수정합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "update_event"
+          "path": "services/frontend/src/lib/store.js",
+          "symbol": "updateEvent"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "update_event"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0213",
@@ -579,17 +789,32 @@
       "group": "02",
       "name": "일정 삭제",
       "description": "일정을 삭제합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "delete_event"
+          "path": "services/frontend/src/lib/store.js",
+          "symbol": "deleteEvent"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "delete_event"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0214",
@@ -598,17 +823,32 @@
       "group": "02",
       "name": "다가오는 일정 조회",
       "description": "다가오는 일정과 발표일을 조회합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+          "path": "services/frontend/src/views/CalendarView.vue",
           "symbol": "upcoming"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "upcoming"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0215",
@@ -655,17 +895,32 @@
       "group": "02",
       "name": "일정 분류 조회",
       "description": "일정 분류를 조회합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "list_categories"
+          "path": "services/frontend/src/lib/store.js",
+          "symbol": "catOf"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "list_categories"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0217",
@@ -674,17 +929,32 @@
       "group": "02",
       "name": "일정 분류 등록",
       "description": "분류 이름과 색을 등록합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "create_category"
+          "path": "services/frontend/src/lib/store.js",
+          "symbol": "addCat"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "create_category"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0218",
@@ -693,17 +963,32 @@
       "group": "02",
       "name": "일정 분류 수정",
       "description": "분류 정보를 수정합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "update_category"
+          "path": "services/frontend/src/views/CalendarView.vue",
+          "symbol": "renameCat"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "update_category"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0219",
@@ -712,17 +997,32 @@
       "group": "02",
       "name": "일정 분류 삭제",
       "description": "분류를 삭제합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "화면·로컬 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
-          "symbol": "delete_category"
+          "path": "services/frontend/src/lib/store.js",
+          "symbol": "removeCat"
         }
       ],
-      "notes": "운영 AI 앱에는 일정 라우터 미포함.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "브라우저 저장 상태를 사용하는 일정 기능입니다. 운영 서버에 일정·분류를 저장하는 API는 없습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/schedules.py",
+                "symbol": "delete_category"
+              }
+            ],
+            "notes": "운영 AI 앱에는 일정 라우터 미포함.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0220",
@@ -749,18 +1049,38 @@
       "kind": "FR",
       "group": "02",
       "name": "관리자 전체 제안 조회",
-      "description": "관리자가 제안 목록을 조회합니다.",
-      "implementation": "PoC 코드",
+      "description": "관리자가 전체 제안의 소유자·상태·파일 수·회차 수를 조회합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
-          "symbol": "list_projects"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "listProjects"
+        },
+        {
+          "path": "services/frontend/src/views/AdminDashboardView.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "Java 관리자 API와 실연동 화면 기준입니다. 임의 사용자 정보·상태 편집까지 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/lab_admin.py",
+                "symbol": "list_projects"
+              }
+            ],
+            "notes": "",
+            "description": "관리자가 제안 목록을 조회합니다.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0301",
@@ -768,18 +1088,37 @@
       "kind": "FR",
       "group": "03",
       "name": "자료 업로드",
-      "description": "문서 종류별 파일을 업로드합니다.",
+      "description": "RFP·제안서·참고자료는 각각 최대 5개, 예상 Q&A는 최대 1개를 업로드합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectFileController.java",
           "symbol": "upload"
+        },
+        {
+          "path": "services/frontend/src/lib/files.js",
+          "symbol": "SLOTS"
         }
       ],
-      "notes": "S3 활성화 및 UPLOADING 상태에 한함. 완료 후 문서 교체 정책 미정.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "등록 중 업로드만 제공합니다. 기존 초과 한도 자료의 완료 예외와 실패 예약 retryFileId 재시도는 별도 검증합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectFileController.java",
+                "symbol": "upload"
+              }
+            ],
+            "notes": "S3 활성화 및 UPLOADING 상태에 한함. 완료 후 문서 교체 정책 미정.",
+            "description": "문서 종류별 파일을 업로드합니다."
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0302",
@@ -820,15 +1159,15 @@
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
-          "symbol": "detail / listFiles"
+          "symbol": "listFiles"
         },
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "fromServer / analysisLabel"
+          "path": "services/frontend/src/lib/failureDetail.js",
+          "symbol": "canRetryFailure"
         }
       ],
-      "notes": "파일 단계별 완료 수·실패 상태·analysisAttempt를 조회하며, 최종 실패는 FAILED로 표시합니다. 실제 문서별 성공률은 미측정입니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "파일별 업로드·파싱 상태와 분석 실패 단계·재시도 가능 여부를 표시합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -848,6 +1187,23 @@
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "등록 자료·파싱 상태 조회"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
+                "symbol": "detail / listFiles"
+              },
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "fromServer / analysisLabel"
+              }
+            ],
+            "notes": "파일 단계별 완료 수·실패 상태·analysisAttempt를 조회하며, 최종 실패는 FAILED로 표시합니다. 실제 문서별 성공률은 미측정입니다."
           }
         }
       ]
@@ -885,21 +1241,21 @@
       "kind": "FR",
       "group": "03",
       "name": "문서 파싱",
-      "description": "문서에서 텍스트·표 등 구조화 자료를 추출합니다.",
+      "description": "문서의 텍스트·표·원문 위치를 추출하고 스캔 PDF는 설정에 따라 OCR로 처리합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/file_jobs/worker.py",
-          "symbol": "process / process_file"
+          "path": "services/ai-server/poc-realtime-qna/src/file_jobs/parser.py",
+          "symbol": "parse"
         },
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ptssam_parser/pdf_parser.py",
-          "symbol": "PDF 파싱 워커 수 결정"
+          "path": "services/ai-server/poc-realtime-qna/src/file_jobs/scan_ocr.py",
+          "symbol": "OCR"
         }
       ],
-      "notes": "PDF 파싱 워커 수가 컨테이너 CPU 할당량을 반영합니다. 형식별 실제 파싱 성공은 미검증입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "지원 형식과 실제 파서·OCR 설정은 구분합니다. 실패 페이지·표 추출 오류·시간 초과를 실패 상태로 전달합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -912,6 +1268,24 @@
                 "symbol": "file_jobs.api.router"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/file_jobs/worker.py",
+                "symbol": "process / process_file"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ptssam_parser/pdf_parser.py",
+                "symbol": "PDF 파싱 워커 수 결정"
+              }
+            ],
+            "notes": "PDF 파싱 워커 수가 컨테이너 CPU 할당량을 반영합니다. 형식별 실제 파싱 성공은 미검증입니다.",
+            "description": "문서에서 텍스트·표 등 구조화 자료를 추출합니다."
           }
         }
       ]
@@ -927,24 +1301,16 @@
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/file_jobs/semantic_chunks.py",
-          "symbol": "의미 단위 청킹"
+          "path": "services/ai-server/poc-realtime-qna/src/file_jobs/enrich.py",
+          "symbol": "embedding"
         },
         {
-          "path": "services/ai-server/poc-realtime-qna/src/file_jobs/embedding.py",
-          "symbol": "원격 임베딩·v3 part 산출물"
-        },
-        {
-          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/FileEmbeddingIndexer.java",
-          "symbol": "v3 part별 적재"
-        },
-        {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/embeddings.py",
-          "symbol": "remote_embedding_endpoint"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/FileChunkSearchService.java",
+          "symbol": "search"
         }
       ],
-      "notes": "v3 분할 산출물과 원격 임베딩을 지원합니다. dev는 로컬 임베딩 모델 로드를 금지하며 원격 설정 누락 시 오류로 중단합니다. 검색 품질·메모리 실측 검증은 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "운영 파일 작업에서 문서 청킹·임베딩과 BE 검색 적재를 연결합니다. 검색 정확도·실배포 성공을 자동 보장하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -958,6 +1324,31 @@
                 "symbol": "markUploadedAndEnqueueParsing"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/file_jobs/semantic_chunks.py",
+                "symbol": "의미 단위 청킹"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/file_jobs/embedding.py",
+                "symbol": "원격 임베딩·v3 part 산출물"
+              },
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/FileEmbeddingIndexer.java",
+                "symbol": "v3 part별 적재"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/embeddings.py",
+                "symbol": "remote_embedding_endpoint"
+              }
+            ],
+            "notes": "v3 분할 산출물과 원격 임베딩을 지원합니다. dev는 로컬 임베딩 모델 로드를 금지하며 원격 설정 누락 시 오류로 중단합니다. 검색 품질·메모리 실측 검증은 별도입니다."
           }
         }
       ]
@@ -1049,24 +1440,16 @@
       "status": "active",
       "evidence": [
         {
-          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
-          "symbol": "POST /project/{projectId}/retry"
-        },
-        {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectAnalysisRetryService.java",
-          "symbol": "retry / retryLocked"
+          "symbol": "retry"
         },
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "retryProposalAnalysis"
-        },
-        {
-          "path": "services/frontend/src/views/HomeView.vue",
-          "symbol": "retryFailed"
+          "path": "services/frontend/src/lib/failureDetail.js",
+          "symbol": "canRetryFailure"
         }
       ],
-      "notes": "실패 회차의 수동 재시도입니다. 성공한 자료의 자유 재분석·파일 교체 완료를 뜻하지 않습니다. 설정 비활성·적재 크기 초과 등에서는 거절됩니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "같은 분석 시도 번호와 실패 상태를 확인합니다. 실패 단계에 맞는 재시도만 허용하며 성공 자료의 임의 교체·재분석은 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -1090,6 +1473,31 @@
           "previous": {
             "name": "자료 분석 재시도"
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
+                "symbol": "POST /project/{projectId}/retry"
+              },
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectAnalysisRetryService.java",
+                "symbol": "retry / retryLocked"
+              },
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "retryProposalAnalysis"
+              },
+              {
+                "path": "services/frontend/src/views/HomeView.vue",
+                "symbol": "retryFailed"
+              }
+            ],
+            "notes": "실패 회차의 수동 재시도입니다. 성공한 자료의 자유 재분석·파일 교체 완료를 뜻하지 않습니다. 설정 비활성·적재 크기 초과 등에서는 거절됩니다."
+          }
         }
       ]
     },
@@ -1099,18 +1507,33 @@
       "kind": "FR",
       "group": "03",
       "name": "원문 자료 정보 조회",
-      "description": "분석에 사용한 문서 정보를 조회합니다.",
-      "implementation": "PoC 코드",
+      "description": "본인 제안에 등록된 파일의 이름·종류·상태 등 원문 자료 정보를 조회합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
-          "symbol": "documents"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectController.java",
+          "symbol": "listFiles"
         }
       ],
       "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
+                "symbol": "documents"
+              }
+            ],
+            "description": "분석에 사용한 문서 정보를 조회합니다.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0313",
@@ -1118,18 +1541,42 @@
       "kind": "FR",
       "group": "03",
       "name": "근거 위치·문맥 조회",
-      "description": "질문·평가의 근거 자료 위치와 문맥을 조회합니다.",
-      "implementation": "PoC 코드",
+      "description": "질문·보고서의 근거 요소와 앞뒤 문맥·표·원문 위치를 조회합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
-          "symbol": "evidence"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/controller/ProjectFileElementController.java",
+          "symbol": "get"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectFileElementService.java",
+          "symbol": "get"
+        },
+        {
+          "path": "services/frontend/src/views/ResultView.vue",
+          "symbol": "source"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "파일 소유권과 파싱본을 확인합니다. 실제 원본 파일 뷰어 전체를 제공하는 기능과 구분합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
+                "symbol": "evidence"
+              }
+            ],
+            "notes": "",
+            "description": "질문·평가의 근거 자료 위치와 문맥을 조회합니다.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0314",
@@ -1139,16 +1586,24 @@
       "name": "용어 사전 조회",
       "description": "제안별 용어 사전을 조회합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
           "symbol": "terms_list"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: 운영 앱에 용어 관리 REST가 노출되지 않아 활성 목록에서 제외합니다. 내부 자동 사전 생성과 구분합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0315",
@@ -1158,21 +1613,28 @@
       "name": "용어 등록",
       "description": "용어와 발음 등 보조 정보를 추가합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
           "symbol": "terms_add"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 운영 용어 수동 등록 API·화면이 없습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "용어 사전 등록"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -1185,21 +1647,28 @@
       "name": "등록 용어 삭제",
       "description": "등록한 용어를 삭제합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
           "symbol": "terms_delete"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 운영 용어 삭제 API·화면이 없습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "용어 사전 삭제"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -1288,18 +1757,32 @@
       "kind": "FR",
       "group": "04",
       "name": "제안별 세부 분야 조회",
-      "description": "제안별 설정 가능한 전문 분야를 조회합니다.",
+      "description": "제안의 대분야별 선택 가능한 기술 세부분야를 조회합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
-          "symbol": "listSpecialties"
+          "symbol": "persona-specialties"
         }
       ],
       "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+                "symbol": "listSpecialties"
+              }
+            ],
+            "description": "제안별 설정 가능한 전문 분야를 조회합니다."
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0405",
@@ -1326,25 +1809,21 @@
       "kind": "FR",
       "group": "04",
       "name": "심사위원 설정 수정",
-      "description": "기존 회차 구성을 보존하며 새 수정 구성을 만듭니다.",
+      "description": "분야·복수 세부분야·직책·성별·우호도와 개별 연결 자료를 변경한 새 심사위원 구성을 저장합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
           "path": "services/frontend/src/components/JudgeSetupModal.vue",
-          "symbol": "panel / save"
+          "symbol": "okLive"
         },
         {
-          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
-          "symbol": "회차 위원 설정의 attitude 전달"
-        },
-        {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_turns.py",
-          "symbol": "_attitudes"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+          "symbol": "persona-sets"
         }
       ],
-      "notes": "분야·직책·우호도 등 설정을 저장하며 회차의 우호도를 AI 질문·음성 연출에 전달합니다. 실제 생성 품질은 미검증입니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "기존 회차 구성은 보존합니다. 선택지·동일 위원 중복·연결 자료 버전 검증을 적용합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -1364,6 +1843,28 @@
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "개별 심사위원 수정"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/components/JudgeSetupModal.vue",
+                "symbol": "panel / save"
+              },
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
+                "symbol": "회차 위원 설정의 attitude 전달"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_turns.py",
+                "symbol": "_attitudes"
+              }
+            ],
+            "notes": "분야·직책·우호도 등 설정을 저장하며 회차의 우호도를 AI 질문·음성 연출에 전달합니다. 실제 생성 품질은 미검증입니다.",
+            "description": "기존 회차 구성을 보존하며 새 수정 구성을 만듭니다."
           }
         }
       ]
@@ -1418,17 +1919,34 @@
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
-          "symbol": "getSetStatus"
+          "symbol": "status"
+        },
+        {
+          "path": "services/frontend/src/lib/livePreparation.js",
+          "symbol": "progress"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "구성 전체의 준비 상태·생성 진행률과 실패 사유를 조회합니다. 시간 기반 화면 애니메이션을 서버 실측 진행률로 취급하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "구성 준비 상태 조회"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+                "symbol": "getSetStatus"
+              }
+            ],
+            "notes": ""
           }
         }
       ]
@@ -1495,21 +2013,28 @@
       "name": "심사위원 구성 이력 이름 변경",
       "description": "저장된 구성 이력의 이름을 수정합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/judge_panels.py",
           "symbol": "rename_history"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 기존 judge_panels.py 삭제; 운영 구성 이력 이름 수정 API가 없습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "구성 이력 이름 변경"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -1522,21 +2047,28 @@
       "name": "심사위원 구성 이력 삭제",
       "description": "선택 구성 이력을 삭제합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/judge_panels.py",
           "symbol": "delete_history"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 기존 judge_panels.py 삭제; 운영 구성 이력 삭제 API가 없습니다. 보관함 숨김과 구분합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "구성 이력 삭제"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -1549,21 +2081,28 @@
       "name": "로컬 심사위원 구성 이력 가져오기",
       "description": "로컬에 저장된 구성 이력을 가져옵니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/judge_panels.py",
           "symbol": "import_local"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 기존 judge_panels.py 삭제; 운영 로컬 이력 가져오기 경로가 없습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "로컬 구성 이력 가져오기"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -1574,18 +2113,42 @@
       "kind": "FR",
       "group": "04",
       "name": "공유 심사위원 구성 저장",
-      "description": "심사위원 구성을 공유 라이브러리에 저장합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "심사위원 구성을 서버 보관함에 저장하고 공유·공유 해제를 설정합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "saveToLibrary"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PresetController.java",
+          "symbol": "create"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/service/PresetService.java",
+          "symbol": "create"
+        },
+        {
+          "path": "services/frontend/src/components/PanelLibrary.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "브라우저 로컬 저장. 회사 사용자 간 서버 공유 미확인.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "보관 해제와 공유 해제는 서로 다릅니다. 타 사용자 구성의 소유권을 변경하거나 공유 원본을 영구 삭제하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "saveToLibrary"
+              }
+            ],
+            "notes": "브라우저 로컬 저장. 회사 사용자 간 서버 공유 미확인.",
+            "description": "심사위원 구성을 공유 라이브러리에 저장합니다.",
+            "implementation": "화면·로컬 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0416",
@@ -1593,23 +2156,46 @@
       "kind": "FR",
       "group": "04",
       "name": "내 심사위원 구성·공유 구성 조회",
-      "description": "라이브러리를 본인 구성과 다른 사용자 구성으로 나누어 표시합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "본인 보관 구성과 공개된 공유 구성을 서버에서 나누어 조회합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "libraryFor"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PresetController.java",
+          "symbol": "list"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/service/PresetService.java",
+          "symbol": "list"
+        },
+        {
+          "path": "services/frontend/src/components/PanelLibrary.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "목업 사용자 데이터에 기반.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "보관 해제와 공유 해제는 서로 다릅니다. 타 사용자 구성의 소유권을 변경하거나 공유 원본을 영구 삭제하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "내 구성·공유 구성 조회"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "libraryFor"
+              }
+            ],
+            "notes": "목업 사용자 데이터에 기반.",
+            "description": "라이브러리를 본인 구성과 다른 사용자 구성으로 나누어 표시합니다.",
+            "implementation": "화면·로컬 코드"
           }
         }
       ]
@@ -1620,23 +2206,46 @@
       "kind": "FR",
       "group": "04",
       "name": "공유 심사위원 구성 불러오기",
-      "description": "선택한 공유 구성을 제안에 복사해 사용합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "공유 구성을 불러와 현재 제안의 선택지를 검증하고 새 위원 구성으로 저장합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "libraryFor"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PresetController.java",
+          "symbol": "detail"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/service/PresetService.java",
+          "symbol": "detail"
+        },
+        {
+          "path": "services/frontend/src/components/PanelLibrary.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "PanelLibrary.vue 연결. 서버 공유 미확인.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "보관 해제와 공유 해제는 서로 다릅니다. 타 사용자 구성의 소유권을 변경하거나 공유 원본을 영구 삭제하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "공유 구성 불러오기"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "libraryFor"
+              }
+            ],
+            "notes": "PanelLibrary.vue 연결. 서버 공유 미확인.",
+            "description": "선택한 공유 구성을 제안에 복사해 사용합니다.",
+            "implementation": "화면·로컬 코드"
           }
         }
       ]
@@ -1646,24 +2255,48 @@
       "id": "FR-0418",
       "kind": "FR",
       "group": "04",
-      "name": "본인 공유 심사위원 구성 삭제",
-      "description": "본인이 저장한 라이브러리 구성을 삭제합니다.",
-      "implementation": "화면·로컬 코드",
+      "name": "내 심사위원 구성 보관 해제",
+      "description": "본인이 저장한 구성을 내 보관함에서 숨깁니다. 공유 중인 구성은 공유 목록에 남습니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "deleteFromLibrary"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PresetController.java",
+          "symbol": "hide"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/service/PresetService.java",
+          "symbol": "hide"
+        },
+        {
+          "path": "services/frontend/src/components/PanelLibrary.vue",
+          "symbol": "LIVE"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "보관 해제와 공유 해제는 서로 다릅니다. 타 사용자 구성의 소유권을 변경하거나 공유 원본을 영구 삭제하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "본인 공유 구성 삭제"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "deleteFromLibrary"
+              }
+            ],
+            "notes": "",
+            "name": "본인 공유 심사위원 구성 삭제",
+            "description": "본인이 저장한 라이브러리 구성을 삭제합니다.",
+            "implementation": "화면·로컬 코드"
           }
         }
       ]
@@ -1675,17 +2308,32 @@
       "group": "04",
       "name": "심사위원 구성 기본값 복원",
       "description": "최초 자동 구성으로 설정을 되돌립니다.",
-      "implementation": "화면·로컬 코드",
+      "implementation": "운영 화면·서버 연결 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/store.js",
-          "symbol": "autoPrep"
+          "path": "services/frontend/src/components/JudgeSetupModal.vue",
+          "symbol": "reset; okLive"
         }
       ],
-      "notes": "운영 저장 요청까지의 연계는 추가 확인.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "최초 자동 생성 구성을 편집 화면에 복원한 뒤 확인 시 운영 저장 경로로 반영합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/store.js",
+                "symbol": "autoPrep"
+              }
+            ],
+            "notes": "운영 저장 요청까지의 연계는 추가 확인.",
+            "implementation": "화면·로컬 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0420",
@@ -1796,8 +2444,8 @@
           "symbol": "_start / be_session_questions"
         }
       ],
-      "notes": "운영 회차는 BE 질문을 주입받아 사용합니다. 이미 답변으로 충족한 유사 질문을 건너뛰는 로직을 포함하며, 현장 경험 입력은 별도 PoC·목업 범위입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "준비 질문 우선순위와 회차 내 답변 판정·이전 회차 신호를 사용합니다. 사용자 질문 평가 저장이나 옛 field_hits 경로가 자동 연결된다고 보지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -1810,6 +2458,13 @@
                 "symbol": "apply_learning"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "운영 회차는 BE 질문을 주입받아 사용합니다. 이미 답변으로 충족한 유사 질문을 건너뛰는 로직을 포함하며, 현장 경험 입력은 별도 PoC·목업 범위입니다."
           }
         }
       ]
@@ -1861,25 +2516,21 @@
       "kind": "FR",
       "group": "05",
       "name": "연습·실전 모드 선택",
-      "description": "회차 진행 모드를 지정합니다.",
+      "description": "연습 모드와 실전 모드를 선택합니다. 실전은 구성한 위원 전원, 연습은 1명부터 참여합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
+          "symbol": "create"
+        },
+        {
           "path": "services/frontend/src/components/StartModal.vue",
-          "symbol": "회차 생성·장치 점검·실연동 진입"
-        },
-        {
-          "path": "services/frontend/src/lib/api.js",
-          "symbol": "sessions.mode"
-        },
-        {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "createLiveSession / connect"
+          "symbol": "mode"
         }
       ],
       "notes": "Vue 시작 화면에서 회차 생성 → 접속 티켓 → 운영 WebSocket 경로를 연결했습니다. 배포 환경 전체 성공 검증은 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -1893,6 +2544,27 @@
               }
             ]
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/components/StartModal.vue",
+                "symbol": "회차 생성·장치 점검·실연동 진입"
+              },
+              {
+                "path": "services/frontend/src/lib/api.js",
+                "symbol": "sessions.mode"
+              },
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "createLiveSession / connect"
+              }
+            ],
+            "description": "회차 진행 모드를 지정합니다."
+          }
         }
       ]
     },
@@ -1902,25 +2574,21 @@
       "kind": "FR",
       "group": "05",
       "name": "참여 심사위원 선택",
-      "description": "회차에 참여할 심사위원을 지정합니다.",
+      "description": "연습 회차의 참여 위원을 선택하고 질문·평가를 실제 참여 위원 범위로 제한합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/components/StartModal.vue",
-          "symbol": "회차 생성·장치 점검·실연동 진입"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
+          "symbol": "create"
         },
         {
-          "path": "services/frontend/src/lib/api.js",
-          "symbol": "sessions.participantPersonaIds"
-        },
-        {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "createLiveSession / connect"
+          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/round_reports.py",
+          "symbol": "aggregate"
         }
       ],
       "notes": "Vue 시작 화면에서 회차 생성 → 접속 티켓 → 운영 WebSocket 경로를 연결했습니다. 배포 환경 전체 성공 검증은 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -1933,6 +2601,27 @@
                 "symbol": "create"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/components/StartModal.vue",
+                "symbol": "회차 생성·장치 점검·실연동 진입"
+              },
+              {
+                "path": "services/frontend/src/lib/api.js",
+                "symbol": "sessions.participantPersonaIds"
+              },
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "createLiveSession / connect"
+              }
+            ],
+            "description": "회차에 참여할 심사위원을 지정합니다."
           }
         }
       ]
@@ -2030,20 +2719,16 @@
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
-          "symbol": "기본 TTS 엔진·synthesize_directed"
+          "path": "services/ai-server/poc-realtime-qna/src/voice_casting.py",
+          "symbol": "voice"
         },
         {
-          "path": "services/ai-server/poc-realtime-qna/src/elevenlabs_tts.py",
-          "symbol": "ElevenLabs 한국어 음성 합성"
-        },
-        {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "PcmPlayer"
+          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_audio.py",
+          "symbol": "TTS"
         }
       ],
-      "notes": "제공자 설정·키에 따라 ElevenLabs 또는 OpenAI TTS를 사용합니다. 선택 스피커 출력 코드가 있으며 지연 시간 목표 충족은 미검증입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "성별·나이대·우호도에 따른 음성 선택·연출과 실패 시 대체 음성을 사용합니다. 감정 강도는 질문 유형별로 제한합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2058,6 +2743,27 @@
               }
             ]
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
+                "symbol": "기본 TTS 엔진·synthesize_directed"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/elevenlabs_tts.py",
+                "symbol": "ElevenLabs 한국어 음성 합성"
+              },
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "PcmPlayer"
+              }
+            ],
+            "notes": "제공자 설정·키에 따라 ElevenLabs 또는 OpenAI TTS를 사용합니다. 선택 스피커 출력 코드가 있으며 지연 시간 목표 충족은 미검증입니다."
+          }
         }
       ]
     },
@@ -2067,25 +2773,21 @@
       "kind": "FR",
       "group": "05",
       "name": "사용자 음성 답변 수신·전사",
-      "description": "브라우저 마이크 음성을 서버에 보내 전사합니다. 설정에 따라 Deepgram Nova-3 스트리밍 전사를 사용합니다.",
+      "description": "마이크 음성을 실시간 전사하며 설정이 유효하면 보고서용 전체 답변 음성을 별도로 재전사합니다.",
       "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "MicStreamer"
-        },
-        {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/deepgram_stt.py",
-          "symbol": "스트리밍·REST 전사"
-        },
-        {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
-          "symbol": "stream_factory / _on_answer_text"
+          "symbol": "STT"
+        },
+        {
+          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_turns.py",
+          "symbol": "transcript"
         }
       ],
-      "notes": "Deepgram 스트리밍 실패 시 REST·SenseVoice 대체 경로가 있습니다. 마이크 사용 실패 시 글 답변 UI를 제공합니다. 실제 STT 정확도는 미검증입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "실시간 판정용 전사와 보고서용 최종 전사를 구분합니다. 후처리·대체 STT는 설정과 실패 조건에 따릅니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2099,6 +2801,28 @@
                 "symbol": "handle_audio"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "MicStreamer"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/deepgram_stt.py",
+                "symbol": "스트리밍·REST 전사"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
+                "symbol": "stream_factory / _on_answer_text"
+              }
+            ],
+            "notes": "Deepgram 스트리밍 실패 시 REST·SenseVoice 대체 경로가 있습니다. 마이크 사용 실패 시 글 답변 UI를 제공합니다. 실제 STT 정확도는 미검증입니다.",
+            "description": "브라우저 마이크 음성을 서버에 보내 전사합니다. 설정에 따라 Deepgram Nova-3 스트리밍 전사를 사용합니다."
           }
         }
       ]
@@ -2115,19 +2839,15 @@
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
-          "symbol": "음성 종료 감지·turn.end"
+          "symbol": "turn"
         },
         {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "createLiveSession"
-        },
-        {
-          "path": "services/frontend/src/lib/useLiveSimulation.js",
-          "symbol": "finish / endNow / toReport"
+          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/namo_turn.py",
+          "symbol": "Namo"
         }
       ],
-      "notes": "서버 음성 경로와 Vue 실연동 화면을 연결했습니다. 회차 종료 시 오디오 자원을 정리하고 보고서로 이동합니다. 전체 환경 실행 검증은 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "VAD와 Namo 전사 기반 턴 판단을 사용하며 설정·환경에 따라 Smart Turn 등을 대체 사용합니다. 무응답·최대 답변 시간 조건도 구분합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2140,6 +2860,27 @@
                 "symbol": "turn.end"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
+                "symbol": "음성 종료 감지·turn.end"
+              },
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "createLiveSession"
+              },
+              {
+                "path": "services/frontend/src/lib/useLiveSimulation.js",
+                "symbol": "finish / endNow / toReport"
+              }
+            ],
+            "notes": "서버 음성 경로와 Vue 실연동 화면을 연결했습니다. 회차 종료 시 오디오 자원을 정리하고 보고서로 이동합니다. 전체 환경 실행 검증은 별도입니다."
           }
         }
       ]
@@ -2155,20 +2896,16 @@
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
-          "symbol": "answer.finish"
+          "path": "services/frontend/src/views/SimView.vue",
+          "symbol": "finish"
         },
         {
           "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "createLiveSession"
-        },
-        {
-          "path": "services/frontend/src/lib/useLiveSimulation.js",
-          "symbol": "finish / endNow / toReport"
+          "symbol": "finishAnswer"
         }
       ],
-      "notes": "서버 음성 경로와 Vue 실연동 화면을 연결했습니다. 회차 종료 시 오디오 자원을 정리하고 보고서로 이동합니다. 전체 환경 실행 검증은 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "운영 화면에서 답변 중 마이크 버튼을 눌러 답변 종료를 요청합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2181,6 +2918,27 @@
                 "symbol": "answer.finish"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
+                "symbol": "answer.finish"
+              },
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "createLiveSession"
+              },
+              {
+                "path": "services/frontend/src/lib/useLiveSimulation.js",
+                "symbol": "finish / endNow / toReport"
+              }
+            ],
+            "notes": "서버 음성 경로와 Vue 실연동 화면을 연결했습니다. 회차 종료 시 오디오 자원을 정리하고 보고서로 이동합니다. 전체 환경 실행 검증은 별도입니다."
           }
         }
       ]
@@ -2208,8 +2966,8 @@
           "symbol": "finish / endNow / toReport"
         }
       ],
-      "notes": "서버 음성 경로와 Vue 실연동 화면을 연결했습니다. 회차 종료 시 오디오 자원을 정리하고 보고서로 이동합니다. 전체 환경 실행 검증은 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "정상 회차 종료와 진행 중 취소(FR-0523)는 구분합니다. 정상 종료 후 평가·보고서 생성 상태로 전환합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2222,6 +2980,13 @@
                 "symbol": "session.end"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "서버 음성 경로와 Vue 실연동 화면을 연결했습니다. 회차 종료 시 오디오 자원을 정리하고 보고서로 이동합니다. 전체 환경 실행 검증은 별도입니다."
           }
         }
       ]
@@ -2391,7 +3156,7 @@
       "name": "끼어들기 후 원질문 복귀",
       "description": "끼어들기 종료 후 원답변 계속·다음 진행을 선택합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/rounds.py",
@@ -2402,8 +3167,8 @@
           "symbol": "_answer"
         }
       ],
-      "notes": "원질문 복귀 선택은 PoC 기능입니다. 운영 음성 회차는 끼어들기 답변 후 원답변을 그 시점까지의 내용으로 판정하고 다음 질문으로 이동하므로, 원질문 계속 답변 선택까지 지원하는 것은 아닙니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "2026-12-04 제출 기준: 운영은 끼어들기 후 원답변 계속 여부를 선택하지 않고 판정 후 다음 질문으로 진행합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2417,6 +3182,13 @@
               }
             ]
           }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "원질문 복귀 선택은 PoC 기능입니다. 운영 음성 회차는 끼어들기 답변 후 원답변을 그 시점까지의 내용으로 판정하고 다음 질문으로 이동하므로, 원질문 계속 답변 선택까지 지원하는 것은 아닙니다."
+          }
         }
       ]
     },
@@ -2426,21 +3198,25 @@
       "kind": "FR",
       "group": "05",
       "name": "회차 일시정지",
-      "description": "시안 회차 진행을 잠시 멈춥니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "진행 중 회차를 서버 체크포인트와 함께 일시정지합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "pause / connect"
+          "path": "services/frontend/src/lib/useLiveSimulation.js",
+          "symbol": "pause"
         },
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
-          "symbol": "session.pause / session.resume → UNSUPPORTED_EVENT"
+          "path": "services/frontend/src/lib/liveSession.js",
+          "symbol": "connect; pause"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
+          "symbol": "session"
         }
       ],
-      "notes": "Vue·Java에 요청·재접속 코드가 있으나 AI 음성 계층은 pause/resume을 거절합니다. 운영 전체 경로는 미지원입니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "연결 단절·중복 접속과 재개 경합을 확인합니다. 이어하기 전 마이크 점검을 수행합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2461,6 +3237,25 @@
           "previous": {
             "name": "일시정지"
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "pause / connect"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
+                "symbol": "session.pause / session.resume → UNSUPPORTED_EVENT"
+              }
+            ],
+            "notes": "Vue·Java에 요청·재접속 코드가 있으나 AI 음성 계층은 pause/resume을 거절합니다. 운영 전체 경로는 미지원입니다.",
+            "description": "시안 회차 진행을 잠시 멈춥니다.",
+            "implementation": "화면·로컬 코드"
+          }
         }
       ]
     },
@@ -2470,21 +3265,25 @@
       "kind": "FR",
       "group": "05",
       "name": "회차 재개",
-      "description": "시안의 중단 회차를 재개합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "저장한 회차 체크포인트로 재접속하여 진행을 이어갑니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "pause / connect"
+          "path": "services/frontend/src/lib/useLiveSimulation.js",
+          "symbol": "resume"
         },
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
-          "symbol": "session.pause / session.resume → UNSUPPORTED_EVENT"
+          "path": "services/frontend/src/lib/liveSession.js",
+          "symbol": "connect; pause"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
+          "symbol": "session"
         }
       ],
-      "notes": "Vue·Java에 요청·재접속 코드가 있으나 AI 음성 계층은 pause/resume을 거절합니다. 운영 전체 경로는 미지원입니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "연결 단절·중복 접속과 재개 경합을 확인합니다. 이어하기 전 마이크 점검을 수행합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2505,6 +3304,25 @@
           "previous": {
             "name": "회차 재개·이어서 진행"
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "pause / connect"
+              },
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/session_audio.py",
+                "symbol": "session.pause / session.resume → UNSUPPORTED_EVENT"
+              }
+            ],
+            "notes": "Vue·Java에 요청·재접속 코드가 있으나 AI 음성 계층은 pause/resume을 거절합니다. 운영 전체 경로는 미지원입니다.",
+            "description": "시안의 중단 회차를 재개합니다.",
+            "implementation": "화면·로컬 코드"
+          }
         }
       ]
     },
@@ -2514,25 +3332,21 @@
       "kind": "FR",
       "group": "05",
       "name": "마이크 점검",
-      "description": "연습 전 입력 장치를 확인합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "시작·이어하기 전에 마이크 권한·장치 입력을 확인합니다.",
+      "implementation": "운영 화면·장치 연결 코드",
       "status": "active",
       "evidence": [
         {
           "path": "services/frontend/src/components/MicCheckModal.vue",
-          "symbol": "장치 선택·점검"
+          "symbol": "mic"
         },
         {
-          "path": "services/frontend/src/lib/audio.js",
-          "symbol": "captureMic / takeInput"
-        },
-        {
-          "path": "services/frontend/src/lib/liveSession.js",
-          "symbol": "openMic"
+          "path": "services/frontend/src/lib/useLiveSimulation.js",
+          "symbol": "recheckMic"
         }
       ],
-      "notes": "선택한 마이크 입력을 실연동 회차에 넘깁니다. 마이크 권한·장치 응답 실패 시 글 답변으로 전환합니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "실패하면 회차를 시작하지 않고 재점검·나가기를 안내합니다. 글 답변 자동 전환은 제공하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2546,6 +3360,29 @@
               }
             ]
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/components/MicCheckModal.vue",
+                "symbol": "장치 선택·점검"
+              },
+              {
+                "path": "services/frontend/src/lib/audio.js",
+                "symbol": "captureMic / takeInput"
+              },
+              {
+                "path": "services/frontend/src/lib/liveSession.js",
+                "symbol": "openMic"
+              }
+            ],
+            "notes": "선택한 마이크 입력을 실연동 회차에 넘깁니다. 마이크 권한·장치 응답 실패 시 글 답변으로 전환합니다.",
+            "description": "연습 전 입력 장치를 확인합니다.",
+            "implementation": "화면·로컬 코드"
+          }
         }
       ]
     },
@@ -2557,16 +3394,24 @@
       "name": "질문 목록·우선순위 조회",
       "description": "생성된 질문 풀을 조회합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/proposals.py",
           "symbol": "question_set_view"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: 질문 풀 조회 PoC REST는 운영 앱에서 노출하지 않습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0601",
@@ -2664,20 +3509,16 @@
       "status": "active",
       "evidence": [
         {
-          "path": "services/frontend/src/lib/api.js",
-          "symbol": "sessions.report"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/controller/SessionController.java",
+          "symbol": "report"
         },
         {
-          "path": "services/frontend/src/views/SessionReportView.vue",
-          "symbol": "server-report / 보고서 상태 조회"
-        },
-        {
-          "path": "services/frontend/src/lib/sessionReportData.js",
-          "symbol": "mapServerReport"
+          "path": "services/frontend/src/views/ReportGenView.vue",
+          "symbol": "check"
         }
       ],
-      "notes": "서버 보고서를 기존 A4 회차 보고서 화면에 통합했습니다. 빈 값·생성 중·실패를 구분하며 모의 데이터와 서버 데이터 경로를 분리합니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "서버 평가 상태·진행 정보를 조회하고 종료 후 대기 화면에서 결과를 확인합니다. 시간에 따라 95%까지 표시하는 대기 애니메이션과 실제 평가 진행률은 구분합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2690,6 +3531,27 @@
                 "symbol": "report"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/lib/api.js",
+                "symbol": "sessions.report"
+              },
+              {
+                "path": "services/frontend/src/views/SessionReportView.vue",
+                "symbol": "server-report / 보고서 상태 조회"
+              },
+              {
+                "path": "services/frontend/src/lib/sessionReportData.js",
+                "symbol": "mapServerReport"
+              }
+            ],
+            "notes": "서버 보고서를 기존 A4 회차 보고서 화면에 통합했습니다. 빈 값·생성 중·실패를 구분하며 모의 데이터와 서버 데이터 경로를 분리합니다."
           }
         }
       ]
@@ -2724,16 +3586,16 @@
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/evaluation.py",
-          "symbol": "aggregate_indicator_scores / expert_guard_enabled"
+          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/round_reports.py",
+          "symbol": "aggregate"
         },
         {
-          "path": "services/frontend/src/lib/sessionReportData.js",
-          "symbol": "mapServerReport"
+          "path": "services/frontend/src/views/SessionReportView.vue",
+          "symbol": "score"
         }
       ],
-      "notes": "집계는 3~4명 평균, 5명 이상 최고·최저 각 1개 제외를 적용합니다. 기본은 전문가 보호 off이며 3명 미만은 채점 실패입니다. 옵션 적용·최종 화면 값의 실행 검증은 별도입니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "해당 회차 실제 참여 위원을 기준으로 단순평균을 집계합니다. 최고·최저 제외 평균이 아닙니다. 정확성 N/A 조건은 별도 적용합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2754,6 +3616,23 @@
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "항목별 점수·심사위원별 평가"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/evaluation.py",
+                "symbol": "aggregate_indicator_scores / expert_guard_enabled"
+              },
+              {
+                "path": "services/frontend/src/lib/sessionReportData.js",
+                "symbol": "mapServerReport"
+              }
+            ],
+            "notes": "집계는 3~4명 평균, 5명 이상 최고·최저 각 1개 제외를 적용합니다. 기본은 전문가 보호 off이며 3명 미만은 채점 실패입니다. 옵션 적용·최종 화면 값의 실행 검증은 별도입니다."
           }
         }
       ]
@@ -2814,8 +3693,8 @@
           "symbol": "feedback / improvedAnswer"
         }
       ],
-      "notes": "서버의 개선 의견·개선 답변을 회차 보고서에 연결했습니다. 생성 품질 평가는 별도입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "답변별 짧은 피드백과 문서 근거를 연결합니다. 모델 생성 내용의 사실 정확성을 보증하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2828,6 +3707,13 @@
                 "symbol": "_coach_thread"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "서버의 개선 의견·개선 답변을 회차 보고서에 연결했습니다. 생성 품질 평가는 별도입니다."
           }
         }
       ]
@@ -2855,8 +3741,8 @@
           "symbol": "서버 누적 점수 조회"
         }
       ],
-      "notes": "회차 점수 추이·종합/연습/실전 구분·직전 대비 증감을 서버 데이터로 표시합니다. 분야·우호도·직책별 집계와 누적 RFP 준비도·반복 취약 질문·통합 개선 액션은 아직 미연동입니다.",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "notes": "저장된 회차 점수·질문 주제와 반복 취약 항목을 조회합니다. 회차가 없거나 미채점인 경우를 구분합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2870,6 +3756,13 @@
                 "symbol": "dashboard"
               }
             ]
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "회차 점수 추이·종합/연습/실전 구분·직전 대비 증감을 서버 데이터로 표시합니다. 분야·우호도·직책별 집계와 누적 RFP 준비도·반복 취약 질문·통합 개선 액션은 아직 미연동입니다."
           }
         }
       ]
@@ -2893,8 +3786,8 @@
           "symbol": "mapServerReport"
         }
       ],
-      "notes": "서버 보고서 데이터로 A4 인쇄·브라우저 PDF 저장 화면을 제공합니다. 별도 PDF 파일 생성 API는 아닙니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "운영 회차 보고서를 인쇄하고 브라우저 PDF 저장을 사용합니다. 서버 PDF 생성 기능은 아닙니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2914,6 +3807,13 @@
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "회차 보고서 인쇄·PDF 화면"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "서버 보고서 데이터로 A4 인쇄·브라우저 PDF 저장 화면을 제공합니다. 별도 PDF 파일 생성 API는 아닙니다."
           }
         }
       ]
@@ -2937,8 +3837,8 @@
           "symbol": "summarizeScores"
         }
       ],
-      "notes": "서버 회차 점수 기반 누적 보고서를 인쇄합니다. 상세 준비 계획·반복 취약 질문·통합 개선 액션 데이터는 미연동입니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "저장된 회차를 이용한 누적 보고서를 인쇄하고 브라우저 PDF 저장을 사용합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -2959,6 +3859,13 @@
           "previous": {
             "name": "누적 보고서 인쇄·PDF 화면"
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "서버 회차 점수 기반 누적 보고서를 인쇄합니다. 상세 준비 계획·반복 취약 질문·통합 개선 액션 데이터는 미연동입니다."
+          }
         }
       ]
     },
@@ -2969,17 +3876,36 @@
       "group": "06",
       "name": "질문 북마크",
       "description": "복기할 질문을 북마크·해제합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_feedback.py",
-          "symbol": "save_feedback"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/controller/SessionQuestionBookmarkController.java",
+          "symbol": "save; delete; list"
+        },
+        {
+          "path": "services/frontend/src/components/BookmarkList.vue",
+          "symbol": "bookmarks"
         }
       ],
-      "notes": "Vue 로컬 toggleMark 별도 존재.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "본인 회차 questionRef 기준 서버 저장·해제·조회와 대시보드 복기를 연결합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_feedback.py",
+                "symbol": "save_feedback"
+              }
+            ],
+            "notes": "Vue 로컬 toggleMark 별도 존재.",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0612",
@@ -2987,23 +3913,42 @@
       "kind": "FR",
       "group": "06",
       "name": "질문 유용성 피드백 등록",
-      "description": "질문에 대한 좋아요·별로예요 등 피드백을 저장합니다.",
-      "implementation": "PoC 코드",
+      "description": "회차 질문에 좋아요·별로예요를 저장·조회·변경·취소합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_feedback.py",
-          "symbol": "save_feedback"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/controller/SessionQuestionRatingController.java",
+          "symbol": "save; delete; list"
+        },
+        {
+          "path": "services/frontend/src/views/ResultView.vue",
+          "symbol": "saveRating"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "선택 이유 입력은 제공하지 않습니다. 저장값이 다음 회차 출제에 자동 반영된다는 의미는 아닙니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "질문 유용성 피드백"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_feedback.py",
+                "symbol": "save_feedback"
+              }
+            ],
+            "notes": "",
+            "description": "질문에 대한 좋아요·별로예요 등 피드백을 저장합니다.",
+            "implementation": "PoC 코드"
           }
         }
       ]
@@ -3016,16 +3961,24 @@
       "name": "질문 피드백 반영",
       "description": "이전 피드백을 다음 회차 질문 처리에 반영합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_feedback.py",
           "symbol": "next_round_actions"
         }
       ],
-      "notes": "운영 사용자 입력 경로 연계 미확인.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: 기존 question_feedback.py 삭제; 운영 질문 평가 저장과 다음 회차 자동 출제 반영은 별개이며 후자 연결이 없습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "운영 사용자 입력 경로 연계 미확인."
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0614",
@@ -3034,17 +3987,36 @@
       "group": "06",
       "name": "답변 음성 재생",
       "description": "회차 답변의 저장 음성을 조회합니다.",
-      "implementation": "PoC 코드",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
-          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/rounds.py",
-          "symbol": "/api/rounds/{round_id}/turns/{turn_id}/audio"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/controller/SessionController.java",
+          "symbol": "turnAudio"
+        },
+        {
+          "path": "services/ai-server/poc-realtime-qna/src/ai_eval/turn_audio.py",
+          "symbol": "audio"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "회차·턴별 소유권 확인 후 저장된 WAV를 조회·재생합니다. 미완료·손상 녹음은 재생 길이에서 제외합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/ai-server/poc-realtime-qna/src/ai_eval/rounds.py",
+                "symbol": "/api/rounds/{round_id}/turns/{turn_id}/audio"
+              }
+            ],
+            "notes": "",
+            "implementation": "PoC 코드"
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0615",
@@ -3054,16 +4026,24 @@
       "name": "개인 회차 삭제",
       "description": "회차를 삭제 처리합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/rounds.py",
           "symbol": "/api/rounds/{round_id}"
         }
       ],
-      "notes": "보존 대상·삭제 범위는 함수 정책과 별도 요구사항 대조 필요.",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: 운영 개인 회차 삭제 API·화면이 없습니다. 회차 취소와 구분합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "보존 대상·삭제 범위는 함수 정책과 별도 요구사항 대조 필요."
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0616",
@@ -3073,16 +4053,24 @@
       "name": "삭제 회차 복구",
       "description": "로컬 휴지통의 회차를 복구합니다.",
       "implementation": "화면·로컬 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/frontend/src/lib/store.js",
           "symbol": "restoreTrashSession"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: restoreTrashSession 제거; 운영 삭제 회차 복구 경로가 없습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0701",
@@ -3090,21 +4078,21 @@
       "kind": "FR",
       "group": "07",
       "name": "현장 질문 등록",
-      "description": "현장에서 받은 질문·답변을 분야별 현장 데이터로 등록합니다. 목업에서는 보유 자료·배경·파일 정보 입력도 제공합니다.",
-      "implementation": "운영 경로 코드·목업",
+      "description": "본인 제안 출처와 분야별 현장 질문·답변·배경 및 제안 결과를 등록합니다.",
+      "implementation": "운영 경로 코드",
       "status": "active",
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
-          "symbol": "POST /field-data / create"
+          "symbol": "create"
         },
         {
           "path": "services/frontend/src/views/FieldDataView.vue",
           "symbol": "save"
         }
       ],
-      "notes": "질문·답변 등록은 서버 API와 연결돼 있습니다. 목업의 파일 원본 업로드·자동 추출·회사 전체 공유까지 구현됐다는 의미는 아닙니다.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "파일 원본 업로드·자동 추출·회사 전체 자료 공유를 포함하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
@@ -3143,6 +4131,25 @@
             "notes": "현장데이터 화면은 목업 모드에서만 제공하며 브라우저에 저장합니다. 파일 원본 업로드·실제 자동 추출·회사 공유·AI 질문 방식 반영은 구현 완료로 보지 않습니다.",
             "implementation": "PoC·화면·로컬 코드"
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+                "symbol": "POST /field-data / create"
+              },
+              {
+                "path": "services/frontend/src/views/FieldDataView.vue",
+                "symbol": "save"
+              }
+            ],
+            "notes": "질문·답변 등록은 서버 API와 연결돼 있습니다. 목업의 파일 원본 업로드·자동 추출·회사 전체 공유까지 구현됐다는 의미는 아닙니다.",
+            "description": "현장에서 받은 질문·답변을 분야별 현장 데이터로 등록합니다. 목업에서는 보유 자료·배경·파일 정보 입력도 제공합니다.",
+            "implementation": "운영 경로 코드·목업"
+          }
         }
       ]
     },
@@ -3154,21 +4161,28 @@
       "name": "현장 질문·기존 질문 연결",
       "description": "임베딩 유사도로 가장 가까운 질문과 연결합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_set.py",
           "symbol": "record_field_feedback"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 옛 field-feedback PoC REST는 운영 앱에서 노출하지 않습니다. 현재 현장 Q&A 검색과 구분합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "기존 질문과 현장 질문 매칭"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -3181,21 +4195,28 @@
       "name": "질문별 현장 적중 횟수·신뢰도 갱신",
       "description": "매칭된 질문의 field_hits를 누적하고 신뢰도에 반영합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_set.py",
           "symbol": "confidence"
         }
       ],
-      "notes": "",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 운영 현장 등록은 옛 field_hits 누적 경로와 연결되지 않습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "현장 적중 횟수·신뢰도 반영"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
           }
         }
       ]
@@ -3208,16 +4229,24 @@
       "name": "현장 경험 기반 질문 우선순위 반영",
       "description": "현장 적중 신호를 다음 질문 우선순위 계산에 활용합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_set.py",
           "symbol": "priority_score"
         }
       ],
-      "notes": "",
-      "source_commit": "24d3242124c9f132666a6cdbe475a6449aaf6820",
-      "history": []
+      "notes": "2026-12-04 제출 기준: 옛 field_hits 기반 신호를 현장 등록이 갱신하지 않아 독립 운영 기능으로 기재하지 않습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": ""
+          }
+        }
+      ]
     },
     {
       "key": "baseline.fr.0705",
@@ -3227,21 +4256,28 @@
       "name": "미연결 현장 질문 저장",
       "description": "기존 풀과 매칭되지 않은 현장 질문도 저장합니다.",
       "implementation": "PoC 코드",
-      "status": "active",
+      "status": "retired",
       "evidence": [
         {
           "path": "services/ai-server/poc-realtime-qna/src/ai_eval/question_set.py",
           "symbol": "record_field_feedback"
         }
       ],
-      "notes": "다음 분석용 보존. 전사 공유·개별 위원 성향 학습은 미확인.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "2026-12-04 제출 기준: 옛 미매칭 질문 보존 경로는 운영 앱에서 노출하지 않습니다. 현재 일반 현장 등록과 중복 기재하지 않습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "미매칭 현장 질문 보존"
+          }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "다음 분석용 보존. 전사 공유·개별 위원 성향 학습은 미확인."
           }
         }
       ]
@@ -3506,23 +4542,41 @@
       "kind": "NFR",
       "group": "06",
       "name": "업로드 파일 형식·내용·크기 제한",
-      "description": "문서 형식과 내용·크기 조건을 검사합니다.",
+      "description": "지원 형식·파일 내용·파일별 최대 400MB와 문서 종류별 개수 제한을 검사합니다.",
       "implementation": "코드 확인",
       "status": "active",
       "evidence": [
         {
-          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/DocumentFileInspector.java",
-          "symbol": "inspect"
+          "path": "services/frontend/src/lib/files.js",
+          "symbol": "SLOTS; MAX_MB; check"
+        },
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectFileService.java",
+          "symbol": "upload"
         }
       ],
-      "notes": "지원 형식·용량의 최종 명세는 설정값과 DocumentFormat 대조 필요.",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "notes": "RFP·제안서·참고자료 각 5개, 예상 Q&A 1개입니다. 빈 파일·암호 PDF·재시도 예약 불일치와 기존 초과 한도 자료의 완료 예외를 구분합니다.",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "update",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
           "previous": {
             "name": "업로드 형식·파일 검사"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/DocumentFileInspector.java",
+                "symbol": "inspect"
+              }
+            ],
+            "notes": "지원 형식·용량의 최종 명세는 설정값과 DocumentFormat 대조 필요.",
+            "description": "문서 형식과 내용·크기 조건을 검사합니다."
           }
         }
       ]
@@ -3667,14 +4721,21 @@
           "symbol": "_on_answer_text"
         }
       ],
-      "notes": "기존 개발용 answer.text가 Vue 실연동 화면의 마이크 실패 대체 경로로 연결되어 제품 기능으로 등록합니다.",
+      "notes": "2026-12-04 제출 기준: answer.text 시험용 코드는 남지만 운영 화면의 글 답변 입력 UI는 제거됐습니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
       "id": "FR-0522",
-      "status": "active",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "status": "retired",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
           "commit": "e9631779d1819ca093ae7f4e354396a5eeba5315"
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "기존 개발용 answer.text가 Vue 실연동 화면의 마이크 실패 대체 경로로 연결되어 제품 기능으로 등록합니다."
+          }
         }
       ]
     },
@@ -3683,22 +4744,22 @@
       "group": "07",
       "key": "field-data.list-detail",
       "name": "현장 데이터 목록·상세 조회",
-      "description": "보유 현장 자료의 목록과 질문·답변·배경·파일 정보 및 로컬 연결 상태를 조회합니다.",
+      "description": "본인 현장 데이터의 목록과 질문·답변·분야·배경·제안 결과를 조회합니다.",
       "implementation": "운영 경로 코드",
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
-          "symbol": "GET /field-data / GET /field-data/{id}"
+          "symbol": "list; find"
         },
         {
           "path": "services/frontend/src/views/FieldDataView.vue",
-          "symbol": "loadList / fieldData.detail"
+          "symbol": "load"
         }
       ],
-      "notes": "본인 현장 데이터 목록·상세의 서버 API와 화면이 연결돼 있습니다. 회사 전체 사용자 간 공유와는 구분합니다.",
+      "notes": "목업 파일 정보·공통 연결 상태를 서버 제공 범위에 포함하지 않습니다.",
       "id": "FR-0706",
       "status": "active",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
@@ -3717,6 +4778,24 @@
             "notes": "목업 모드·브라우저 저장 기능입니다. 운영 모드에서는 현장데이터 화면/연결을 제한하며, 서버 저장·회사 공유·AI 질문 반영은 미구현입니다.",
             "implementation": "화면·로컬 코드"
           }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+                "symbol": "GET /field-data / GET /field-data/{id}"
+              },
+              {
+                "path": "services/frontend/src/views/FieldDataView.vue",
+                "symbol": "loadList / fieldData.detail"
+              }
+            ],
+            "notes": "본인 현장 데이터 목록·상세의 서버 API와 화면이 연결돼 있습니다. 회사 전체 사용자 간 공유와는 구분합니다.",
+            "description": "보유 현장 자료의 목록과 질문·답변·배경·파일 정보 및 로컬 연결 상태를 조회합니다."
+          }
         }
       ]
     },
@@ -3725,26 +4804,45 @@
       "group": "07",
       "key": "field-data.update",
       "name": "현장 데이터 수정",
-      "description": "보유 현장 자료의 제목·발주처·연도·결과와 질문·답변·배경·파일 정보를 수정합니다.",
-      "implementation": "화면·로컬 코드",
+      "description": "현장 데이터 제목·제안 결과를 수정하고 Q&A를 추가·수정·삭제합니다.",
+      "implementation": "운영 경로 코드",
       "evidence": [
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+          "symbol": "update; addQuestion; updateQuestion; deleteQuestion"
+        },
         {
           "path": "services/frontend/src/views/FieldDataView.vue",
           "symbol": "save"
-        },
-        {
-          "path": "services/frontend/src/components/FieldDataModal.vue",
-          "symbol": "기존 항목 편집"
         }
       ],
-      "notes": "목업 모드·브라우저 저장 기능입니다. 운영 모드에서는 현장데이터 화면/연결을 제한하며, 서버 저장·회사 공유·AI 질문 반영은 미구현입니다.",
+      "notes": "질문·분야 변경 시 버전과 검색 임베딩을 갱신합니다. 임의 파일·발주처·연도 편집까지 포함하지 않습니다.",
       "id": "FR-0707",
       "status": "active",
-      "source_commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
           "commit": "e9631779d1819ca093ae7f4e354396a5eeba5315"
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/views/FieldDataView.vue",
+                "symbol": "save"
+              },
+              {
+                "path": "services/frontend/src/components/FieldDataModal.vue",
+                "symbol": "기존 항목 편집"
+              }
+            ],
+            "notes": "목업 모드·브라우저 저장 기능입니다. 운영 모드에서는 현장데이터 화면/연결을 제한하며, 서버 저장·회사 공유·AI 질문 반영은 미구현입니다.",
+            "description": "보유 현장 자료의 제목·발주처·연도·결과와 질문·답변·배경·파일 정보를 수정합니다.",
+            "implementation": "화면·로컬 코드"
+          }
         }
       ]
     },
@@ -3753,22 +4851,22 @@
       "group": "07",
       "key": "field-data.delete",
       "name": "현장 데이터 삭제",
-      "description": "현장 데이터를 삭제하고 공통·개별 위원의 로컬 연결에서도 제거합니다.",
+      "description": "본인 현장 데이터를 삭제 처리하고 휴지통으로 이동합니다.",
       "implementation": "운영 경로 코드",
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
-          "symbol": "DELETE /field-data/{id} / delete"
+          "symbol": "delete"
         },
         {
-          "path": "services/frontend/src/views/FieldDataView.vue",
-          "symbol": "remove"
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/service/FieldDataService.java",
+          "symbol": "delete"
         }
       ],
-      "notes": "서버 삭제 API와 화면이 연결돼 있습니다. 회사 데이터 보존·세부 삭제 정책 준수 여부는 별도 확인 대상입니다.",
+      "notes": "영구 삭제가 아니며 휴지통 조회·복구는 별도 기능입니다. 삭제 자료의 신규 연결·질문 재사용은 제한합니다.",
       "id": "FR-0708",
       "status": "active",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
@@ -3786,6 +4884,24 @@
             ],
             "notes": "목업 모드·브라우저 저장 기능입니다. 운영 모드에서는 현장데이터 화면/연결을 제한하며, 서버 저장·회사 공유·AI 질문 반영은 미구현입니다.",
             "implementation": "화면·로컬 코드"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+                "symbol": "DELETE /field-data/{id} / delete"
+              },
+              {
+                "path": "services/frontend/src/views/FieldDataView.vue",
+                "symbol": "remove"
+              }
+            ],
+            "notes": "서버 삭제 API와 화면이 연결돼 있습니다. 회사 데이터 보존·세부 삭제 정책 준수 여부는 별도 확인 대상입니다.",
+            "description": "현장 데이터를 삭제하고 공통·개별 위원의 로컬 연결에서도 제거합니다."
           }
         }
       ]
@@ -3807,10 +4923,10 @@
           "symbol": "toggle"
         }
       ],
-      "notes": "전체 위원 공통 연결은 목업 모드에서만 제공됩니다. 실제 운영의 개별 위원 자료 연결·질문 생성 참조 경로와 구분합니다.",
+      "notes": "2026-12-04 제출 기준: 공통 자료 연결 UI·상태 제거; 현재 개별 위원별 자료 연결만 제공합니다. 기존 번호는 이력으로 보존하고 재사용하지 않습니다.",
       "id": "FR-0709",
-      "status": "active",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "status": "retired",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
@@ -3822,6 +4938,13 @@
           "previous": {
             "notes": "목업 모드·브라우저 저장 기능입니다. 운영 모드에서는 현장데이터 화면/연결을 제한하며, 서버 저장·회사 공유·AI 질문 반영은 미구현입니다. 연결 선택을 질문 방식 학습으로 해석하지 않습니다."
           }
+        },
+        {
+          "action": "retire",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "notes": "전체 위원 공통 연결은 목업 모드에서만 제공됩니다. 실제 운영의 개별 위원 자료 연결·질문 생성 참조 경로와 구분합니다."
+          }
         }
       ]
     },
@@ -3830,26 +4953,22 @@
       "group": "07",
       "key": "field-data.link-persona",
       "name": "개별 심사위원 현장 데이터 연결",
-      "description": "개별 위원에 사용할 현장 데이터를 선택·해제하고 위원 구성의 로컬 설정에 저장합니다.",
+      "description": "개별 위원에게 같은 분야의 현장 자료 한 건을 연결·해제하고 서버 구성에 저장합니다.",
       "implementation": "운영 경로 코드",
       "evidence": [
         {
           "path": "services/frontend/src/components/JudgeSetupModal.vue",
-          "symbol": "setData / fieldDataId"
-        },
-        {
-          "path": "services/frontend/src/lib/livePanel.js",
-          "symbol": "saveLivePanel / member.fieldData"
+          "symbol": "fieldDataId"
         },
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
-          "symbol": "saveSet"
+          "symbol": "persona-sets"
         }
       ],
-      "notes": "위원별 같은 분야의 현장 자료를 연결·해제해 서버 구성으로 저장합니다. 연결 후 현장 질문 조회·유사 검색·AI 질문 생성 참조 코드가 있습니다. 전체 위원 공통 연결·회사 전체 공유와는 구분하며 실제 생성 반영 성공은 별도입니다.",
+      "notes": "전체 위원 공통 연결은 없습니다. 연결·검색 참조와 실제 생성 품질은 구분합니다.",
       "id": "FR-0710",
       "status": "active",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
@@ -3871,6 +4990,28 @@
             ],
             "notes": "목업 모드·브라우저 저장 기능입니다. 운영 모드에서는 현장데이터 화면/연결을 제한하며, 서버 저장·회사 공유·AI 질문 반영은 미구현입니다. 연결 선택을 위원별 질문 방식 학습으로 해석하지 않습니다.",
             "implementation": "화면·로컬 코드"
+          }
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/frontend/src/components/JudgeSetupModal.vue",
+                "symbol": "setData / fieldDataId"
+              },
+              {
+                "path": "services/frontend/src/lib/livePanel.js",
+                "symbol": "saveLivePanel / member.fieldData"
+              },
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+                "symbol": "saveSet"
+              }
+            ],
+            "notes": "위원별 같은 분야의 현장 자료를 연결·해제해 서버 구성으로 저장합니다. 연결 후 현장 질문 조회·유사 검색·AI 질문 생성 참조 코드가 있습니다. 전체 위원 공통 연결·회사 전체 공유와는 구분하며 실제 생성 반영 성공은 별도입니다.",
+            "description": "개별 위원에 사용할 현장 데이터를 선택·해제하고 위원 구성의 로컬 설정에 저장합니다."
           }
         }
       ]
@@ -4026,21 +5167,38 @@
       "evidence": [
         {
           "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
-          "symbol": "POST /project/{projectId}/persona-sets/question-readiness / questionReadiness"
+          "symbol": "question-readiness"
         },
         {
-          "path": "services/frontend/src/components/JudgeSetupModal.vue",
-          "symbol": "checkReadiness"
+          "path": "services/frontend/src/lib/livePanel.js",
+          "symbol": "questionReadiness"
         }
       ],
-      "notes": "FR-0409의 구성 전체 작업 상태 조회와 달리 개별 위원 설정·자료 조합의 질문 재사용 준비 여부를 확인합니다.",
+      "notes": "개별 위원 설정·연결 자료 조합의 질문 재사용 가능 여부를 확인하는 API입니다. 현재 화면에 독립적인 질문 준비 칸이 표시된다는 의미는 아닙니다.",
       "id": "FR-0421",
       "status": "active",
-      "source_commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
       "history": [
         {
           "action": "add",
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99"
+        },
+        {
+          "action": "update",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+          "previous": {
+            "evidence": [
+              {
+                "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/personas/controller/PersonaController.java",
+                "symbol": "POST /project/{projectId}/persona-sets/question-readiness / questionReadiness"
+              },
+              {
+                "path": "services/frontend/src/components/JudgeSetupModal.vue",
+                "symbol": "checkReadiness"
+              }
+            ],
+            "notes": "FR-0409의 구성 전체 작업 상태 조회와 달리 개별 위원 설정·자료 조합의 질문 재사용 준비 여부를 확인합니다."
+          }
         }
       ]
     },
@@ -4123,6 +5281,178 @@
           "commit": "74609eb17b7631e084a893c2b1818ad0a5d6bc99"
         }
       ]
+    },
+    {
+      "key": "review.20261204.admin-overview",
+      "kind": "FR",
+      "group": "02",
+      "name": "운영 현황 조회(관리자)",
+      "description": "관리자가 사용자·제안·회차·처리 작업 상태와 최근 실패 작업을 조회합니다.",
+      "implementation": "운영 경로 코드",
+      "evidence": [
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/admin/controller/AdminController.java",
+          "symbol": "overview"
+        },
+        {
+          "path": "services/frontend/src/views/AdminDashboardView.vue",
+          "symbol": "LIVE"
+        }
+      ],
+      "notes": "2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.",
+      "id": "FR-0225",
+      "status": "active",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "add",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3"
+        }
+      ]
+    },
+    {
+      "key": "review.20261204.session-cancel",
+      "kind": "FR",
+      "group": "05",
+      "name": "진행 중 회차 취소",
+      "description": "본인 진행 중 회차를 취소하고 관련 체크포인트를 정리합니다. 정상 종료·평가 생성과 구분합니다.",
+      "implementation": "운영 경로 코드",
+      "evidence": [
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/controller/SessionController.java",
+          "symbol": "cancel"
+        },
+        {
+          "path": "services/frontend/src/lib/useSessionCancellation.js",
+          "symbol": "cancelRound"
+        }
+      ],
+      "notes": "2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.",
+      "id": "FR-0523",
+      "status": "active",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "add",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3"
+        }
+      ]
+    },
+    {
+      "key": "review.20261204.field-trash",
+      "kind": "FR",
+      "group": "07",
+      "name": "삭제 현장 데이터 목록 조회",
+      "description": "본인이 삭제한 현장 데이터를 페이지·커서 조건으로 조회합니다.",
+      "implementation": "운영 경로 코드",
+      "evidence": [
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+          "symbol": "trash"
+        },
+        {
+          "path": "services/frontend/src/views/AccountView.vue",
+          "symbol": "loadFieldTrash"
+        }
+      ],
+      "notes": "2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.",
+      "id": "FR-0713",
+      "status": "active",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "add",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3"
+        }
+      ]
+    },
+    {
+      "key": "review.20261204.field-restore",
+      "kind": "FR",
+      "group": "07",
+      "name": "삭제 현장 데이터 복구",
+      "description": "휴지통의 본인 현장 데이터를 복구합니다.",
+      "implementation": "운영 경로 코드",
+      "evidence": [
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/fielddata/controller/FieldDataController.java",
+          "symbol": "restore"
+        },
+        {
+          "path": "services/frontend/src/views/AccountView.vue",
+          "symbol": "restoreOne"
+        }
+      ],
+      "notes": "2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.",
+      "id": "FR-0714",
+      "status": "active",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "add",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3"
+        }
+      ]
+    },
+    {
+      "key": "review.20261204.session-recovery",
+      "kind": "NFR",
+      "group": "03",
+      "name": "회차 연결 단절 복구·중복 접속 제한",
+      "description": "연결 단절 후 저장한 회차·종료 결과를 복구하고 중복 접속·일시정지·취소 경합을 제어합니다.",
+      "implementation": "코드 확인",
+      "evidence": [
+        {
+          "path": "services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java",
+          "symbol": "connectionConflict"
+        },
+        {
+          "path": "services/frontend/src/lib/liveSession.js",
+          "symbol": "connect"
+        }
+      ],
+      "notes": "2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.",
+      "id": "NFR-0306",
+      "status": "active",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "add",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3"
+        }
+      ]
+    },
+    {
+      "key": "review.20261204.responsive-layout",
+      "kind": "NFR",
+      "group": "04",
+      "name": "화면 크기에 따른 배치·조작 지원",
+      "description": "모바일·태블릿에서 화면 배치·팝업 위치·위원 배치와 터치 조작을 조정합니다.",
+      "implementation": "코드 확인",
+      "evidence": [
+        {
+          "path": "services/frontend/src/views/SimView.vue",
+          "symbol": "@media"
+        },
+        {
+          "path": "services/frontend/src/views/FieldDataView.vue",
+          "symbol": "@media"
+        },
+        {
+          "path": "services/frontend/src/components/SelectBox.vue",
+          "symbol": "position"
+        }
+      ],
+      "notes": "2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.",
+      "id": "NFR-0402",
+      "status": "active",
+      "source_commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "history": [
+        {
+          "action": "add",
+          "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3"
+        }
+      ]
     }
   ],
   "review_history": [
@@ -4133,6 +5463,10 @@
     {
       "commit": "e9631779d1819ca093ae7f4e354396a5eeba5315",
       "reason": "2026-12-01 KST, PR #123 병합 커밋까지의 Git 트리·서비스 변경·관련 병합 PR을 대조했습니다. 같은 사용자 동작은 기존 ID를 유지하고 새 알림·글 답변·목업 현장 데이터 관리와 품질 조건만 추가했습니다. 아바타/디자인·배포·저장소 리팩터링·청킹·프롬프트 개선은 해당 기존 기능의 구현 변경으로 취급했습니다. 미지원 일시정지·재개, 목업 현장 데이터 및 누적 상세 분석 미연동을 명시했습니다."
+    },
+    {
+      "commit": "3516f5341a8ad591d3a139824eb2b2d16ccd42f3",
+      "reason": "2026-12-04 제출 기준 전체 파일 목록·활성 140항목·20개 브랜치·PR 189건 조사 및 사용자 승인 반영. 열린 PR 0건. 로컬 기능은 서버 구현과 구분."
     }
   ]
 }

@@ -137,3 +137,52 @@ test('비정상 단절 후 새 티켓으로 같은 회차에 접속하고 이전
   assert.equal(session.state.question.turnId, 'q1')
   session.close()
 })
+
+test('첫 AI 연결 실패 후 같은 ID에 새 티켓을 받고 소유 WS의 취소 확인을 기다린다', async t => {
+  const { sessions } = await import('../src/lib/api.js')
+  const { createLiveSession } = await import('../src/lib/liveSession.js')
+  const { canRetryBeforeQuestion } = await import('../src/lib/liveProtocol.js')
+  const tickets = []
+  t.mock.method(sessions, 'ticket', async id => {
+    tickets.push(id)
+    if (tickets.length === 2) throw Object.assign(new Error('티켓 서버가 잠시 응답하지 않습니다.'), { status: 503 })
+    return { ticket: String(tickets.length) }
+  })
+  const previous = globalThis.window
+  globalThis.window = { location: { origin: 'http://localhost' } }
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous })
+  const sockets = []
+  const live = createLiveSession('73', { WebSocketImpl: class {
+    readyState = 1
+    constructor() { sockets.push(this); queueMicrotask(() => this.onopen()) }
+    send(text) { this.sent = JSON.parse(text) }
+    close() {}
+  } })
+  await live.connect()
+  sockets[0].onclose({ code: 1011, reason: 'AI_CONNECT_RETRY' })
+  assert.equal(live.state.question, null)
+  assert.equal(live.state.error.code, 'AI_CONNECT_RETRY')
+  assert.equal(canRetryBeforeQuestion(live.state), true)
+  await live.connect()
+  assert.equal(live.state.error.code, 'TICKET_RETRY')
+  assert.equal(canRetryBeforeQuestion(live.state), true)
+  await live.connect()
+  assert.deepEqual(tickets, ['73', '73', '73'])
+  const sock = sockets[1]
+  const receive = (type, data) => sock.onmessage({ data: JSON.stringify({ type, data }) })
+  receive('session.ready', { sessionId: '74' })
+  assert.equal(live.state.sessionId, '73')
+  assert.equal(live.state.phase, 'connecting')
+  receive('session.ready', { sessionId: '73' })
+  const pending = live.cancel()
+  assert.equal(sock.sent.type, 'session.cancel')
+  assert.equal(live.end(), false)
+  let acknowledged = false
+  pending.then(() => { acknowledged = true })
+  receive('session.cancelled', { sessionId: '74' })
+  await Promise.resolve()
+  assert.equal(acknowledged, false)
+  receive('session.cancelled', { sessionId: '73' })
+  await pending
+  live.close()
+})

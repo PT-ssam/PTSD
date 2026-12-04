@@ -9,5 +9,6 @@ public record ProjectFileListItem(
         long fileSize,
         String status,
         String parsingStatus,
-        String parsingErrorCode
+        String parsingErrorCode,
+        boolean lockedDuringRepair
 ) {}

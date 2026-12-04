@@ -4,13 +4,43 @@ export const FORMAT_TEXT = 'PDF, XLSX, PPT, PPTX, HWP, HWPX, DOC, DOCX, TXT, MD'
 export const MAX_MB = 400
 
 export const SLOTS = [
-  { key: 'rfp', name: 'RFP', req: true, multi: true, max: 3 }, // 여러 파일은 최대 3개 (RFP · 참고자료)
-  { key: 'proposal', name: '제안서', req: true }, // 한 파일만 (여러 파일은 RFP만)
-  { key: 'qa', name: '예상 Q&A', req: false }, // 발표자료처럼 * 없이. 없으면 AI가 RFP와 제안서로 질문을 만듭니다
-  { key: 'deck', name: '참고자료', req: false, multi: true, max: 3 }, // 발표자료 · 보충 자료 등. 키는 예전 그대로 deck
+  { key: 'rfp', name: 'RFP', req: true, multi: true, max: 5 },
+  { key: 'proposal', name: '제안서', req: true, multi: true, max: 5 },
+  { key: 'qa', name: '예상 Q&A', req: false, max: 1 },
+  { key: 'deck', name: '참고자료', req: false, multi: true, max: 5 },
 ]
 
+export function canCompleteFiles(files) {
+  return SLOTS.every(({ key, req, max }) => {
+    const rows = files[key] || []
+    const legacy = (key === 'rfp' || key === 'deck') &&
+      rows.every(row => row.fileId != null && (row.state === 'done' || row.file))
+    return rows.length >= Number(req) && (rows.length <= max || legacy) && rows.every(row => !row.err && row.state !== 'reselect')
+  })
+}
+
 const size = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`)
+
+export function restoredFile({ originalName, fileSize, fileId, status }) {
+  const ext = originalName.split('.').pop().toUpperCase()
+  return { name: originalName, size: fileSize, fileId, meta: `${ext} · ${size(fileSize)}`,
+    state: status === 'UPLOADED' ? 'done' : 'reselect' }
+}
+
+export function rejectReservationRetry(item) {
+  Object.assign(item, { state: 'reselect', file: null,
+    upErr: '기존 예약에 이 파일을 올릴 수 없습니다. 같은 원본을 다시 선택하거나 미완료 파일을 빼 주세요.' })
+  return false
+}
+
+export function applyUploadResult(rows, item, response) {
+  if (item.fileId != null && item.fileId !== response.fileId) return rejectReservationRetry(item)
+  const uploaded = restoredFile(response)
+  const duplicate = rows.find(row => row !== item && row.fileId === uploaded.fileId)
+  if (duplicate) Object.assign(duplicate, uploaded, { file: null, upErr: null })
+  Object.assign(item, uploaded, { file: null, upErr: null })
+  return true
+}
 
 async function encryptedPdf(file) {
   const tail = await file.slice(Math.max(0, file.size - 4096)).text()

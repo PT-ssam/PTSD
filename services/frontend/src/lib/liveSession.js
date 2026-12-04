@@ -105,19 +105,29 @@ class MicStreamer {
 // 회차 하나. state 는 화면이 그대로 읽는 반응형 객체
 export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSocket } = {}) {
   const state = reactive(initialState())
-  state.sessionId = String(sessionId)
+  const routeSessionId = String(sessionId)
+  state.sessionId = routeSessionId
   let ws = null
   let seq = 0
   let mic = null
   const micLifetime = new AbortController()
   const player = new PcmPlayer()
+  let cancelPending = null
+
+  function settleCancel(ok) {
+    if (!cancelPending) return
+    clearTimeout(cancelPending.timer)
+    if (ok) cancelPending.resolve()
+    else cancelPending.reject(new Error('회차 취소를 확인하지 못했습니다. 다시 시도해 주세요.'))
+    cancelPending = null
+  }
 
   function send(type, data) {
-    if (ws?.readyState !== 1) return false
+    if (ws?.readyState !== 1 || (cancelPending && type !== 'session.cancel')) return false
     ws.send(envelope(type, data, ++seq))
     return true
   }
-  function sendBinary(frame) { if (ws?.readyState === 1) ws.send(frame) }
+  function sendBinary(frame) { if (!cancelPending && ws?.readyState === 1) ws.send(frame) }
 
   function run(effects) {
     for (const fx of effects) {
@@ -158,6 +168,13 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
     let msg
     try { msg = JSON.parse(ev.data) } catch { return }
     if (!msg || typeof msg.type !== 'string') return
+    const reportedId = msg.data?.sessionId
+    if (msg.type === 'session.cancelled') {
+      if (String(reportedId) === routeSessionId) settleCancel(true)
+      return
+    }
+    if (['session.ready', 'session.resumed'].includes(msg.type) &&
+        reportedId != null && String(reportedId) !== routeSessionId) return
     run(applyEvent(state, msg.type, msg.data || {}))
   }
 
@@ -168,7 +185,7 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
     state.phase = state.question ? 'resuming' : 'connecting'
     let ticket
     try {
-      ticket = (await sessionApi.ticket(state.sessionId)).ticket
+      ticket = (await sessionApi.ticket(routeSessionId)).ticket
     } catch (e) {
       if (micLifetime.signal.aborted) return
       state.phase = 'closed'
@@ -177,7 +194,7 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
     }
     if (micLifetime.signal.aborted) return
     await new Promise((resolve) => {
-      const sock = new WebSocketImpl(sessionSocketUrl(state.sessionId, ticket))
+      const sock = new WebSocketImpl(sessionSocketUrl(routeSessionId, ticket))
       sock.binaryType = 'arraybuffer'
       ws = sock
       sock.onmessage = event => { if (ws === sock) onMessage(event) }
@@ -186,6 +203,7 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
       sock.onclose = (e) => {
         if (ws !== sock) { resolve(); return }
         ws = null
+        settleCancel(false)
         player.stop()
         mic?.setSending(false)
         applyClose(state, e.code, e.reason)
@@ -234,9 +252,19 @@ export function createLiveSession(sessionId, { WebSocketImpl = globalThis.WebSoc
       if (!q) return false
       return send('answer.finish', { turnId: q.turnId })
     },
+    cancel() {
+      if (!['ready', 'asking', 'listening', 'thinking'].includes(state.phase) || ws?.readyState !== 1) return null
+      return new Promise((resolve, reject) => {
+        if (cancelPending) return reject(new Error('회차 취소를 확인하고 있습니다.'))
+        cancelPending = { resolve, reject, timer: setTimeout(() => settleCancel(false), 10000) }
+        if (!send('session.cancel', {})) return settleCancel(false)
+        player.stop()
+      })
+    },
     pause() { player.stop(); mic?.setSending(false); return send('session.pause', {}) },
     end() { player.stop(); mic?.setSending(false); return send('session.end', { reason: 'USER' }) },
     close() {
+      settleCancel(false)
       releaseAudio()
       if (ws) { const s = ws; ws = null; try { s.close(1000) } catch { /* 이미 닫힘 */ } }
     },
