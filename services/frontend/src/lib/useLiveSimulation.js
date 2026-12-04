@@ -139,8 +139,8 @@ export function useLiveSimulation() {
     }
   })
   const emptyTimeout = computed(() => st.ended?.reason === 'TIME_LIMIT' && st.ended.completedTurns === 0)
-  // 답한 질문 없이 끝남(회차 종료 · 시간 초과): 보고서를 만들 수 없으니 '다음'은 홈으로
-  const noAnswer = computed(() => st.ended?.completedTurns === 0)
+  // 답한 질문 없이 끝남(회차 종료 · 시간 초과): 보고서를 만들 수 없으니 '다음'은 홈으로. 오류 종료는 기존 안내 그대로
+  const noAnswer = computed(() => st.ended?.completedTurns === 0 && st.ended.reason !== 'ERROR')
   function toReport() {
     if (noAnswer.value) return leave()
     leaving = true

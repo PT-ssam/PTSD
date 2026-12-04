@@ -88,9 +88,9 @@ export function useMockSimulation() {
   }
   // 마이크 버튼: 답변 중에 누르면 답변을 끝내고 다음으로
   function finish() { if (answering.value && running()) next() }
-  function end() {
-    early.value = idx.value < script.length - 1
-    // 답하는 중이었거나 끝낸 답변이 하나도 없으면 보고서 없이 홈으로
+  function end(fromPause = false) {
+    early.value = fromPause && idx.value < script.length - 1
+    // 끝낸 답변도, 지금 하던 답변도 없으면(질문만 듣고 끝냄) 보고서 없이 홈으로
     noAnswer.value = !script.slice(0, idx.value + (answering.value ? 1 : 0)).some((x) => x.t === 'answer')
     finished.value = true
     hush()
@@ -187,5 +187,5 @@ export function useMockSimulation() {
     removeEventListener('offline', offline); removeEventListener('online', online); removeEventListener('keydown', keys)
     removeEventListener('beforeunload', warnUnload)
   })
-  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish, endFromPause: end, noAnswer }
+  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish, endFromPause: () => end(true), noAnswer }
 }
