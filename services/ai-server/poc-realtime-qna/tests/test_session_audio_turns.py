@@ -3,9 +3,11 @@
 #58 test_ws_sessions를 옮겨 왔다. 답변은 answer.text(개발용)로 보낸다."""
 from __future__ import annotations
 
+import asyncio
 import os
 import unittest
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -95,6 +97,168 @@ class SessionAudioTurnLogicTest(unittest.TestCase):
             self.assertEqual(ended['data']['reason'], 'USER')
             self.assertEqual(be_registry.session_for('501')['project_id'], self.project_id)
 
+    def test_time_limit_keeps_current_answer_and_stops_before_next_question(self):
+        self.assert_time_limit_ends_after_answer(expires_during_synthesis=False)
+
+    def test_time_limit_discards_next_question_if_synthesis_crosses_deadline(self):
+        self.assert_time_limit_ends_after_answer(expires_during_synthesis=True)
+
+    def test_time_limit_without_an_answer_closes_round_without_report(self):
+        expired = Event()
+        with (
+            patch.object(session_turns.TurnLogic, 'time_limit_reached', lambda _: expired.is_set()),
+            patch.object(session_turns.TurnLogic, '_self_evaluate') as evaluate,
+            self.ws_client.websocket_connect(SA.WS_PATH, headers={'Authorization': 'Bearer ws-token'}) as ws,
+        ):
+            ws.send_json(self.start_message())
+            turn_id = self.receive_until(ws, 'question.ask')[-1]['data']['turnId']
+            expired.set()
+            ws.send_json({'v': 1, 'type': 'answer.text', 'data': {
+                'turnId': turn_id, 'reason': 'NO_SPEECH', 'transcript': ''}})
+            frames = self.receive_until(ws, 'session.ended')
+            self.assertNotIn('question.ask', [frame['type'] for frame in frames])
+            self.assertEqual((frames[-1]['data']['reason'], frames[-1]['data']['completedTurns']), ('TIME_LIMIT', 0))
+            evaluate.assert_not_called()
+            round_id = be_registry.session_for('501')['round_id']
+            state = rounds.get_round(round_id, None)['state']
+            self.assertEqual((state['status'], state['end_reason']), ('ENDED', 'timeout'))
+
+    def test_time_limit_records_the_last_mic_answer(self):
+        expired = Event()
+        transcript = '마지막 음성 답변입니다.'
+        app = FastAPI()
+        app.include_router(SA.create_router(engines_factory=lambda: SA.AudioEngines(
+            vad_factory=lambda: lambda frame: True, transcribe=lambda pcm: transcript,
+            turn_probability=lambda pcm: 1.0, synthesize=None)))
+        with (
+            patch.dict(os.environ, {'PTSSAM_TURN_AUDIO_STORE': 'local', 'PTSSAM_VOICE_FINAL_STT': 'off'}),
+            patch.object(session_turns.TurnLogic, 'time_limit_reached', lambda _: expired.is_set()),
+            TestClient(app).websocket_connect(SA.WS_PATH, headers={'Authorization': 'Bearer ws-token'}) as ws,
+        ):
+            ws.send_json(self.start_message())
+            turn_id = self.receive_until(ws, 'question.ask')[-1]['data']['turnId']
+            expired.set()
+            ws.send_bytes(bytes(SA.FRAME_BYTES))
+            ws.send_json({'v': 1, 'type': 'answer.finish', 'data': {'turnId': turn_id}})
+            frames = self.receive_until(ws, 'session.ended')
+            self.assertNotIn('question.ask', [frame['type'] for frame in frames])
+            self.assertEqual((frames[-1]['data']['reason'], frames[-1]['data']['completedTurns']), ('TIME_LIMIT', 1))
+            round_id = be_registry.session_for('501')['round_id']
+            turns = rounds.get_round(round_id, None)['state']['turns']
+            self.assertEqual([turn['id'] for turn in turns], [turn_id])
+            self.assertEqual(turns[0]['answer']['transcript'], transcript)
+            self.assertEqual(turns[0]['answer']['parts'][0]['audio']['duration_ms'], 20)
+
+    def test_time_limit_keeps_answer_submitted_while_loading_an_interruption(self):
+        self.assert_time_limit_preserves_answer_during_interruption(expires_at_checkpoint=False)
+
+    def test_time_limit_keeps_answer_when_interruption_expires_at_checkpoint(self):
+        self.assert_time_limit_preserves_answer_during_interruption(expires_at_checkpoint=True)
+
+    def test_expired_interruption_keeps_listening_to_the_current_answer(self):
+        self.assert_time_limit_preserves_answer_during_interruption(expires_at_checkpoint=True, answer_after_checkpoint=True)
+
+    def assert_time_limit_preserves_answer_during_interruption(self, *, expires_at_checkpoint, answer_after_checkpoint=False):
+        expired, loading, loaded, answer_ended, session_ended = (Event() for _ in range(5))
+        start_listening = SA.AudioSession._start_listening
+        turn_question = session_turns.TurnLogic._turn_question
+        send_json = SA.AudioSession.send_json
+
+        def start_with_speech(session, turn_id, **kwargs):
+            start_listening(session, turn_id, **kwargs)
+            session._collector.speech_started = True
+
+        async def prepare_interruption(logic, turn_id, partial, elapsed_sec):
+            return await logic.check_interruption(turn_id, '제안서에 작성한 사업비 산정 근거입니다. ' * 3, 12)
+
+        def choose_interruption(question, asker, asker_judge, candidates, *args):
+            return SimpleNamespace(data={'interrupt': True, 'judge_key': candidates[0]['key'],
+                                         'question_text': '산정 근거를 확인하겠습니다.', 'reason': '근거 확인'})
+
+        def load_question(logic, turn_id):
+            question = turn_question(logic, turn_id)
+            if question.kind == 'INTERRUPTION':
+                loading.set()
+                self.assertTrue(loaded.wait(5))
+            return question
+
+        async def observe_send(session, kind, data):
+            await send_json(session, kind, data)
+            if kind == 'turn.end':
+                asyncio.get_running_loop().call_soon(answer_ended.set)
+            elif kind == 'session.ended':
+                session_ended.set()
+            elif kind == 'session.checkpoint' and loading.is_set() and expires_at_checkpoint:
+                expired.set()
+
+        with (
+            patch.dict(os.environ, {'PTSSAM_INTERRUPT_CHECK_SEC': '0.01'}),
+            patch.object(SA, 'interruptions_enabled', return_value=True),
+            patch.object(SA.AudioSession, '_start_listening', start_with_speech),
+            patch.object(SA.AudioSession, 'send_json', observe_send),
+            patch.object(session_turns.TurnLogic, 'maybe_interrupt', prepare_interruption),
+            patch.object(session_turns.TurnLogic, '_turn_question', load_question),
+            patch.object(session_turns.TurnLogic, 'time_limit_reached', lambda _: expired.is_set()),
+            patch.object(rounds, '_interruption_call', choose_interruption),
+            patch.object(rounds, 'retrieve_evidence', return_value=[]),
+            self.ws_client.websocket_connect(SA.WS_PATH, headers={'Authorization': 'Bearer ws-token'}) as ws,
+        ):
+            ws.send_json(self.start_message())
+            turn_id = self.receive_until(ws, 'question.ask')[-1]['data']['turnId']
+            transcript = '사업비 산정 근거는 제안서 부록에 있습니다.'
+            answer = {'v': 1, 'type': 'answer.text', 'data': {'turnId': turn_id, 'transcript': transcript}}
+            try:
+                self.assertTrue(loading.wait(5))
+                if not answer_after_checkpoint:
+                    ws.send_json(answer)
+                    self.assertTrue(answer_ended.wait(5))
+                if not expires_at_checkpoint:
+                    expired.set()
+            finally:
+                loaded.set()
+            if answer_after_checkpoint:
+                self.assertTrue(expired.wait(5))
+                ws.send_json(answer)
+            self.assertTrue(session_ended.wait(5), '마지막 답변을 저장한 뒤 시간 초과로 종료해야 합니다.')
+            frames = self.receive_until(ws, 'session.ended')
+            self.assertNotIn('question.ask', [f['type'] for f in frames])
+            self.assertEqual([f['data']['reason'] for f in frames if f['type'] == 'turn.end'], ['MANUAL'])
+            self.assertEqual((frames[-1]['data']['reason'], frames[-1]['data']['completedTurns']), ('TIME_LIMIT', 1))
+            round_id = be_registry.session_for('501')['round_id']
+            turns = rounds.get_round(round_id, None)['state']['turns']
+            self.assertEqual([turn['id'] for turn in turns], [turn_id])
+            self.assertEqual(turns[0]['answer']['transcript'], transcript)
+
+    def assert_time_limit_ends_after_answer(self, *, expires_during_synthesis):
+        headers = {'Authorization': 'Bearer ws-token'}
+        expired = Event()
+        original = SA.AudioSession._synthesize_pcm
+
+        async def synthesize(session, question):
+            if question.turn_id != 't1' and expires_during_synthesis:
+                expired.set()
+            return await original(session, question)
+
+        with patch.object(session_turns.TurnLogic, 'time_limit_reached', lambda _: expired.is_set()), (
+                patch.object(SA.AudioSession, '_synthesize_pcm', synthesize)):
+            with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
+                ws.send_json(self.start_message())
+                ask = self.receive_until(ws, 'question.ask')[-1]['data']
+                if not expires_during_synthesis:
+                    expired.set()
+                ws.send_json({'v': 1, 'type': 'answer.text', 'data': {
+                    'turnId': ask['turnId'], 'transcript': '근거 자료를 검토하겠습니다.'}})
+                frames = self.receive_until(ws, 'session.ended')
+                self.assertNotIn('question.ask', [f['type'] for f in frames])
+                self.assertEqual(frames[-1]['data']['reason'], 'TIME_LIMIT')
+                self.assertEqual(frames[-1]['data']['completedTurns'], 1)
+                self.assertEqual(frames[-1]['data']['mainAsked'], 1)
+                round_id = be_registry.session_for('501')['round_id']
+                state = rounds.get_round(round_id, None)['state']
+                self.assertEqual(state['end_reason'], 'timeout')
+                self.assertEqual([t['id'] for t in state['turns']], [ask['turnId']])
+                self.assertEqual(state['turns'][0]['answer']['transcript'], '근거 자료를 검토하겠습니다.')
+
     def test_transport_loss_resumes_same_round_and_turn(self):
         headers = {'Authorization': 'Bearer ws-token'}
         with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
@@ -111,6 +275,26 @@ class SessionAudioTurnLogicTest(unittest.TestCase):
             self.assertEqual(frames[0]['type'], 'session.resumed')
             self.assertEqual(frames[-2]['data']['snapshot']['roundId'], checkpoint['snapshot']['roundId'])
             self.assertEqual(frames[-1]['data']['turnId'], turn_id)
+
+    def test_resume_at_time_limit_keeps_the_already_asked_question(self):
+        headers = {'Authorization': 'Bearer ws-token'}
+        with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
+            ws.send_json(self.start_message())
+            frames = self.receive_until(ws, 'question.ask')
+            checkpoint = frames[-2]['data']
+            turn_id = frames[-1]['data']['turnId']
+        checkpoint['snapshot']['elapsedSec'] = rounds.TIME_LIMIT_SEC
+        request = self.start_message()
+        request['type'] = 'session.resume'
+        request['data']['checkpoint'] = checkpoint
+        with self.ws_client.websocket_connect(SA.WS_PATH, headers=headers) as ws:
+            ws.send_json(request)
+            self.assertEqual(self.receive_until(ws, 'question.ask')[-1]['data']['turnId'], turn_id)
+            ws.send_json({'v': 1, 'type': 'answer.text', 'data': {
+                'turnId': turn_id, 'transcript': '복구한 질문에 답했습니다.'}})
+            frames = self.receive_until(ws, 'session.ended')
+            self.assertNotIn('question.ask', [f['type'] for f in frames])
+            self.assertEqual((frames[-1]['data']['reason'], frames[-1]['data']['completedTurns']), ('TIME_LIMIT', 1))
 
     def disconnect_after_save(self, *, ending):
         headers = {'Authorization': 'Bearer ws-token'}
@@ -156,6 +340,21 @@ class SessionAudioTurnLogicTest(unittest.TestCase):
             frames = self.receive_until(ws, 'question.ask')
             self.assertNotEqual(frames[-1]['data']['turnId'], current)
             self.assertEqual(rounds.answered_count(rounds.get_round(snapshot['roundId'], None)['state']), 2)
+
+    def test_resume_at_time_limit_discards_a_question_that_was_not_sent(self):
+        request = self.disconnect_after_save(ending=False)
+        snapshot = request['data']['checkpoint']['snapshot']
+        snapshot['elapsedSec'] = rounds.TIME_LIMIT_SEC
+        previous_turn_id = snapshot['currentTurnId']
+        self.assertNotEqual(rounds.get_round(snapshot['roundId'], None)['state']['current_turn_id'], previous_turn_id)
+
+        with self.ws_client.websocket_connect(SA.WS_PATH, headers={'Authorization': 'Bearer ws-token'}) as ws:
+            ws.send_json(request)
+            result = ws.receive_json()
+            self.assertEqual(result['type'], 'session.recoveredEnd')
+            self.assertEqual((result['data']['reason'], result['data']['completedTurns']), ('TIME_LIMIT', 1))
+        state = rounds.get_round(snapshot['roundId'], None)['state']
+        self.assertEqual([t['id'] for t in state['turns']], [previous_turn_id])
 
     def test_lost_terminal_frame_replays_committed_result(self):
         request = self.disconnect_after_save(ending=True)

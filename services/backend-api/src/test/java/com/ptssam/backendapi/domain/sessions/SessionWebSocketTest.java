@@ -670,11 +670,12 @@ class SessionWebSocketTest {
                     .containsEntry("session_status", "EVALUATING").containsEntry("ended", true);
         }
 
-        @ParameterizedTest(name = "AI가 종료 직후 닫는지 여부: {0}")
-        @ValueSource(booleans = {false, true})
+        @ParameterizedTest(name = "{0}, AI 즉시 종료: {1}")
+        @CsvSource({"QUESTIONS_EXHAUSTED, false", "QUESTIONS_EXHAUSTED, true", "TIME_LIMIT, false", "TIME_LIMIT, true"})
         @DisplayName("마지막 답변 후 자동 종료는 최종 이벤트와 평가 작업을 한 건만 만든다")
-        void queuesOneEvaluationAfterQuestionsExhausted(boolean closesAfterEnd) {
+        void queuesOneEvaluationAfterAutomaticEnd(String reason, boolean closesAfterEnd) {
             long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("QUESTIONS_EXHAUSTED", reason);
             var handlerCompleted = Sinks.<Void>one();
             doAnswer(invocation -> ((Mono<?>) invocation.callRealMethod()).then()
                     .doOnSuccess(ignored -> handlerCompleted.tryEmitEmpty())
@@ -683,10 +684,10 @@ class SessionWebSocketTest {
             var batchWritten = Sinks.<Void>one();
             AI_TERMINAL_BATCH_WRITTEN.set(batchWritten);
             AI_CLOSES_AFTER_END.set(closesAfterEnd);
-            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(AI_EXHAUSTED) : List.of(AI_EXHAUSTED, AI_EXHAUSTED));
+            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(ended) : List.of(ended, ended));
 
             assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
-                    .containsExactly(AI_READY, AI_EXHAUSTED);
+                    .containsExactly(AI_READY, ended);
             batchWritten.asMono().block(TIMEOUT);
             assertThat(AI_TEXT).contains(FE_EVENT).doesNotContain(FE_END);
             // usingWhen의 비동기 정리까지 끝나야 종료 작업의 재실행 여부를 판단할 수 있다.
@@ -745,6 +746,20 @@ class SessionWebSocketTest {
             String ended = AI_EXHAUSTED.replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns);
             AI_ANSWER_REPLIES.set(List.of(ended));
             AI_CLOSES_AFTER_END.set(true);
+
+            assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
+                    .containsExactly(AI_READY, ended);
+            assertEnded(sessionId);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @Test
+        @DisplayName("답변 없이 시간 초과 시 평가 없이 회차를 종료한다")
+        void endsEmptyTimeLimitWithoutEvaluation() {
+            long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("QUESTIONS_EXHAUSTED", "TIME_LIMIT")
+                    .replace("\"completedTurns\":1", "\"completedTurns\":0");
+            AI_ANSWER_REPLIES.set(List.of(ended, ended));
 
             assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
                     .containsExactly(AI_READY, ended);
@@ -823,10 +838,10 @@ class SessionWebSocketTest {
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
         }
 
-        @ParameterizedTest
-        @ValueSource(strings = {"USER", "QUESTIONS_EXHAUSTED"})
-        @DisplayName("유실된 AI 종료를 재개 중 두 번 받아도 회차 평가 작업은 하나다")
-        void duplicateRecoveredEndQueuesOneJob(String reason) {
+        @ParameterizedTest(name = "{0}, 답변 수: {1}")
+        @CsvSource({"USER, 1", "QUESTIONS_EXHAUSTED, 1", "TIME_LIMIT, 1", "TIME_LIMIT, 0"})
+        @DisplayName("재개 중 유실된 종료를 복구하고 답변이 있을 때만 평가를 한 건 등록한다")
+        void duplicateRecoveredEndQueuesEvaluationOnlyWithAnswers(String reason, long completedTurns) {
             long sessionId = createSession();
             pausedFixtureId = sessionId;
             AI_END_REPLY.set(null);
@@ -845,7 +860,8 @@ class SessionWebSocketTest {
                     .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25))).block(TIMEOUT))
                     .isEqualTo("PAUSED");
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
-            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId)).replace("USER", reason));
+            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId))
+                    .replace("USER", reason).replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns));
             var frames = new java.util.ArrayList<String>();
             new ReactorNettyWebSocketClient().execute(
                     URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
@@ -853,8 +869,8 @@ class SessionWebSocketTest {
                     .block(TIMEOUT);
             assertThat(frames).hasSize(1);
             assertThat(mapper.readTree(frames.getFirst()).path("type").asString()).isEqualTo("session.ended");
-            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
-            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo(completedTurns == 0 ? "ENDED" : "EVALUATING");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(completedTurns == 0 ? 0 : 1);
         }
 
         @Test
