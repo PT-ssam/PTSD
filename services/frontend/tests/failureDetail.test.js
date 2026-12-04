@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canRetryFailure, completedFileLabel, failedFileRows, failureReason, failureStageLabel } from '../src/lib/failureDetail.js'
+import { canRetryFailure, failedFileSummaries } from '../src/lib/failureDetail.js'
+import { failReason } from '../src/lib/failReasons.js'
 
 test('only an eligible failed detail for this project with a valid attempt permits retry', () => {
   const detail = { projectId: '7', status: 'FAILED', analysisAttempt: 3, canRetry: true }
@@ -11,17 +12,8 @@ test('only an eligible failed detail for this project with a valid attempt permi
   }
 })
 
-test('reported failure stage selects the matching job reason and unknowns remain generic', () => {
-  const detail = { failureStage: 'FILE_PARSING', errorCode: 'DOCUMENT_PARSE_FAILED',
-    initialPersonaGeneration: { generationStatus: 'FAILED', errorCode: 'QUESTION_VALIDATION_FAILED' } }
-  assert.match(failureReason(detail), /문서 내용을 읽지/)
-  assert.match(failureReason({ ...detail, failureStage: 'QUESTION_GENERATION' }), /질문이 검증/)
-  assert.match(failureReason({}), /상세 원인/)
-  assert.match(failureStageLabel(null), /확인되지/)
-})
-
 test('invalid expected Q&A explains both supported formats and where to submit the correction', () => {
-  const reason = failureReason({ errorCode: 'EXPECTED_QA_FORMAT_INVALID', canRetry: false })
+  const reason = failReason('EXPECTED_QA_FORMAT_INVALID')
   assert.match(reason, /문항을 구분할 수 없습니다/)
   assert.match(reason, /질의 1.*다음 줄에 답변/)
   assert.match(reason, /Q1\..*A:.*새 프로젝트에 제출/)
@@ -34,26 +26,38 @@ test('known failures retain readable reasons without inferring a format problem 
     ['CONTEXT_LOAD_FAILED', '분석에 필요한 자료를 불러오지 못했습니다.'],
     ['SOURCE_NOT_FOUND', '올린 파일을 찾지 못했습니다.'],
   ]) {
-    assert.equal(failureReason({ errorCode, canRetry: false }), expected)
+    assert.equal(failReason(errorCode), expected)
   }
-  assert.match(failureReason({ errorCode: 'UNKNOWN_JOB_ERROR' }), /UNKNOWN_JOB_ERROR/)
+  assert.match(failReason('UNKNOWN_JOB_ERROR'), /UNKNOWN_JOB_ERROR/)
 })
 
-test('only backend-attributed files receive a stage and cause, including for historical PDFs', () => {
+test('같은 파일은 앞 단계의 쉬운 오류 설명과 함께 한 번만 표시한다', () => {
   const failedFiles = [
     { fileId: '11', fileType: 'RFP', originalName: '표가 있는 문서.pdf', stage: 'FILE_PARSING', errorCode: 'DOCUMENT_PARSE_FAILED' },
     { fileId: '12', fileType: 'PROPOSAL', originalName: '제안.pdf', stage: 'FILE_INDEXING', errorCode: null },
+    { fileId: '11', fileType: 'RFP', originalName: '표가 있는 문서.pdf', stage: 'FILE_EMBEDDING', errorCode: 'EMBEDDING_FAILED' },
+    { fileId: '13', originalName: null },
   ]
-  assert.deepEqual(failedFileRows({ failedFiles }), [
-    { id: '11', type: '제안요청서(RFP)', name: '표가 있는 문서.pdf', stage: '파일 읽기', reason: '파일에서 문서 내용을 읽지 못했습니다.' },
-    { id: '12', type: '제안서', name: '제안.pdf', stage: '문서 색인 저장', reason: '서버에서 상세 원인을 제공하지 않았습니다.' },
+  assert.deepEqual(failedFileSummaries({ failedFiles }), [
+    { id: '11', name: '표가 있는 문서.pdf', reason: '파일을 읽지 못했습니다.',
+      guidance: '파일이 정상적으로 열리는지, 비밀번호가 걸려 있지 않은지 확인해 주세요.' },
+    { id: '12', name: '제안.pdf', reason: '분석 결과를 저장하지 못했습니다.', guidance: null },
+    { id: '13', name: '파일 이름 미확인', reason: '파일 처리 중 문제가 생겼습니다.', guidance: null },
   ])
-  assert.deepEqual(failedFileRows(null), [])
-  assert.deepEqual(failedFileRows({ failedFiles: [] }), [])
+  assert.deepEqual(failedFileSummaries(null), [])
+  assert.deepEqual(failedFileSummaries({ failedFiles: [] }), [])
 })
 
-test('completed submitted file count comes directly from the backend and honors indexing mode', () => {
-  assert.equal(completedFileLabel({ successfulFileCount: 0, fileIndexingEnabled: false }), '제출 파일 중 파싱·임베딩 완료 · 0개')
-  assert.equal(completedFileLabel({ successfulFileCount: 2, fileIndexingEnabled: true }), '제출 파일 중 파싱·임베딩·색인 저장 완료 · 2개')
-  assert.equal(completedFileLabel(null), '')
+test('알려진 원인은 실제로 할 수 있는 조치를 보여주고 모르는 코드는 노출하지 않는다', () => {
+  const failedFiles = [
+    { fileId: '1', stage: 'FILE_PARSING', errorCode: 'SOURCE_TOO_LARGE' },
+    { fileId: '2', stage: 'FILE_PARSING', errorCode: 'EXPECTED_QA_FORMAT_INVALID' },
+    { fileId: '3', stage: 'FILE_EMBEDDING', errorCode: 'UNKNOWN_FILE_ERROR' },
+  ]
+  const [large, qa, unknown] = failedFileSummaries({ failedFiles })
+  assert.match(large.guidance, /용량을 줄여/)
+  assert.match(qa.guidance, /Q1\. 질문.*A: 답변/)
+  assert.equal(unknown.reason, '파일 내용을 분석하는 중 문제가 생겼습니다.')
+  assert.equal(unknown.guidance, '파일이 정상적으로 열리는지 확인해 주세요.')
+  assert.match(failedFileSummaries({ failedFiles }, true)[2].guidance, /분석 재시도 버튼/)
 })
