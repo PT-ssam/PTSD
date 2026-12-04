@@ -30,7 +30,9 @@ const notice = ref(ui.notice)
 ui.notice = null
 async function submit() {
   if (busy.value) return
-  if (!email.value.trim() || !pw.value) return (err.value = '이메일과 비밀번호를 입력해 주세요.')
+  if (!email.value.trim() && !pw.value) return (err.value = '이메일과 비밀번호를 입력해 주세요.')
+  if (!email.value.trim()) return (err.value = '이메일을 입력해 주세요.')
+  if (!pw.value) return (err.value = '비밀번호를 입력해 주세요.')
   busy.value = true
   err.value = (await login(email.value, pw.value)) || ''
   busy.value = false
