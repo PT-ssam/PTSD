@@ -210,18 +210,19 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                     JsonNode event = event(message);
                     String type = event.path("type").asString();
                     if (resumed.get() && "session.ended".equals(type)
-                            && shouldQueueEvaluation(event.path("data"), endRequested.get())) {
-                        // 평가 작업을 저장한 뒤 종료 이벤트를 보낼 수 있도록 수신 버퍼에서 문자열만 꺼낸다.
+                            && (shouldQueueEvaluation(event.path("data"), endRequested.get()) || isEmptyTimeout(event.path("data")))) {
+                        // 답변이 있는 회차는 평가를 등록하고, 답변 없는 시간 초과 회차는 종료 상태만 저장한다.
                         String ack = message.getPayloadAsText();
-                        terminalEvent.compareAndSet(null,
-                                Mono.defer(() -> sessionService.endAndQueueEvaluation(sessionId))
-                                        .thenReturn(ack).cache());
+                        boolean emptyTimeout = isEmptyTimeout(event.path("data"));
+                        terminalEvent.compareAndSet(null, Mono.defer(() -> emptyTimeout
+                                        ? sessionService.end(sessionId) : sessionService.endAndQueueEvaluation(sessionId))
+                                .thenReturn(ack).cache());
                         sink.complete();
                     } else if ("session.recoveredEnd".equals(type)) {
                         var data = event.path("data");
-                        if (!resumed.get() && connection.resume() != null && shouldQueueEvaluation(data, true)
-                                && data.path("completedTurns").isIntegralNumber()
-                                && data.path("completedTurns").asInt() > 0) {
+                        boolean emptyTimeout = isEmptyTimeout(data);
+                        if (!resumed.get() && connection.resume() != null
+                                && (emptyTimeout || (shouldQueueEvaluation(data, true) && hasCompletedTurns(data)))) {
                             if (!String.valueOf(sessionId).equals(data.path("sessionId").asString())
                                     || roundId.isBlank() || !roundId.equals(data.path("roundId").asString())) {
                                 String failure = objectMapper.writeValueAsString(Map.of("v", 1, "type", "error", "data",
@@ -236,8 +237,10 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                             ended.remove("sessionId");
                             ended.remove("roundId");
                             String ack = objectMapper.writeValueAsString(Map.of("v", 1, "type", "session.ended", "data", ended));
-                            terminalEvent.compareAndSet(null, Mono.defer(() -> sessionService.completeRecoveredEvaluation(
-                                            sessionId, principal.userId(), principal.authVersion(), connection.resume().token()))
+                            terminalEvent.compareAndSet(null, Mono.defer(() -> emptyTimeout
+                                            ? sessionService.endLostCheckpoint(sessionId, connection.resume().token())
+                                            : sessionService.completeRecoveredEvaluation(
+                                                    sessionId, principal.userId(), principal.authVersion(), connection.resume().token()))
                                     .thenReturn(ack).cache());
                             sink.complete();
                         }
@@ -318,14 +321,21 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private static boolean shouldQueueEvaluation(JsonNode data, boolean endRequested) {
         return switch (data.path("reason").asString()) {
             case "USER" -> endRequested;
-            case "QUESTIONS_EXHAUSTED" -> {
-                // 자동 종료는 FE 요청 없이 오므로 실제 답변이 한 건 이상 있을 때만 평가한다.
-                JsonNode completedTurns = data.path("completedTurns");
-                yield completedTurns.isIntegralNumber() && completedTurns.canConvertToInt()
-                        && completedTurns.intValue() > 0;
-            }
+            // 자동 종료는 FE 요청 없이 오므로 실제 답변이 한 건 이상 있을 때만 평가한다.
+            case "QUESTIONS_EXHAUSTED", "TIME_LIMIT" -> hasCompletedTurns(data);
             default -> false;
         };
+    }
+
+    private static boolean hasCompletedTurns(JsonNode data) {
+        JsonNode completed = data.path("completedTurns");
+        return completed.isIntegralNumber() && completed.canConvertToInt() && completed.intValue() > 0;
+    }
+
+    private static boolean isEmptyTimeout(JsonNode data) {
+        JsonNode completed = data.path("completedTurns");
+        return "TIME_LIMIT".equals(data.path("reason").asString())
+                && completed.isIntegralNumber() && completed.canConvertToInt() && completed.intValue() == 0;
     }
 
     private JsonNode event(WebSocketMessage message) {

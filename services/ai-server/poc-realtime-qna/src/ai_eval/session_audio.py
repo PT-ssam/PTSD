@@ -490,7 +490,8 @@ class AudioSession:
         self._stream_turn: str | None = None
         self.partial_text = ''                     # 지금 턴의 중간 전사(화면에 보내지 않는다. 끼어들기 · Namo 판단 등 내부용)
         self._text_check: dict[str, Any] = {}      # Namo: 마지막으로 본 (턴, 말 끝, 글자) · 판단 중인지
-        self._pre_synthesized: dict[str, tuple[bytes | None, float]] = {}  # 끼어들기 사전 합성 PCM
+        self._pre_synthesized: dict[str, tuple[bytes | None, float, str | None]] = {}
+        self._preparing_interruption: tuple[str, asyncio.Event] | None = None
         self._turn_end_events: dict[str, asyncio.Event] = {}               # turn.end 송신 완료 신호(끼어들기 경합 정렬)
         self._base_elapsed_sec = 0.0
         self._session_started_at: float | None = None
@@ -551,43 +552,89 @@ class AudioSession:
                 logger.warning('TTS failed for turn %s; sending text only', question.turn_id, exc_info=True)
         return pcm
 
-    async def _send_question(self, question: OutgoingQuestion) -> None:
-        self._listening = None                     # 질문을 말하는 동안은 듣지 않는다
+    def _can_deliver_question(self, turn_id: str) -> bool:
+        can_deliver = getattr(self.handler, 'can_deliver_question', None)
+        return can_deliver is None or can_deliver(turn_id)
+
+    async def _save_question_checkpoint(self) -> None:
         snapshot = getattr(self.handler, 'recovery_snapshot', None)
         if snapshot is not None:
             await self.send_json('session.checkpoint', {
                 'schemaVersion': 1,
                 'snapshot': snapshot(elapsed_sec=self._elapsed_sec(), voices=self.voices),
             })
+
+    async def _send_question(self, question: OutgoingQuestion, *, first_question: bool = False) -> None:
         cached = self._pre_synthesized.pop(question.turn_id, None)
+        interrupted_turn = cached[2] if cached is not None else None
+        if interrupted_turn is None:
+            self._listening = None                 # 질문을 말하는 동안은 듣지 않는다
+        if first_question:
+            # 첫 질문 합성 중 연결이 끊겨도 BE가 회차를 재개할 수 있어야 한다.
+            await self._save_question_checkpoint()
         if cached is not None:
-            pcm, started = cached
+            pcm, started, _ = cached
         else:
             started = time.perf_counter()
             pcm = await self._synthesize_pcm(question)
+        if self.closed or self.ended:
+            return
+        if not self._can_deliver_question(question.turn_id):
+            await self.handler.on_unasked_question_timeout(question, interrupted_turn=interrupted_turn)
+            return
+        if not first_question:
+            await self._save_question_checkpoint()
         audio = None
         if pcm:
             self._utterances += 1
             audio = {'utteranceId': f'{question.turn_id}-u{self._utterances}',
                      'durationMs': len(pcm) * 1000 // (OUT_RATE * 2)}
         metrics = self._metrics.setdefault(question.turn_id, {})
-        async with self._send_lock:
-            if self.closed:
-                return
-            self._seq += 1
-            try:
-                await self._send_text(json.dumps(be_contract.envelope('question.ask', question.data(audio), self._seq),
-                                                 ensure_ascii=False))
-                metrics['ws_sent_ts'] = _epoch_ms()
-                for offset in range(0, len(pcm or b''), OUT_CHUNK_BYTES):
-                    await self._send_bytes(pcm[offset:offset + OUT_CHUNK_BYTES])
-                    if offset == 0:
-                        metrics['tts_first_byte_ms'] = round((time.perf_counter() - started) * 1000)
-            except Exception:
-                logger.info('send failed (question.ask); connection closed')
-                self.closed = True
-                return
+        while True:
+            async with self._send_lock:
+                if self.closed or self.ended:
+                    return
+                original_ended = self._turn_end_events.get(interrupted_turn) if interrupted_turn else None
+                if original_ended is None or original_ended.is_set():
+                    allowed = await self._deliver_question(question, audio, pcm, started, metrics, interrupted_turn)
+                    break
+            # 원래 답변이 먼저 끝났으면 turn.end 송신을 마친 뒤 끼어든다.
+            await original_ended.wait()
+        if not allowed:
+            self._metrics.pop(question.turn_id, None)
+            await self.handler.on_unasked_question_timeout(question, interrupted_turn=interrupted_turn)
+            return
         self._start_listening(question.turn_id, playback_sec=(audio['durationMs'] / 1000.0) if audio else 0.0)
+
+    async def _deliver_question(self, question, audio, pcm, started, metrics, interrupted_turn) -> bool:
+        # 송신 락 안에서 마지막 마감 검사를 마친 뒤에만 원래 마이크를 끊는다.
+        if not self._can_deliver_question(question.turn_id):
+            return False
+        try:
+            if interrupted_turn is not None and self._listening == interrupted_turn:
+                self._listening = None
+                self._drop_stream()
+                captured = bytes(self._collector.audio) if self._collector.speech_started else b''
+                answer_audio = self._take_answer_audio(interrupted_turn) or captured
+                self._seq += 1
+                await self._send_text(json.dumps(be_contract.envelope('turn.end', {
+                    'turnId': interrupted_turn, 'reason': 'INTERRUPTED', 'speechEndMs': None,
+                }, self._seq), ensure_ascii=False))
+                if hasattr(self.handler, 'on_turn_interrupted') and captured and answer_audio:
+                    self._spawn(self._hand_over_interrupted(interrupted_turn, answer_audio,
+                                                            {'source': 'interrupted-partial', 'keyterms': None}))
+            self._seq += 1
+            await self._send_text(json.dumps(be_contract.envelope('question.ask', question.data(audio), self._seq),
+                                             ensure_ascii=False))
+            metrics['ws_sent_ts'] = _epoch_ms()
+            for offset in range(0, len(pcm or b''), OUT_CHUNK_BYTES):
+                await self._send_bytes(pcm[offset:offset + OUT_CHUNK_BYTES])
+                if offset == 0:
+                    metrics['tts_first_byte_ms'] = round((time.perf_counter() - started) * 1000)
+        except Exception:
+            logger.info('send failed (question.ask); connection closed')
+            self.closed = True
+        return True
 
     async def _release(self, ready: dict, *, event_type: str = 'session.ready') -> None:
         """session.ready(또는 session.resumed)를 보내고, 그동안 모아 둔 송신(첫 question.ask 등)을 순서대로 보낸다."""
@@ -595,7 +642,7 @@ class AudioSession:
         await self.send_json(event_type, ready)
         for item in held:
             if item[0] == 'question':
-                await self._send_question(item[1])
+                await self._send_question(item[1], first_question=event_type == 'session.ready')
             else:
                 await self.emit_event(item[1], item[2])
 
@@ -861,6 +908,7 @@ class AudioSession:
             await self.send_error('INVALID_EVENT', '현재 답변 중인 질문이 아닙니다.', fatal=False, turn_id=turn_id)
             return
         self._listening = None
+        self._turn_end_events.setdefault(turn_id, asyncio.Event())
         self._drop_stream()
         reason = str(data.get('reason') or 'MANUAL')
         self._spawn(self._finish_turn(turn_id, reason, b'', data.get('speechEndMs'),
@@ -944,48 +992,37 @@ class AudioSession:
                 continue
             speech_since = speech_since or time.monotonic() - interval
             partial = self.partial_text.strip()
+            # 질문 조회보다 먼저 끼어들기 턴이 저장될 수 있으므로 판단 전부터 답변 저장을 보류한다.
+            prepared = asyncio.Event()
+            self._preparing_interruption = (turn_id, prepared)
             try:
-                question = await self.handler.maybe_interrupt(turn_id, partial, time.monotonic() - speech_since)
-            except Exception:
-                logger.warning('interruption check failed for turn %s', turn_id, exc_info=True)
-                continue
-            if question is not None:
-                await self._interrupt(turn_id, question)
-                return
+                try:
+                    question = await self.handler.maybe_interrupt(turn_id, partial, time.monotonic() - speech_since)
+                except Exception:
+                    logger.warning('interruption check failed for turn %s', turn_id, exc_info=True)
+                    continue
+                if question is not None:
+                    await self._interrupt(turn_id, question)
+                    return
+            finally:
+                self._preparing_interruption = None
+                prepared.set()
 
     async def _interrupt(self, turn_id: str, question: OutgoingQuestion) -> None:
         """다른 위원이 끼어든다: TTS를 먼저 합성한 뒤, 준비된 순간 turn.end(INTERRUPTED) + question.ask를 0ms 간격으로 보낸다.
         rounds.interrupt_check 가 이미 DB에 끼어들기 턴을 커밋한 상태이므로, 합성 도중 VAD/수동 종료로
-        self._listening 이 해제되었더라도 세션 종료·일시정지가 아니면 turn.end 완료 뒤 끼어들기 질문을 반드시 전달한다."""
+        self._listening 이 해제되었더라도 세션 종료·일시정지·시간 초과가 아니면 turn.end 완료 뒤 전달한다."""
         if self.ended or self.closed:
             return
         started = time.perf_counter()
         pcm = await self._synthesize_pcm(question)
         if self.ended or self.closed:
             return
-        if self._listening == turn_id:
-            self._listening = None
-            self._drop_stream()
-            captured_audio = bytes(self._collector.audio) if self._collector.speech_started else b''
-            self._pre_synthesized[question.turn_id] = (pcm, started)
-            await self.send_json('turn.end', {'turnId': turn_id, 'reason': 'INTERRUPTED', 'speechEndMs': None})
-            # 끊긴 턴도 대답이다: 그때까지의 음성을 턴 로직에 넘겨 보고서용 최종 전사를 돌린다(실시간 판단과 무관, 백그라운드).
-            # ② 음성은 듣기 시작부터 받은 프레임 전부(_answer_audio). 없으면 VAD 버퍼(captured_audio).
-            answer_audio = self._take_answer_audio(turn_id) or captured_audio
-            if hasattr(self.handler, 'on_turn_interrupted') and captured_audio and answer_audio:
-                self._spawn(self._hand_over_interrupted(turn_id, answer_audio,
-                                                        {'source': 'interrupted-partial', 'keyterms': None}))
-        else:
-            # 합성(또는 LLM 판정) 도중 VAD/수동 종료가 먼저 _end_turn(turn_id) 을 실행한 경합 상황.
-            # turn.end(turn_id) 송신이 끝난 직후 이미 커밋된 끼어들기 질문을 이어서 보낸다(무한 대기 방지).
-            ev = self._turn_end_events.get(turn_id)
-            if ev is not None:
-                await ev.wait()
-            if self.ended or self.closed:
-                return
-            self._pre_synthesized[question.turn_id] = (pcm, started)
-            logger.info('turn %s ended during interruption pre-TTS; delivering committed interruption %s',
-                        turn_id, question.turn_id)
+        if not self._can_deliver_question(question.turn_id):
+            # 복구가 끝나면 먼저 완료된 STT도 원래 질문의 답변으로 저장한다.
+            await self.handler.on_unasked_question_timeout(question, interrupted_turn=turn_id)
+            return
+        self._pre_synthesized[question.turn_id] = (pcm, started, turn_id)
         try:
             await self.handler.send_interruption(question)
         except Exception:
@@ -1142,6 +1179,9 @@ class AudioSession:
                     logger.warning('STT failed for turn %s; passing empty transcript', turn_id, exc_info=True)
                 metrics['stt_ms'] = round((time.perf_counter() - started) * 1000)
         try:
+            preparation = self._preparing_interruption
+            if preparation and preparation[0] == turn_id:
+                await preparation[1].wait()
             if _accepts(self.handler.on_turn_end, 'stt'):
                 if reason == 'NO_SPEECH':
                     stt = {'source': 'no-speech'}

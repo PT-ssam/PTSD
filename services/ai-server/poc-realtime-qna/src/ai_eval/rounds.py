@@ -1659,7 +1659,8 @@ def _pop_after_wait(round_id: str, owner: str | None) -> tuple[dict | None, bool
 
 
 def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: str, duration_sec: float,
-                audio: tuple[str, str, bytes] | None = None, live_stt: dict | None = None) -> dict:
+                audio: tuple[str, str, bytes] | None = None, live_stt: dict | None = None,
+                advance: bool = True) -> dict:
     """live_stt 가 있으면 음성 회차(WS) 답변: 판단은 실시간 전사로 하고, audio(턴 WAV)는 'stt' 작업이 저장 · 최종 전사한다
     (위 voice rounds 설명). 없으면 예전 경로(HTTP 녹음 업로드: 로컬 저장 + 판단 전에 최종 STT)."""
     started = time.perf_counter()
@@ -1705,15 +1706,18 @@ def answer_turn(round_id: str, owner: str | None, *, turn_id: str, transcript: s
             return {'judgment': None, 'judgment_pending': False, 'turn': None, 'ended': False, 'propagations': [],
                     'counts': counts(state), 'pending_return': state['pending_return'], 'timing': timing,
                     'notices': ['끼어들기 질문에 대한 답변을 기록했습니다. 원래 질문으로 돌아갈지 다음 질문으로 넘어갈지 선택해 주세요.']}
-        jobs.append(_schedule_judgment(state, turn, None if voice else part, audio_bytes, allow_followups=True,
+        jobs.append(_schedule_judgment(state, turn, None if voice else part, audio_bytes, allow_followups=advance,
                                        owner=owner, store=store))
-        next_turn = _pop_turn(state, store)
+        next_turn = _pop_turn(state, store) if advance else None
+        if not advance:
+            state.update(current_turn_id=None, time_limit_reached=True)
         _write_state(round_id, owner, state)
         _run_jobs(jobs)
     ended = next_turn is None
-    if ended:
-        next_turn, ended = _pop_after_wait(round_id, owner)
-    _prefetch_queue(round_id, 1)
+    if advance:
+        if ended:
+            next_turn, ended = _pop_after_wait(round_id, owner)
+        _prefetch_queue(round_id, 1)
     if not ended:
         _schedule_next_select(round_id, owner, 'answer')
     timing = {'total_ms': round((time.perf_counter() - started) * 1000)}
@@ -1734,7 +1738,7 @@ def _interruption_schema(candidate_keys: list[str]) -> dict:
 
 
 def interrupt_check(round_id: str, owner: str | None, *, turn_id: str, partial_transcript: str,
-                    elapsed_sec: float) -> dict:
+                    elapsed_sec: float, can_interrupt: Callable[[], bool] | None = None) -> dict:
     partial = partial_transcript.strip()
     with round_lock(round_id):
         state = _require_active(get_round(round_id, owner))
@@ -1765,7 +1769,8 @@ def interrupt_check(round_id: str, owner: str | None, *, turn_id: str, partial_t
     with log_context(round_id=round_id, turn_id=turn_id, purpose='interruption_check'):
         result = _interruption_call(question_text, asker, asker_judge, candidates, items, partial, elapsed_sec, evidence)
     data = result.data
-    return _apply_interruption(round_id, owner, turn_id, root, current, candidates, data, partial, elapsed_sec)
+    return _apply_interruption(round_id, owner, turn_id, root, current, candidates, data, partial, elapsed_sec,
+                               can_interrupt=can_interrupt)
 
 
 def _interruption_call(question_text, asker, asker_judge, candidates, items, partial, elapsed_sec, evidence):
@@ -1781,11 +1786,14 @@ def _interruption_call(question_text, asker, asker_judge, candidates, items, par
                  'source_evidence': evidence})
 
 
-def _apply_interruption(round_id, owner, turn_id, root, current, candidates, data, partial, elapsed_sec) -> dict:
+def _apply_interruption(round_id, owner, turn_id, root, current, candidates, data, partial, elapsed_sec,
+                        *, can_interrupt: Callable[[], bool] | None = None) -> dict:
     keys = {judge['key'] for judge in candidates}
     if not data['interrupt'] or data['judge_key'] not in keys or not data['question_text'].strip():
         return {'interrupt': False}
     with round_lock(round_id):
+        if can_interrupt is not None and not can_interrupt():
+            return {'interrupt': False}
         row = get_round(round_id, owner)
         if row is None or row['state']['status'] != 'IN_PROGRESS':
             return {'interrupt': False}
@@ -1806,7 +1814,7 @@ def _apply_interruption(round_id, owner, turn_id, root, current, candidates, dat
                                         'reason': interruption['interrupt_reason']}}
 
 
-def return_after_interruption(round_id: str, owner: str | None, choice: str) -> dict:
+def return_after_interruption(round_id: str, owner: str | None, choice: str, *, advance: bool = True) -> dict:
     with round_lock(round_id):
         state = _require_active(get_round(round_id, owner))
         pending = state.get('pending_return')
@@ -1825,18 +1833,40 @@ def return_after_interruption(round_id: str, owner: str | None, choice: str) -> 
         # "next": the partial answer is judged asynchronously (no follow-ups); the next question comes right away.
         store = _sync_store(state)
         jobs = _recover_orphan_judgments(state, owner, store) + [_schedule_judgment(state, original, None, None, allow_followups=False, owner=owner, store=store)]
-        next_turn = _pop_turn(state, store)
+        next_turn = _pop_turn(state, store) if advance else None
+        if not advance:
+            state.update(current_turn_id=None, time_limit_reached=True)
         _write_state(round_id, owner, state)
         _run_jobs(jobs)
     ended = next_turn is None
-    if ended:
-        next_turn, ended = _pop_after_wait(round_id, owner)
-    _prefetch_queue(round_id, 1)
+    if advance:
+        if ended:
+            next_turn, ended = _pop_after_wait(round_id, owner)
+        _prefetch_queue(round_id, 1)
     if not ended:
         _schedule_next_select(round_id, owner, 'return')
     return {'judgment': None, 'judgment_pending': True, 'turn': public_turn(next_turn), 'ended': ended,
             'notices': ['다음 질문으로 넘어갑니다. 앞선 답변은 백그라운드에서 판정합니다.'], 'propagations': [],
             'counts': counts(state)}
+
+
+def discard_unasked_turn(round_id: str, owner: str | None, turn_id: str, *, restore_interrupted: bool = False) -> bool:
+    """음성 합성 중 마감된 질문을 회차에서 제외한다. 아직 답변 중이면 끼어들기 전 질문으로 복구한다."""
+    with round_lock(round_id):
+        state = _require_active(get_round(round_id, owner))
+        turn = _turn(state, state.get('current_turn_id'))
+        if turn is None or turn['id'] != turn_id or turn.get('answer'):
+            return False
+        state['turns'].remove(turn)
+        state['counts'] = counts(state)
+        if restore_interrupted:
+            original = _turn(state, turn['parent_turn_id'])
+            original['answer'] = None
+            state['current_turn_id'] = original['id']
+        else:
+            state.update(current_turn_id=None, time_limit_reached=True)
+        _write_state(round_id, owner, state)
+        return True
 
 
 def _spawn(target: Callable[..., Any], *args) -> None:
@@ -1937,7 +1967,8 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
                 if (persisted_pending or store.peek(round_id, 1) or store.pending_jobs(round_id)
                         or any(t.get('judgment_status') == 'pending' for t in state['turns'])):
                     raise RoundConflict('잔여 질문 또는 진행 중인 판정이 있습니다.')
-            if not answered_count(state):
+            answered = bool(answered_count(state))
+            if not answered and reason != 'timeout':
                 # Nothing to evaluate: keep the round open (the user may continue or delete it).
                 raise RoundConflict('아직 답변한 질문이 없어 평가 보고서를 만들 수 없습니다. 질문에 한 번 이상 답변한 뒤 끝내 주세요.')
             ended = datetime.now(timezone.utc)
@@ -1945,9 +1976,11 @@ def end_round(round_id: str, owner: str | None, *, duration_sec: float | None, r
             state.update({'ended_at': ended.isoformat(timespec='seconds'), 'end_reason': reason,
                           'duration_sec': round(max(0.0, float(duration_sec if duration_sec is not None else elapsed)), 1),
                           'paused_at': None, 'current_turn_id': None, 'pending_return': None})
-            start_job = True
+            start_job = answered
+            if not start_job:
+                state['status'] = 'ENDED'
         elif not verify_exhaustion and state['status'] in ('ENDED', 'REPORT_FAILED'):
-            start_job = True  # retry a failed or never-started report
+            start_job = bool(answered_count(state))  # retry a failed or never-started report
         jobs: list = []
         if start_job:
             state.update({'status': 'REPORTING', 'report_progress': 0, 'report_stage': REPORT_STAGES[0],

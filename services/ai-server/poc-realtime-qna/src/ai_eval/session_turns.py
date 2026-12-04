@@ -107,6 +107,7 @@ class TurnLogic:
         self._personas_payload: list[dict] = []
         self._base_elapsed_sec: float = 0.0
         self._segment_started_at: float | None = None
+        self._replaying_turn: str | None = None
         # ① 실시간 STT keyterm(제안 용어 사전). 세션 시작 뒤 백그라운드로 읽는다. None 이면 오디오 계층이 기본값을 쓴다.
         self.stt_keyterms: list[str] | None = None
 
@@ -114,6 +115,12 @@ class TurnLogic:
         if self._segment_started_at is None:
             return max(0.0, self._base_elapsed_sec)
         return max(0.0, self._base_elapsed_sec + max(0.0, time.monotonic() - self._segment_started_at))
+
+    def time_limit_reached(self) -> bool:
+        return self._active_elapsed_sec() >= rounds.TIME_LIMIT_SEC
+
+    def can_deliver_question(self, turn_id: str) -> bool:
+        return turn_id == self._replaying_turn or not self.time_limit_reached()
 
     # ------------------------------------------------------------ TurnHandler
 
@@ -185,9 +192,10 @@ class TurnLogic:
         text = '' if reason == 'NO_SPEECH' else (transcript or '')
         duration = max(0.0, time.monotonic() - (self.asked_at or time.monotonic()))
         started = time.perf_counter()
+        advance = not self.time_limit_reached()
         try:
-            result, question = await asyncio.to_thread(self._answer, turn_id, text, duration,
-                                                       None if reason == 'NO_SPEECH' else audio, stt)
+            _, question = await asyncio.to_thread(self._answer, turn_id, text, duration,
+                                                  None if reason == 'NO_SPEECH' else audio, stt, advance=advance)
         except rounds.RoundConflict as exc:
             if await asyncio.to_thread(self._was_interrupted, turn_id):
                 self._interrupted_turns.add(turn_id)
@@ -207,16 +215,17 @@ class TurnLogic:
                     self.ctx.session_id if self.ctx else '-', turn_id, reason, ms)
         if question is not None:
             await self._send(question)
-            self._spawn(self._emit_when_judged())
+            if not self.ended:
+                self._spawn(self._emit_when_judged())
             return
         self.current_turn_id = None
-        await self._finish('QUESTIONS_EXHAUSTED')
+        await self._finish('TIME_LIMIT' if not advance or self.time_limit_reached() else 'QUESTIONS_EXHAUSTED')
 
     async def maybe_interrupt(self, turn_id: str, partial: str, elapsed_sec: float) -> OutgoingQuestion | None:
         """오디오 계층이 답변을 듣는 동안 주기적으로 부른다. 마스터 오케스트레이터 조건(답변 시간 · 중간 전사 길이 ·
         판단 횟수, 공격형 위원이면 더 일찍)이 맞을 때만 LLM 끼어들기 판단(check_interruption)을 한다."""
         from . import master_director
-        if self.round_id is None or self.ended or turn_id != self.current_turn_id:
+        if self.round_id is None or self.ended or turn_id != self.current_turn_id or self.time_limit_reached():
             return None
         try:
             row = await asyncio.to_thread(rounds.get_round, self.round_id, self.owner)
@@ -233,12 +242,13 @@ class TurnLogic:
     async def check_interruption(self, turn_id: str, partial: str, elapsed_sec: float) -> OutgoingQuestion | None:
         """마스터 오케스트레이터의 끼어들기: 답변 도중 다른 위원이 끼어들지(LLM 판단).
         끼어들면 회차에 INTERRUPTION 턴을 남기고 그 질문을 돌려준다(보내기는 오디오 계층이 turn.end 뒤에)."""
-        if self.round_id is None or self.ended or turn_id != self.current_turn_id:
+        if self.round_id is None or self.ended or turn_id != self.current_turn_id or self.time_limit_reached():
             return None
 
         def run():
             return rounds.interrupt_check(self.round_id, self.owner, turn_id=turn_id,
-                                          partial_transcript=partial, elapsed_sec=elapsed_sec)
+                                          partial_transcript=partial, elapsed_sec=elapsed_sec,
+                                          can_interrupt=lambda: not self.time_limit_reached())
         try:
             result = await asyncio.to_thread(run)
         except rounds.RoundConflict:
@@ -252,7 +262,28 @@ class TurnLogic:
         return await asyncio.to_thread(self._turn_question, result['turn']['turn_id'])
 
     async def send_interruption(self, question: OutgoingQuestion) -> None:
+        original_asked_at = self.asked_at
         await self._send(question, count=False)
+        if self.current_turn_id != question.turn_id and not self.ended:
+            self.asked_at = original_asked_at
+
+    async def on_unasked_question_timeout(self, question: OutgoingQuestion,
+                                          interrupted_turn: str | None = None) -> None:
+        if self.ended:
+            return
+        discarded = await asyncio.to_thread(rounds.discard_unasked_turn, self.round_id, self.owner,
+                                            question.turn_id, restore_interrupted=interrupted_turn is not None)
+        if interrupted_turn is not None:
+            if discarded:
+                self._interrupted_turns.discard(interrupted_turn)
+                self.current_turn_id = interrupted_turn
+                self._asked_turns = [turn for turn in self._asked_turns if turn['turnId'] != question.turn_id]
+            return
+        self._asked_turns = [turn for turn in self._asked_turns if turn['turnId'] != question.turn_id]
+        self._main_asked = sum(turn['kind'] == 'MAIN' for turn in self._asked_turns)
+        self._followups_asked = sum(turn['kind'] == 'FOLLOWUP' for turn in self._asked_turns)
+        self.current_turn_id = None
+        await self._finish('TIME_LIMIT')
 
     async def on_turn_interrupted(self, turn_id: str, *, audio: bytes | None, stt: dict | None = None) -> None:
         """끼어들기로 끊긴 턴의 음성: 실시간 partial 로 남은 답변에 붙여 보고서용 최종 전사를 돌린다(판단은 그대로)."""
@@ -317,18 +348,27 @@ class TurnLogic:
         self.round_id = round_id
         self.project_id = row['project_id']
         self.persona_by_judge = dict(snapshot.get('personaByJudge') or {})
+        self._asked_turns = list(snapshot.get('askedTurns') or [])
         state = row['state']
+        current = state.get('current_turn_id')
+        if (state['status'] == 'IN_PROGRESS' and current and resumed_elapsed >= rounds.TIME_LIMIT_SEC
+                and all(t['turnId'] != current for t in self._asked_turns)):
+            await asyncio.to_thread(rounds.discard_unasked_turn, round_id, self.owner, current)
+            state = (await asyncio.to_thread(rounds.get_round, round_id, self.owner))['state']
         if state['status'] == 'IN_PROGRESS' and not state.get('current_turn_id'):
-            state = await asyncio.to_thread(rounds.recover_between_turns, round_id, self.owner)
+            timed_out = state.get('time_limit_reached') or resumed_elapsed >= rounds.TIME_LIMIT_SEC
+            if not timed_out:
+                state = await asyncio.to_thread(rounds.recover_between_turns, round_id, self.owner)
             if not state.get('current_turn_id'):
                 await asyncio.to_thread(self._persist_dynamic_questions, state)
-                await asyncio.to_thread(rounds.end_round, round_id, self.owner, duration_sec=resumed_elapsed,
-                                        reason='completed', verify_exhaustion=True)
+                duration = max(resumed_elapsed, rounds.TIME_LIMIT_SEC) if timed_out else resumed_elapsed
+                await asyncio.to_thread(rounds.end_round, round_id, self.owner, duration_sec=duration,
+                                        reason='timeout' if timed_out else 'completed', verify_exhaustion=not timed_out)
                 state = (await asyncio.to_thread(rounds.get_round, round_id, self.owner))['state']
                 be_registry.end_session(ctx.session_id)
         if state['status'] != 'IN_PROGRESS':
-            reason = {'user': 'USER', 'completed': 'QUESTIONS_EXHAUSTED'}.get(state.get('end_reason'))
-            if not (reason and state.get('ended_at') and rounds.answered_count(state)):
+            reason = {'user': 'USER', 'completed': 'QUESTIONS_EXHAUSTED', 'timeout': 'TIME_LIMIT'}.get(state.get('end_reason'))
+            if not (reason and state.get('ended_at') and (reason == 'TIME_LIMIT' or rounds.answered_count(state))):
                 raise rounds.RoundConflict('이미 종료된 회차입니다.')
             self.ended = True
             self.round_id = round_id
@@ -338,7 +378,6 @@ class TurnLogic:
         state = await asyncio.to_thread(rounds.resume_round, round_id, self.owner, elapsed_sec=resumed_elapsed)
         self._main_asked = int(snapshot.get('mainAsked') or 0)
         self._followups_asked = int(snapshot.get('followupsAsked') or 0)
-        self._asked_turns = list(snapshot.get('askedTurns') or [])
         self._personas_payload = list(snapshot.get('personas') or [])
         self._base_elapsed_sec = float(resumed_elapsed)
         self._segment_started_at = time.monotonic()
@@ -348,7 +387,9 @@ class TurnLogic:
         turn_id = state.get('current_turn_id')
         if turn_id:
             question = self._outgoing(state, rounds._turn(state, turn_id))
-            await self._send(question, count=all(t['turnId'] != turn_id for t in self._asked_turns))
+            replay = any(t['turnId'] == turn_id for t in self._asked_turns)
+            self._replaying_turn = turn_id if replay else None
+            await self._send(question, count=not replay)
         return {
             'sessionId': ctx.session_id,
             'mode': ctx.mode,
@@ -519,17 +560,18 @@ class TurnLogic:
             purpose=(question.get('purpose') or None) if followup else None,
             delivery=delivery)
 
-    def _answer(self, turn_id: str, text: str, duration: float, audio: bytes | None = None, stt: dict | None = None):
+    def _answer(self, turn_id: str, text: str, duration: float, audio: bytes | None = None, stt: dict | None = None,
+                *, advance: bool = True):
         voice: dict = {}
         if stt is not None:
             from . import deepgram_stt
             voice = {'live_stt': stt,
                      'audio': ('turn.wav', 'audio/wav', deepgram_stt.wav_bytes(audio)) if audio else None}
         result = rounds.answer_turn(self.round_id, self.owner, turn_id=turn_id, transcript=text,
-                                    duration_sec=round(duration, 1), **voice)
+                                    duration_sec=round(duration, 1), advance=advance, **voice)
         if result.get('pending_return'):
-            # 음성 회차: 끼어든 질문에 답하면 원래 질문은 끼어들기 전까지의 답으로 판정하고 다음 질문으로 넘어간다
-            result = rounds.return_after_interruption(self.round_id, self.owner, 'next')
+            # 음성 회차: 끼어든 질문에 답하면 원래 질문은 끼어들기 전까지의 답으로 판정한다.
+            result = rounds.return_after_interruption(self.round_id, self.owner, 'next', advance=advance)
         nxt = result.get('turn')
         if result.get('ended') or nxt is None:
             return result, None
@@ -677,6 +719,7 @@ class TurnLogic:
         completed = rounds.answered_count(state)
         if completed:
             await asyncio.to_thread(self._persist_dynamic_questions, state)
+        if completed or reason == 'TIME_LIMIT':
             try:
                 await asyncio.to_thread(rounds.end_round, self.round_id, self.owner, duration_sec=active_duration,
                                         reason=END_REASON.get(reason, 'user'))
@@ -684,7 +727,8 @@ class TurnLogic:
                 logger.exception('could not end round %s', self.round_id)
         if self.ctx:
             be_registry.end_session(self.ctx.session_id)
-            await self._self_evaluate()
+            if completed or reason != 'TIME_LIMIT':
+                await self._self_evaluate()
         await self.transport.send_event('session.ended', {'reason': reason, 'completedTurns': completed,
                                                           'mainAsked': self._main_asked,
                                                           'followupsAsked': self._followups_asked})

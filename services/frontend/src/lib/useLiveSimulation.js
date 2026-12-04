@@ -99,7 +99,12 @@ export function useLiveSimulation() {
     clearInterval(timer)
     timer = 0
   }
-  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId }, query: { projectId: route.params.id } }) }
+  const emptyTimeout = computed(() => st.ended?.reason === 'TIME_LIMIT' && st.ended.completedTurns === 0)
+  function toReport() {
+    if (emptyTimeout.value) return leave()
+    leaving = true
+    router.replace({ name: 'server-report', params: { sessionId }, query: { projectId: route.params.id } })
+  }
   function leave() { leaving = true; loadProjects().catch(() => {}); router.push('/') }
   // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 일시정지 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
   let leaving = false, nextTo = null
@@ -166,6 +171,6 @@ export function useLiveSimulation() {
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
+    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, emptyTimeout, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
   }
 }
