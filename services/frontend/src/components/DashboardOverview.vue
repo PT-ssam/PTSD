@@ -313,6 +313,6 @@ watch(() => `${fd.value?.k}|${fd.value?.reps?.[0]?.title || ''}`, () => { const 
   .ov-vol .bar { width: 20px }
   .fd-w .rw { grid-template-columns: minmax(0, 1fr) auto 32px 14px; gap: 8px }
   .fd-w .rd p { grid-template-columns: 1fr }
-  .fd-m li { grid-template-columns: 58px 34px; } .fd-m p { grid-column: 1 / -1 }
+  .fd-m li { grid-template-columns: 58px 34px minmax(0, 1fr); row-gap: 2px } .fd-m p { grid-column: 1 / -1 } /* 설명은 아래 줄 전체 폭 */
 }
 </style>

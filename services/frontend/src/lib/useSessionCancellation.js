@@ -5,7 +5,8 @@ import { toast } from './store'
 export function useSessionCancellation() {
   const cancelling = ref(false)
   async function cancelRound(sessionId, onCancelled) {
-    if (cancelling.value || !window.confirm('이번 회차를 취소할까요? 진행 기록을 지우고 평가 없이 나갑니다.')) return
+    // 확인은 부르는 쪽(시뮬레이션 화면의 경고 창)에서 먼저 받음
+    if (cancelling.value) return
     cancelling.value = true
     try {
       await sessions.cancel(sessionId)

@@ -551,4 +551,19 @@ input.cl-cpt:focus { outline: 0; border-color: var(--pri); background: var(--fie
 :global(.cl-pop .bit.bar) { width: 3px; height: 8px; border-radius: 2px; left: -1.5px; top: -4px }
 @keyframes cl-ring { 0% { transform: scale(.6); opacity: .9 } 100% { transform: scale(2.6); opacity: 0 } }
 @keyframes cl-bit { 0% { opacity: 1; transform: translate(0, 0) rotate(0) } 70% { opacity: 1 } 100% { opacity: 0; transform: translate(var(--dx), calc(var(--dy) + 8px)) rotate(var(--r)) } }
+
+@media screen and (max-width: 719px) {
+  .cl { height: auto; min-width: 0 }
+  .cl-box { padding: 8px; min-width: 0 }
+  .cl-hd, .cl-lg { flex-wrap: wrap; gap: 4px }
+  .cl-grid { grid-template-columns: repeat(7, minmax(0, 1fr)) }
+  .cl-c { min-width: 0; min-height: 50px; padding: 2px }
+  .cl-side.drawer { top: 96px; max-width: 100%; padding: 8px; overflow-y: auto }
+  .cl-cp { right: 0; max-width: calc(100vw - 44px) }
+  /* 칸이 좁아 이름이 '수…'로 잘리므로 색 막대만 (이름은 날짜를 누르면 나오는 목록에서) */
+  .cl-evs { gap: 3px }
+  .cl-ev { height: 6px; line-height: 0; padding: 0; font-size: 0; border-left: 0; border-radius: 3px; background: var(--k) }
+  .cl-ev.l { padding-left: 0 }
+  .cl-ev.done { opacity: .45 }
+}
 </style>

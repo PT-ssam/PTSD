@@ -184,4 +184,8 @@ li small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3) 
 .um-enter-active, .um-leave-active { transition: opacity .2s ease, transform .24s cubic-bezier(.2, .7, .2, 1) }
 .um-enter-from, .um-leave-to { opacity: 0; transform: translateY(-6px) scale(.97) }
 @media (prefers-reduced-motion: reduce) { .nb-btn.ring :deep(svg) { animation: none } }
+
+@media screen and (max-width: 719px) {
+  .nb-pop { position: fixed; top: 48px; left: 12px; right: 12px; width: auto; max-height: calc(100dvh - 60px); overflow-y: auto }
+}
 </style>

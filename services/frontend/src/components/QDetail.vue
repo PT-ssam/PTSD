@@ -145,4 +145,10 @@ function reason(m) {
 .qd-rv.droop :deep(svg) { animation: qd-react-down .35s ease-out }
 @keyframes qd-react-up { 0% { transform: scale(1) } 40% { transform: translateY(-2px) rotate(-10deg) scale(1.18) } 100% { transform: none } }
 @keyframes qd-react-down { 0% { transform: scale(1) } 40% { transform: translateY(2px) rotate(10deg) scale(1.18) } 100% { transform: none } }
+/* 휴대폰: 지표 칸은 1줄 '지표 이름 · 점수', 2줄 설명(전체 폭). 단계 번호 옆 들여쓰기도 줄임 */
+@media screen and (max-width: 719px) {
+  .qd-m { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 12px }
+  .qd-mr { grid-column: 1 / -1 }
+  .qd-mv { justify-self: end }
+}
 </style>

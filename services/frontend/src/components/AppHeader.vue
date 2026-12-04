@@ -87,4 +87,31 @@ async function doLogout() { menu.value = false; await logout(); router.push('/lo
   border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer }
 .thm:hover { background: rgba(255, 255, 255, .22) }
 .admb { font-style: normal; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, .22); margin-left: 2px }
+
+/* 태블릿(720~1023px): 한 줄 그대로, 간격 · 메뉴 칸 안쪽 여백을 줄이고 이름 옆 관리자 표시는 뺌 */
+@media screen and (min-width: 720px) and (max-width: 1023px) {
+  .hbrand { margin-right: 12px }
+  .hnav { gap: 2px }
+  .hnav span { padding: 7px 9px; gap: 5px }
+  .hnav-sep { margin: 0 2px }
+  .uchip .admb { display: none }
+}
+@media screen and (max-width: 719px) {
+  .hdr { position: relative; height: auto; padding: 8px 12px 4px; flex-wrap: wrap; gap: 6px }
+  .hbrand { margin-right: 0 }
+  .hr { max-width: 67%; gap: 6px }
+  .uchip { min-width: 0; overflow-wrap: anywhere; line-height: 1.15 }
+  .uchip svg, .thm { flex-shrink: 0 }
+  .hnav { order: 1; flex: 1 0 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-left: 0 }
+  .hnav span { padding: 6px 0; min-height: 36px; gap: 4px; font-size: 12px }
+  .hnav-sep { display: none }
+  .umenu { top: 46px; right: 12px; max-width: calc(100vw - 24px) }
+}
+/* 아주 작은 폰(SE · 폴드 접은 화면): 이름 · 관리자 표시는 빼고 사람 아이콘만 (이름은 메뉴 안에 있음) */
+@media screen and (max-width: 379px) {
+  .hr { max-width: none }
+  .uchip { font-size: 0; gap: 2px; padding-right: 6px }
+  .uchip .admb { display: none }
+  .hnav span { font-size: 11px; gap: 2px }
+}
 </style>

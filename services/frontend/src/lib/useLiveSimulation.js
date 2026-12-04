@@ -15,7 +15,13 @@ export function useLiveSimulation() {
   const sessionId = String(route.params.sessionId)
   const p = computed(() => getProposal(route.params.id))
   const setup = p.value?.pending?.sessionId === sessionId ? p.value.pending : null
-  const modeLabel = computed(() => MODES[setup?.mode || (st.mode === 'REAL' ? 'real' : 'practice')].long)
+  // 상단 바: '실전 3회차'처럼 모드 + 회차. 시작할 때 정한 번호, 이어서 하기면 제안 목록의 모드별 회차 수(멈춘 회차 포함)
+  const modeLabel = computed(() => {
+    const run = String(p.value?.run?.sessionId) === sessionId ? p.value.run : null
+    const mode = setup?.mode || run?.mode || (st.mode === 'REAL' ? 'real' : 'practice')
+    const seq = setup?.seq || (run && (Number(p.value.sessionCounts?.[mode.toUpperCase()]) || run.no))
+    return seq ? `${MODES[mode].label} ${seq}회차` : MODES[mode].long
+  })
 
   const NOTICE = { TIME_WARNING: '곧 30분이 됩니다. 지금 질문까지만 진행합니다.', QUESTIONS_EXHAUSTED: '준비한 질문을 모두 마쳤습니다.' }
   const END_TEXT = {
@@ -69,7 +75,7 @@ export function useLiveSimulation() {
     return seats.value.findIndex((j) => String(j.personaId) === pid)
   })
   const PHASE = {
-    connecting: '회차에 접속하고 있습니다.', resuming: '멈춘 곳부터 다시 접속하고 있습니다.', ready: '첫 질문을 준비하고 있습니다.',
+    connecting: '회차에 접속하고 있습니다.', resuming: '멈춘 곳부터 다시 접속하고 있습니다.', ready: '질문을 준비하고 있습니다.',
     asking: '심사위원이 질문하고 있습니다.', listening: '답변해 주세요.', thinking: '다음 질문을 준비하고 있습니다.',
     paused: '일시정지', ended: '질의응답이 끝났습니다.', error: '오류', closed: '연결 끊김',
   }
@@ -99,12 +105,12 @@ export function useLiveSimulation() {
     clearInterval(timer)
     timer = 0
   }
-  function toReport() { leaving = true; router.replace({ name: 'server-report', params: { sessionId }, query: { projectId: route.params.id } }) }
+  function toReport() { leaving = true; router.replace({ name: 'live-report', params: { id: route.params.id, sessionId } }) } // 로고 · 진행 원 화면에서 보고서 완료를 기다린 뒤 결과로
   function leave() { leaving = true; loadProjects().catch(() => {}); router.push('/') }
   // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 일시정지 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
   let leaving = false, nextTo = null
   onBeforeRouteLeave((to) => {
-    if (leaving || ['paused', 'ended', 'error', 'closed', 'blocked'].includes(st.phase) || to.name === 'login' || to.name === 'server-report') {
+    if (leaving || ['paused', 'ended', 'error', 'closed', 'blocked'].includes(st.phase) || to.name === 'login' || to.name === 'server-report' || to.name === 'live-report') {
       if (st.phase === 'paused') loadProjects().catch(() => {})
       return true
     }
@@ -154,18 +160,32 @@ export function useLiveSimulation() {
     }
     micOn.value = !!(await live.openMic())
     if (disposed) return
-    if (!micOn.value) toast('마이크를 쓸 수 없어 글로 답변합니다.')
+    // 마이크를 못 쓰면 회차에 접속하지 않음(처음 시작 · 이어서 하기 모두). 마이크를 연결하고 다시 확인해야 시작
+    if (!micOn.value) { modal.value = 'micStart'; return }
+    start()
+  })
+  let started = false
+  async function start() {
+    if (started) return
+    started = true
     await live.connect()
     if (disposed) return
     timer = setInterval(() => { if (['asking', 'listening', 'thinking'].includes(st.phase)) elapsed.value++; if (st.phase === "listening") answerSec.value++ }, 1000)
     meter()
-  })
+  }
+  async function recheckMic() {
+    micOn.value = !!(await live.openMic())
+    if (disposed) return
+    if (!micOn.value) return toast('아직 마이크를 쓸 수 없습니다. 브라우저의 마이크 권한과 연결을 확인해 주세요.')
+    modal.value = null
+    start()
+  }
   onBeforeUnmount(() => { disposed = true; clearInterval(timer); cancelAnimationFrame(raf); live.close() })
   return {
     conflict, openPausedRound, p, seats, label: modeLabel, left: computed(() => 1800 - elapsed.value),
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
-    answerSec, bars, modal, pause: askPause, resume, leave, counts: cnt, toReport,
+    answerSec, bars, modal, recheckMic, pause: askPause, resume, leave, counts: cnt, toReport,
     st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
   }
 }
