@@ -271,7 +271,7 @@ const TREND_KEYS = ['평균', ...METRICS]
 // 평균은 지표 4색(보라 · 파랑 · 분홍 · 초록)과 확실히 구분되게 검정 (다크 모드는 흰색)
 const TREND_C = computed(() => [store.theme === 'dark' ? '#f2f0f8' : '#1f1b2e', ...COLORS])
 const tPick = ref(0)
-const series = computed(() => [{ label: TREND_KEYS[tPick.value], color: TREND_C.value[tPick.value], values: results.value.map((r) => (tPick.value ? r.metrics[tPick.value - 1] : avg4(r))) }])
+const series = computed(() => [{ label: TREND_KEYS[tPick.value], color: TREND_C.value[tPick.value], fill: tPick.value ? undefined : 'var(--pri)', values: results.value.map((r) => (tPick.value ? r.metrics[tPick.value - 1] : avg4(r))) }])
 const xs = computed(() => results.value.map((r) => ({
   label: `${r.seq}회`, full: `${LIVE ? `${MODES[r.mode].label} ${r.seq}회차` : sessLabel(r)} · ${fmtMDHM(r.at)}`,
   sub: r.setup?.cats?.length ? `분야 ${r.setup.cats.join('·')}` : '',
