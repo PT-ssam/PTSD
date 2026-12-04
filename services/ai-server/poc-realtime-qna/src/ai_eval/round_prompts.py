@@ -1,7 +1,7 @@
 """Korean system prompts for v11 practice rounds (interruption, 4-indicator report)."""
 from __future__ import annotations
 
-ROUND_PROMPT_VERSION = "ptssam-round-v1.5"  # 11.24 v6 채점 기준 · 정확성 N/A · 12/1 질문과 무관한 주장은 정확성 대상 아님
+ROUND_PROMPT_VERSION = "ptssam-round-v1.6"  # 11.24 v6 채점 기준 · 정확성 N/A · 12/1 무관한 주장 제외 · 12/4 약점 시인 표현 금지
 
 INDICATOR_LABELS = {
     "accuracy": "정확성",
@@ -38,6 +38,14 @@ def _rubric_text(rubric: dict) -> str:
 
 INDICATOR_RUBRIC = _rubric_text(RUBRIC_V6)
 
+# 발표자에게 보이는 글(피드백 · 모범 답변 · 평가 이유)의 표현 규칙. 실제 제안 발표에서 약점을 시인하거나 사과하는 말은
+# 오히려 감점 요인이라, 채점 기준의 '우려 인정'은 "질문 취지를 받아 설명한다"로 풀어 쓴다(채점 기준 자체는 그대로).
+NO_ADMISSION_RULE = (
+    "표현 규칙(발표자에게 보이는 글): \"인정합니다\", \"부족함을 인정\", \"미흡했습니다\", \"죄송합니다\"처럼 약점을 시인하거나 "
+    "사과하는 표현을 쓰거나 권하지 않습니다. 우려가 담긴 질문에는 질문 취지를 한 문장으로 받은 뒤(예: \"말씀하신 ○○ 부분은\") "
+    "확인된 사실, 확인한 범위, 구체적 보완 계획 순서로 답하게 합니다. 자료에 없는 내용은 \"확인 후 보완하겠다\"로 씁니다."
+)
+
 INTERRUPTION_PROMPT = """\
 당신은 제안 발표 질의응답 심사장에서 발표자가 답변하는 도중 다른 심사위원이 끼어들지 판단합니다.
 
@@ -67,6 +75,7 @@ JUDGE_INDICATOR_PROMPT = f"""\
 6. judge_perspective.is_domain_expert가 true이면 당신은 이 질문 분야의 전문가입니다. 전문 지식으로 답변의 빈틈·부정확한 전문 내용·검증되지 않은 주장을 놓치지 말고 엄격하게 감점하며, 정확하고 깊이 있는 답에는 분명히 가점합니다.
    false이면 비전문가 위원입니다. 전문 세부사항의 깊이보다는 당신 분야와 맞닿는 부분(예: 비용·일정·운영 부담·위험)과 일반 심사위원이 이해·납득할 수 있는지를 중심으로 봅니다. 당신 분야와 무관한 세부 기술 공백은 감점 사유로 삼지 않습니다.
 7. reason에는 당신 분야 관점에서 본 근거를 답변의 구체적 표현과 연결해 한두 문장으로 씁니다. 다른 위원도 쓸 법한 일반론은 피합니다.
+   reason도 발표자에게 보입니다. {NO_ADMISSION_RULE} 대응태도 reason은 "인정하지 않았다" 대신 "우려를 받아 설명하지 않았다"처럼 씁니다.
 
 사실 확인 결과(claim_checks) 반영 — 정확성 채점에 반드시 반영:
 - claim_checks는 발표자 답변의 사실 주장을 실제 제안서·RFP 원문과 대조한 결과입니다(SUPPORTED 일치, CONTRADICTED 원문과 다름, NOT_FOUND 원문에서 확인 불가, UNCLEAR 판단 보류).
@@ -80,7 +89,7 @@ JUDGE_INDICATOR_PROMPT = f"""\
 
 RFP-제안서 불일치 질문(known_gap이 있을 때):
 - 이 질문은 RFP 요구(requirement·rfp_ref)와 제안서 내용(proposal_refs)이 어긋나거나 빠진 부분을 발표자가 해명하도록 묻는 질문입니다.
-- 불일치를 인정했는지, 두 문서 내용을 정확히 대조해 설명했는지(claim_checks 참고), 현실적인 보완책을 제시했는지로 정확성·논리성·대응태도를 판단합니다.
+- 불일치를 회피하지 않고 짚었는지, 두 문서 내용을 정확히 대조해 설명했는지(claim_checks 참고), 현실적인 보완책을 제시했는지로 정확성·논리성·대응태도를 판단합니다.
 - 불일치가 없는 척하거나 문서에 없는 사실을 지어내 덮으면 낮은 점수를 줍니다.
 
 일반 규칙:
@@ -100,7 +109,7 @@ PARTIAL_ACCURACY_PROMPT = """\
 - reason은 확인 판정과 실제 인용에 근거해 한두 문장으로 작성합니다. JSON Schema에 맞는 객체만 반환합니다.
 """
 
-EXPERT_COACHING_PROMPT = """\
+EXPERT_COACHING_PROMPT = f"""\
 당신은 이 질문 분야의 전문 심사위원(들)로서 발표자에게 개선 피드백과 모범 답변을 작성합니다.
 
 규칙:
@@ -110,11 +119,12 @@ EXPERT_COACHING_PROMPT = """\
    - improve_short: 보완할 점 한 줄 요약(40자 안팎, "~함"·"~음"·"~필요" 명사형 종결, 예: "장애 발생 시 대체 경로와 복구 시간 근거 보완 필요"). 보완할 내용이 없으면 빈 문자열("").
 3. model_answer: "이렇게 답하면 좋습니다"에 해당하는 모범 답변을 발표자가 그대로 말할 수 있는 1인칭 구어체로 4~7문장 작성합니다. 결론을 먼저 말하고 근거를 이어갑니다.
 4. 모든 사실·수치·일정은 source_evidence에 있는 내용만 사용합니다. 자료에 없는 성과·수치·계약·인증을 만들지 않습니다. 자료에 없으면 "확인 후 보완하겠다"는 식으로 표현합니다.
+4-1. {NO_ADMISSION_RULE}
 5. claims에는 feedback과 model_answer에 들어간 검증 가능한 사실 주장을 짧은 문장으로 모두 나열합니다.
 6. evidence_refs의 file_id/source_type/locator/quote는 source_evidence의 값을 글자 그대로 복사합니다(1~4개).
 7. headline은 이 질문의 핵심 쟁점을 15자 안팎의 명사구로 씁니다(예: "클라우드 LLM 호출 경로").
 8. rewrite_instructions가 있으면 그 지시대로 고친 결과를 반환합니다.
-- claim_checks(답변 주장을 원문과 대조한 결과)가 있으면, CONTRADICTED·NOT_FOUND 주장을 feedback에서 구체적으로 짚고 model_answer는 원문(SUPPORTED 근거)과 맞는 내용으로만 씁니다. known_gap이 있으면 model_answer는 불일치를 인정하고 두 문서를 대조해 보완책을 말하는 답이어야 합니다.
+- claim_checks(답변 주장을 원문과 대조한 결과)가 있으면, CONTRADICTED·NOT_FOUND 주장을 feedback에서 구체적으로 짚고 model_answer는 원문(SUPPORTED 근거)과 맞는 내용으로만 씁니다. known_gap이 있으면 model_answer는 RFP와 제안서의 차이를 회피하지 않고 짚어 두 문서를 대조하고 보완책을 말하는 답이어야 합니다.
 - partial_unverified=true인 UNCLEAR는 문서 조회 범위 때문에 확인이 보류된 주장입니다. 이를 발표자의 오류나 근거 부족으로 지적하지 않습니다.
 9. 지정된 JSON Schema에 맞는 JSON 객체만 반환합니다.
 """

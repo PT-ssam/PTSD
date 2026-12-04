@@ -35,6 +35,18 @@ class RubricV6Test(unittest.TestCase):
         self.assertEqual([i['label'] for i in self.rubric['indicators']],
                          [round_prompts.INDICATOR_LABELS[k] for k in ('accuracy', 'logic', 'persuasion', 'attitude')])
 
+    def test_presenter_facing_prompts_forbid_admission_wording(self):
+        """피드백 · 모범 답변 · 평가 이유 · 답변 판정 요약에 약점 시인 · 사과 표현을 쓰지 않게 한다(12/4 FE 요청)."""
+        from src.ai_eval import agent_prompts
+        rule = round_prompts.NO_ADMISSION_RULE
+        self.assertIn(rule, round_prompts.EXPERT_COACHING_PROMPT)
+        self.assertIn(rule, round_prompts.JUDGE_INDICATOR_PROMPT)
+        self.assertIn('사과하는 표현을 쓰거나 권하지 않습니다', agent_prompts.QUESTION_UPDATE_PROMPT)
+        for prompt in (round_prompts.EXPERT_COACHING_PROMPT, round_prompts.JUDGE_INDICATOR_PROMPT,
+                       agent_prompts.QUESTION_UPDATE_PROMPT):
+            self.assertNotIn('불일치를 인정', prompt)
+            self.assertNotIn('{NO_ADMISSION_RULE}', prompt)   # f-string 으로 실제 문구가 들어갔는지
+
     def test_schema_accuracy_has_applicable_only(self):
         cells = round_reports.JUDGE_INDICATOR_SCHEMA['properties']['scores']['properties']
         self.assertEqual(cells['accuracy']['required'], ['applicable', 'score', 'reason'])
