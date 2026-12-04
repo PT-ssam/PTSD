@@ -1,33 +1,24 @@
 <template>
   <Confirm title="분석 실패 상세" icon="alert" tone="red" :cancel="retrying ? '' : '닫기'" :dismissable="!retrying"
-    :ok="retrying ? '재시도 중…' : '분석 재시도'" :ok-disabled="retrying || !eligible"
+    :ok="retrying ? '재시도 중…' : (eligible ? '분석 재시도' : '')" :ok-disabled="retrying"
     @ok="retry" @cancel="emit('close')">
-    <p><b>{{ p.name }}</b></p>
-    <p v-if="!p.live">{{ failReason(p.failCode) }}</p>
+    <p v-if="!p.live">자료 분석을 완료하지 못했습니다.</p>
     <div v-else class="failure-body" aria-live="polite">
       <p v-if="loading">실패 상세를 불러오는 중입니다.</p>
-      <p v-else-if="error" role="alert">{{ error }}</p>
-      <template v-else-if="detail">
-        <!-- 실패 단계 · 이유: 이름표(굵게) + 내용, 빨간 띠로 눈에 띄게 -->
-        <dl class="fail-key">
-          <dt>실패 단계</dt><dd>{{ failureStageLabel(detail.failureStage) }}</dd>
-          <dt>실패 이유</dt><dd>{{ failureReason(detail) }}</dd>
-        </dl>
-        <p v-if="completed">{{ completed }}</p>
-        <section v-if="files.length" class="failed-files" aria-label="실패 파일">
-          <h3>실패 파일</h3>
-          <ul>
-            <li v-for="file in files" :key="file.id + '-' + file.stage">
-              <strong>{{ file.type }} · {{ file.name }}</strong>
-              <p>{{ file.stage }} · {{ file.reason }}</p>
-            </li>
-          </ul>
-        </section>
-        <p v-if="detail.analysisAttempt">분석 시도 · {{ detail.analysisAttempt }}회차</p>
-        <p v-if="eligible">제출한 자료로 분석을 다시 시도할 수 있습니다.</p>
-        <p v-else>{{ detail.canRetry === false ? '서버에서 이 회차의 재시도를 허용하지 않습니다.' : '재시도에 필요한 회차 정보를 확인할 수 없습니다.' }}</p>
+      <template v-else-if="error">
+        <p role="alert">{{ error }}</p>
+        <button class="btn sm" :disabled="retrying" @click="refresh">상세 새로고침</button>
       </template>
-      <button v-if="!loading" class="btn sm" :disabled="retrying" @click="refresh">상세 새로고침</button>
+      <section v-else-if="files.length" class="failed-files" aria-label="문제가 생긴 파일">
+        <ul>
+          <li v-for="file in files" :key="file.id">
+            <strong>{{ file.name }}</strong>
+            <p class="file-note">{{ file.reason }}</p>
+            <p v-if="file.guidance" class="file-check">{{ file.guidance }}</p>
+          </li>
+        </ul>
+      </section>
+      <p v-else-if="detail">문제가 생긴 파일을 확인할 수 없습니다.</p>
     </div>
   </Confirm>
 </template>
@@ -36,8 +27,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Confirm from './Confirm.vue'
 import { projects as projectApi } from '../lib/api'
-import { failReason } from '../lib/failReasons'
-import { canRetryFailure, completedFileLabel, failedFileRows, failureReason, failureStageLabel } from '../lib/failureDetail'
+import { canRetryFailure, failedFileSummaries } from '../lib/failureDetail'
 import { loadProjects, retryProposalAnalysis } from '../lib/store'
 
 const props = defineProps({ p: { type: Object, required: true } })
@@ -47,8 +37,7 @@ const loading = ref(false)
 const retrying = ref(false)
 const error = ref('')
 const eligible = computed(() => !props.p.live || canRetryFailure(props.p.id, detail.value))
-const files = computed(() => failedFileRows(detail.value?.failureDetail))
-const completed = computed(() => completedFileLabel(detail.value?.failureDetail))
+const files = computed(() => failedFileSummaries(detail.value?.failureDetail, eligible.value && !retrying.value))
 let request
 let active = true
 async function refresh() {
@@ -94,13 +83,10 @@ async function retry() {
 <style scoped>
 p { margin-bottom: 8px; overflow-wrap: anywhere }
 .failure-body { max-height: 48vh; overflow-y: auto }
-.fail-key { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; margin: 4px 0 12px; padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--bad) 8%, transparent); border-left: 4px solid var(--bad); text-align: left }
-.fail-key dt { font-weight: 800; color: var(--bad); white-space: nowrap }
-.fail-key dd { margin: 0; font-weight: 700; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere }
-.failed-files { margin: 12px 0; text-align: left; overflow-wrap: anywhere }
-.failed-files h3 { font-size: 14px }
+.failed-files { margin: 8px 0; text-align: left; overflow-wrap: anywhere }
 .failed-files ul { list-style: none; padding: 0 }
-.failed-files li { padding: 8px 0; border-bottom: 1px solid var(--line) }
-.failed-files strong { font-size: 14px }
-.failed-files p { margin: 4px 0 0 }
+.failed-files li { padding: 8px 0 }
+.failed-files li + li { border-top: 1px solid var(--line) }
+.file-note { margin: 4px 0 0 }
+.file-check { margin: 4px 0 0; color: var(--ink3) }
 </style>
