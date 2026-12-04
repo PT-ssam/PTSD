@@ -1,0 +1,19 @@
+FROM python:3.12-slim
+ENV UV_NO_CACHE=1 PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir uv==0.12.19 && useradd --create-home --uid 10001 app
+WORKDIR /app/poc-realtime-qna
+COPY poc-realtime-qna/pyproject.toml poc-realtime-qna/uv.lock ./
+# The local runner uses CPU wheels and keeps the model weights in its data volume.
+RUN uv venv .venv \
+    && uv export --frozen --no-dev --extra bge --no-hashes --no-emit-project > /tmp/bge-lock.txt \
+    && torch="$(awk '/^torch==/ { print $1; exit }' /tmp/bge-lock.txt)" \
+    && test -n "$torch" \
+    && uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu "$torch" \
+    && grep -vE '^(torch|triton|nvidia-|cuda-)' /tmp/bge-lock.txt > /tmp/bge-cpu.txt \
+    && uv pip install --python .venv/bin/python -r /tmp/bge-cpu.txt \
+    && rm /tmp/bge-lock.txt /tmp/bge-cpu.txt
+COPY poc-realtime-qna/src ./src
+COPY docs/ai-contracts-v1.json docs/judge-personas-v1.json /app/docs/
+USER 10001
+EXPOSE 8011
+CMD ["/app/poc-realtime-qna/.venv/bin/uvicorn", "src.ai_eval.inference_service:app", "--host", "0.0.0.0", "--port", "8011"]
