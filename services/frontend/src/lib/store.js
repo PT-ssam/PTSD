@@ -893,7 +893,8 @@ export const catCount = (id) => store.events.filter((e) => e.cat === id).length
 // ───────── 모드 · 회차
 // 회차 번호(no)는 제안 안에서 하나로 이어지는 기록 번호이고, 화면에는 모드별 회차(seq)를 보여 줍니다.
 export const modeSessions = (p, mode) => p.sessions.filter((s) => s.mode === mode)
-export const nextSeq = (p, mode) => modeSessions(p, mode).length + 1
+// 다음 회차 번호(모드별). 백엔드 연결 모드는 회차 목록 대신 제안 목록의 모드별 회차 수(sessionCounts)로 셈
+export const nextSeq = (p, mode) => (p.live ? (Number(p.sessionCounts?.[String(mode).toUpperCase()]) || 0) : modeSessions(p, mode).length) + 1
 export const sessLabel = (s) => `${MODES[s.mode || 'practice'].label} ${s.seq || s.no}회차`
 export const nextNo = (p) => (p.live ? (p.sessionCount || 0) : (p.sessions.at(-1)?.no || 0)) + 1
 export const generating = (p) => p.sessions.find((s) => s.report < 100)
