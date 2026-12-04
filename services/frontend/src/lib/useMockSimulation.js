@@ -90,16 +90,21 @@ export function useMockSimulation() {
   function finish() { if (answering.value && running()) next() }
   function end() {
     early.value = idx.value < script.length - 1
+    // 답하는 중이었거나 끝낸 답변이 하나도 없으면 보고서 없이 홈으로
+    noAnswer.value = !script.slice(0, idx.value + (answering.value ? 1 : 0)).some((x) => x.t === 'answer')
     finished.value = true
     hush()
     modal.value = 'end'
+    if (noAnswer.value) return
     endCount.value = 7
     endTimer = setInterval(() => { if (--endCount.value <= 0) toReport() }, 1000)
   }
   const endCount = ref(7)
+  const noAnswer = ref(false)
   let endTimer = 0
   function toReport() {
     clearInterval(endTimer)
+    if (noAnswer.value) { leaving = true; router.push('/'); return }
     if (!p.value || p.value.sessions.some((s) => s.no === no)) return
     finishSession(p.value.id, { dur: 1800 - left.value, counts: counts.value, setup })
     router.replace(`/proposals/${p.value.id}/report`)
@@ -182,5 +187,5 @@ export function useMockSimulation() {
     removeEventListener('offline', offline); removeEventListener('online', online); removeEventListener('keydown', keys)
     removeEventListener('beforeunload', warnUnload)
   })
-  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish, endFromPause: end }
+  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish, endFromPause: end, noAnswer }
 }

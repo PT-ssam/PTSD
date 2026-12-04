@@ -139,8 +139,10 @@ export function useLiveSimulation() {
     }
   })
   const emptyTimeout = computed(() => st.ended?.reason === 'TIME_LIMIT' && st.ended.completedTurns === 0)
+  // 답한 질문 없이 끝남(회차 종료 · 시간 초과): 보고서를 만들 수 없으니 '다음'은 홈으로
+  const noAnswer = computed(() => st.ended?.completedTurns === 0)
   function toReport() {
-    if (emptyTimeout.value) return leave()
+    if (noAnswer.value) return leave()
     leaving = true
     router.replace({ name: 'live-report', params: { id: route.params.id, sessionId } })
   }
@@ -224,6 +226,6 @@ export function useLiveSimulation() {
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, recheckMic, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, emptyTimeout, finish, endNow, endFromPause, NOTICE, END_TEXT, stay, leaveNow,
+    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, emptyTimeout, noAnswer, finish, endNow, endFromPause, NOTICE, END_TEXT, stay, leaveNow,
   }
 }
