@@ -3,11 +3,11 @@
      남은 시간 · 단계 표시는 두지 않음(실전은 오래 걸릴 수 있음). 왼쪽 목록은 이 화면에서 닫아 둠 -->
 <template>
   <AppShell nav="대시보드" :side="false" @add="openAdd()">
-    <div v-if="pct != null" class="rg" :class="{ done }">
+    <div v-if="s" class="rg" :class="{ done }">
       <div class="rg-mark">
         <svg class="rg-ring" viewBox="0 0 160 160" aria-hidden="true">
           <circle cx="80" cy="80" r="72" class="bg" />
-          <circle cx="80" cy="80" r="72" class="fg" pathLength="100" :style="{ strokeDashoffset: 100 - pct }" />
+          <circle v-if="pct != null" cx="80" cy="80" r="72" class="fg" pathLength="100" :style="{ strokeDashoffset: 100 - pct }" />
         </svg>
         <MascotMark :size="70" :glass="store.theme === 'dark'" class="rg-bot" />
         <!-- 쓰는 중: 로고 색(보라 · 민트) 연필이 끄적이듯 흔들림 / 다 되면 민트 체크가 톡 튀어나옴 -->
@@ -17,7 +17,10 @@
         </svg>
         <svg v-else class="rg-emo ok" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="#2fc690" /><path d="M9.5 16.5 L14 21 L22.5 11.5" stroke="#fff" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </div>
-      <p class="rg-pct" aria-live="polite"><template v-if="!done"><b>{{ pct }}</b><small>%</small></template><b v-else class="rg-ok">분석 완료</b></p>
+      <p class="rg-pct" aria-live="polite">
+        <b v-if="done" class="rg-ok">분석 완료</b>
+        <template v-else-if="pct != null"><b>{{ pct }}</b><small>%</small></template>
+      </p>
       <h2>{{ failed ? '보고서를 만들지 못했습니다.' : done ? '결과 화면으로 이동합니다.' : '보고서를 만들고 있습니다.' }}</h2>
       <div v-if="failed" class="rg-act"><button class="btn" @click="router.replace('/')">내 제안으로</button><button class="btn pri" @click="retry">다시 확인</button></div>
       <p v-else class="rg-note"><Icon n="info" :s="15" />화면을 나가도 보고서는 계속 만들어집니다. 분석이 완료되면 대시보드에서 확인할 수 있습니다.</p>
@@ -45,18 +48,11 @@ const route = useRoute()
 const router = useRouter()
 const p = computed(() => getProposal(route.params.id))
 // 백엔드 연결 회차(/proposals/:id/report/:sessionId): 서버 보고서가 다 될 때까지 몇 초마다 확인.
-//   서버는 진행률을 주지 않아서 시간에 따라 95%까지 천천히 차오르다가, 완료되면 100%
 const liveSid = route.params.sessionId
 const failed = ref(false)
-const livePct = ref(liveSid ? 0 : null)
-let poll = 0, ramp = 0, gone = false, busy = false
-// 진행률: 시간에 따라 95%까지 (실패 뒤 '다시 확인'하면 지금 값에서 이어서 다시 차오름)
-function startRamp() {
-  clearInterval(ramp)
-  const from = livePct.value || 0, t0 = Date.now()
-  ramp = setInterval(() => { if (livePct.value < 100) livePct.value = Math.min(95, Math.max(from, Math.round(95 * (1 - Math.exp(-(Date.now() - t0) / 45000))))) }, 500)
-}
-if (liveSid) { startRamp(); check() }
+const livePct = ref(null)
+let poll = 0, gone = false, busy = false
+if (liveSid) check()
 async function check() {
   clearTimeout(poll)
   if (busy || gone) return // 확인 중에 또 부르거나, 화면을 나간 뒤에는 새로 확인하지 않음
@@ -64,16 +60,21 @@ async function check() {
   try {
     const r = await sessions.report(liveSid)
     if (gone) return
-    if (r.status === 'EVALUATION_FAILED') { failed.value = true; clearInterval(ramp); return }
-    if (r.status === 'EVALUATING') { poll = setTimeout(check, 3000); return }
-    clearInterval(ramp)
-    livePct.value = 100
+    if (r.status === 'EVALUATED') {
+      livePct.value = 100
+    } else if (r.status === 'EVALUATING') {
+      livePct.value = r.progressPercent ?? null
+      poll = setTimeout(check, 3000)
+    } else {
+      livePct.value = null
+      failed.value = true
+    }
   } catch {
     if (!gone) poll = setTimeout(check, 5000) // 잠깐 끊겨도 계속 확인
   } finally { busy = false }
 }
-function retry() { failed.value = false; startRamp(); check() }
-onBeforeUnmount(() => { gone = true; clearTimeout(poll); clearInterval(ramp) })
+function retry() { failed.value = false; check() }
+onBeforeUnmount(() => { gone = true; clearTimeout(poll) })
 const s = computed(() => (liveSid ? { report: livePct.value, no: liveSid } : p.value?.sessions.find((x) => x.report < 100) || p.value?.sessions.at(-1)))
 const pct = computed(() => s.value?.report ?? null)
 // 처음 열었을 때 이미 끝났으면 바로 결과로, 이 화면에서 지켜보다 끝나면 '분석 완료'를 1.6초 보여 준 뒤 이동

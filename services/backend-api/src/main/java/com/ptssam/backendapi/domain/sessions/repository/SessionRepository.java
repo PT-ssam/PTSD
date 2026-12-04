@@ -222,6 +222,7 @@ public class SessionRepository {
         return databaseClient.sql("""
                 SELECT s.status::text AS session_status, j.status::text AS job_status,
                        r.report_version, r.report::text AS report_json, j.error_code,
+                       CASE WHEN j.progress_attempt_no = j.attempt_no THEN j.progress_percent END AS progress_percent,
                        ARRAY(SELECT b.question_ref FROM session_question_bookmarks b
                              WHERE b.session_id = r.session_id ORDER BY b.question_ref) AS bookmarked_question_refs
                 FROM sessions s
@@ -234,7 +235,7 @@ public class SessionRepository {
                 .map((row, metadata) -> new SessionReportRow(SessionStatus.valueOf(row.get("session_status", String.class)),
                         row.get("job_status", String.class), row.get("report_version", String.class),
                         row.get("report_json", String.class), row.get("error_code", String.class),
-                        List.of(row.get("bookmarked_question_refs", String[].class))))
+                        List.of(row.get("bookmarked_question_refs", String[].class)), row.get("progress_percent", Integer.class)))
                 .one();
     }
 

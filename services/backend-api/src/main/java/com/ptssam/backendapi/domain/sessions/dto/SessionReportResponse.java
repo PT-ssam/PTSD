@@ -6,4 +6,4 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 
 public record SessionReportResponse(String sessionId, SessionStatus status, String reportVersion, JsonNode report,
-                                    String errorCode, List<String> bookmarkedQuestionRefs) {}
+                                    String errorCode, List<String> bookmarkedQuestionRefs, Integer progressPercent) {}

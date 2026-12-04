@@ -326,18 +326,18 @@ public class SessionService {
         switch (row.status()) {
             case EVALUATING -> {
                 if ("PENDING".equals(row.jobStatus()) || "DISPATCHED".equals(row.jobStatus())) {
-                    return new SessionReportResponse(id, row.status(), null, null, null, List.of());
+                    return new SessionReportResponse(id, row.status(), null, null, null, List.of(), row.progressPercent());
                 }
             }
             case EVALUATED -> {
                 if (row.reportJson() != null && row.reportVersion() != null) {
                     return new SessionReportResponse(id, row.status(), row.reportVersion(),
-                            objectMapper.readTree(row.reportJson()), null, row.bookmarkedQuestionRefs());
+                            objectMapper.readTree(row.reportJson()), null, row.bookmarkedQuestionRefs(), 100);
                 }
             }
             case EVALUATION_FAILED -> {
                 if ("FAILED".equals(row.jobStatus()) && row.errorCode() != null) {
-                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode(), List.of());
+                    return new SessionReportResponse(id, row.status(), null, null, row.errorCode(), List.of(), null);
                 }
             }
             default -> { }
