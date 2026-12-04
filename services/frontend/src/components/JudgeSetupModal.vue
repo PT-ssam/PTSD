@@ -480,16 +480,21 @@ async function okLive() {
 .js-sb { display: flex; justify-content: flex-end; gap: 6px }
 
 @media screen and (max-width: 719px) {
+  .js-save { width: min(320px, calc(100vw - 40px)) }
   .js-bar, .js-tools { flex-wrap: wrap; gap: 6px }
   .js-savew { position: static }
   .js-bar { position: relative }
   .js-save { width: min(320px, 100%); right: 0 }
   .js-headl { display: none }
   .js-line { align-items: start; grid-template-columns: minmax(0, 1fr) 32px; gap: 4px }
-  .js-row.dat { grid-template-columns: 44px minmax(0, 1fr); gap: 8px; padding: 8px }
+  /* 위원 한 칸: 1줄 얼굴 · 분야 / 2 · 3줄 세부분야 · 직책 / 4줄 우호도(좁게) + 현장데이터 버튼 */
+  .js-row.dat { grid-template-columns: 44px minmax(0, 1fr) 36px; gap: 8px; padding: 8px }
+  .js-row > :nth-child(2) { grid-column: 2 / -1; min-width: 0 }
   .js-row > :nth-child(n+3) { grid-column: 1 / -1; min-width: 0 }
-  .js-data-cell { justify-items: start }
-  .js-st button, .js-db { min-height: 40px }
+  .js-row > .js-st { grid-column: 1 / 3; padding: 2px }
+  .js-st button { height: 28px }
+  .js-row > .js-data-cell { grid-column: 3; align-self: center }
+  .js-db { width: 34px; height: 34px }
   .js-list { scrollbar-gutter: auto }
   .js-req { flex-basis: 100% }
 }

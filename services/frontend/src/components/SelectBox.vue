@@ -14,6 +14,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { listWidth } from '../lib/listWidth'
 
 // options: ['값', ...] 또는 [{ v, t }, ...]
 // placeholder: 아직 안 골랐을 때 글자 / clearable: 고른 항목을 다시 누르면 선택 해제('')
@@ -34,7 +35,8 @@ function toggle() {
   const r = btn.value.getBoundingClientRect()
   const h = Math.min(240, opts.value.length * 34 + 10)
   const up = r.bottom + 4 + h > window.innerHeight - 8
-  pos.value = { left: r.left + 'px', width: Math.max(r.width, 140) + 'px', top: (up ? r.top - 4 - h : r.bottom + 4) + 'px', maxHeight: h + 'px' }
+  const { w, left } = listWidth(btn.value, opts.value.map((o) => o.t), { min: 140, extra: 42 }) // 가장 긴 항목에 맞춰 넓어짐
+  pos.value = { left: left + 'px', width: w + 'px', top: (up ? r.top - 4 - h : r.bottom + 4) + 'px', maxHeight: h + 'px' }
   open.value = true
   nextTick(() => listEl.value?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }))
 }
@@ -63,7 +65,8 @@ onBeforeUnmount(() => { document.removeEventListener('click', close); window.rem
 .sb-btn:hover, .sb-btn.on { border-color: var(--pri) }
 .sb-btn.on svg { transform: rotate(180deg) }
 .sb-list { position: fixed; z-index: 1000; overflow: auto; list-style: none; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 16px 40px -16px rgba(20, 10, 60, .4) }
-.sb-list li { padding: 5px 10px; border-radius: 6px; font-size: 13px; color: var(--ink); cursor: pointer; white-space: nowrap }
+.sb-list { overflow-x: hidden }
+.sb-list li { padding: 5px 10px; border-radius: 6px; font-size: 13px; line-height: 1.45; color: var(--ink); cursor: pointer; word-break: keep-all; overflow-wrap: anywhere }
 .sb-list li:hover { background: var(--seg) }
 .sb-list li.on { background: var(--chip); color: var(--chipT); font-weight: 700 }
 </style>

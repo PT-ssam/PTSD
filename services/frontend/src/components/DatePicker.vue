@@ -43,7 +43,9 @@ function place() {
   const r = btn.value.getBoundingClientRect()
   const h = (cells.value.length / 7) * 36 + 124 // 달력 높이(주 수에 따라)
   const top = r.bottom + 6 + h > innerHeight ? Math.max(8, r.top - 6 - h) : r.bottom + 6
-  pos.value = { top: top + 'px', left: r.left + 'px' }
+  const W = Math.min(300, innerWidth - 16) // 좁은 폰: 화면 폭에 맞춤
+  const left = Math.max(8, Math.min(r.left, innerWidth - W - 8)) // 오른쪽 끝 칸에서 열어도 화면 밖으로 안 잘리게
+  pos.value = { top: top + 'px', left: left + 'px', width: W + 'px' }
 }
 function toggle() {
   open.value = !open.value
@@ -73,7 +75,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close))
 .dp-btn.on { border-color: var(--pri) }
 .dp-btn > span:first-child { flex: 1; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums }
 .dp-btn > span.ph { font-size: 13px; color: var(--ink4) }
-.dp-pop { position: fixed; z-index: 3000; width: 300px; padding: 14px; background: var(--card); border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 20px 50px -20px rgba(20, 10, 60, .45) }
+.dp-pop { position: fixed; z-index: 3000; width: 300px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 14px; background: var(--card); border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 20px 50px -20px rgba(20, 10, 60, .45) }
 .dp-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px }
 .dp-hd b { font-size: 14px; font-weight: 700; color: var(--ink) }
 .dp-nav { width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; color: var(--ink); cursor: pointer; display: flex; align-items: center; justify-content: center }
