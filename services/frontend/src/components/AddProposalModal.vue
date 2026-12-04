@@ -56,6 +56,7 @@ import DatePicker from './DatePicker.vue'
 import Icon from './Icon.vue'
 
 const existing = ui.add?.id ? getProposal(ui.add.id) : null
+const uploadAttempt = existing?.analysisAttempt ?? 1
 const step = ref(existing ? 2 : 1)
 const pid = ref(existing?.id || null)
 const prop = computed(() => getProposal(pid.value))
@@ -133,13 +134,13 @@ async function submitLive() {
   if (busy.value || restoring.value) return
   busy.value = true
   err.value = ''
-  const failed = await uploadPending(pid.value, files)
+  const failed = await uploadPending(pid.value, files, uploadAttempt)
   if (failed.length) {
     busy.value = false
     err.value = failText(failed)
     return
   }
-  const msg = await completeProject(pid.value)
+  const msg = await completeProject(pid.value, uploadAttempt)
   busy.value = false
   if (msg) return (err.value = msg)
   ui.add = null

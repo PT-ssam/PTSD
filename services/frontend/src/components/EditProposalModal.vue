@@ -2,7 +2,7 @@
   <!-- 제안 수정: 제안 추가 모달과 같은 폭(820, 긴 파일 이름은 … 으로) · 같은 자료 칸 -->
   <Modal title="제안 수정" :sub="p.name" icon="edit" big :width="820" @close="!busy && !checking && emit('close')">
     <div v-if="err" class="badbar" style="margin-bottom:14px"><Icon n="alert" :s="16" />{{ err }}</div>
-    <div v-if="LIVE" class="infobar" style="margin-bottom:14px"><Icon n="info" :s="16" />{{ uploading ? 'RFP와 제안서를 올리고 저장하면 자료 등록이 끝나고 분석을 시작합니다.' : '등록한 자료는 바꿀 수 없습니다. 이름과 발표 예정일만 바꿀 수 있습니다.' }}</div>
+    <div v-if="LIVE" class="infobar" style="margin-bottom:14px"><Icon n="info" :s="16" />{{ fileHint }}</div>
     <div v-else-if="locked" class="infobar" style="margin-bottom:14px"><Icon n="info" :s="16" />연습 기록이 있어 이름과 발표 예정일만 바꿀 수 있습니다.</div>
     <div class="nrow">
       <div><span class="lab">제안 이름<em>*</em></span>
@@ -13,7 +13,10 @@
         <p v-if="dateBad" class="ferr">오늘 이후 날짜를 골라 주세요.</p></div>
     </div>
     <div class="slots ep-slots">
-      <FileSlot v-for="s in SLOTS" :key="s.key" v-model="files[s.key]" :def="s" @pending="pending[s.key] = $event" :lock="busy || locked || restoring || restoreFailed" :before-remove="uploading ? beforeRemove : null" />
+      <FileSlot v-for="s in SLOTS" :key="s.key" v-model="files[s.key]" :def="s" @pending="pending[s.key] = $event"
+        :lock="busy || locked || restoring || restoreFailed"
+        :add-locked="!!repair && (!repair.addableSlots.has(s.key) || files[s.key].some(f => f.analysisFailed))"
+        :can-remove="repair ? canRemoveForRepair : null" :before-remove="uploading ? beforeRemove : null" />
     </div>
     <template #foot>
       <span class="h">{{ changedFiles && !LIVE ? '자료를 바꾸면 다시 분석합니다.' : locked ? '' : `${FORMAT_TEXT.replaceAll(', ', ' · ')} · 파일당 ${MAX_MB}MB` }}</span>
@@ -24,7 +27,8 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { updateProposal, nameTaken, registerFiles, toast, todayYmd, isPast, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject } from '../lib/store'
+import { updateProposal, nameTaken, registerFiles, toast, todayYmd, isPast, saveProjectInfo, projectFiles, uploadPending, failText, removeUploaded, completeProject, repairProjectFiles, applyReopenedUpload } from '../lib/store'
+import { projects as projectApi } from '../lib/api'
 import { LIVE } from '../lib/mode'
 import { canCompleteFiles, SLOTS, FORMAT_TEXT, MAX_MB } from '../lib/files'
 import Modal from './Modal.vue'
@@ -34,35 +38,84 @@ import Icon from './Icon.vue'
 
 const props = defineProps({ p: Object })
 const emit = defineEmits(['close'])
-// 백엔드 연결 모드: 자료 등록을 끝내지 않은 제안(UPLOADING)은 여기서도 자료를 올리고 뺄 수 있음.
-// 등록을 끝낸 제안은 자료가 고정 (변경 API 없음) → 서버의 파일 이름만 보여 줌
-const uploading = LIVE && props.p.status === 'nofiles'
-const locked = LIVE ? !uploading : props.p.sessions.length > 0 || props.p.status === 'analyzing'
+const uploading = ref(LIVE && props.p.status === 'nofiles')
+let uploadAttempt = props.p.analysisAttempt ?? 1
+const repair = ref(null)
+const locked = computed(() => LIVE ? !uploading.value && !repair.value : props.p.sessions.length > 0 || props.p.status === 'analyzing')
 const name = ref(props.p.name)
 const date = ref(props.p.date)
 const orig = JSON.stringify(props.p.files)
 const files = reactive(JSON.parse(orig))
-const changedFiles = computed(() => !locked && JSON.stringify(files) !== orig)
-const bad = computed(() => Object.values(files).flat().some((f) => f.err || (uploading && f.state === 'reselect')))
+const changedFiles = computed(() => !locked.value && JSON.stringify(files) !== orig)
+const fileRows = computed(() => Object.values(files).flat())
+const remainingFailures = computed(() => fileRows.value.filter(f => f.analysisFailed).length)
+const hasStagedRepair = computed(() => repair.value &&
+  (remainingFailures.value < repair.value.fileIds.length || fileRows.value.some(f => f.file)))
+const bad = computed(() => fileRows.value.some(f => f.err || (uploading.value && f.state === 'reselect')))
+const fileHint = computed(() => {
+  if (restoring.value) return '등록한 자료를 불러오는 중입니다.'
+  if (uploading.value) return 'RFP와 제안서를 올리고 저장하면 분석을 시작합니다.'
+  if (repair.value) {
+    if (remainingFailures.value) return `파일을 수정하려면 실패한 파일 ${remainingFailures.value}개를 빼 주세요. 정상 파일은 유지됩니다.`
+    return 'RFP와 제안서가 모두 있는지 확인하고 저장해 주세요. 선택 자료는 비워 둘 수 있습니다.'
+  }
+  return '등록한 자료는 바꿀 수 없습니다. 이름과 발표 예정일만 바꿀 수 있습니다.'
+})
 // 이미 지난 날짜를 그대로 두는 것은 허용, 새로 과거 날짜로 바꾸는 것만 막음
 const dateBad = computed(() => date.value !== props.p.date && isPast(date.value))
 const pending = reactive({})
 const checking = computed(() => Object.values(pending).some(Boolean))
 const busy = ref(false)
 const err = ref('')
-const restoring = ref(false)
+const restoring = ref(LIVE)
 // 이미 올린 파일을 불러오지 못하면: 자리만 있는 빈 줄을 지우고 자료 칸을 잠금 (이름 · 발표일만 저장)
 const restoreFailed = ref(false)
 onMounted(async () => {
   if (!LIVE) return
-  restoring.value = true
-  try { Object.assign(files, await projectFiles(props.p.id)) } catch (e) {
+  const id = props.p.id
+  let detail
+  if (props.p.status === 'failed') {
+    try { detail = await projectApi.detail(id) } catch (e) {
+      err.value = `${e.message} 이름과 발표 예정일만 저장할 수 있습니다.`
+    }
+  }
+  if (detail?.projectId === id && detail.status === 'UPLOADING' && Number.isSafeInteger(detail.analysisAttempt)) {
+    uploading.value = true
+    uploadAttempt = detail.analysisAttempt
+    applyReopenedUpload(detail)
+  }
+  try {
+    Object.assign(files, await projectFiles(id))
+    if (detail?.projectId === id && detail.status === 'FAILED' && detail.canRepairFiles === true &&
+        Number.isSafeInteger(detail.analysisAttempt) && detail.analysisAttempt > 0) {
+      stageRepair(detail)
+    }
+  } catch (e) {
     err.value = `${e.message} 이름과 발표 예정일만 저장할 수 있습니다.`
     restoreFailed.value = true
     for (const k of Object.keys(files)) files[k] = []
   }
   restoring.value = false
 })
+function stageRepair(detail) {
+  const failedIds = new Set(detail.failureDetail?.failedFiles?.map(f => f?.fileId))
+  if (!failedIds.size || [...failedIds].some(id => typeof id !== 'string' || !id.trim())) return
+  if ([...failedIds].some(id => !fileRows.value.some(f => f.fileId === id))) {
+    err.value = '실패한 파일 목록이 변경되었습니다. 파일을 수정하려면 창을 다시 열어 주세요.'
+    return
+  }
+  const addableSlots = new Set()
+  for (const { key, req } of SLOTS) {
+    if (req && !files[key].length) addableSlots.add(key)
+    for (const f of files[key]) {
+      if (!failedIds.has(f.fileId)) continue
+      f.analysisFailed = true
+      addableSlots.add(key)
+    }
+  }
+  repair.value = { analysisAttempt: detail.analysisAttempt, fileIds: [...failedIds], addableSlots }
+}
+const canRemoveForRepair = f => !f.fileId || f.analysisFailed === true
 // 이미 올라간 파일을 빼면 서버에서도 취소
 async function beforeRemove(f) {
   const msg = await removeUploaded(props.p.id, f.fileId)
@@ -70,27 +123,47 @@ async function beforeRemove(f) {
   return true
 }
 const dupName = computed(() => nameTaken(name.value.trim(), props.p.id))
-const ok = computed(() => !checking.value && !dupName.value && (LIVE ? name.value.trim() && !dateBad.value && !bad.value && !restoring.value : name.value.trim() && !dateBad.value && !bad.value && SLOTS.every((s) => !s.req || files[s.key].length || props.p.status === 'nofiles')))
+const ok = computed(() => {
+  if (checking.value || dupName.value || !name.value.trim() || dateBad.value || bad.value || restoring.value) return false
+  if (LIVE) return !hasStagedRepair.value || (remainingFailures.value === 0 && canCompleteFiles(files))
+  return SLOTS.every(s => !s.req || files[s.key].length || props.p.status === 'nofiles')
+})
 
 async function save() {
   if (!ok.value || busy.value) return
   const info = { name: name.value.trim(), date: date.value }
   if (LIVE) {
     busy.value = true
-    err.value = (await saveProjectInfo(props.p.id, info)) || ''
-    if (!err.value && uploading && !restoreFailed.value) {
-      // 고른 파일을 올리고, 필수 자료(RFP · 제안서)가 모두 있으면 등록 완료 → 분석 시작
-      const failed = await uploadPending(props.p.id, files)
-      if (failed.length) err.value = failText(failed)
-      else if (canCompleteFiles(files)) {
-        err.value = (await completeProject(props.p.id)) || ''
-        if (!err.value) { busy.value = false; toast('자료 분석을 시작했습니다.'); return emit('close') }
+    try {
+      const id = props.p.id
+      err.value = (await saveProjectInfo(id, info)) || ''
+      if (err.value) return
+      if (hasStagedRepair.value) {
+        const { analysisAttempt, fileIds } = repair.value
+        err.value = (await repairProjectFiles(id, analysisAttempt, fileIds)) || ''
+        if (err.value) return
+        for (const f of fileRows.value) {
+          if (f.fileId) f.lockedDuringRepair = true
+        }
+        uploading.value = true
+        uploadAttempt = analysisAttempt + 1
+        repair.value = null
       }
+      if (uploading.value && !restoreFailed.value) {
+        const failed = await uploadPending(id, files, uploadAttempt)
+        if (failed.length) { err.value = failText(failed); return }
+        if (canCompleteFiles(files)) {
+          err.value = (await completeProject(id, uploadAttempt)) || ''
+          if (err.value) return
+          toast('자료 분석을 시작했습니다.')
+          return emit('close')
+        }
+      }
+      toast('저장했습니다.')
+      return emit('close')
+    } finally {
+      busy.value = false
     }
-    busy.value = false
-    if (err.value) return
-    toast('저장했습니다.')
-    return emit('close')
   }
   updateProposal(props.p.id, info)
   if (changedFiles.value && canCompleteFiles(files)) {

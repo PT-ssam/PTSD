@@ -142,11 +142,14 @@ export const projects = {
   // 보고서 근거의 원문 요소 + 앞뒤 한 요소씩 (fileId · elementId는 보고서 evidence 값 그대로)
   elementContext: (id, fileId, elementId) => request('GET', `/project/${id}/files/${encodeURIComponent(fileId)}/elements/${encodeURIComponent(elementId)}?context=1`),
   // 파일 하나씩. FormData 필드 이름은 file, Content-Type 은 브라우저가 정함(boundary)
-  upload(id, fileType, file, retryFileId) {
+  upload(id, fileType, file, retryFileId, analysisAttempt) {
     const form = new FormData()
     form.append('file', file)
-    const query = retryFileId == null ? '' : `?retryFileId=${encodeURIComponent(retryFileId)}`
-    return request('PUT', `/project/${id}/files/${fileType}${query}`, { form })
+    const query = new URLSearchParams()
+    if (retryFileId != null) query.set('retryFileId', retryFileId)
+    if (analysisAttempt != null) query.set('analysisAttempt', analysisAttempt)
+    const suffix = query.size ? `?${query}` : ''
+    return request('PUT', `/project/${id}/files/${fileType}${suffix}`, { form })
   },
   // 제안 삭제: 목록에서 숨기고 휴지통에 보관 (되돌리기 가능, 완전 삭제 API는 없음)
   remove: (id) => request('DELETE', `/project/${id}`),
@@ -154,8 +157,9 @@ export const projects = {
   restore: (id) => request('POST', `/project/${id}/restore`),
   removeFile: (id, fileId) => request('DELETE', `/project/${id}/files/${fileId}`),
   // 고른 파일이 모두 올라간 뒤. 성공하면 파일 구성이 고정됨
-  complete: (id) => request('POST', `/project/${id}/complete`),
+  complete: (id, analysisAttempt) => request('POST', `/project/${id}/complete${analysisAttempt == null ? '' : `?analysisAttempt=${analysisAttempt}`}`),
   retry: (id, analysisAttempt) => request('POST', `/project/${id}/retry`, { body: { analysisAttempt } }),
+  repairFiles: (id, analysisAttempt, fileIds) => request('POST', `/project/${id}/repair-files`, { body: { analysisAttempt, fileIds } }),
   sessionScores: (id, mode) => request('GET', `/project/${id}/session-scores${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`),
   dashboardOverview: (id) => request('GET', `/project/${encodeURIComponent(id)}/dashboard-overview`),
 }
