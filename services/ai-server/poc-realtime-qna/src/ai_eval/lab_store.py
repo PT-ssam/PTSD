@@ -318,16 +318,16 @@ def mark_interrupted_analyses(message: str) -> int:
 
 
 def add_project_file(project_id: str, *, file_id: str, kind: str, filename: str, size: int, stored_path: str,
-                     pages: int | None = None) -> None:
+                     pages: int | None = None, be_file_id: str | None = None) -> None:
     if kind not in PROPOSAL_FILE_KINDS:
         raise ValueError(f'invalid file kind: {kind}')
     if not FILES.insert(key(file_id), {'id': file_id, 'project_id': project_id, 'kind': kind, 'filename': filename,
-                                       'size': size, 'pages': pages, 'stored_path': stored_path, 'created_at': _ts(),
+                                       'size': size, 'pages': pages, 'stored_path': stored_path, 'be_file_id': be_file_id, 'created_at': _ts(),
                                        'seq': now_seq()}):
         raise sqlite3.IntegrityError(f'file id already exists: {file_id}')
 
 
-_FILE_FIELDS = ('id', 'project_id', 'kind', 'filename', 'size', 'pages', 'stored_path', 'created_at')
+_FILE_FIELDS = ('id', 'project_id', 'kind', 'filename', 'size', 'pages', 'stored_path', 'created_at', 'be_file_id')
 
 
 def list_project_files(project_id: str) -> list[dict]:

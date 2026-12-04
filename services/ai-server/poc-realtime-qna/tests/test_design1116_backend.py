@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.ai_eval import account, judge_panels, lab_store, modes, round_aggregates, round_reports, rounds, schedules
+from src.ai_eval import account, lab_store, modes, round_aggregates, round_reports, rounds
 from src.ai_eval.lab_auth import auth_middleware, router as auth_router
 import tests.test_modes as TM
 from tests.test_rounds import FakeGateway, FakeProvider, make_analysis
@@ -21,7 +21,7 @@ PASSWORD = 'correct horse battery 42'
 def _app() -> TestClient:
     app = FastAPI()
     app.middleware('http')(auth_middleware)
-    for router in (auth_router, schedules.router, judge_panels.router, account.router, round_aggregates.router,
+    for router in (auth_router, account.router, round_aggregates.router,
                    round_reports.router):
         app.include_router(router)
     return TestClient(app)
@@ -54,136 +54,6 @@ class _Base(unittest.TestCase):
         lab_store.seed_project(project_id, title=title, owner_id=owner, presentation_date=date,
                                analysis=analysis or make_analysis())
         return project_id
-
-
-class ScheduleTest(_Base):
-    def test_crud_validation_and_isolation(self):
-        pid = self.proposal(self.owner, '제안 A', '2026-12-01')
-        res = self.client.post('/api/schedules', json={'title': '리허설', 'start_date': '2026-11-20', 'start_time': '10:00',
-                                                       'end_time': '11:30', 'project_id': pid, 'memo': '회의실 3'})
-        self.assertEqual(res.status_code, 201, res.text)
-        event = res.json()
-        self.assertEqual((event['end_date'], event['all_day'], event['project_title'], event['memo']),
-                         ('2026-11-20', False, '제안 A', '회의실 3'))
-        allday = self.client.post('/api/schedules', json={'title': '워크숍', 'start_date': '2026-11-25',
-                                                          'end_date': '2026-11-27', 'all_day': True, 'start_time': '09:00'}).json()
-        self.assertIsNone(allday['start_time'])          # all-day ignores times
-        listed = self.client.get('/api/schedules', params={'start': '2026-11-26', 'end': '2026-12-31'}).json()
-        self.assertEqual([e['title'] for e in listed['events']], ['워크숍'])   # overlapping range only
-        self.assertEqual(listed['presentations'], [{'project_id': pid, 'title': '제안 A', 'date': '2026-12-01'}])
-        # update (partial, re-validated) and delete
-        upd = self.client.patch(f"/api/schedules/{event['id']}", json={'title': '최종 리허설', 'end_time': None})
-        self.assertEqual(upd.status_code, 200, upd.text)
-        self.assertEqual((upd.json()['title'], upd.json()['end_time'], upd.json()['start_time']), ('최종 리허설', None, '10:00'))
-        self.assertEqual(self.client.patch(f"/api/schedules/{event['id']}", json={'start_time': '25:00'}).status_code, 422)
-        # another user can neither see, change nor delete it, nor link to my proposal
-        self.assertEqual(self.other.get('/api/schedules').json(), {'events': [], 'presentations': [], 'categories': []})
-        self.assertEqual(self.other.patch(f"/api/schedules/{event['id']}", json={'title': 'x'}).status_code, 404)
-        self.assertEqual(self.other.delete(f"/api/schedules/{event['id']}").status_code, 404)
-        self.assertEqual(self.other.post('/api/schedules', json={'title': 'x', 'start_date': '2026-11-20', 'all_day': True,
-                                                                 'project_id': pid}).status_code, 422)
-        self.assertEqual(self.client.delete(f"/api/schedules/{event['id']}").status_code, 200)
-        self.assertEqual(self.client.delete(f"/api/schedules/{event['id']}").status_code, 404)
-        self.assertEqual(self.client.get('/api/schedules').status_code, 200)
-
-    def test_validation_errors(self):
-        bad = [{'title': '', 'start_date': '2026-11-20', 'all_day': True},
-               {'title': 'x' * 41, 'start_date': '2026-11-20', 'all_day': True},
-               {'title': 'a', 'start_date': '2026-02-30', 'all_day': True},
-               {'title': 'a', 'start_date': '2026-11-20', 'end_date': '2026-11-19', 'all_day': True},
-               {'title': 'a', 'start_date': '2026-11-20'},                                     # timed needs a start
-               {'title': 'a', 'start_date': '2026-11-20', 'start_time': '11:00', 'end_time': '10:00'},
-               {'title': 'a', 'start_date': '2026-11-20', 'all_day': True, 'memo': 'm' * 501}]
-        for body in bad:
-            self.assertEqual(self.client.post('/api/schedules', json=body).status_code, 422, body)
-        self.assertEqual(self.client.post('/api/schedules', json={'title': 'a', 'start_date': '2026-11-20',
-                                                                  'all_day': True, 'color': 'red'}).status_code, 422)
-
-    def test_upcoming_merges_presentations_and_events(self):
-        pid = self.proposal(self.owner, '제안 A', '2026-11-18')
-        self.proposal(self.owner, '지난 제안', '2026-11-01')
-        self.client.post('/api/schedules', json={'title': '진행 중', 'start_date': '2026-11-10', 'end_date': '2026-11-17', 'all_day': True})
-        self.client.post('/api/schedules', json={'title': '같은 날', 'start_date': '2026-11-18', 'start_time': '09:00', 'project_id': pid})
-        self.client.post('/api/schedules', json={'title': '끝남', 'start_date': '2026-11-01', 'all_day': True})
-        body = self.client.get('/api/schedules/upcoming', params={'today': '2026-11-16', 'limit': 5}).json()
-        self.assertEqual([(i['kind'], i['title'], i['date']) for i in body['items']],
-                         [('event', '진행 중', '2026-11-16'), ('presentation', '제안 A 발표', '2026-11-18'),
-                          ('event', '같은 날', '2026-11-18')])
-        self.assertEqual(body['items'][2]['project_title'], '제안 A')
-        # a deleted proposal: its presentation disappears and the event link is dropped
-        lab_store.soft_delete_proposal(pid, self.owner)
-        body = self.client.get('/api/schedules/upcoming', params={'today': '2026-11-16'}).json()
-        self.assertEqual([i['title'] for i in body['items']], ['진행 중', '같은 날'])
-        self.assertIsNone(body['items'][1]['project_id'])
-        self.assertEqual(self.client.get('/api/schedules/upcoming', params={'today': '16-11-2026'}).status_code, 422)
-
-
-class JudgePanelTest(_Base):
-    PANEL = [{'key': 'J1', 'role': '대학 교수', 'stance': 'hostile', 'face': '기술'},
-             {'key': 'J2', 'role': '', 'stance': 'friendly', 'face': '보안'}]
-
-    def test_prep_consume_history_and_isolation(self):
-        pid = self.proposal(self.owner)
-        self.assertEqual(self.client.get(f'/api/proposals/{pid}/judge-panels').json(), {'prep': None, 'history': []})
-        saved = self.client.put(f'/api/proposals/{pid}/judge-panels/prep', json={'panel': self.PANEL})
-        self.assertEqual(saved.status_code, 200, saved.text)
-        again = self.client.put(f'/api/proposals/{pid}/judge-panels/prep', json={'panel': self.PANEL[:1]})
-        self.assertEqual(again.json()['panel'], self.PANEL[:1])                 # one current composition, replaced
-        all_panels = self.client.get('/api/judge-panels').json()['panels']
-        self.assertEqual(all_panels[pid]['prep']['panel'], self.PANEL[:1])
-        # starting a round moves the used panel into the history and clears the current one
-        res = self.client.post(f'/api/proposals/{pid}/judge-panels/consume', json={'mode': 'practice', 'source': '연습 1회차',
-                                                                                    'panel': self.PANEL})
-        self.assertEqual(res.status_code, 200, res.text)
-        slot = self.client.get(f'/api/proposals/{pid}/judge-panels').json()
-        self.assertIsNone(slot['prep'])
-        self.assertEqual([(h['mode'], h['from'], h['panel']) for h in slot['history']], [('practice', '연습 1회차', self.PANEL)])
-        entry = slot['history'][0]['id']
-        self.assertEqual(self.client.patch(f'/api/judge-panels/history/{entry}', json={'name': '공격형'}).json()['name'], '공격형')
-        self.assertEqual(self.client.patch(f'/api/judge-panels/history/{entry}', json={'name': 'n' * 21}).status_code, 422)
-        # the other user sees nothing and cannot touch it
-        self.assertEqual(self.other.get('/api/judge-panels').json(), {'panels': {}})
-        self.assertEqual(self.other.get(f'/api/proposals/{pid}/judge-panels').status_code, 404)
-        self.assertEqual(self.other.put(f'/api/proposals/{pid}/judge-panels/prep', json={'panel': self.PANEL}).status_code, 404)
-        self.assertEqual(self.other.patch(f'/api/judge-panels/history/{entry}', json={'name': 'x'}).status_code, 404)
-        self.assertEqual(self.other.delete(f'/api/judge-panels/history/{entry}').status_code, 404)
-        self.assertEqual(self.client.delete(f'/api/judge-panels/history/{entry}').status_code, 200)
-        self.assertEqual(self.client.get(f'/api/proposals/{pid}/judge-panels').json()['history'], [])
-
-    def test_validation_history_cap_and_deleted_proposal(self):
-        pid = self.proposal(self.owner)
-        for bad in ([], [{'key': 'J1', 'stance': 'angry'}], [{'key': 'J1', 'role': '회장'}],
-                    [{'key': 'J 1'}], [{'key': 'J1'}, {'key': 'J1'}]):
-            self.assertEqual(self.client.put(f'/api/proposals/{pid}/judge-panels/prep', json={'panel': bad}).status_code, 422, bad)
-        self.assertEqual(self.client.post(f'/api/proposals/{pid}/judge-panels/consume', json={'mode': 'arcade'}).status_code, 422)
-        for n in range(judge_panels.HISTORY_LIMIT + 3):
-            self.client.post(f'/api/proposals/{pid}/judge-panels/consume', json={'mode': 'real', 'source': f'실전 {n + 1}회차',
-                                                                                  'panel': self.PANEL})
-        history = self.client.get(f'/api/proposals/{pid}/judge-panels').json()['history']
-        self.assertEqual(len(history), judge_panels.HISTORY_LIMIT)
-        # consume without a current composition and without a panel adds nothing
-        self.client.post(f'/api/proposals/{pid}/judge-panels/consume', json={'mode': 'real'})
-        self.assertEqual(len(self.client.get(f'/api/proposals/{pid}/judge-panels').json()['history']), judge_panels.HISTORY_LIMIT)
-        lab_store.soft_delete_proposal(pid, self.owner)
-        self.assertEqual(self.client.get('/api/judge-panels').json(), {'panels': {}})
-
-    def test_import_local_storage_once(self):
-        pid = self.proposal(self.owner)
-        foreign = self.proposal(self.other_owner)
-        blob = {pid: {'prep': {'at': 1763000000000, 'panel': self.PANEL},
-                      'history': [{'id': 'h1', 'at': 1762000000000, 'mode': 'real', 'from': '실전 1회차', 'name': '기본', 'panel': self.PANEL},
-                                  {'id': 'h2', 'at': 1761000000000, 'mode': 'bogus', 'panel': self.PANEL}]},
-                foreign: {'prep': {'at': 1, 'panel': self.PANEL}, 'history': []},
-                'missing': {'prep': None, 'history': []}}
-        res = self.client.post('/api/judge-panels/import', json={'data': blob})
-        self.assertEqual(res.json(), {'imported': 2, 'skipped': 2})
-        slot = self.client.get(f'/api/proposals/{pid}/judge-panels').json()
-        self.assertEqual(slot['prep'], {'at': 1763000000000, 'panel': self.PANEL})
-        self.assertEqual([(h['name'], h['at']) for h in slot['history']], [('기본', 1762000000000)])
-        # a second import (another browser / retry) never duplicates or overwrites
-        self.assertEqual(self.client.post('/api/judge-panels/import', json={'data': blob}).json()['imported'], 0)
-        self.assertEqual(len(self.client.get(f'/api/proposals/{pid}/judge-panels').json()['history']), 1)
-        self.assertEqual(self.other.get(f'/api/proposals/{foreign}/judge-panels').json(), {'prep': None, 'history': []})
 
 
 class AccountTest(_Base):

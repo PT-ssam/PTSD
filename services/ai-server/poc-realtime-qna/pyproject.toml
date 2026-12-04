@@ -43,7 +43,7 @@ voice-lab = [
     "sherpa-onnx>=2.0.1",
     "tokenizers>=0.23.3",
 ]
-# 실험용 로컬 STT(faster-whisper). 운영 이미지에는 넣지 않는다 — PoC 화면(web_demo)·답변 재전사 실험에서만 쓴다
+# 실험용 로컬 STT(faster-whisper). 운영 이미지에는 넣지 않는다 — 답변 재전사 실험(PTSSAM_FINAL_STT_MODEL)에서만 쓴다
 stt-lab = ["faster-whisper>=1.2.1"]
 
 [dependency-groups]

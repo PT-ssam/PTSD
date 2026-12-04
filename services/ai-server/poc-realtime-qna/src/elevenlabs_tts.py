@@ -317,11 +317,11 @@ def synthesize(text: str, *, voice_id: str, model: str | None = None, mood: str 
                 key_index=index, text=body)
 
 
-# ---------------------------------------------------------------- 앱 연결(web_demo 와 세션 경로가 같이 쓴다)
+# ---------------------------------------------------------------- 앱 연결(음성 회차 세션 경로)
 
 def question_params(openai_voice: str | None, judge_key: str | None,
                     instructions: str | None) -> tuple[str, str | None, str]:
-    """앱 위원 질문 → (voice_id, mood, model). web_demo 에 의존하지 않아 세션 오디오 계층에서도 그대로 쓴다."""
+    """앱 위원 질문 → (voice_id, mood, model). 세션 오디오 계층에서 쓴다."""
     mood = mood_from_instructions(instructions)
     return voice_for(openai_voice, judge_key), mood, model_for(mood)
 

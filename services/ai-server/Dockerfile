@@ -1,6 +1,5 @@
 # PT쌤 AI 워커 이미지. 기본 CMD = 운영 앱(service_app: BE 내부 API /internal/* + /health)
-# PoC 화면 서버(web_demo: 화면 + /api/* + 음성 회차)는 같은 이미지에서 CMD 만 바꿔 띄운다:
-#   docker run ... ai-server /app/poc-realtime-qna/.venv/bin/python -m src.run_local
+# 파일 워커는 같은 이미지에서 CMD 만 바꾼다: .venv/bin/celery -A src.file_jobs.worker:app worker (deploy/base/ai-server/file-worker.yaml)
 # 빌드(이 폴더 = 빌드 컨텍스트, 노드는 x86): docker build --platform linux/amd64 -t ai-server services/ai-server
 # 모델 가중치는 이미지에 넣지 않는다(음성 모델은 EFS). 임베딩은 원격 BGE-M3(FILE_EMBEDDING_URL), 음성 회차 STT 는 Deepgram 이라
 # 로컬 BGE-M3(sentence-transformers)와 faster-whisper 는 설치하지 않는다(실험할 때만 --extra bge / --extra stt-lab).

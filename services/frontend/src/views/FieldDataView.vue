@@ -343,5 +343,13 @@ watch(() => route.query.new, (v) => { if (v) { editing.value = 'new'; router.rep
 .fd-empty b { font-size: 16px; color: var(--ink) }
 .fd-empty p { margin: 0 0 8px; font-size: 13px; color: var(--ink3) }
 .fd-cm { margin: 0 0 18px; text-align: center; font-size: 13.5px; line-height: 1.6; color: var(--ink2) }
-@media (max-width: 960px) { .fd-wrap { grid-template-columns: 1fr } .fd-list { position: static } }
+@media (max-width: 960px) { .fd-wrap { grid-template-columns: minmax(0, 1fr) } .fd-list, .fd-lw { position: static } } /* 한 줄로 쌓이면 목록이 위에 붙어 있지 않게 (상세가 목록을 덮음) */
+
+@media screen and (max-width: 719px) {
+  .fd-wrap { grid-template-columns: minmax(0, 1fr) }
+  .fd-sum, .fd-sum.two { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0 }
+  .fd-sum div:nth-child(odd) { border-left: 0; padding-left: 0 } /* 두 칸씩 줄 바꿈: 줄마다 왼쪽 칸은 선 · 여백 없이 (질문 아래 제안 결과가 같은 자리에) */
+  .fd-qa li { grid-template-columns: minmax(0, 1fr) auto }
+  .fd-qa li small { grid-column: 1 / -1 }
+}
 </style>

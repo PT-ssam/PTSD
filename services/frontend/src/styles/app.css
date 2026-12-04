@@ -1,6 +1,6 @@
 /* 실제 화면 크기에 맞춘 레이아웃 */
 html, body, #app { height: 100% }
-body { margin: 0; min-width: 720px; /* 720px 아래는 가로 스크롤 (창을 반으로 나눠 써도 들어가게) */ background: var(--app); font-family: Pretendard, -apple-system, sans-serif; word-break: keep-all; color: var(--ink);
+body { margin: 0; background: var(--app); font-family: Pretendard, -apple-system, sans-serif; word-break: keep-all; color: var(--ink);
   font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased }
 button { font: inherit; cursor: pointer }
 .btn { cursor: pointer; font-family: inherit }
@@ -197,3 +197,36 @@ select option { background: var(--panel); color: var(--ink) }
 /* 큰 카드는 살짝 비쳐서 뒤 그러데이션이 보이게 (글자는 그대로 또렷) */
 .main .card, .main .db-card, .main .ov-card { background: color-mix(in srgb, var(--card) 84%, transparent); backdrop-filter: blur(10px) }
 .uchip { white-space: nowrap; flex: none } /* 창이 좁아도 이름이 두 줄로 깨지지 않게 */
+
+/* 창(모달)은 어떤 화면에서도 화면 폭을 넘지 않게 (태블릿에서 넓은 창 양옆이 잘리던 것) */
+.modal { max-width: calc(100vw - 24px) }
+
+/* 입력칸 안내 글(예: …)은 날짜 선택 등 다른 칸의 회색 안내 글과 같은 크기로 */
+.fld input::placeholder, .fld textarea::placeholder, textarea::placeholder { font-size: 13px }
+
+/* 휴대폰에서는 주소 표시줄이 바뀌어도 조작부가 화면 안에 남게 한다. */
+@media screen and (max-width: 719px) {
+  .shell { height: 100dvh }
+  .main { --gut: 12px; padding: 16px var(--gut); scrollbar-gutter: auto }
+  .mh, .mhr { align-items: flex-start; flex-wrap: wrap; gap: 8px }
+  .mh h1, .umenu { overflow-wrap: anywhere }
+  .card { padding: 14px }
+  .modal { max-width: calc(100% - 24px); max-height: calc(100dvh - 24px) }
+  .modal.big { min-height: 0 }
+  .mhd, .mbd, .mft { padding: 12px }
+  .mft, .cm .ma { flex-wrap: wrap; justify-content: flex-end }
+  .cm { padding: 16px; overflow-y: auto }
+  .row.two, .slots { grid-template-columns: minmax(0, 1fr) !important }
+  .toast { max-width: calc(100% - 24px); white-space: normal; bottom: max(12px, env(safe-area-inset-bottom)) }
+  /* 창 제목 줄: 아이콘 · 제목 · 닫기는 한 줄, 단계 표시(1 기본 정보 > 2 자료 등록)는 아래 줄로 (제목이 '제안 / 추가'로 꺾이지 않게) */
+  .mhd { flex-wrap: wrap; row-gap: 10px; gap: 10px }
+  .mhd > div:not(.stp) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .mhd b { font-size: 15px }
+  .mhd .tile { width: 30px; height: 30px }
+  .mhd .stp { order: 5; flex: 1 0 100%; margin-left: 0 }
+  .mhd .x { margin-left: auto }
+  .accw, .acc { width: auto; max-width: 100% } /* 내 정보: 고정 폭(560 · 600px) 대신 화면 폭 */
+  .acc .row > *, .acc input { min-width: 0 }
+  .tblc > table { min-width: 640px } /* 운영자 표: 칸을 짜부라뜨리지 않고 가로로 밀어서 봄 */
+  .acc .pwr .fld { flex: 1; min-width: 0 } .acc .pwr .btn { flex: none; padding: 0 12px }
+}

@@ -388,13 +388,6 @@ def _ready_analysis(project_id: str) -> dict:
     return analysis
 
 
-def _file_labels(project_id: str) -> dict[str, str]:
-    try:
-        return {row['id']: row['filename'] for row in lab_store.list_project_files(project_id)}
-    except Exception:
-        return {}
-
-
 def _norm(text: str) -> str:
     return re.sub(r'\W+', '', text or '').casefold()
 
@@ -435,16 +428,20 @@ def _boundary_item(item: dict) -> dict:
 
 
 def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
-                         matches: dict, client: httpx.Client) -> list[dict]:
+                         matches: dict, client: httpx.Client, original_ids: dict | None = None) -> list[dict]:
     groups: list[list[dict]] = []
     for ref in refs[:3]:
         file_type = be_contract.FILE_TYPE.get(str(ref.get('source_type') or '').upper())
         quote = str(ref.get('quote') or '').strip()
+        if be_evidence.is_native(ref):
+            groups.append([ref])
+            continue
+        original_id = (original_ids or {}).get(ref.get('file_id'))
         # 여러 RFP를 합친 PoC 파일의 ID로는 BE 원본 하나를 특정할 수 없다.
         files = tuple(dict.fromkeys(str(f['fileId']) for f in request['files'] if f['fileType'] == file_type))
         if not quote or not files:
             return []
-        key = (file_type, quote)
+        key = (file_type, quote, original_id) if original_id else (file_type, quote)
         if file_type not in runs_by_type:
             try:
                 chunks = be_chunk_search.citation_chunks(
@@ -454,7 +451,10 @@ def _resolve_be_evidence(request: dict, refs: list[dict], runs_by_type: dict,
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 raise JobFailed('QUESTION_GENERATION_FAILED', f'BE evidence search: {type(exc).__name__}') from exc
         if key not in matches:
-            matches[key] = be_chunk_search.find_cited_sources(runs_by_type[file_type], quote, file_type)
+            runs = runs_by_type[file_type]
+            if original_id:
+                runs = [run for run in runs if run[0] == original_id]
+            matches[key] = be_chunk_search.find_cited_sources(runs, quote, file_type)
         if not matches[key]:
             return []
         groups.append(matches[key])
@@ -684,7 +684,9 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
     analysis = _ready_analysis(project_id)
     judges = {judge.get('base_role'): judge for judge in analysis.get('judges') or []}
     poc_to_be = {poc: be for be, poc in file_map.items()}
-    labels = _file_labels(project_id)
+    files = lab_store.list_project_files(project_id)
+    labels = {row['id']: row['filename'] for row in files}
+    original_ids = {row['id']: row['be_file_id'] for row in files if row.get('be_file_id')}
     runs_by_type, evidence_cache = {}, {}
     used_refs: set[str] = set()
     members, links, persona_links = [], [], []
@@ -713,7 +715,7 @@ def _build_persona_result(request: dict, search_client: httpx.Client | None = No
                     refs = native            # BE 원문에서 가져온 근거: 위치가 이미 BE 기준이라 다시 찾지 않는다
                 else:
                     refs = _resolve_be_evidence(request, item['evidence_refs'], runs_by_type, evidence_cache,
-                                                search_client)
+                                                search_client, original_ids)
                 if not refs:
                     progress.update(index, 80 + 15 * completed // len(source))
                     continue
@@ -839,8 +841,8 @@ def _file_set_errors(body: Any) -> list[str]:
         kinds.append(item['fileType'])
     if kinds.count('RFP') < 1:
         errors.append('files: RFP ≥ 1')
-    if kinds.count('PROPOSAL') != 1:
-        errors.append('files: PROPOSAL = 1')
+    if not 1 <= kinds.count('PROPOSAL') <= 5:
+        errors.append('files: 1 ≤ PROPOSAL ≤ 5')
     if kinds.count('EXPECTED_QA') > 1:
         errors.append('files: EXPECTED_QA ≤ 1')
     if body.get('pocProjectId') is not None and not isinstance(body.get('pocProjectId'), str):
@@ -903,10 +905,23 @@ _POC_KIND = {'RFP': 'RFP', 'PROPOSAL': 'PROPOSAL', 'EXPECTED_QA': 'EXPECTED_QA',
 def build_file_map(be_files: list[dict], poc_files: list[dict]) -> dict[str, str]:
     """BE fileId → PoC file id, matched by kind in upload order (02 8.6: ADDITIONAL = PoC PRESENTATION)."""
     pools: dict[str, list[str]] = {}
-    for row in poc_files:
-        pools.setdefault(row['kind'], []).append(row['id'])
+    submitted = {(_POC_KIND.get(item['fileType'], item['fileType']), str(item['fileId'])) for item in be_files}
     mapping = {}
+    for row in poc_files:
+        if row.get('be_file_id'):
+            file_id = row['be_file_id']
+            if (row['kind'], file_id) in submitted:
+                mapping[file_id] = row['id']
+            continue
+        pools.setdefault(row['kind'], []).append(row['id'])
+    if sum(item['fileType'] == 'PROPOSAL' for item in be_files) > 1:
+        # Positional fallback cannot establish which original document supplied the evidence.
+        if len(mapping) != len(be_files) or len(set(mapping.values())) != len(be_files):
+            raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', 'cannot identify every submitted source file')
+        return mapping
     for item in be_files:
+        if item['fileId'] in mapping:
+            continue
         pool = pools.get(_POC_KIND.get(item['fileType'], item['fileType'])) or []
         if pool:
             mapping[item['fileId']] = pool.pop(0)
@@ -950,6 +965,8 @@ def run_document_job(job_id: str) -> dict:
         if not project_id:
             raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', f"BE project {body['projectId']} not linked to a PoC project")
         file_map = build_file_map(body['files'], lab_store.list_project_files(project_id))
+        if any(item['fileType'] == 'PROPOSAL' and item['fileId'] not in file_map for item in body['files']):
+            raise JobFailed('PARSED_DOCUMENT_NOT_FOUND', 'submitted proposal is missing from the analyzed project')
         be_registry.link_project(body['projectId'], project_id, file_map)
         _wait_ready(project_id)
         # 조직 BE의 personas/initial은 마스터 테이블 id(PersonaDraft)를 받는다. 이 요청에는 선택지(id)가 없으므로

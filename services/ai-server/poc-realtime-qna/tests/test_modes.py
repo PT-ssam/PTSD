@@ -64,7 +64,7 @@ class VoiceAssignmentTest(unittest.TestCase):
         self.assertTrue(all(v in modes.FEMALE_VOICES for v in voices.values()))
         self.assertEqual(len(set(voices.values())), 5)
 
-    def test_default_voice_map_matches_web_demo(self):
+    def test_default_voice_map_matches_question_audio(self):
         self.assertEqual(modes.FALLBACK_DEFAULT_VOICES, self.defaults)
 
 
@@ -275,7 +275,10 @@ class ModeRoundApiTest(unittest.TestCase):
 
     def test_custom_round_wording_tts_and_unchanged_judgment_input(self):
         personas = {key: {'attitude': 'hostile', 'gender': 'female', 'seniority': '임원'} for key in JUDGE_KEYS}
-        res = self.client.post(f'/api/proposals/{self.project_id}/rounds', json={'mode': 'custom', 'personas': personas})
+        from src.ai_eval import cushions
+        # 쿠션어 생략은 회차 id 해시로 정해져 회차마다 달라진다. 이 테스트는 쿠션어가 붙는 경우를 본다.
+        with patch.dict(cushions.SKIP_PERCENT, {key: 0 for key in cushions.SKIP_PERCENT}):
+            res = self.client.post(f'/api/proposals/{self.project_id}/rounds', json={'mode': 'custom', 'personas': personas})
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()
         rid, turn = body['round_id'], body['turn']

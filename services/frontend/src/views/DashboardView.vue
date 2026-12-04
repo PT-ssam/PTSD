@@ -416,4 +416,16 @@ function print() {
 .db-empty b { font-size: 16px; color: var(--ink) }
 .db-empty p { font-size: 13px; color: var(--ink3); margin-bottom: 8px }
 .hm-ei { width: 52px; height: 52px; border-radius: 50%; background: var(--chip); color: var(--chipT); display: flex; align-items: center; justify-content: center; margin-bottom: 4px }
+
+@media screen and (max-width: 719px) {
+  .db-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+  .db-row { grid-template-columns: minmax(0, 1fr) }
+  .db-cells { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .db-tw { max-width: 100%; overflow-x: auto }
+  /* 탭 4개를 한 줄에 같은 폭으로 (아이콘은 빼고 글자 · 숫자만) */
+  .db-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 }
+  .db-tabs button { justify-content: center; gap: 4px; padding: 0 2px; font-size: 13px; white-space: nowrap }
+  .db-tabs button svg { display: none }
+  .db-tabs em { min-width: 18px; padding: 0 4px }
+}
 </style>

@@ -1,10 +1,7 @@
 """운영용 AI 워커 앱: BE 가 부르는 내부 API(/internal/*)와 헬스체크만 연다.
 
-web_demo.py(PoC 화면 · 회원가입 · 로그인 · 관리자 · 일정 · /api/lab/* · STT 벤치마크 · /api/proposals 직접 업로드 ·
-실시간 회차)는 여기에 넣지 않는다. 로컬 PoC 는 지금처럼 ``python -m src.run_local`` 로 따로 띄운다.
-
-실시간 회차(round) 라우트는 BE↔AI 프로토콜이 정해지면 /internal/rounds/* 로 새로 만든다. 그 전까지 운영 앱에는
-없다(잠정 노출도 하지 않음). 판정 · 평가 로직은 rounds.py 안에 그대로 있어 그때 재사용한다.
+프로필(PTSSAM_PROFILE)이 local · dev · prod 이면 파일 작업(file_jobs), 위원 초안 · 위원 생성 · 평가 작업(be_*),
+음성 회차 WebSocket(session_audio)을 연다. legacy 면 예전 문서 분석 작업(/internal/document-jobs)만 연다.
 
 실행: ``python -m src.run_service`` (Dockerfile 기본 CMD). 라우트 목록은 ../docs/API.md 참고.
 """

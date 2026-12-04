@@ -323,7 +323,7 @@ class RoundApiTest(unittest.TestCase):
                         patch.object(rounds, 'configured_embedding_provider', FakeProvider),
                         patch.object(round_reports, 'configured_embedding_provider', FakeProvider),
                         patch.object(rounds, '_spawn', lambda target, *args: target(*args)),
-                        # Never reach the real TTS (web_demo would load .env and call OpenAI).
+                        # Never reach the real TTS (question_audio would call OpenAI).
                         patch.object(rounds, '_synthesize', self.fake_tts)]
         self.tts_calls = []
         rounds._prefetched.clear()

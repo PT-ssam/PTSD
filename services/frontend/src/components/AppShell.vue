@@ -50,4 +50,13 @@ onBeforeUnmount(() => narrow?.removeEventListener('change', fold))
 .sw-tg:hover { background: var(--seg); color: var(--ink) }
 .sw-add { background: var(--chip); color: var(--chipT) }
 .sw-add:hover { background: var(--pri); color: #fff }
+
+@media screen and (max-width: 719px) {
+  .body { flex-direction: column }
+  .sw, .sw.c { width: 100%; border-right: 0; border-bottom: 1px solid var(--line); transition: none }
+  .sw :deep(.side) { width: 100%; max-height: min(280px, 38dvh); padding: 8px 12px }
+  .sw.c :deep(.side) { display: none }
+  .sw.c .sw-rail { position: static; width: auto; flex-direction: row; padding: 2px 12px; gap: 6px; transition: none }
+  .sw-tg { transform: rotate(90deg) }
+}
 </style>

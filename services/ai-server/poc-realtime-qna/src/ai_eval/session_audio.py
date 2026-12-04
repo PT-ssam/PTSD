@@ -220,7 +220,7 @@ def sensevoice_transcribe(pcm: bytes) -> str:
 
 
 def smart_turn_probability(pcm: bytes) -> float:
-    """Smart Turn v3.2(별도 프로세스, web_demo와 같은 방식). 모델: <voice>/smart-turn/smart-turn-v3.2-cpu.onnx."""
+    """Smart Turn v3.2(별도 프로세스). 모델: <voice>/smart-turn/smart-turn-v3.2-cpu.onnx."""
     worker = Path(__file__).resolve().parents[1] / 'smart_turn_worker.py'
     model = voice_models_dir() / 'smart-turn' / 'smart-turn-v3.2-cpu.onnx'
     proc = subprocess.run([sys.executable, str(worker), str(model)], input=_wav_bytes(pcm),

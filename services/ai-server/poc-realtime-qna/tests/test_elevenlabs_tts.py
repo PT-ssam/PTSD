@@ -10,7 +10,7 @@ from unittest.mock import patch
 import httpx
 
 from src import elevenlabs_tts as el
-from src import web_demo
+from src.ai_eval import question_audio
 
 KEYS = {'ELEVENLABS_API_KEY': 'k-one', 'ELEVENLABS_API_KEY_2': 'k-two', 'ELEVENLABS_API_KEY_3': 'k-three'}
 
@@ -127,7 +127,7 @@ class ElevenLabsModuleTest(unittest.TestCase):
         self.assertEqual((clip.voice_id, clip.model), ('korean-voice-id', 'eleven_v3'))
 
     def test_default_voice_map_distinct_and_gender_matched(self):
-        ids = {k: el.voice_for(v, k) for k, v in web_demo.JUDGE_VOICES.items()}
+        ids = {k: el.voice_for(v, k) for k, v in question_audio.JUDGE_VOICES.items()}
         self.assertEqual(len(set(ids.values())), 5)
         self.assertEqual(el.voice_for('cedar'), el.PREMADE['Brian'])
         self.assertEqual(el.voice_for(None, None, gemini_voice='Kore'), el.PREMADE['Lily'])
@@ -138,7 +138,7 @@ class ElevenLabsModuleTest(unittest.TestCase):
 
     def test_mood_from_persona_instructions(self):
         from src.ai_eval import modes
-        base = web_demo._JUDGE_TTS_INSTRUCTIONS
+        base = question_audio.JUDGE_TTS_INSTRUCTIONS
         self.assertIsNone(el.mood_from_instructions(base))
         self.assertEqual(el.mood_from_instructions(modes.persona_tts_instructions(base, {'attitude': 'hostile'})),
                          'skeptical')

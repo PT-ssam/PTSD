@@ -196,7 +196,7 @@ class ProjectCompletionTest {
         }
 
         @ParameterizedTest(name = "{index}. 추가자료 {0}개")
-        @ValueSource(ints = {0, 1, 3})
+        @ValueSource(ints = {0, 1, 5, 6})
         @DisplayName("추가자료 0·1·복수 개 모두 등록 완료하고 전체 파일을 스냅샷에 저장한다")
         void completesWithOptionalAdditionalFiles(int additionalCount) {
             long projectId = createProject(ProjectStatus.UPLOADING);
@@ -223,6 +223,7 @@ class ProjectCompletionTest {
             long projectId = createProject(ProjectStatus.UPLOADING);
             uploadRequiredFiles(projectId);
             String extraKey = upload(projectId, ProjectFileType.RFP, "extra.pdf", "UPLOADED");
+            String proposalKey = upload(projectId, ProjectFileType.PROPOSAL, "appendix.pdf", "UPLOADED");
             upload(projectId, ProjectFileType.EXPECTED_QA);
             upload(projectId, ProjectFileType.ADDITIONAL);
 
@@ -233,6 +234,7 @@ class ProjectCompletionTest {
                     file(projectId, ProjectFileType.RFP),
                     snapshot("RFP", extraKey),
                     file(projectId, ProjectFileType.PROPOSAL),
+                    snapshot("PROPOSAL", proposalKey),
                     file(projectId, ProjectFileType.EXPECTED_QA),
                     file(projectId, ProjectFileType.ADDITIONAL))));
             service.completeUploads(userId, projectId).block(TIMEOUT);

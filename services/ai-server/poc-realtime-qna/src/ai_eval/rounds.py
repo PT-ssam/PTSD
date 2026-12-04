@@ -469,7 +469,7 @@ def wait_background(round_id: str, *, kinds: tuple[str, ...] | None = None, time
 
 
 def _synthesize(text: str, judge_key: str | None, tts: tuple[str, str] | None = None) -> bytes:
-    from ..web_demo import synthesize_judge_question  # lazy: web_demo imports this module's router
+    from .question_audio import synthesize_judge_question
     if tts:   # custom-mode persona voice/instructions (modes.resolve_tts)
         return synthesize_judge_question(text, judge_key, voice=tts[0], instructions=tts[1])
     return synthesize_judge_question(text, judge_key)
@@ -1213,7 +1213,7 @@ def _judgment_inputs(state: dict, turn: dict, current: dict) -> tuple[str, list[
     refs = evidence4([gap.get('rfp_ref')] + list(gap.get('proposal_refs') or []))
     evidence = (evidence + [ref for ref in refs if ref not in evidence])[:12]
     text = (f"{turn['text']}\n\n[확인할 RFP-제안서 불일치 ({gap.get('status')})] RFP 요구: {gap.get('requirement')} / "
-            f"불일치 내용: {gap.get('reason')}\n판정 기준: 답변이 이 불일치를 인정하고 RFP와 제안서 내용을 맞게 대조해 "
+            f"불일치 내용: {gap.get('reason')}\n판정 기준: 답변이 이 불일치를 회피하지 않고 짚어 RFP와 제안서 내용을 맞게 대조해 "
             f"설명하며 현실적인 보완책을 제시해야 complete입니다. 주제만 언급하거나 불일치가 없다고 하면 incomplete입니다.")
     return text, evidence
 
@@ -2160,10 +2160,10 @@ def _final_transcript(audio_bytes: bytes, hotwords: list[str] | None = None) -> 
     if not audio_bytes or model in ('', 'off'):
         return ''
     try:
-        from ..web_demo import _local_transcribe
+        from .question_audio import local_transcribe
         if hotwords:
-            return _local_transcribe(model, audio_bytes, 'ko', hotwords=hotwords).strip()
-        return _local_transcribe(model, audio_bytes, 'ko').strip()
+            return local_transcribe(model, audio_bytes, 'ko', hotwords=hotwords).strip()
+        return local_transcribe(model, audio_bytes, 'ko').strip()
     except Exception:
         logger.exception('final answer transcription failed; using the live transcript')
         return ''

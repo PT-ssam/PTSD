@@ -140,15 +140,17 @@ class SessionSchemaTest {
                     sessions.findConnectionConflict(ids[0], ids[1], 0)
                             .doOnNext(detail -> assertThat(detail.reason()).isEqualTo(Reason.SAME_SESSION_IN_USE))
                             .switchIfEmpty(Mono.error(new AssertionError("동일 회차 누락")))
-                            .then(sessions.pause(ids[0], 1, "{}"))
                             .then(sessions.findConnectionConflict(ids[2], ids[1], 0))
                             .doOnNext(detail -> {
-                                assertThat(detail.reason()).isEqualTo(Reason.OTHER_SESSION_PAUSED);
+                                assertThat(detail.reason()).isEqualTo(Reason.OTHER_SESSION_IN_USE);
                                 assertThat(detail.projectTitle()).isEqualTo("세션 테스트 프로젝트 1");
                                 assertThat(detail.projectId()).isEqualTo("1");
                                 assertThat(detail.sessionId()).isEqualTo(Long.toString(ids[0]));
                             })
-                            .switchIfEmpty(Mono.error(new AssertionError("일시정지 회차 누락")))
+                            .switchIfEmpty(Mono.error(new AssertionError("다른 활성 회차 누락")))
+                            .then(sessions.pause(ids[0], 1, "{}"))
+                            .then(sessions.findConnectionConflict(ids[2], ids[1], 0).hasElement())
+                            .doOnNext(blocked -> assertThat(blocked).isFalse())
                             .then(sessions.findConnectionConflict(ids[2], -1, 0).hasElement()));
         }).single();
         StepVerifier.create(result).expectNext(false).expectComplete().verify(TIMEOUT);

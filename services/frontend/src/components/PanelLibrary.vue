@@ -9,7 +9,8 @@
           <span>{{ t.t }}</span><em>{{ all(t.v).length }}</em>
         </button>
       </div>
-      <label v-if="tab !== 'history'" class="pl-q"><Icon n="search" :s="14" /><input v-model="q" :placeholder="tab === 'mine' ? '제안 이름 검색' : '제안 이름 또는 만든 사람 검색'" aria-label="구성 검색" /></label>
+      <!-- 검색: 고를 구성이 있을 때만 (기록 탭 · 빈 목록이면 숨김) -->
+      <label v-if="tab !== 'history' && all(tab).length" class="pl-q"><Icon n="search" :s="14" /><input v-model="q" :placeholder="tab === 'mine' ? '제안 이름 검색' : '제안 이름 또는 만든 사람 검색'" aria-label="구성 검색" /></label>
       <span v-else class="pl-qsp" />
       <!-- 고를 기록이 없으면 정렬도 숨김 -->
       <div v-if="all(tab).length" class="pl-sort"><SelectBox v-model="sort" :options="SORTS" /></div>
@@ -209,4 +210,12 @@ function drop(k) {
 .pl-none b { font-size: 14px; color: var(--ink2) }
 .pl-none p { margin: 0; font-size: 12.5px }
 .btn.sm { height: 30px; padding: 0 12px; font-size: 12px }
+
+@media screen and (max-width: 719px) {
+  .pl-tabs { flex-wrap: wrap }
+  .pl-act { margin-left: auto; flex-wrap: wrap } /* 불러오기 버튼은 줄마다 오른쪽 끝 같은 자리 */
+  .pl-q { flex: 1 1 160px; width: auto; margin-left: 0 } /* 검색 · 정렬을 한 줄에 */
+  .pl-sort { width: 104px; min-width: 0; flex: none }
+  .pl-list { scrollbar-gutter: auto }
+}
 </style>

@@ -230,7 +230,7 @@ async function doWithdraw() {
 .acg .accw { width: auto; margin: 0; min-height: 0 }
 .acg .acc { width: 100% }
 .acg .wd { position: static; display: inline-block; margin-top: 14px }
-@media (max-width: 900px) { .acg { grid-template-columns: 1fr } }
+@media (max-width: 900px) { .acg { grid-template-columns: minmax(0, 1fr) } }
 .wd-pw { margin-top: 14px; text-align: left }
 .wd-pw .lab { display: block; margin-bottom: 6px }
 .trw { min-width: 0 }
@@ -253,5 +253,5 @@ async function doWithdraw() {
 .tr-l .btn.sm { width: 84px; padding: 0; justify-content: center } /* 되돌리기 · 완전 삭제 같은 크기 */
 .tr-x:hover { color: var(--bad); border-color: var(--badLn); background: var(--badBg) }
 .tr-none { padding: 40px 0; text-align: center; font-size: 14px; color: var(--ink3) }
-@media (max-width: 1240px) { .acg.two { flex-direction: column; align-items: center } }
+/* 두 칸은 늘 위쪽 선(제목 줄)에 맞춤: 예전 1240px 이하 align-items: center 때문에 삭제 내역이 세로 가운데로 내려가 있었음 */
 </style>

@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:          # so `from src.ai_eval import ...` works 
 
 
 def load_app_env() -> None:
-    """Same as run_local / ab_agents: load poc-realtime-qna/.env (provider, models, lab DB path) if present.
+    """Load poc-realtime-qna/.env (provider, models, lab DB path) if present.
     The scripts never print or store any value from it."""
     try:
         from dotenv import load_dotenv

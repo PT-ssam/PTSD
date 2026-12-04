@@ -192,19 +192,77 @@ class InitialDraftTest(BeJobsBase):
         self.assertEqual(body, {'jobId': 'j', 'projectId': '42', 'status': 'QUEUED', 'errorCode': None, 'personas': None})
         self.assert_valid_result(body)
 
+    def test_legacy_poc_cannot_supply_unmatched_multipart_request(self):
+        pid = self.analyzed_project(link=False)
+        request = draft_request(poc=pid)
+        request['files'].append({'fileId': '105', 'fileType': 'PROPOSAL', 'embeddingJobId': 'e5'})
+        self.drafts.post('/internal/initial-persona-draft-jobs', json=request)
+        result = self.drafts.get(f"/internal/initial-persona-draft-jobs/{request['jobId']}").json()
+        self.assertEqual((result['status'], result['errorCode']), ('FAILED', 'PARSED_DOCUMENT_NOT_FOUND'))
+        self.assertFalse(self.callbacks('/personas/initial'))
+        self.assertIsNone(be_registry.project_for('42'))
+
+        single = draft_request(job='single-proposal', poc=pid)
+        self.drafts.post('/internal/initial-persona-draft-jobs', json=single)
+        result = self.drafts.get('/internal/initial-persona-draft-jobs/single-proposal').json()
+        self.assertEqual(result['status'], 'SUCCEEDED')
+        from src.ai_eval.interfaces import open_doc_store
+        summary = open_doc_store().get_summaries(pid)['PROPOSAL']
+        self.assertEqual(summary['source_file_ids'], [be_registry.project_for('42')[1]['103']])
+        self.assertEqual(summary['_meta']['file_id'], summary['source_file_ids'][0])
+
+    def test_multipart_requires_identity_even_for_nonproposal_sources(self):
+        files = [{'fileType': kind, 'fileId': fid}
+                 for kind, fid in [('PROPOSAL', '1'), ('PROPOSAL', '2'), ('RFP', '3')]]
+        rows = [{'id': 'local-' + f['fileId'], 'kind': f['fileType'], 'be_file_id': f['fileId']} for f in files]
+        del rows[-1]['be_file_id']
+        with self.assertRaises(be_jobs.JobFailed) as error:
+            be_jobs.build_file_map(files, rows)
+        self.assertEqual(error.exception.code, 'PARSED_DOCUMENT_NOT_FOUND')
+
     def test_doc_json_materializes_poc_project(self):
         root = Path(self.tmp.name) / 'docjson'
-        for file_id, text in (('101', P.RFP), ('103', P.PROPOSAL), ('104', P.QA)):
+        request = draft_request()
+        documents = {'101': P.RFP, '103': P.PROPOSAL, '104': P.QA}
+        for kind, ids, content in [('PROPOSAL', range(105, 109), P.PROPOSAL),
+                                   ('RFP', range(201, 206), P.RFP),
+                                   ('ADDITIONAL', range(301, 307), '추가 자료')]:
+            for number in ids:
+                file_id = str(number)
+                request['files'].append({'fileId': file_id, 'fileType': kind, 'embeddingJobId': 'e' + file_id})
+                documents[file_id] = content + f'\n원본 고유 근거 {file_id}'
+        request['pocProjectId'] = 'outdated-project'
+        for item in request['files']:
+            item['docJsonKey'] = D.doc_json_key('42', item['fileId'])
+        for file_id, text in documents.items():
             path = root / D.doc_json_key('42', file_id)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(doc_json(text), ensure_ascii=False), encoding='utf-8')
         with patch.dict(os.environ, {'PTSSAM_DOCJSON_DIR': str(root)}):
-            self.drafts.post('/internal/initial-persona-draft-jobs', json=draft_request())
+            self.drafts.post('/internal/initial-persona-draft-jobs', json=request)
         got = self.drafts.get('/internal/initial-persona-draft-jobs/9a0c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10').json()
         self.assertEqual(got['status'], 'SUCCEEDED', got)
         pid, file_map = be_registry.project_for('42')
         self.assertEqual(lab_store.get_proposal(pid, None)['status'], 'READY')
-        self.assertEqual(set(file_map), {'101', '103', '104'})
+        self.assertEqual(set(file_map), set(documents))
+        rows = {row['be_file_id']: row for row in lab_store.list_project_files(pid)}
+        from src.ai_eval.proposals import parse_file
+        ingest = be_jobs._ready_analysis(pid)['ingest']
+        self.assertEqual({row['file_id'] for row in ingest if row['evidence_count'] > 0}, set(file_map.values()))
+        self.assertEqual(len(set(file_map.values())), len(documents))
+        from src.ai_eval.interfaces import open_doc_store
+        summary = open_doc_store().get_summaries(pid)['PROPOSAL']
+        self.assertIsNone(summary['_meta']['file_id'])
+        self.assertEqual(set(summary['source_file_ids']),
+                         {file_map[f['fileId']] for f in request['files'] if f['fileType'] == 'PROPOSAL'})
+        for number in range(105, 109):
+            file_id = str(number)
+            refs = parse_file(rows[file_id])[0].excerpts
+            self.assertTrue(any(f'원본 고유 근거 {file_id}' in ref.quote and ref.file_id == file_map[file_id]
+                                for ref in refs))
+        replay = self.drafts.post('/internal/initial-persona-draft-jobs', json=request)
+        self.assertEqual((replay.status_code, replay.json()['status']), (202, 'SUCCEEDED'))
+        self.assertEqual(be_registry.project_for('42'), (pid, file_map))
         # the persona job now works off the materialised project
         self.client.post('/internal/persona-generation-jobs', json=persona_request())
         [(_, body, _)] = self.callbacks('persona-generation-jobs/0b6c2d0e-3e0a-4b7f-8f3e-6c1d2a9e4f10/result')
@@ -308,7 +366,8 @@ def test_report_paragraph_resolves_unique_quote_across_rfp_files():
     files = [{'fileId': i, 'fileType': 'RFP', 'docJsonKey': f'retry/{i}'} for i in ('9', '10')]
     first = {'elements': [{'id': 'e00001', 'text': '공통 제목'}]}
     second = {'elements': [*first['elements'], {'id': 'e00030', 'text': '복구 시간은 4시간 이내', 'loc': {'page': 3}}]}
-    with patch.object(D.be_registry.PROJECTS, 'get', return_value={'project_id': 'local', 'draft_job_id': 'd'}), \
+    with patch.object(D.lab_store, 'list_project_files', return_value=[]), \
+            patch.object(D.be_registry.PROJECTS, 'get', return_value={'project_id': 'local', 'draft_job_id': 'd'}), \
             patch.object(D, '_row', return_value={'body_json': json.dumps({'files': files})}), \
             patch.object(D, 'fetch_doc_json', side_effect=[first, second]) as fetch:
         D.resolve_report_paragraphs(report, '6', 'local')
@@ -316,3 +375,16 @@ def test_report_paragraph_resolves_unique_quote_across_rfp_files():
     assert (unique['fileId'], unique['elementId'], unique['page']) == ('10', 'e00030', 3)
     assert repeated['elementId'] == 'paragraph:1'
     assert direct['elementId'] == 'e00002'
+
+
+def test_report_scopes_duplicate_quotes_to_original_proposal():
+    refs = [{'fileId': fid, 'fileType': 'PROPOSAL', 'quote': '동일 문구', 'elementId': 'paragraph:1'}
+            for fid in ('11', '12')]
+    files = [{'fileId': ref['fileId'], 'fileType': 'PROPOSAL'} for ref in refs]
+    docs = [{'elements': [{'id': 'e1', 'text': '동일 문구', 'loc': {'page': page}}]} for page in (2, 7)]
+    with patch.object(D.lab_store, 'list_project_files', return_value=[{'be_file_id': f['fileId']} for f in files]), \
+            patch.object(D.be_registry.PROJECTS, 'get', return_value={'project_id': 'local', 'draft_job_id': 'd'}), \
+            patch.object(D, '_row', return_value={'body_json': json.dumps({'files': files})}), \
+            patch.object(D, 'fetch_doc_json', side_effect=docs):
+        D.resolve_report_paragraphs({'questions': [{'evidence': refs}]}, '6', 'local')
+    assert [(ref['fileId'], ref['elementId'], ref['page']) for ref in refs] == [('11', 'e1', 2), ('12', 'e1', 7)]

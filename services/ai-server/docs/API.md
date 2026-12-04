@@ -6,6 +6,12 @@ FE 는 AI 서버를 직접 부르지 않습니다. 모든 호출은 BE → AI(`/
 - 1차 연동 범위: **문서 분석 작업**(파싱 · 이미지 추출 · doc.json 업로드 · 임베딩)
 - 문서 분석 성공 ≠ 프로젝트 READY. READY 는 초기 페르소나 5명과 질문 풀이 BE 에 저장된 뒤의 상태입니다(2차 작업, [다음 단계 라우트](#다음-단계-라우트-설계안-미구현) 참고).
 
+### 운영 프로필의 제출 및 재실행 정책
+
+새 프로젝트 예약 시 BE는 RFP 1~5개, 제안서 1~5개, 추가 자료 0~5개, 예상 Q&A 0~1개를 받습니다. `local`, `dev`, `prod`의 AI 내부 문서 작업은 과거 예약의 재실행을 위해 RFP와 추가 자료에 개수 상한을 적용하지 않습니다. 제안서는 1~5개이며 예상 Q&A는 선택 사항으로 최대 1개입니다. 초기 위원 초안 분석은 제출 파일별로 색인을 생성하고 원본 BE fileId를 근거에 연결합니다.
+
+아래 문서 작업 표는 `legacy` 프로필의 `document_jobs.py` 계약입니다.
+
 ## 1. 엔드포인트 요약
 
 | 메서드 | 경로 | 인증 | 설명 |
@@ -17,9 +23,8 @@ FE 는 AI 서버를 직접 부르지 않습니다. 모든 호출은 BE → AI(`/
 | GET | `/internal/document-jobs/{jobId}/chunks` | 토큰 | 이 작업이 만든 검색 청크 메타데이터(fileId · elementId · 글자 위치). 벡터 값은 없음 |
 | GET | `/internal/projects/{projectId}/files/{fileId}/elements/{elementId}` | 토큰 | 인용 원문 다시 열기: doc.json 에서 요소 하나 |
 
-운영 앱에 **없는** 것(PoC 전용, `src/web_demo.py` 에만 남김): 화면(`/`, `/ai-lab`, `/admin`, `/app/*`), 회원가입 · 로그인 · 관리자 · 일정 라우트,
-`/api/lab/*`, STT 벤치마크, FE 직접 업로드용 `POST /api/proposals` 와 파일 교체 · 삭제, 실시간 회차(`/api/rounds/*` 등).
-파싱 · 임베딩 · 페르소나 · 질문 생성 · 음성 · 답변 판정 · 평가 로직은 `proposals.py` · `rounds.py` 등에 그대로 있고 다음 단계에서 재사용합니다.
+예전 PoC 화면 서버(화면 · 로그인 · `/api/lab/*` · STT 벤치마크)는 12/04 코드 정리 때 삭제했습니다. 화면과 사용자 API 는 frontend · backend-api 가 맡고,
+AI 서버는 `/internal/*`(BE 전용)과 헬스체크만 엽니다. 전체 라우트와 실행 방법은 [`../README.md`](../README.md)를 보세요.
 
 ## 2. 인증
 
