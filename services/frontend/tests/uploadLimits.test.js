@@ -56,7 +56,7 @@ test('5/5 conflicts and unexpected response IDs preserve the reservation for res
   }
 })
 
-test('only reservation retries send retryFileId on the multipart PUT', async t => {
+test('파일 PUT에 수정 창의 분석 회차를 유지하고 예약 재시도에만 retryFileId를 보낸다', async t => {
   const paths = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path.endsWith('/csrf')) return Response.json({data: {headerName: 'X-Test', token: 'test'}})
@@ -67,6 +67,13 @@ test('only reservation retries send retryFileId on the multipart PUT', async t =
   })
   const file = new Blob(['x'])
   await projects.upload(33, 'PROPOSAL', file)
-  await projects.upload(33, 'PROPOSAL', file, '123')
-  assert.deepEqual(paths, ['/api/project/33/files/PROPOSAL', '/api/project/33/files/PROPOSAL?retryFileId=123'])
+  await projects.upload(33, 'PROPOSAL', file, null, 1)
+  await projects.upload(33, 'PROPOSAL', file, null, 2)
+  await projects.upload(33, 'PROPOSAL', file, '123', 2)
+  assert.deepEqual(paths, [
+    '/api/project/33/files/PROPOSAL',
+    '/api/project/33/files/PROPOSAL?analysisAttempt=1',
+    '/api/project/33/files/PROPOSAL?analysisAttempt=2',
+    '/api/project/33/files/PROPOSAL?retryFileId=123&analysisAttempt=2',
+  ])
 })

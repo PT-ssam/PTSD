@@ -1755,12 +1755,13 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        void guardedRetryRequiresOnePositiveBigint() {
+        void uploadQueryRequiresOnePositiveBigintPerParameter() {
             String id = create(Map.of("title", "재시도 식별자"));
-            for (String query : List.of("retryFileId", "retryFileId=", "retryFileId=0", "retryFileId=-1",
-                    "retryFileId=1.2", "retryFileId=abc", "retryFileId=9223372036854775808",
-                    "retryFileId=1&retryFileId=2")) {
-                upload(id, "PROPOSAL?" + query, "%PDF-test").expectStatus().isBadRequest();
+            for (String param : List.of("retryFileId", "analysisAttempt")) {
+                for (String value : List.of("", "=", "=0", "=-1", "=1.2", "=abc", "=9223372036854775808",
+                        "=1&" + param + "=2")) {
+                    upload(id, "PROPOSAL?" + param + value, "%PDF-test").expectStatus().isBadRequest();
+                }
             }
             files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
             verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));

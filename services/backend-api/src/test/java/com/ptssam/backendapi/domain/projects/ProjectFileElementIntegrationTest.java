@@ -356,8 +356,8 @@ class ProjectFileElementIntegrationTest {
 
     private long parsedFile(DocumentFormat format) {
         var reserved = files.reserve(project, owner, ProjectFileType.RFP, "문서." + format.extension(),
-                new InspectedFile(100, "a".repeat(64), format), null).block(TIMEOUT);
-        files.markUploadedAndEnqueueParsing(reserved.fileId(), project, owner, reserved.storageKey()).block(TIMEOUT);
+                new InspectedFile(100, "a".repeat(64), format), null, 1).block(TIMEOUT);
+        files.markUploadedAndEnqueueParsing(reserved.fileId(), project, owner, reserved.storageKey(), 1).block(TIMEOUT);
         db.sql("UPDATE project_file_parsing_jobs SET status = 'SUCCEEDED' WHERE file_id = :file")
                 .bind("file", reserved.fileId()).fetch().rowsUpdated().block(TIMEOUT);
         return reserved.fileId();
