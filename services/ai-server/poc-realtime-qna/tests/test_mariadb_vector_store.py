@@ -2,9 +2,12 @@ import os
 import unittest
 import uuid
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
-load_dotenv('.env')
+# .env 전체를 불러오면 다른 테스트의 환경변수(토큰·저장소 경로 등)가 바뀐다. MariaDB 접속값만 가져온다.
+for _key, _value in dotenv_values('.env').items():
+    if _key.startswith('PTSSAM_MARIADB_') and _value and _key not in os.environ:
+        os.environ[_key] = _value
 
 from src.ai_eval.mariadb_vector_store import MariaDBVectorStore, VectorStoreConfigurationError
 
