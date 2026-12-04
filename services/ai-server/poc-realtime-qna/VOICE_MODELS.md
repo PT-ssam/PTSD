@@ -14,7 +14,7 @@
 
 ## 내려받기
 
-`tools/mock-server/up.sh`를 한 번 실행하면 `tools/mock-server/voice/`에 자동으로 받습니다. AI 서버만 따로 띄울 때는 아래처럼 받거나, `PTSSAM_VOICE_MODELS_DIR`를 그 폴더로 지정하세요.
+`tools/local/up.sh` 또는 `tools/local/run.sh prepare`를 실행하면 `tools/local/voice/`에 자동으로 받습니다. AI 서버만 따로 띄울 때는 아래처럼 받거나, `PTSSAM_VOICE_MODELS_DIR`를 그 폴더로 지정하세요.
 
 ```bash
 cd services/ai-server/poc-realtime-qna

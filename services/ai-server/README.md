@@ -28,7 +28,7 @@ services/ai-server/
     └── pyproject.toml, uv.lock
 ```
 
-`poc-realtime-qna` 폴더 이름은 그대로 두었습니다. Dockerfile, k8s 매니페스트(`deploy/base/ai-server`), 로컬 풀스택(`tools/mock-server`)이 이 경로를 씁니다. 초기 PoC 코드(실험용 화면 서버·벤치마크·파이프라인 비교 등)는 12/04에 정리해서 지금 `src/`에는 운영에서 쓰는 코드만 남아 있습니다.
+`poc-realtime-qna` 폴더는 Dockerfile, k8s 매니페스트(`deploy/base/ai-server`), 로컬 전체 실행(`tools/local`)에서 참조합니다. 초기 PoC 코드(실험용 화면 서버·벤치마크·파이프라인 비교 등)는 12/04에 정리했습니다.
 
 ## 2. 코드 지도 (`poc-realtime-qna/src`)
 
@@ -109,10 +109,10 @@ curl http://127.0.0.1:8000/health/ready    # 설정이 다 들어오면 {"status
 
 ### 3-3. 전체 스택 (FE + BE + AI + PostgreSQL + Redis + S3)
 
-로컬에서 서비스 전체를 띄우는 방법은 [`tools/mock-server/README.md`](../../tools/mock-server/README.md)에 있습니다.
+로컬에서 서비스 전체를 띄우는 방법은 [프로젝트 README](../../README.md)와 [로컬 실행 상세](../../tools/local/README.md)에 있습니다.
 
 ```bash
-cd tools/mock-server
+cd tools/local
 ./up.sh        # 처음 실행 때 OPENAI_API_KEY(필수)·DEEPGRAM_API_KEY·ELEVENLABS_API_KEY 를 묻고 .env 를 만든다
 ./down.sh      # 종료
 ```
@@ -123,7 +123,7 @@ cd tools/mock-server
 
 ```bash
 docker build --platform linux/amd64 -t ptssam-ai-server services/ai-server                     # AI 서버 + 파일 워커
-docker build -f services/ai-server/poc-realtime-qna/Dockerfile.inference -t ptssam-embed services/ai-server/poc-realtime-qna   # 임베딩 서버
+docker build -f services/ai-server/poc-realtime-qna/Dockerfile.inference -t ptssam-embed services/ai-server   # 임베딩 서버
 ```
 
 ```bash
