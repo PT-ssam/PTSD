@@ -106,18 +106,20 @@ class TurnLogic:
         self._asked_turns: list[dict] = []
         self._personas_payload: list[dict] = []
         self._base_elapsed_sec: float = 0.0
+        self._base_limit_sec: float = 0.0
         self._segment_started_at: float | None = None
         self._replaying_turn: str | None = None
         # ① 실시간 STT keyterm(제안 용어 사전). 세션 시작 뒤 백그라운드로 읽는다. None 이면 오디오 계층이 기본값을 쓴다.
         self.stt_keyterms: list[str] | None = None
 
     def _active_elapsed_sec(self) -> float:
-        if self._segment_started_at is None:
-            return max(0.0, self._base_elapsed_sec)
-        return max(0.0, self._base_elapsed_sec + max(0.0, time.monotonic() - self._segment_started_at))
+        return self._base_elapsed_sec + self._segment_elapsed_sec()
+
+    def _segment_elapsed_sec(self) -> float:
+        return max(0.0, time.monotonic() - self._segment_started_at) if self._segment_started_at is not None else 0.0
 
     def time_limit_reached(self) -> bool:
-        return self._active_elapsed_sec() >= rounds.TIME_LIMIT_SEC
+        return self._base_limit_sec + self._segment_elapsed_sec() >= rounds.TIME_LIMIT_SEC
 
     def can_deliver_question(self, turn_id: str) -> bool:
         return turn_id == self._replaying_turn or not self.time_limit_reached()
@@ -143,6 +145,7 @@ class TurnLogic:
                 personas[-1]['ttsVoice'] = tts[str(pid)]     # 오디오 계층만 쓴다(session.ready 로는 안 나감)
         self._personas_payload = [{k: v for k, v in p.items() if k != 'ttsVoice'} for p in personas]
         self._base_elapsed_sec = 0.0
+        self._base_limit_sec = 0.0
         self._segment_started_at = time.monotonic()
         ready = {'sessionId': ctx.session_id, 'mode': ctx.mode, 'audioIn': AUDIO_IN, 'audioOut': AUDIO_OUT,
                  'personas': personas, 'totalMainQuestions': total, 'stateVersion': 1}
@@ -334,6 +337,8 @@ class TurnLogic:
     async def on_session_resume(self, ctx: SessionContext, snapshot: dict) -> dict:
         round_id = str(snapshot.get('roundId') or '').strip()
         resumed_elapsed = max(0, int(snapshot.get('elapsedSec') or 0))
+        active_ms = snapshot.get('activeElapsedMs')
+        limit_elapsed = max(resumed_elapsed, active_ms / 1000) if type(active_ms) is int else resumed_elapsed
         # 시작 때 저장한 서버 매핑만 신뢰한다. 레거시 저장본도 매핑이 없으면 재시도 가능한 실패다.
         binding = await asyncio.to_thread(be_registry.session_for, ctx.session_id) if ctx else None
         if not binding or str(binding.get('round_id')) != round_id or binding.get('project_id') != snapshot.get('projectId'):
@@ -351,18 +356,27 @@ class TurnLogic:
         self._asked_turns = list(snapshot.get('askedTurns') or [])
         state = row['state']
         current = state.get('current_turn_id')
-        if (state['status'] == 'IN_PROGRESS' and current and resumed_elapsed >= rounds.TIME_LIMIT_SEC
-                and all(t['turnId'] != current for t in self._asked_turns)):
-            await asyncio.to_thread(rounds.discard_unasked_turn, round_id, self.owner, current)
-            state = (await asyncio.to_thread(rounds.get_round, round_id, self.owner))['state']
+        counted = bool(current and any(t['turnId'] == current for t in self._asked_turns))
+        last_delivered = snapshot.get('lastDeliveredTurnId', current if counted else None)
+        delivered = counted and last_delivered == current
+        if state['status'] == 'IN_PROGRESS' and current and limit_elapsed >= rounds.TIME_LIMIT_SEC and not delivered:
+            pending = rounds._turn(state, current)
+            restore_parent = bool(last_delivered and pending and pending['kind'] == 'INTERRUPTION'
+                                  and pending.get('parent_turn_id') == last_delivered)
+            if await asyncio.to_thread(rounds.discard_unasked_turn, round_id, self.owner, current,
+                                       restore_interrupted=restore_parent):
+                self._asked_turns = [turn for turn in self._asked_turns if turn['turnId'] != current]
+                state = (await asyncio.to_thread(rounds.get_round, round_id, self.owner))['state']
+                current = state.get('current_turn_id')
+                counted = bool(current and any(t['turnId'] == current for t in self._asked_turns))
+                delivered = bool(current and last_delivered == current)
         if state['status'] == 'IN_PROGRESS' and not state.get('current_turn_id'):
-            timed_out = state.get('time_limit_reached') or resumed_elapsed >= rounds.TIME_LIMIT_SEC
+            timed_out = state.get('time_limit_reached') or limit_elapsed >= rounds.TIME_LIMIT_SEC
             if not timed_out:
                 state = await asyncio.to_thread(rounds.recover_between_turns, round_id, self.owner)
             if not state.get('current_turn_id'):
                 await asyncio.to_thread(self._persist_dynamic_questions, state)
-                duration = max(resumed_elapsed, rounds.TIME_LIMIT_SEC) if timed_out else resumed_elapsed
-                await asyncio.to_thread(rounds.end_round, round_id, self.owner, duration_sec=duration,
+                await asyncio.to_thread(rounds.end_round, round_id, self.owner, duration_sec=resumed_elapsed,
                                         reason='timeout' if timed_out else 'completed', verify_exhaustion=not timed_out)
                 state = (await asyncio.to_thread(rounds.get_round, round_id, self.owner))['state']
                 be_registry.end_session(ctx.session_id)
@@ -380,6 +394,7 @@ class TurnLogic:
         self._followups_asked = int(snapshot.get('followupsAsked') or 0)
         self._personas_payload = list(snapshot.get('personas') or [])
         self._base_elapsed_sec = float(resumed_elapsed)
+        self._base_limit_sec = limit_elapsed
         self._segment_started_at = time.monotonic()
         self.ended = False
         if self.project_id:
@@ -387,16 +402,15 @@ class TurnLogic:
         turn_id = state.get('current_turn_id')
         if turn_id:
             question = self._outgoing(state, rounds._turn(state, turn_id))
-            replay = any(t['turnId'] == turn_id for t in self._asked_turns)
-            self._replaying_turn = turn_id if replay else None
-            await self._send(question, count=not replay)
+            self._replaying_turn = turn_id if delivered and current == turn_id else None
+            await self._send(question, count=not counted or current != turn_id)
         return {
             'sessionId': ctx.session_id,
             'mode': ctx.mode,
             'audioIn': AUDIO_IN,
             'audioOut': AUDIO_OUT,
             'personas': list(self._personas_payload),
-            'elapsedSec': resumed_elapsed,
+            'elapsedSec': int(limit_elapsed),
             'asked': list(self._asked_turns),
             'askedTurns': list(self._asked_turns),
         }

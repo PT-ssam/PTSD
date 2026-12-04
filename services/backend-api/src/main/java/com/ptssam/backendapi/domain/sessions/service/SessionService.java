@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.service;
 
 import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
 import com.ptssam.backendapi.global.util.UuidGenerator;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.CreateSessionRequest.FieldDataSelection;
@@ -272,7 +273,14 @@ public class SessionService {
 
     @Transactional
     public Mono<Void> releaseResume(long sessionId, long userId, UUID token) {
-        return userRepository.lockActiveUser(userId).flatMap(locked -> sessionRepository.releaseResume(sessionId, token));
+        return releaseResume(sessionId, userId, token,
+                new SessionDisconnectCheckpoint(0, null));
+    }
+
+    @Transactional
+    public Mono<Void> releaseResume(long sessionId, long userId, UUID token,
+                                    SessionDisconnectCheckpoint checkpoint) {
+        return userRepository.lockActiveUser(userId).flatMap(locked -> sessionRepository.releaseResume(sessionId, token, checkpoint));
     }
 
     public Mono<String> findStartQuestions(long sessionId) {
@@ -371,8 +379,9 @@ public class SessionService {
         return sessionRepository.endLostCheckpoint(sessionId, token);
     }
 
-    public Mono<Void> disconnectInitial(long sessionId) {
-        return sessionRepository.disconnectInitial(sessionId);
+    public Mono<Void> disconnectInitial(long sessionId,
+                                         SessionDisconnectCheckpoint checkpoint) {
+        return sessionRepository.disconnectInitial(sessionId, checkpoint);
     }
 
     public Mono<Void> end(long sessionId) {

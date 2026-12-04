@@ -56,6 +56,7 @@ export function useLiveSimulation() {
   const modal = ref(null)
   const micOn = ref(false)
   const elapsed = ref(0)
+  const left = computed(() => 1800 - elapsed.value)
   const bars = ref(Array(14).fill(6))
 
   // 심사위원 자리: 시작 창에서 고른 위원(없으면 BE 페르소나 구성 + 서버 session.ready/resumed 의 personas 매칭)
@@ -80,7 +81,11 @@ export function useLiveSimulation() {
     paused: '일시정지', ended: '질의응답이 끝났습니다.', error: '오류', closed: '연결 끊김',
   }
   const ending = ref(false)
-  const phaseText = computed(() => (ending.value && st.phase !== 'ended' ? '질의응답을 마무리하고 있습니다.' : PHASE[st.phase] || ''))
+  const phaseText = computed(() => {
+    if (ending.value && st.phase !== 'ended') return '질의응답을 마무리하고 있습니다.'
+    if (st.phase === 'thinking' && left.value <= 0) return '마지막 답변을 정리하고 있습니다.'
+    return PHASE[st.phase] || ''
+  })
   const canControl = computed(() => !ending.value && ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
 
   function sendText() {
@@ -194,7 +199,7 @@ export function useLiveSimulation() {
   }
   onBeforeUnmount(() => { disposed = true; clearInterval(timer); cancelAnimationFrame(raf); live.close() })
   return {
-    conflict, openPausedRound, p, seats, label: modeLabel, left: computed(() => 1800 - elapsed.value),
+    conflict, openPausedRound, p, seats, label: modeLabel, left,
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, recheckMic, pause: askPause, resume, leave, counts: cnt, toReport,
