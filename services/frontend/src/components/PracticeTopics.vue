@@ -92,10 +92,16 @@ const shown = computed(() => [...topics.value].sort(SORT_FN[sort.value]))
 .pt-d.up { color: var(--ok) } .pt-d.dn { color: var(--bad) } .pt-d.one { color: var(--ink4) }
 /* 좁으면: 주제는 위 한 줄, 숫자는 아래 */
 @container (max-width: 500px) {
-  .pt-head { display: none }
+  .pt-head { grid-template-columns: repeat(4, 1fr) } /* 주제 칸 머리는 빼고 숫자 칸 이름만 남김 */
+  .pt-head span:first-child { display: none }
   .pt-list li { grid-template-columns: repeat(4, 1fr); row-gap: 8px }
   .pt-name { grid-column: 1 / -1 }
   .db-ch { flex-direction: column }
   .db-lg { justify-content: flex-start }
+}
+/* 휴대폰: 카드 안 스크롤 대신 페이지와 함께 내려감 */
+@media screen and (max-width: 719px) {
+  .pt { height: auto }
+  .pt-list { overflow: visible }
 }
 </style>

@@ -560,5 +560,10 @@ input.cl-cpt:focus { outline: 0; border-color: var(--pri); background: var(--fie
   .cl-c { min-width: 0; min-height: 50px; padding: 2px }
   .cl-side.drawer { top: 96px; max-width: 100%; padding: 8px; overflow-y: auto }
   .cl-cp { right: 0; max-width: calc(100vw - 44px) }
+  /* 칸이 좁아 이름이 '수…'로 잘리므로 색 막대만 (이름은 날짜를 누르면 나오는 목록에서) */
+  .cl-evs { gap: 3px }
+  .cl-ev { height: 6px; line-height: 0; padding: 0; font-size: 0; border-left: 0; border-radius: 3px; background: var(--k) }
+  .cl-ev.l { padding-left: 0 }
+  .cl-ev.done { opacity: .45 }
 }
 </style>

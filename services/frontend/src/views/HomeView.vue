@@ -519,6 +519,12 @@ async function doRemove() {
   .hm-act .btn.hm-wide { max-width: none; min-height: 40px }
   .hm-t td[colspan] { grid-column: 1 / -1 }
   .hm-name { gap: 8px }
-  .hm-dw, .hm-cnt { flex-wrap: wrap }
+  /* 카드 아래 세 칸: 발표일은 왼쪽, 기록은 가운데, 최근 점수는 오른쪽 (이름과 값을 같은 쪽에 맞춤) */
+  .hm-dw { flex-wrap: wrap; justify-content: flex-start; row-gap: 2px }
+  .hm-d { margin-right: 6px }
+  .hm-t td[data-mobile-label="기록"] { text-align: center }
+  .hm-cnt { flex-direction: column; align-items: center; gap: 2px }
+  .hm-t td[data-mobile-label="최근 점수"] { text-align: right }
+  .hm-sc { justify-content: flex-end; gap: 6px }
 }
 </style>

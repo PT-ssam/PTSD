@@ -351,9 +351,16 @@ h2 small { font-size: 12px; font-weight: 500; color: #55536e }
   thead { display: table-header-group }
 }
 
+/* 태블릿: A4 폭(210mm ≈ 794px)이 화면보다 넓으면 화면 폭에 맞춤 (인쇄는 그대로 A4) */
+@media screen and (min-width: 720px) and (max-width: 860px) {
+  .rp { width: auto; margin: 16px 12px 0; padding: 12mm 10mm }
+}
 @media screen and (max-width: 719px) {
   .rp { width: auto; min-height: 0; margin: 10px 8px 0; padding: 14px; overflow-wrap: anywhere }
-  .rp-bar { flex-wrap: wrap; padding: 8px; gap: 6px }
+  .rp-bar { justify-content: space-between; padding: 8px; gap: 6px }
+  .rp-hint { display: none } /* 휴대폰은 인쇄 안내를 빼고 버튼만 */
+  h2 { flex-wrap: wrap; row-gap: 2px }
+  h2 small { flex-basis: 100%; padding-left: 28px } /* 설명은 제목 아래 줄로 */
   .rp-hd { align-items: stretch; flex-direction: column; gap: 8px }
   .rp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rp-table-scroll { overflow-x: auto }
