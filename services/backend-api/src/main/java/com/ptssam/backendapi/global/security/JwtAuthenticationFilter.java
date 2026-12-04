@@ -35,12 +35,6 @@ public class JwtAuthenticationFilter extends AuthenticationWebFilter {
                 return Mono.empty();
             }
 
-            // 화면 접속 비밀번호(Ingress basic auth)를 통과하면 브라우저가 Basic 헤더를 자동으로 붙인다.
-            // 이 헤더는 Ingress 용이므로 토큰이 없는 요청처럼 처리한다 (보호된 API 는 그대로 401).
-            if (authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
-                return Mono.empty();
-            }
-
             if (!authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
                 return Mono.error(
                         new BadCredentialsException("Bearer 인증이 필요합니다.")
