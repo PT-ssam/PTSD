@@ -48,7 +48,7 @@ SPECIALTIES = tuple(dict.fromkeys([value for values in SPECIALTY_OPTIONS.values(
 PERSONA_FIELDS = ('gender', 'seniority', 'department', 'attitude', 'role', 'specialty')
 
 # OpenAI TTS voices grouped by how they are usually perceived. The analysis-time defaults
-# (web_demo.JUDGE_VOICES: J1 cedar, J2 marin, J3 ash, J4 coral, J5 sage) are kept unless the user picks a gender
+# (question_audio.JUDGE_VOICES: J1 cedar, J2 marin, J3 ash, J4 coral, J5 sage) are kept unless the user picks a gender
 # that the default voice does not match.
 MALE_VOICES = ('cedar', 'ash', 'echo', 'onyx', 'ballad')
 FEMALE_VOICES = ('marin', 'coral', 'sage', 'shimmer', 'nova')
@@ -88,9 +88,9 @@ def followup_budget(state: dict, current: dict, root_id: str) -> int:
 
 def default_voices() -> dict[str, str]:
     try:
-        from ..web_demo import JUDGE_VOICES  # lazy: web_demo imports the rounds router, which imports this module
+        from .question_audio import JUDGE_VOICES
         return dict(JUDGE_VOICES)
-    except Exception:  # pragma: no cover - web_demo not importable in a bare test environment
+    except Exception:  # pragma: no cover
         return dict(FALLBACK_DEFAULT_VOICES)
 
 
@@ -374,8 +374,8 @@ def mode_state(round_id: str | None, owner: str | None = None, *, check_owner: b
 
 def _base_instructions() -> str:
     try:
-        from ..web_demo import _JUDGE_TTS_INSTRUCTIONS
-        return _JUDGE_TTS_INSTRUCTIONS
+        from .question_audio import JUDGE_TTS_INSTRUCTIONS
+        return JUDGE_TTS_INSTRUCTIONS
     except Exception:  # pragma: no cover
         return ''
 

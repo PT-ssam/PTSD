@@ -1,4 +1,4 @@
-"""Service entry-point selection. The standalone PoC keeps its own entry point."""
+"""서비스 프로필: legacy(예전 문서 분석 작업) · local · dev · prod(파일 작업 + BE 연동 작업 + 음성 회차)."""
 import os
 
 

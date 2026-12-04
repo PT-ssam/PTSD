@@ -1,9 +1,0 @@
-# PTSSAM_DOMAIN 이 실제 도메인이면 Let's Encrypt 인증서를 자동 발급한다(80/443 열려 있어야 함).
-# 도메인이 없으면 IP 접속용으로 PTSSAM_DOMAIN=<서버IP> 로 두고 아래 tls internal 을 쓴다(브라우저 경고 1회 수락).
-{$PTSSAM_DOMAIN} {
-	# tls internal
-	encode gzip
-	reverse_proxy web:8000 {
-		flush_interval -1
-	}
-}

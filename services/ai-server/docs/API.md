@@ -17,9 +17,8 @@ FE 는 AI 서버를 직접 부르지 않습니다. 모든 호출은 BE → AI(`/
 | GET | `/internal/document-jobs/{jobId}/chunks` | 토큰 | 이 작업이 만든 검색 청크 메타데이터(fileId · elementId · 글자 위치). 벡터 값은 없음 |
 | GET | `/internal/projects/{projectId}/files/{fileId}/elements/{elementId}` | 토큰 | 인용 원문 다시 열기: doc.json 에서 요소 하나 |
 
-운영 앱에 **없는** 것(PoC 전용, `src/web_demo.py` 에만 남김): 화면(`/`, `/ai-lab`, `/admin`, `/app/*`), 회원가입 · 로그인 · 관리자 · 일정 라우트,
-`/api/lab/*`, STT 벤치마크, FE 직접 업로드용 `POST /api/proposals` 와 파일 교체 · 삭제, 실시간 회차(`/api/rounds/*` 등).
-파싱 · 임베딩 · 페르소나 · 질문 생성 · 음성 · 답변 판정 · 평가 로직은 `proposals.py` · `rounds.py` 등에 그대로 있고 다음 단계에서 재사용합니다.
+예전 PoC 화면 서버(화면 · 로그인 · `/api/lab/*` · STT 벤치마크)는 12/04 코드 정리 때 삭제했습니다. 화면과 사용자 API 는 frontend · backend-api 가 맡고,
+AI 서버는 `/internal/*`(BE 전용)과 헬스체크만 엽니다. 전체 라우트와 실행 방법은 [`../README.md`](../README.md)를 보세요.
 
 ## 2. 인증
 

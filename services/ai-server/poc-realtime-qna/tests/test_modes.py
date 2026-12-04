@@ -64,7 +64,7 @@ class VoiceAssignmentTest(unittest.TestCase):
         self.assertTrue(all(v in modes.FEMALE_VOICES for v in voices.values()))
         self.assertEqual(len(set(voices.values())), 5)
 
-    def test_default_voice_map_matches_web_demo(self):
+    def test_default_voice_map_matches_question_audio(self):
         self.assertEqual(modes.FALLBACK_DEFAULT_VOICES, self.defaults)
 
 
