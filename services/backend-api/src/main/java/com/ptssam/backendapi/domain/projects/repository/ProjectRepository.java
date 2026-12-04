@@ -452,11 +452,10 @@ public class ProjectRepository {
             custom.attempt_no AS custom_attempt
             """;
 
-    // Rounded local elapsed-time shares: files 5%, draft through panel 25%,
-    // bundled question generation 45%, final persona-set questions 25%.
-    private static final int FILE_END = 5;
-    private static final int PANEL_END = 30;
-    private static final int DRAFT_END = 75;
+    // 배포 실측을 반영한 누적 경계. 파일 25%, 위원 25%, 초안 질문 30%, 최종 질문 20%.
+    private static final int FILE_END = 25;
+    private static final int PANEL_END = 50;
+    private static final int DRAFT_END = 80;
     // The AI analysis switches from panel composition to judge agents at 50.
     private static final int AI_PANEL_END = 50;
 
