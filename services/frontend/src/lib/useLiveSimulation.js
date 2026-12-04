@@ -117,6 +117,27 @@ export function useLiveSimulation() {
     clearInterval(timer)
     timer = 0
   }
+  // 일시정지 창의 '회차 종료': 멈추면 BE 가 연결을 닫으므로, 다시 접속해 이어지는 즉시 종료 요청을 보냄
+  let endAfterResume = false
+  async function endFromPause() {
+    modal.value = null
+    if (ending.value) return
+    if (canControl.value) return endNow()
+    endAfterResume = true
+    ending.value = true
+    await live.connect()
+  }
+  watch(() => st.phase, (ph) => {
+    if (!endAfterResume) return
+    if (['ready', 'asking', 'listening', 'thinking'].includes(ph)) {
+      endAfterResume = false
+      ending.value = false
+      endNow()
+    } else if (['closed', 'error', 'ended', 'paused'].includes(ph)) {
+      endAfterResume = false
+      ending.value = false
+    }
+  })
   const emptyTimeout = computed(() => st.ended?.reason === 'TIME_LIMIT' && st.ended.completedTurns === 0)
   function toReport() {
     if (emptyTimeout.value) return leave()
@@ -203,6 +224,6 @@ export function useLiveSimulation() {
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, recheckMic, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, emptyTimeout, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
+    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, emptyTimeout, finish, endNow, endFromPause, NOTICE, END_TEXT, stay, leaveNow,
   }
 }

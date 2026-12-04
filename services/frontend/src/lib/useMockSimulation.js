@@ -46,7 +46,12 @@ export function useMockSimulation() {
     const kept = inCats.filter((q) => !(setup.skip || []).includes(q.title))
     return kept.length ? kept : inCats
   })
-  const counts = computed(() => ({
+  // 중간에 회차를 끝내면(일시정지 → 회차 종료) 지금까지 나온 질문만 셈
+  const early = ref(false)
+  const counts = computed(() => early.value ? (() => {
+    const upto = script.slice(0, idx.value + 1)
+    return { q: new Set(upto.filter((x) => x.t === 'ask').map((x) => x.qi)).size, tail: upto.filter((x) => x.t === 'ask' && x.tail).length, intr: upto.filter((x) => x.t === 'intr').length }
+  })() : ({
     q: asked.value.length,
     tail: asked.value.filter((q) => q.tail).length,
     intr: asked.value.filter((q) => q.intr && (!setup.cats.length || setup.cats.includes(q.intr.judge)) && seats.some((j) => j.key === q.intr.judge)).length,
@@ -84,6 +89,7 @@ export function useMockSimulation() {
   // 마이크 버튼: 답변 중에 누르면 답변을 끝내고 다음으로
   function finish() { if (answering.value && running()) next() }
   function end() {
+    early.value = idx.value < script.length - 1
     finished.value = true
     hush()
     modal.value = 'end'
@@ -176,5 +182,5 @@ export function useMockSimulation() {
     removeEventListener('offline', offline); removeEventListener('online', online); removeEventListener('keydown', keys)
     removeEventListener('beforeunload', warnUnload)
   })
-  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish }
+  return { ready: tpl, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal, pause, resume, leave, recheckMic, counts, endCount, toReport, stay, leaveNow, micOn, finish, endFromPause: end }
 }

@@ -61,9 +61,10 @@
     <Confirm v-if="canRetryBeforeQuestion(st)" title="회차에 연결하지 못했습니다." ok="다시 연결" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave"><p>같은 회차에서 다시 연결할 수 있습니다.</p></Confirm>
     <Confirm v-else-if="st?.question && ['closed', 'error'].includes(st.phase) && ['1006', 'TICKET_RETRY', 'RESUME_FAILED', 'STREAM_FAILED'].includes(st.error?.code)" title="회차 연결이 끊겼습니다." ok="다시 연결" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave"><p>같은 회차의 마지막 저장 지점에서 다시 연결을 시도합니다.</p></Confirm>
     <Confirm v-else-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
-    <Confirm v-if="modal === 'pause' || st?.phase === 'paused'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave">
+    <!-- 일시정지: 나가기 · 회차 종료(지금까지 답한 내용으로 보고서) · 이어서 진행 -->
+    <Confirm v-if="modal === 'pause' || st?.phase === 'paused'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" alt="회차 종료" :width="480" :dismissable="false" @ok="resume" @cancel="leave" @alt="endFromPause">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
-      <p class="note2">멈춘 동안에는 시간이 흐르지 않습니다.<br>나가도 메인에서 이어서 할 수 있습니다.</p>
+      <p class="note2">멈춘 동안에는 시간이 흐르지 않습니다.<br>나가도 메인에서 이어서 할 수 있고,<br>회차를 종료하면 지금까지 답한 내용으로 보고서를 만듭니다.</p>
     </Confirm>
     <!-- 회차 취소 경고: 기록이 남지 않고 되돌릴 수 없음 -->
     <Confirm v-if="askCancel" title="이번 회차를 취소할까요?" icon="x" tone="red" danger ok="회차 취소" cancel="계속 진행" @ok="confirmCancel" @cancel="askCancel = false">
@@ -116,7 +117,7 @@ import Icon from '../components/Icon.vue'
 const isLive = Boolean(useRoute().params.sessionId)
 const { conflict, openPausedRound, ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
   pause, resume, leave, recheckMic, counts, endCount, toReport, st, micOn, phaseText,
-  canControl, showText, cancelRound, cancelling, emptyTimeout, finish, NOTICE, END_TEXT, stay, leaveNow,
+  canControl, showText, cancelRound, cancelling, emptyTimeout, finish, endFromPause, NOTICE, END_TEXT, stay, leaveNow,
 } = isLive ? useLiveSimulation() : useMockSimulation()
 const askCancel = ref(false)
 function confirmCancel() { askCancel.value = false; cancelRound() }
