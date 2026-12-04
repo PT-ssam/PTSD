@@ -24,6 +24,20 @@ deploy/overlays/dev/ai-server/ai-server.env","StateStore / update / expected_ver
 PTSSAM_STATE_BACKEND=be","dev 설정은 BE 저장 경로입니다. local 대체 경로도 존재하며, 과거 로컬 상태의 자동 이관·모든 데이터의 RDS 전환을 뜻하지 않습니다.","https://github.com/PT-ssam/PTSD/blob/74609eb17b7631e084a893c2b1818ad0a5d6bc99/services/ai-server/poc-realtime-qna/src/ai_eval/ai_state.py
 https://github.com/PT-ssam/PTSD/blob/74609eb17b7631e084a893c2b1818ad0a5d6bc99/services/backend-api/src/main/java/com/ptssam/backendapi/domain/aistate/service/AiStateService.java
 https://github.com/PT-ssam/PTSD/blob/74609eb17b7631e084a893c2b1818ad0a5d6bc99/deploy/overlays/dev/ai-server/ai-server.env"
+NFR-0306,review.20261204.session-recovery,03,신뢰성·복구,회차 연결 단절 복구·중복 접속 제한,연결 단절 후 저장한 회차·종료 결과를 복구하고 중복 접속·일시정지·취소 경합을 제어합니다.,코드 확인,active,"services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java
+services/frontend/src/lib/liveSession.js","connectionConflict
+connect",2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.,"https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/backend-api/src/main/java/com/ptssam/backendapi/domain/sessions/service/SessionService.java
+https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/frontend/src/lib/liveSession.js"
 NFR-0401,usability.menu-guide,04,사용성·접근성,메뉴형 기능 안내 제공,분류별 안내 질문을 선택해 사용 설명과 관련 화면 바로가기를 제공합니다.,화면·로컬 코드,retired,services/frontend/src/components/GuideBot.vue,분류형 안내·바로가기,사용자 검토에 따라 기능별 사용 안내 조회를 FR-0801(08 사용 지원)로 재분류했습니다. 기능 삭제가 아닌 분류 이관이며 기존 ID는 재사용하지 않습니다.,https://github.com/PT-ssam/PTSD/blob/74609eb17b7631e084a893c2b1818ad0a5d6bc99/services/frontend/src/components/GuideBot.vue
+NFR-0402,review.20261204.responsive-layout,04,사용성·접근성,화면 크기에 따른 배치·조작 지원,모바일·태블릿에서 화면 배치·팝업 위치·위원 배치와 터치 조작을 조정합니다.,코드 확인,active,"services/frontend/src/views/SimView.vue
+services/frontend/src/views/FieldDataView.vue
+services/frontend/src/components/SelectBox.vue","'@media
+@media
+position",2026-12-04 사용자 승인. 기준 커밋의 코드 확인이며 실배포·전체 실행 검증과 구분합니다.,"https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/frontend/src/views/SimView.vue
+https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/frontend/src/views/FieldDataView.vue
+https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/frontend/src/components/SelectBox.vue"
 NFR-0501,baseline.nfr.0501,05,운영·유지보수,서비스 정상 상태·요청 수신 준비 상태 점검,health와 health/ready를 제공합니다.,코드 확인,active,services/ai-server/poc-realtime-qna/src/service_app.py,ready,수치 SLA나 가용성 실측 아님.,https://github.com/PT-ssam/PTSD/blob/74609eb17b7631e084a893c2b1818ad0a5d6bc99/services/ai-server/poc-realtime-qna/src/service_app.py
-NFR-0601,baseline.nfr.0601,06,호환성·환경,업로드 파일 형식·내용·크기 제한,문서 형식과 내용·크기 조건을 검사합니다.,코드 확인,active,services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/DocumentFileInspector.java,inspect,지원 형식·용량의 최종 명세는 설정값과 DocumentFormat 대조 필요.,https://github.com/PT-ssam/PTSD/blob/74609eb17b7631e084a893c2b1818ad0a5d6bc99/services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/DocumentFileInspector.java
+NFR-0601,baseline.nfr.0601,06,호환성·환경,업로드 파일 형식·내용·크기 제한,지원 형식·파일 내용·파일별 최대 400MB와 문서 종류별 개수 제한을 검사합니다.,코드 확인,active,"services/frontend/src/lib/files.js
+services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectFileService.java","SLOTS; MAX_MB; check
+upload","RFP·제안서·참고자료 각 5개, 예상 Q&A 1개입니다. 빈 파일·암호 PDF·재시도 예약 불일치와 기존 초과 한도 자료의 완료 예외를 구분합니다.","https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/frontend/src/lib/files.js
+https://github.com/PT-ssam/PTSD/blob/3516f5341a8ad591d3a139824eb2b2d16ccd42f3/services/backend-api/src/main/java/com/ptssam/backendapi/domain/projects/service/ProjectFileService.java"
