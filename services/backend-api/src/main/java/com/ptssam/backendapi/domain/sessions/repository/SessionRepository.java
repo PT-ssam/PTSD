@@ -125,23 +125,40 @@ public class SessionRepository {
                 .map(SessionStatus::valueOf);
     }
 
+    // 시작과 재개는 서비스에서 같은 사용자 행을 잠근 뒤 이 조건을 평가한다.
+    private static final String BLOCKS_CONNECTION = """
+                (blocker.status = 'IN_PROGRESS'
+                 OR (project.deleted_at IS NULL AND blocker.status = 'PAUSED'
+                     AND (ck.resume_until > statement_timestamp()
+                          OR (s.status = 'READY' AND blocker.project_id = s.project_id))))
+                """;
+
+    private static final String NO_OTHER_BLOCKER = """
+                AND NOT EXISTS (
+                    SELECT 1 FROM sessions blocker
+                    JOIN projects project ON project.id = blocker.project_id AND project.user_id = s.user_id
+                    LEFT JOIN session_checkpoints ck ON ck.session_id = blocker.id
+                    WHERE blocker.user_id = s.user_id AND blocker.id <> s.id AND
+                """ + BLOCKS_CONNECTION + ")";
+
     public Mono<SessionConnectionConflict> findConnectionConflict(long sessionId, long userId, int authVersion) {
         return databaseClient.sql("""
                 SELECT blocker.id::text AS session_id, project.id::text AS project_id, project.title,
-                       CASE WHEN blocker.id = target.id THEN 'SAME_SESSION_IN_USE'
+                       CASE WHEN blocker.id = s.id THEN 'SAME_SESSION_IN_USE'
+                            WHEN blocker.status = 'IN_PROGRESS' OR ck.resume_until > statement_timestamp()
+                                THEN 'OTHER_SESSION_IN_USE'
                             ELSE 'OTHER_SESSION_PAUSED' END AS reason
-                FROM sessions target
-                JOIN users u ON u.id = target.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
-                JOIN projects owner ON owner.id = target.project_id AND owner.user_id = u.id AND owner.deleted_at IS NULL
+                FROM sessions s
+                JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.auth_version = :authVersion
+                JOIN projects owner ON owner.id = s.project_id AND owner.user_id = u.id AND owner.deleted_at IS NULL
                 JOIN sessions blocker ON blocker.user_id = u.id
-                JOIN projects project ON project.id = blocker.project_id AND project.user_id = u.id AND project.deleted_at IS NULL
+                JOIN projects project ON project.id = blocker.project_id AND project.user_id = u.id
                 LEFT JOIN session_checkpoints ck ON ck.session_id = blocker.id
-                WHERE target.id = :sessionId AND u.id = :userId AND (
-                    (target.id = blocker.id AND (target.status = 'IN_PROGRESS'
-                        OR (target.status = 'PAUSED' AND ck.resume_until > statement_timestamp())))
-                    OR (target.status = 'READY' AND target.id <> blocker.id AND blocker.status = 'PAUSED')
-                )
-                ORDER BY (target.id = blocker.id) DESC, blocker.id DESC
+                WHERE s.id = :sessionId AND u.id = :userId AND s.status IN ('READY','PAUSED','IN_PROGRESS') AND
+                """ + BLOCKS_CONNECTION + """
+                ORDER BY (s.id = blocker.id) DESC,
+                         (blocker.status = 'IN_PROGRESS' OR COALESCE(ck.resume_until > statement_timestamp(), false)) DESC,
+                         blocker.id DESC
                 LIMIT 1
                 """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
                 .map((row, meta) -> new SessionConnectionConflict(
@@ -155,13 +172,39 @@ public class SessionRepository {
                 WITH cancelled AS (
                     UPDATE sessions SET status = 'CANCELLED'
                     WHERE id = :sessionId AND user_id = :userId
-                      AND status IN ('READY', 'IN_PROGRESS', 'PAUSED', 'CANCELLED')
+                      AND (status IN ('READY', 'CANCELLED') OR (status = 'PAUSED' AND NOT EXISTS (
+                        SELECT 1 FROM session_checkpoints ck WHERE ck.session_id = :sessionId
+                          AND ck.resume_until > statement_timestamp())))
                     RETURNING id
                 ), cleared AS (
                     DELETE FROM session_checkpoints c USING cancelled s WHERE c.session_id = s.id
                 )
                 SELECT EXISTS (SELECT 1 FROM cancelled)
                 """).bind("sessionId", sessionId).bind("userId", userId).mapValue(Boolean.class).one();
+    }
+
+    public Mono<Boolean> cancelRelay(long sessionId, long userId, UUID resumeToken) {
+        var query = databaseClient.sql("""
+                WITH cancelled AS (
+                    UPDATE sessions SET status = 'CANCELLED'
+                    WHERE id = :id AND user_id = :user AND status = 'IN_PROGRESS'
+                      AND (SELECT ck.resume_token FROM session_checkpoints ck WHERE ck.session_id = :id)
+                          IS NOT DISTINCT FROM CAST(:token AS uuid)
+                    RETURNING id
+                ), cleared AS (
+                    DELETE FROM session_checkpoints c USING cancelled s WHERE c.session_id = s.id
+                ) SELECT EXISTS (SELECT 1 FROM cancelled)
+                """).bind("id", sessionId).bind("user", userId);
+        return (resumeToken == null ? query.bindNull("token", UUID.class) : query.bind("token", resumeToken))
+                .mapValue(Boolean.class).one();
+    }
+
+    public Mono<Boolean> resetUnconnectedStart(long sessionId) {
+        return databaseClient.sql("""
+                UPDATE sessions SET status = 'READY', started_at = NULL
+                WHERE id = :id AND status = 'IN_PROGRESS' AND ended_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                """).bind("id", sessionId).fetch().rowsUpdated().map(count -> count == 1);
     }
 
     public Mono<Boolean> hasInProgress(long userId) {
@@ -206,9 +249,8 @@ public class SessionRepository {
                       AND s.persona_set_id IS NOT NULL
                       AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
                       AND u.id = :userId AND u.auth_version = :authVersion
-                      AND NOT EXISTS (SELECT 1 FROM sessions paused
-                                      JOIN projects active ON active.id = paused.project_id AND active.deleted_at IS NULL
-                                      WHERE paused.user_id = s.user_id AND paused.status = 'PAUSED')
+                """ + NO_OTHER_BLOCKER + """
+
                     RETURNING s.id, s.project_id, s.user_id, s.mode, s.persona_set_id, s.started_at
                 )
                 """ + CONNECTION_DATA)
@@ -231,6 +273,8 @@ public class SessionRepository {
                       AND (c.resume_until IS NULL OR c.resume_until <= statement_timestamp())
                       AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
                       AND u.id = :userId AND u.auth_version = :authVersion
+                """ + NO_OTHER_BLOCKER + """
+
                     RETURNING c.*
                 ), selected AS (
                     SELECT s.*, c.resume_token, c.resume_until, c.schema_version, c.revision,
@@ -302,7 +346,7 @@ public class SessionRepository {
                   AND c.resume_token = :token AND c.resume_until > statement_timestamp()
                   AND s.user_id = :userId AND u.id = :userId AND u.auth_version = :authVersion
                   AND p.id = s.project_id AND p.user_id = :userId AND p.deleted_at IS NULL
-                """).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
+                """ + NO_OTHER_BLOCKER).bind("sessionId", sessionId).bind("userId", userId).bind("authVersion", authVersion)
                 .bind("token", token).fetch().rowsUpdated().map(count -> count == 1);
     }
 

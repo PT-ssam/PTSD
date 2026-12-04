@@ -231,6 +231,18 @@ public class SessionService {
                 .then();
     }
 
+    @Transactional
+    public Mono<Void> cancelRelay(long sessionId, long userId, UUID token) {
+        return userRepository.lockActiveUser(userId)
+                .flatMap(owner -> sessionRepository.cancelRelay(sessionId, owner, token))
+                .filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new IllegalStateException("취소할 연결이 만료됐습니다."))).then();
+    }
+
+    public Mono<Boolean> resetUnconnectedStart(long sessionId) {
+        return sessionRepository.resetUnconnectedStart(sessionId);
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<SessionStartData> start(long sessionId, long userId, int authVersion) {
         return userRepository.lockActiveUser(userId)

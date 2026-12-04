@@ -40,6 +40,11 @@ public class SessionWebSocketHandler implements WebSocketHandler {
     private final ObjectMapper objectMapper;
     private final URI aiUrl;
     private final String aiDispatchToken;
+    @Value("${app.ws.ai-connect-timeout:5s}")
+    private Duration aiConnectTimeout = Duration.ofSeconds(5);
+
+    private enum Upgrade { WAITING, CONNECTED, EXPIRED }
+
     private final ReactorNettyWebSocketClient aiClient = new ReactorNettyWebSocketClient();
 
     public SessionWebSocketHandler(
@@ -65,6 +70,7 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .switchIfEmpty(Mono.error(new IllegalStateException("세션 인증 정보 없음")))
                 .flatMap(principal -> relaySession(browser, principal))
                 .onErrorResume(error -> {
+                    if (error instanceof InitialConnectFailure) return closeIfOpen(browser, CloseStatus.SERVER_ERROR.withReason("AI_CONNECT_RETRY"));
                     if (error instanceof ResponseStatusException response
                             && SessionService.FIELD_DATA_CHANGED.equals(response.getReason())) {
                         return closeIfOpen(browser, CloseStatus.POLICY_VIOLATION.withReason(SessionService.FIELD_DATA_CHANGED));
@@ -77,6 +83,8 @@ public class SessionWebSocketHandler implements WebSocketHandler {
 
     // DB에서 세션을 시작한 뒤 BE ↔ AI 웹소켓을 열어 FE ↔ AI 메시지를 중계한다.
     // AI 연결이 실패하거나 중계가 끝나면 FE ↔ BE 웹소켓도 닫는다.
+    private static final class InitialConnectFailure extends RuntimeException {}
+
     private Mono<Void> relaySession(WebSocketSession browser, SessionPrincipal principal) {
         long sessionId = principal.sessionId();
         var terminalEvent = new AtomicReference<Mono<String>>();
@@ -144,9 +152,28 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .publish(1).refCount(2);
         Sinks.One<Boolean> resumeReady = Sinks.one();
         var resumeExpired = new AtomicBoolean();
-        Mono<Void> exchange = aiClient.execute(aiUrl, headers,
-                        ai -> relay(browser, ai, fromBrowser, principal, connection, start,
-                                terminalEvent, resumeConfirmation, resumeReady, resumeExpired, roundId, logRoundId))
+        var upgrade = new AtomicReference<>(Upgrade.WAITING);
+        // DNS/TCP와 HTTP 101까지 함께 제한하고, 이미 열린 음성 연결에는 읽기 제한을 걸지 않는다.
+        Mono<Void> deadline = Mono.delay(aiConnectTimeout).flatMap(ignored ->
+                upgrade.compareAndSet(Upgrade.WAITING, Upgrade.EXPIRED)
+                        ? Mono.error(new java.util.concurrent.TimeoutException("AI WebSocket handshake"))
+                        : Mono.never());
+        Mono<Void> transport = aiClient.execute(aiUrl, headers,
+                        ai -> {
+                            if (!upgrade.compareAndSet(Upgrade.WAITING, Upgrade.CONNECTED)) return Mono.empty();
+                            return relay(browser, ai, fromBrowser, principal, connection, start,
+                                terminalEvent, resumeConfirmation, resumeReady, resumeExpired, roundId, logRoundId);
+                        });
+        Mono<Void> exchange = Mono.firstWithSignal(deadline, transport)
+                .onErrorResume(error -> {
+                    if (upgrade.get() == Upgrade.CONNECTED || resume != null) return Mono.error(error);
+                    // 같은 캐시를 cleanup에서도 기다려 다음 티켓의 시작을 이전 연결이 종료하지 못하게 한다.
+                    Mono<String> reset = Mono.defer(() -> sessionService.resetUnconnectedStart(principal.sessionId()))
+                            .filter(Boolean.TRUE::equals).switchIfEmpty(Mono.error(error))
+                            .then(Mono.<String>empty()).cache();
+                    if (!terminalEvent.compareAndSet(null, reset)) return Mono.error(error);
+                    return reset.then(Mono.error(new InitialConnectFailure()));
+                })
                 .onErrorResume(AbortedException.class, error -> {
                     if (resumeExpired.get()) {
                         return Mono.never();
@@ -190,11 +217,25 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         var endRequested = new AtomicBoolean();
         var pauseRequested = new AtomicBoolean();
         var resumed = new AtomicBoolean(connection.resume() == null);
+        Mono<Void> closeAi = Mono.defer(() -> closeIfOpen(ai, CloseStatus.NORMAL)).cache();
+        var cancelRelay = Sinks.<Void>empty();
         // AI가 세션을 초기화할 수 있게 FE 메시지보다 시작 이벤트를 먼저 보낸다.
         Mono<Void> toAi = ai.send(Flux.concat(
                 Mono.fromSupplier(() -> ai.textMessage(start)),
                 fromBrowser
-                        .filter(message -> resumed.get() && !resumeExpired.get())
+                        .filter(message -> resumed.get() && !resumeExpired.get() && terminalEvent.get() == null)
+                        .filter(message -> {
+                            if (!"session.cancel".equals(event(message).path("type").asString())) return true;
+                            if (endRequested.get() || pauseRequested.get()) return false;
+                            String ack = objectMapper.writeValueAsString(Map.of("v", 1, "type", "session.cancelled",
+                                    "data", Map.of("sessionId", connection.session().sessionId())));
+                            var token = connection.resume() == null ? null : connection.resume().token();
+                            Mono<String> cancelled = closeAi
+                                    .then(Mono.defer(() -> sessionService.cancelRelay(sessionId, principal.userId(), token)))
+                                    .thenReturn(ack).cache();
+                            if (terminalEvent.compareAndSet(null, cancelled)) cancelRelay.tryEmitEmpty();
+                            return false;
+                        })
                         .doOnNext(message -> {
                             String type = event(message).path("type").asString();
                             if ("session.end".equals(type)) {
@@ -209,6 +250,13 @@ public class SessionWebSocketHandler implements WebSocketHandler {
                 .<WebSocketMessage>handle((message, sink) -> {
                     JsonNode event = event(message);
                     String type = event.path("type").asString();
+                    if ("session.cancelled".equals(type)) return;
+                    if ("error".equals(type) && !event.path("data").path("fatal").asBoolean()) {
+                        String code = event.path("data").path("code").asString();
+                        if ("PAUSE_FAILED".equals(code) || ("UNSUPPORTED_EVENT".equals(code)
+                                && event.path("data").path("message").asString("").contains("session.pause"))) pauseRequested.set(false);
+                        if ("END_FAILED".equals(code)) endRequested.set(false);
+                    }
                     if (resumed.get() && "session.ended".equals(type)
                             && shouldQueueEvaluation(event.path("data"), endRequested.get())) {
                         // 평가 작업을 저장한 뒤 종료 이벤트를 보낼 수 있도록 수신 버퍼에서 문자열만 꺼낸다.
@@ -309,8 +357,8 @@ public class SessionWebSocketHandler implements WebSocketHandler {
         }, 0));
 
         // AI 소켓이 닫혀 송신이 끝나도 남은 AI 수신 프레임을 처리한다.
-        return Mono.firstWithSignal(toBrowser, toAi.then(Mono.never()))
-                .then(Mono.defer(() -> closeIfOpen(ai, CloseStatus.NORMAL)))
+        return Mono.firstWithSignal(cancelRelay.asMono(), toBrowser, toAi.then(Mono.never()))
+                .then(closeAi)
                 .onErrorResume(error -> closeIfOpen(ai, CloseStatus.SERVER_ERROR)
                         .then(Mono.error(error)));
     }
