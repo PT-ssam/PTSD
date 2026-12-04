@@ -1213,7 +1213,7 @@ def _judgment_inputs(state: dict, turn: dict, current: dict) -> tuple[str, list[
     refs = evidence4([gap.get('rfp_ref')] + list(gap.get('proposal_refs') or []))
     evidence = (evidence + [ref for ref in refs if ref not in evidence])[:12]
     text = (f"{turn['text']}\n\n[확인할 RFP-제안서 불일치 ({gap.get('status')})] RFP 요구: {gap.get('requirement')} / "
-            f"불일치 내용: {gap.get('reason')}\n판정 기준: 답변이 이 불일치를 인정하고 RFP와 제안서 내용을 맞게 대조해 "
+            f"불일치 내용: {gap.get('reason')}\n판정 기준: 답변이 이 불일치를 회피하지 않고 짚어 RFP와 제안서 내용을 맞게 대조해 "
             f"설명하며 현실적인 보완책을 제시해야 complete입니다. 주제만 언급하거나 불일치가 없다고 하면 incomplete입니다.")
     return text, evidence
 
