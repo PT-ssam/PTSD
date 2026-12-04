@@ -1,4 +1,5 @@
 """제안별 용어 사전: 추출 · 교정(오교정 없음) · Whisper 힌트 전달 · API 소유자 확인 · 판정 프롬프트. 네트워크 · 모델 없음."""
+import importlib.util
 import os
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src import web_demo
+from src.ai_eval import question_audio
 from src.ai_eval import lab_store, proposals, term_dictionary as T
 from src.ai_eval.bedrock_gateway import StructuredModelResult
 from src.ai_eval.decision_workflow import SessionDecisionWorkflow
@@ -151,13 +152,14 @@ class _PromptOnlyEngine:
         return [_Segment('전사')], None
 
 
+@unittest.skipUnless(importlib.util.find_spec('faster_whisper'), 'faster-whisper 는 --extra stt-lab 으로 설치했을 때만 시험한다')
 class HotwordPlumbingTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        repo, _ = web_demo.FASTER_WHISPER_MODELS['faster-whisper']
+        repo, _ = question_audio.FASTER_WHISPER_MODELS['faster-whisper']
         (Path(self.tmp.name) / '.cache' / 'huggingface' / 'hub' / f'models--{repo}' / 'snapshots' / 'x').mkdir(parents=True)
-        self.patches = [patch.object(web_demo.Path, 'home', lambda: Path(self.tmp.name)),
-                        patch.object(web_demo, '_decode_audio_16k', lambda data: [0.0])]
+        self.patches = [patch.object(question_audio.Path, 'home', lambda: Path(self.tmp.name)),
+                        patch.object(question_audio, 'decode_audio_16k', lambda data: [0.0])]
         for item in self.patches:
             item.start()
         _HotwordEngine.calls, _PromptOnlyEngine.calls = [], []
@@ -168,8 +170,8 @@ class HotwordPlumbingTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_with(self, engine, **kwargs):
-        with patch.object(web_demo, '_cached_voice_model', lambda key, factory: engine):
-            return web_demo._local_transcribe('faster-whisper', b'audio', 'ko', log=False, **kwargs)
+        with patch.object(question_audio, '_cached_model', lambda key, factory: engine):
+            return question_audio.local_transcribe('faster-whisper', b'audio', 'ko', log=False, **kwargs)
 
     def test_hotwords_passed_only_when_given(self):
         self.assertEqual(self.run_with(_HotwordEngine()), '전사')
@@ -194,7 +196,7 @@ class HotwordPlumbingTest(unittest.TestCase):
             from faster_whisper import WhisperModel
         except ImportError:
             self.skipTest('faster-whisper 는 실험용 extra(stt-lab)에만 있다')
-        self.assertEqual(web_demo._transcribe_hint_parameter(WhisperModel), 'hotwords')
+        self.assertEqual(question_audio.transcribe_hint_parameter(WhisperModel), 'hotwords')
 
 
 class _JudgeGateway:

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import unittest
 from pathlib import Path
 
@@ -15,13 +14,7 @@ class RubricV6Test(unittest.TestCase):
     def setUp(self):
         self.rubric = json.loads((ROOT / 'contracts' / 'indicator_rubric_v6.json').read_text(encoding='utf-8'))
 
-    def test_frontend_rubric_matches_contract(self):
-        js = (ROOT / 'src' / 'web_static' / 'app' / 'components' / 'rubric.js').read_text(encoding='utf-8')
-        levels = json.loads(re.search(r'export const RUBRIC = (\[.*?\n\]);', js, re.S).group(1))
-        rules = json.loads(re.search(r'export const RUBRIC_RULES = (\[.*?\n\]);', js, re.S).group(1))
-        self.assertEqual(levels, [indicator['levels'] for indicator in self.rubric['indicators']])
-        self.assertEqual(rules, self.rubric['rules'])
-        self.assertIn(f"NA_TEXT = '{self.rubric['na_text']}'", js)
+    def test_report_na_text_matches_contract(self):
         self.assertEqual(round_reports.NA_REASON, self.rubric['na_text'])
 
     def test_judge_prompt_carries_every_level_and_rule(self):

@@ -1,61 +1,162 @@
-# ai-server (PT쌤 AI 워커) — BE 연동 내부 API + PoC 서버
+# ai-server — PT쌤 AI 서버
 
-박준형 개인 저장소(`ai-presentation-qna-coach`의 `poc-realtime-qna`)에 있는 AI 서버를 AWS 환경에서 따로 시험해 보려고 옮겨 둔 브랜치입니다.
-`services/backend-api` 등 다른 서비스와 배포 설정(`deploy/`, `.github/`)은 건드리지 않았습니다.
+PTSD(Presentation Training Simulation & Debriefing)의 AI 부분입니다. 백엔드(`services/backend-api`)가 내부 API로 부르고, 결과는 콜백으로 돌려줍니다. 사용자 화면과 사용자 API는 frontend·backend-api가 맡습니다.
 
-- 원본: `ai-presentation-qna-coach` 브랜치 `feat/v11-ui-async-judging` 388dcd2 (11.18 시안 반영)
-- 구성: FastAPI + LangGraph, BGE-M3 임베딩, faster-whisper 최종 STT, MariaDB/SQLite, Redis
-- 폴더 구조는 원본과 같게 유지합니다(코드가 `../docs/*.json` 을 상대경로로 찾음).
-  - `poc-realtime-qna/` 서버 코드 · 테스트 · `pyproject.toml` · `uv.lock`
-  - `docs/` 서버가 읽는 계약 · 심사위원 페르소나 JSON
-  - `Dockerfile` 이 폴더를 빌드 컨텍스트로 쓰는 이미지(`_build-image.yaml` 규칙과 같음)
+| 하는 일 | 내용 |
+|---|---|
+| 자료 분석 | RFP·제안서를 파싱·임베딩하고 요구사항·평가항목과 제안 내용의 대응 관계를 분석 |
+| 심사위원·질문 준비 | 분야·직책·성향별 심사위원 초안 생성, 위원별 문서 근거 질문 생성(현장 Q&A 참고 포함) |
+| 음성 질의응답 | 질문 음성 합성, 답변 실시간 전사, 턴 종료 판단, 꼬리·끼어들기 질문, 다음 질문 선택 |
+| 평가·보고서 | 정확성·논리성·설득력·대응 태도 4지표 × 위원 5명 채점, 평가 이유·개선 피드백·개선 답변 |
 
-## 두 가지 앱
+## 1. 폴더 구조
 
-| 앱 | 진입점 | 용도 | 라우트 |
-|---|---|---|---|
-| **운영 앱** (이미지 기본 CMD) | `src/service_app.py` · `python -m src.run_service` | BE 가 부르는 내부 AI 워커 | `/health`, `/health/ready`, `/internal/*` |
-| PoC 앱 | `src/web_demo.py` · `python -m src.run_local` | 로컬 시연 · 실험(화면, 로그인, `/api/lab/*`, STT 벤치마크, `/api/proposals` 직접 업로드, 실시간 회차) | `/`, `/ai-lab`, `/api/*` |
-
-운영 앱의 API · S3 구조 · doc.json 스키마 · 환경변수 · IAM 권한 · 열린 질문은 **[`docs/API.md`](docs/API.md)** 에 정리했습니다.
-첫 연동 기능은 문서 분석 작업(`POST /internal/document-jobs`)입니다. 코드: `src/ai_eval/document_jobs.py`(작업 · 콜백 · 라우터),
-`src/ai_eval/doc_elements.py`(doc.json 요소 · elementId · 이미지 추출), `src/ai_eval/object_storage.py`(S3).
-실시간 회차 라우트는 BE↔AI 프로토콜 합의 전이라 운영 앱에 넣지 않았습니다(로직은 `rounds.py` 에 그대로 있음).
-
-## 빌드 · 실행
-
-```bash
-docker build --platform linux/amd64 -t ai-server services/ai-server
-
-# 운영 앱(기본): 설정은 환경변수(쿠버네티스 Secret/ConfigMap)로 넣는다. AWS 자격증명은 IAM 역할(IRSA 등)을 쓴다.
-docker run -p 8000:8000 -v ai-data:/data -v hf-cache:/models/huggingface \
-  -e PTSSAM_INTERNAL_TOKEN -e PTSSAM_S3_BUCKET -e PTSSAM_S3_REGION -e PTSSAM_BE_BASE_URL ai-server
-# 확인: curl http://localhost:8000/health , curl http://localhost:8000/health/ready
-
-# PoC 앱: 같은 이미지에서 CMD 만 바꾼다
-docker run --env-file poc-realtime-qna/.env -p 8000:8000 -v ai-data:/data -v hf-cache:/models/huggingface \
-  ai-server /app/poc-realtime-qna/.venv/bin/python -m src.run_local
-# 확인: http://localhost:8000/ai-lab , API 는 /api/* (또는 /ptssam-api/*)
+```
+services/ai-server/
+├── Dockerfile                 # 운영 이미지(AI 서버 + 파일 워커 공용, CMD 만 다름)
+├── Dockerfile.file-jobs       # 원격 임베딩 전용 최소 파일 워커 이미지
+├── docs/                      # API.md(내부 API 명세), 심사위원 페르소나·계약 JSON, LangGraph 흐름도(langgraph/*.mmd)
+└── poc-realtime-qna/          # 파이썬 프로젝트(이름은 초기 PoC 저장소에서 옮겨 올 때 그대로 둠)
+    ├── src/                   # 서버 코드 (아래 2장)
+    ├── tests/                 # pytest 단위·통합 테스트
+    ├── contracts/             # BE↔AI 계약 v1.1 스키마·예시, 평가 루브릭 v6
+    ├── migrations/postgres/   # AI 저장소를 PostgreSQL 로 쓸 때의 DDL
+    ├── tools/                 # SQLite→PostgreSQL 이전, 스키마 생성, 품질 검증 스크립트(tools/verify)
+    ├── Dockerfile.inference   # BGE-M3 임베딩 서버 이미지
+    ├── VOICE_MODELS.md        # 음성 회차 모델(VAD·턴 판정) 받는 법
+    ├── .env.example           # 로컬 단독 실행용 환경변수 예시
+    └── pyproject.toml, uv.lock
 ```
 
-## 테스트
+`poc-realtime-qna` 폴더 이름은 그대로 두었습니다. Dockerfile, k8s 매니페스트(`deploy/base/ai-server`), 로컬 풀스택(`tools/mock-server`)이 이 경로를 씁니다. 초기 PoC 코드(실험용 화면 서버·벤치마크·파이프라인 비교 등)는 12/04에 정리해서 지금 `src/`에는 운영에서 쓰는 코드만 남아 있습니다.
+
+## 2. 코드 지도 (`poc-realtime-qna/src`)
+
+### 프로세스(진입점)
+
+| 프로세스 | 실행 | 하는 일 |
+|---|---|---|
+| AI 서버 | `python -m src.run_service` → `service_app.py` | BE 내부 API(`/internal/*`), 음성 회차 WebSocket, `/health`·`/health/ready` |
+| 파일 워커 | `celery -A src.file_jobs.worker:app worker` | 파일 파싱(doc.json)·임베딩을 S3 에 저장하고 BE 에 콜백 |
+| 임베딩 서버 | `uvicorn src.ai_eval.inference_service:app` | BGE-M3 1024차원 임베딩(`/v1/embed`). GPU·메모리가 있는 곳에 따로 띄움 |
+| (선택) 작업 워커 | `python -m src.run_worker` | 분석 작업을 AI 서버와 다른 프로세스에서 돌릴 때 |
+
+`PTSSAM_PROFILE`이 `local`·`dev`·`prod`면 AI 서버가 아래 라우트를 엽니다. `legacy`(기본값)면 예전 문서 분석 작업만 엽니다.
+
+| 라우트 | 코드 | 내용 |
+|---|---|---|
+| `POST/GET /internal/file-parsing-jobs`, `/internal/file-embedding-jobs` | `file_jobs/api.py` | 파일별 파싱·임베딩 작업 접수·조회(실행은 파일 워커) |
+| `POST/GET /internal/document-jobs` | `ai_eval/be_jobs.py` | 제출 확정 후 프로젝트 분석(요구사항·평가항목·대응 분석, 질문 풀) |
+| `POST/GET /internal/initial-persona-draft-jobs` | `ai_eval/be_initial_drafts.py` | 최초 심사위원 5명 초안 |
+| `POST/GET /internal/persona-generation-jobs` | `ai_eval/be_jobs.py` | 위원 설정 확정 후 위원별 질문 생성 |
+| `WS /internal/ws/sessions` | `ai_eval/session_audio.py`, `session_turns.py` | 음성 질의응답 회차(BE 가 브라우저 WS 를 중계) |
+| `POST/GET /internal/evaluation-jobs` | `ai_eval/evaluation_jobs.py` | 회차 종료 후 평가 보고서 |
+
+요청·응답 형식은 [`docs/API.md`](docs/API.md)와 [`poc-realtime-qna/contracts/be_ai_v1_1.json`](poc-realtime-qna/contracts/be_ai_v1_1.json)을 보세요.
+
+### 모듈 묶음 (`src/ai_eval`, `src/file_jobs`)
+
+| 묶음 | 모듈 | 설명 |
+|---|---|---|
+| BE 연동 | `be_jobs`, `be_initial_drafts`, `evaluation_jobs`, `be_contract`, `be_registry`, `be_chunk_search`, `be_evidence`, `field_data`, `ai_state`, `ai_records`, `prep_progress`, `interfaces` | 내부 API 작업 접수·콜백, 계약 형식 변환·검증, BE id ↔ AI id 매핑, BE 원문 청크 검색, 현장 Q&A 조회, 작업 상태 저장(BE 내부 API 경유) |
+| 파일 처리 | `file_jobs/*`(`worker`, `parser`, `embedding`, `semantic_chunks`, `figures`, `tables`, `scan_ocr`, `vision`, `store`), `ptssam_parser/*` | PDF·HWP·HWPX·DOCX·PPTX·XLSX 파싱, 그림·표·스캔 쪽 비전 분석, 시맨틱 청킹, BGE-M3 임베딩 |
+| 분석·질문 생성 | `proposals`, `agents`, `agent_prompts`, `agent_loop`, `agent_nodes`, `alignment`, `question_set`, `question_generation`, `prompts`, `documents`, `doc_elements`, `media`, `expected_qa`, `cushions`, `term_dictionary`, `embeddings`, `inference_client` | 문서 요약·RFP↔제안서 대응 분석, 심사위원 구성 에이전트, 위원별 질문 에이전트(도구 호출 한도·시간 제한·실패 시 대체 경로), 질문 세트·우선순위, 질문 쿠션어, 제안별 용어 사전(STT 힌트) |
+| 음성 회차 | `rounds`, `round_graphs`, `session_audio`, `session_turns`, `session_policy`, `question_store`, `modes`, `master_director`, `decision_workflow`, `deepgram_stt`, `namo_turn`, `mic_calibration`, `turn_audio`, `question_audio`, `../voice_casting`, `../elevenlabs_tts`, `../smart_turn_worker` | 회차 상태·답변 기록·비동기 판정·꼬리질문·다음 질문 선택(LangGraph), WS 오디오(VAD·턴 판정·STT·TTS), 우호도별 음성 연출, 위원 목소리 배정 |
+| 평가·보고서 | `round_reports`, `round_prompts`, `round_aggregates`, `rfp_score`, `../evaluation` | 4지표 × 5위원 채점(루브릭 v6), 정확성 N/A 규칙·무관 답변 가드, 회차 보고서·누적 집계 |
+| 저장소·공통 | `dbconn`, `lab_store`, `lab_auth`, `account`, `doc_store`, `pg_doc_store`, `pg_vector_store`, `local_vector_store`, `mariadb_vector_store`, `jobs`, `object_storage`, `ai_log`, `flow_trace`, `tracing`, `bedrock_gateway`, `contracts`, `../log_setup`, `../service_profile` | SQLite(기본)·PostgreSQL 저장소, 벡터 저장소, 작업 큐, S3, AI 호출 로그·흐름 추적(stdout → Loki), LangSmith 추적, LLM 게이트웨이 |
+
+`rounds.py`·`proposals.py` 안에는 예전 PoC 화면용 REST 라우터(`/api/rounds`, `/api/proposals`)가 남아 있습니다. 운영 앱은 이 라우터를 열지 않고, 같은 파일의 회차·분석 함수만 BE 연동 경로(`session_turns`, `be_jobs`)에서 씁니다. 테스트가 이 라우터로 회차 엔진을 시험하므로 남겨 두었습니다.
+
+## 3. 실행
+
+필요한 것: Python 3.12, [uv](https://docs.astral.sh/uv/), Docker(Redis·전체 스택용), ffmpeg(음성 디코딩). 아래 명령은 모두 `services/ai-server/poc-realtime-qna`에서 실행합니다.
+
+### 3-1. 테스트 (API 키·외부 서비스 필요 없음)
 
 ```bash
 cd services/ai-server/poc-realtime-qna
-uv sync                      # dev 그룹(moto, pytest) 포함
+uv sync --extra file-jobs --extra voice-lab --extra parser   # 운영 이미지와 같은 의존성 + dev(pytest, moto)
 uv run --no-sync python -m pytest -q
-uv run --no-sync python -m pytest -q tests/test_document_jobs.py   # 문서 분석 작업만(moto S3 · 가짜 콜백 · 가짜 임베딩)
 ```
 
-- `boto3` 는 일반 의존성, `moto[s3]` · `pytest` 는 dev 그룹이라 이미지(`--no-dev`)에는 들어가지 않습니다.
+- LLM·S3·BE·Redis 는 테스트 안에서 가짜 객체(moto S3, 가짜 게이트웨이·콜백)로 바꿉니다. 비용이 들지 않습니다.
+- `--extra parser`(docling·torch, 수 GB)를 빼면 PDF 파서가 필요한 테스트 1건(`test_file_vision.py::TaggedPdfTests`)이 실패하고 나머지는 통과합니다.
+- PostgreSQL 테스트는 `PTSSAM_TEST_PG_DSN`이 없으면 건너뜁니다. faster-whisper 테스트는 `--extra stt-lab`이 없으면 건너뜁니다.
+- 12/04 기준 결과: `1050 passed, 139 skipped` (macOS arm64, Python 3.12, 위 extra 전부 설치).
+- 품질 검증 스크립트 테스트: `uv run --no-sync python -m pytest -q tools/verify/tests` (25 passed).
 
-- 운영 앱 환경변수는 `docs/API.md` 7장, PoC 앱 환경변수는 `poc-realtime-qna/.env.example` 을 참고하세요. `.env` 는 커밋하지 않습니다.
-- 모델 가중치(BGE-M3 약 5.7GB, whisper 약 1.6GB)는 이미지에 없습니다. 처음 실행 때 `HF_HOME` 볼륨으로 내려받습니다.
-- 음성 회차용 모델(sensevoice, zipformer, smart-turn)은 `poc-realtime-qna/models/voice` 에 둡니다. `VOICE_MODELS.md` 참고.
-- 메모리: CPU 추론 기준 약 3~7Gi.
-- 이 브랜치에 push 해도 CI는 돌지 않습니다(`build-backend-api.yaml` 은 master 의 backend-api 변경에만 반응).
+### 3-2. AI 서버 단독 실행
 
-### 파일 파싱·임베딩 워커
+BE 없이 AI 서버와 파일 워커만 띄워 기동·헬스체크를 확인합니다. 실제 분석·질문 생성·음성 회차는 BE 가 작업을 보내야 하므로 3-3의 전체 스택에서 확인하세요.
+
+```bash
+cd services/ai-server/poc-realtime-qna
+docker run -d --name ptssam-redis -p 6379:6379 redis:7-alpine      # 파일 작업 큐
+cp .env.example .env                                                 # 값 채우기(키는 비워도 기동은 됨)
+set -a; source .env; set +a
+mkdir -p /tmp/ptssam/file-job-scratch
+
+uv run --no-sync python -m src.run_service                           # 터미널 1: AI 서버 (http://127.0.0.1:8000)
+uv run --no-sync celery -A src.file_jobs.worker:app worker -B -Q ptssam-file-jobs --concurrency=1 \
+    --schedule=/tmp/ptssam/file-beat --loglevel=INFO                 # 터미널 2: 파일 워커(+Beat)
+
+curl http://127.0.0.1:8000/health          # {"status":"ok"}
+curl http://127.0.0.1:8000/health/ready    # 설정이 다 들어오면 {"status":"ready", ...}, 빠진 항목은 checks 에 false
+```
+
+- `/health/ready`는 내부 토큰, S3 버킷, BE 주소, 콜백 토큰, 임베딩 설정(`FILE_EMBEDDING_URL`·`FILE_EMBEDDING_TOKEN`), Redis 연결을 봅니다. 값은 보여 주지 않고 있음/없음만 보여 줍니다.
+- 음성 회차를 쓰려면 [`VOICE_MODELS.md`](poc-realtime-qna/VOICE_MODELS.md)의 VAD·턴 판정 모델이 있어야 합니다.
+
+### 3-3. 전체 스택 (FE + BE + AI + PostgreSQL + Redis + S3)
+
+로컬에서 서비스 전체를 띄우는 방법은 [`tools/mock-server/README.md`](../../tools/mock-server/README.md)에 있습니다.
+
+```bash
+cd tools/mock-server
+./up.sh        # 처음 실행 때 OPENAI_API_KEY(필수)·DEEPGRAM_API_KEY·ELEVENLABS_API_KEY 를 묻고 .env 를 만든다
+./down.sh      # 종료
+```
+
+`up.sh`는 이 폴더의 `Dockerfile`로 AI 이미지를 만들고 `src/`를 컨테이너에 마운트합니다. AI 서버(`ai-api`, 기본 포트 5001)와 파일 워커(`file-worker`)가 따로 뜹니다. 화면은 http://localhost:5173 입니다.
+
+### 3-4. Docker 이미지
+
+```bash
+docker build --platform linux/amd64 -t ptssam-ai-server services/ai-server                     # AI 서버 + 파일 워커
+docker build -f services/ai-server/poc-realtime-qna/Dockerfile.inference -t ptssam-embed services/ai-server/poc-realtime-qna   # 임베딩 서버
+```
+
+```bash
+# 이미지 실행 예시(.env 는 3-2에서 만든 것). local·dev·prod 프로필은 필수 설정이 빠지면 기동하지 않고 빠진 항목을 로그에 남긴다
+docker run --rm -p 8000:8000 --env-file services/ai-server/poc-realtime-qna/.env \
+  -e PTSSAM_HOST=0.0.0.0 -e PTSSAM_VOICE_MODELS_DIR=/models/voice -v ai-data:/data ptssam-ai-server
+curl http://127.0.0.1:8000/health
+```
+
+모델 가중치는 이미지에 넣지 않습니다. 음성 모델은 볼륨(클러스터는 EFS)으로 붙이고, 임베딩은 원격 임베딩 서버를 부릅니다.
+
+## 4. 배포
+
+`main`에 `services/ai-server/**` 변경이 병합되면 `.github/workflows/deploy-ai-server.yaml`이 이미지를 빌드해 ECR 에 올리고 EKS 에 적용합니다. 매니페스트는 `deploy/base/ai-server`(AI 서버·파일 워커), 환경별 설정은 `deploy/overlays/dev/ai-server/ai-server.env`입니다. 비밀값(API 키·토큰)은 쿠버네티스 Secret 으로 넣고 저장소에는 두지 않습니다.
+
+## 5. 주요 환경변수
+
+전체 목록과 예시 값은 [`poc-realtime-qna/.env.example`](poc-realtime-qna/.env.example)에 있습니다.
+
+| 변수 | 의미 |
+|---|---|
+| `PTSSAM_PROFILE` | `legacy`(기본) · `local` · `dev` · `prod` |
+| `OPENAI_API_KEY`, `PTSSAM_AI_PROVIDER` | 질문 생성·판정·평가 LLM |
+| `DEEPGRAM_API_KEY`, `PTSSAM_SESSION_STT` | 음성 답변 실시간 전사(Deepgram Nova-3, 대체 SenseVoice) |
+| `ELEVENLABS_API_KEY`, `PTSSAM_TTS_PROVIDER`, `ELEVENLABS_MODEL` | 위원 질문 음성(없거나 실패하면 OpenAI TTS) |
+| `PTSSAM_BE_BASE_URL`, `DOCUMENT_JOB_DISPATCH_TOKEN`, `DOCUMENT_JOB_CALLBACK_TOKEN` | BE 주소, BE→AI·AI→BE 인증 토큰 |
+| `FILE_JOBS_REDIS_URL`, `PTSSAM_S3_BUCKET`, `PTSSAM_S3_ENDPOINT_URL` | 파일 작업 큐, 원본·산출물 저장소 |
+| `FILE_EMBEDDING_PROVIDER`, `FILE_EMBEDDING_URL`, `FILE_EMBEDDING_TOKEN` | 임베딩 위치(`remote`/`local`) |
+| `PTSSAM_VOICE_MODELS_DIR` | VAD·턴 판정 모델 폴더 |
+| `PTSSAM_FIELD_DATA`, `PTSSAM_FIELD_MIN_SIMILARITY` | 현장 Q&A 반영 끄기·유사도 하한(기본 0.6) |
+| `PTSSAM_LOG_SINK` | AI 호출 로그·흐름 추적을 `stdout`(Loki) · `sqlite` · `off` |
+
+## 6. 파일 파싱·임베딩 워커 상세
 
 `PTSSAM_PROFILE` 기본값은 `legacy`다. `local`, `dev`, `prod`에서는 파일별 작업 API를 사용한다. 파싱 성공 후 BE가 별도 임베딩 작업을 요청한다.
 

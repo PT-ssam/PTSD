@@ -14,8 +14,6 @@ from unittest.mock import patch
 
 from src.ai_eval import dbconn
 from src.ai_eval.local_vector_store import LocalVectorStore
-from src.ai_eval.session_store import SessionStore
-from src.ai_eval.sqlite_store import LocalEvaluationStore
 
 PG_DSN = os.environ.get('PTSSAM_TEST_PG_DSN', '').strip()
 needs_pg = unittest.skipUnless(PG_DSN, 'PTSSAM_TEST_PG_DSN 이 없어 PostgreSQL 테스트를 건너뜀')
@@ -92,25 +90,6 @@ class BackendCase:
         db = dbconn.connect(self.path)
         db.row_factory = __import__('sqlite3').Row
         return db
-
-    def test_session_store_contract(self):
-        store = SessionStore(self.path)
-        for session in ('one', 'two'):
-            store.add_question(session, 'q1', 'cost', 'How much?')
-            store.add_question(session, 'q2', 'cost', 'Explain cost')
-        with self.assertRaises(dbconn.IntegrityError):
-            store.add_question('one', 'q1', 'cost', 'dup')
-        failure = {'status': 'incomplete', 'criterion_key': 'cost'}
-        self.assertEqual(store.record('one', 'q1', 'stt', 'STT_FAILURE', None, None)['failed_attempt_count'], 0)
-        store.record('one', 'q1', 'a1', 'VALID_TRANSCRIPT', 'answer', failure)
-        result = SessionStore(self.path).record('one', 'q2', 'a2', 'NO_RESPONSE', None, None)
-        self.assertTrue(result['related_questions_blocked'])
-        self.assertEqual(result['failed_attempt_count'], 2)
-        self.assertEqual(store.list_questions('two')[0]['failed_attempt_count'], 0)
-        self.assertIsInstance(store.list_questions('one')[0]['failed_attempt_count'], int)
-
-    def test_evaluation_store_ping(self):
-        self.assertTrue(LocalEvaluationStore(self.path).ping())
 
     def test_sqlite_dialect_features(self):
         db = self.connect()

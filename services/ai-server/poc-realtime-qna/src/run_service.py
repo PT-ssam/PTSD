@@ -1,6 +1,6 @@
 """운영용 AI 워커(service_app) 실행. 임베딩 모델을 먼저 올려 첫 분석 작업이 느려지지 않게 한다.
 
-설정은 환경변수로만 받는다(컨테이너 · 쿠버네티스 Secret). PoC 화면 서버는 ``python -m src.run_local`` 로 따로 띄운다.
+설정은 환경변수로만 받는다(컨테이너 · 쿠버네티스 Secret · 로컬은 셸에서 export).
 """
 import os
 import time

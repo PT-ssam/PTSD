@@ -469,7 +469,7 @@ def wait_background(round_id: str, *, kinds: tuple[str, ...] | None = None, time
 
 
 def _synthesize(text: str, judge_key: str | None, tts: tuple[str, str] | None = None) -> bytes:
-    from ..web_demo import synthesize_judge_question  # lazy: web_demo imports this module's router
+    from .question_audio import synthesize_judge_question
     if tts:   # custom-mode persona voice/instructions (modes.resolve_tts)
         return synthesize_judge_question(text, judge_key, voice=tts[0], instructions=tts[1])
     return synthesize_judge_question(text, judge_key)
@@ -2127,10 +2127,10 @@ def _final_transcript(audio_bytes: bytes, hotwords: list[str] | None = None) -> 
     if not audio_bytes or model in ('', 'off'):
         return ''
     try:
-        from ..web_demo import _local_transcribe
+        from .question_audio import local_transcribe
         if hotwords:
-            return _local_transcribe(model, audio_bytes, 'ko', hotwords=hotwords).strip()
-        return _local_transcribe(model, audio_bytes, 'ko').strip()
+            return local_transcribe(model, audio_bytes, 'ko', hotwords=hotwords).strip()
+        return local_transcribe(model, audio_bytes, 'ko').strip()
     except Exception:
         logger.exception('final answer transcription failed; using the live transcript')
         return ''
