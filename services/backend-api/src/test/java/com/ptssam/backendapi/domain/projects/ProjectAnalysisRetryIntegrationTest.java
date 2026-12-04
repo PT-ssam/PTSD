@@ -26,6 +26,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
@@ -37,6 +39,9 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
+import software.amazon.awssdk.core.async.AsyncRequestBody;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -47,9 +52,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "app.dev-seed.enabled=false",
@@ -123,17 +132,23 @@ class ProjectAnalysisRetryIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"EXPECTED_QA_FORMAT_INVALID", "AI_JOB_LOST"})
     void classifiesDraftLookupByFailedJobAndOnlyDisablesPermanentRetry(String code) {
-        embedding(addFile("EXPECTED_QA"), "SUCCEEDED", "SUCCEEDED");
+        long qa = addFile("EXPECTED_QA");
+        embedding(qa, "SUCCEEDED", "SUCCEEDED");
         UUID doc = draft("DISPATCHED", 1);
         database.sql("UPDATE projects SET status='PROCESSING' WHERE id=:id").bind("id", project).then().block(TIMEOUT);
         documents.applyDraftLookup(new InitialDraftLookup(doc, project),
                 new InitialDraftResult(doc, Long.toString(project), "FAILED", code, null)).block(TIMEOUT);
-        detail().jsonPath("$.data.failureDetail.failedFiles").isEmpty()
-                .jsonPath("$.data.failureDetail.successfulFileCount").isEqualTo(1)
-                .jsonPath("$.data.errorCode").isEqualTo(code).jsonPath("$.data.failureStage").isEqualTo("INITIAL_DRAFT")
-                .jsonPath("$.data.canRetry").isEqualTo(!INVALID_QA.equals(code));
-        if (INVALID_QA.equals(code)) post(owner, 1).expectStatus().isEqualTo(409);
-        else expectProcessing(post(owner, 1));
+        boolean invalidQa = INVALID_QA.equals(code);
+        detail().jsonPath("$.data.failureDetail.failedFiles.length()").isEqualTo(invalidQa ? 1 : 0)
+                .jsonPath("$.data.failureDetail.successfulFileCount").isEqualTo(invalidQa ? 0 : 1)
+                .jsonPath("$.data.errorCode").isEqualTo(code)
+                .jsonPath("$.data.failureStage").isEqualTo(invalidQa ? "FILE_PARSING" : "INITIAL_DRAFT")
+                .jsonPath("$.data.canRepairFiles").isEqualTo(invalidQa)
+                .jsonPath("$.data.canRetry").isEqualTo(!invalidQa);
+        if (invalidQa) {
+            detail().jsonPath("$.data.failureDetail.failedFiles[0].fileId").isEqualTo(Long.toString(qa));
+            post(owner, 1).expectStatus().isEqualTo(409);
+        } else expectProcessing(post(owner, 1));
     }
 
     @ParameterizedTest
@@ -229,6 +244,152 @@ class ProjectAnalysisRetryIntegrationTest {
     }
 
     @Test
+    @DisplayName("실패한 필수 파일을 교체하고 선택 파일을 빼면 성공 결과를 보존하고 새 명단으로 제출한다")
+    void repairsFailedFilesAndSubmitsReplacementSnapshot() {
+        long failedRfp = addFile("RFP");
+        UUID lateParsing = parsing(failedRfp, "FAILED");
+        long failedQa = addFile("EXPECTED_QA");
+        embedding(failedQa, "SUCCEEDED", "FAILED");
+        long proposal = addFile("PROPOSAL");
+        UUID preservedEmbedding = embedding(proposal, "SUCCEEDED", "SUCCEEDED");
+        UUID retired = draft("FAILED", 0);
+        var failedIds = List.of(Long.toString(failedRfp), Long.toString(failedQa));
+
+        detail().jsonPath("$.data.canRepairFiles").isEqualTo(true);
+        repair(createUser(), 1, failedIds).expectStatus().isNotFound();
+        repair(owner, 1, List.of(Long.toString(failedRfp), Long.toString(proposal))).expectStatus().isEqualTo(409);
+        repair(owner, 1, List.of(failedIds.getFirst())).expectStatus().isEqualTo(409);
+        assertThat(draftState()).containsEntry("job_id", retired);
+        assertThat(parsingState(failedRfp)).containsEntry("job_id", lateParsing);
+
+        repair(owner, 1, failedIds).expectStatus().isOk().expectBody()
+                .jsonPath("$.data.status").isEqualTo("UPLOADING").jsonPath("$.data.analysisAttempt").isEqualTo(2);
+        repair(owner, 1, failedIds).expectStatus().isOk().expectBody().jsonPath("$.data.analysisAttempt").isEqualTo(2);
+        repair(owner, 1, List.of(failedIds.getFirst())).expectStatus().isEqualTo(409);
+        assertThat(draftState()).containsEntry("job_id", retired);
+        assertThat(embeddingState(proposal)).containsEntry("job_id", preservedEmbedding)
+                .containsEntry("index_status", "SUCCEEDED");
+        assertThat(embeddingState(failedQa)).isNull();
+        assertThat(database.sql("""
+                SELECT count(*) FROM project_files
+                WHERE project_id=:id AND deleted_at IS NOT NULL AND id IN (:rfp,:qa)
+                """).bind("id", project).bind("rfp", failedRfp).bind("qa", failedQa)
+                .mapValue(Long.class).one().block(TIMEOUT)).isEqualTo(2);
+        projectPost(owner, "/complete?analysisAttempt=2").exchange().expectStatus().isEqualTo(409);
+
+        upload("EXPECTED_QA", "old-qa").expectStatus().isEqualTo(409);
+        upload("EXPECTED_QA?analysisAttempt=1", "old-qa").expectStatus().isEqualTo(409);
+        upload("RFP?analysisAttempt=1&retryFileId=" + failedRfp, "old-rfp").expectStatus().isEqualTo(409);
+        verifyNoInteractions(s3);
+        client.get().uri("/api/project/{id}/files", project).headers(h -> h.setBearerAuth(token(owner)))
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data.length()").isEqualTo(1)
+                .jsonPath("$.data[0].fileId").isEqualTo(Long.toString(proposal));
+
+        when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+        byte[] body = upload("RFP?analysisAttempt=2", "replacement")
+                .expectStatus().isCreated().expectBody().returnResult().getResponseBody();
+        String replacement = mapper.readTree(body).path("data").path("fileId").asString();
+        projectPost(owner, "/complete?analysisAttempt=2").exchange().expectStatus().isOk();
+
+        var submitted = draftState();
+        assertThat(submitted.get("job_id")).isNotEqualTo(retired);
+        assertThat(mapper.readTree(submitted.get("files").toString())).extracting(item -> item.path("fileId").asString())
+                .containsExactlyInAnyOrder(replacement, Long.toString(proposal));
+        assertThatThrownBy(() -> documents.applyFileResult(lateParsing,
+                new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)).block(TIMEOUT))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error -> assertThat(error.getStatusCode().value()).isEqualTo(404));
+        assertThat(parsingState(Long.parseLong(replacement))).containsEntry("status", "PENDING");
+        detail().jsonPath("$.data.status").isEqualTo("PROCESSING")
+                .jsonPath("$.data.canRepairFiles").isEqualTo(false)
+                .jsonPath("$.data.analysisAttempt").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("파일 예약이 프로젝트 잠금을 기다리는 동안 회차가 바뀌면 이전 PUT은 거절한다")
+    void rejectsUploadThatPassedTheInitialCheckBeforeAttemptChanged() throws Exception {
+        database.sql("UPDATE projects SET status='UPLOADING' WHERE id=:id")
+                .bind("id", project).then().block(TIMEOUT);
+
+        var changeWritten = Sinks.<Integer>one();
+        var allowCommit = Sinks.<Void>empty();
+        var advance = TransactionalOperator.create(transactionManager).transactional(
+                database.sql("""
+                        UPDATE projects SET analysis_attempt=2 WHERE id=:id RETURNING pg_backend_pid()
+                        """).bind("id", project).mapValue(Integer.class).one()
+                        .doOnNext(changeWritten::tryEmitValue)
+                        .doOnError(changeWritten::tryEmitError)
+                        .then(allowCommit.asMono())).toFuture();
+        try {
+            int blocker = changeWritten.asMono().block(TIMEOUT);
+            var oldPut = CompletableFuture.supplyAsync(() -> upload("EXPECTED_QA?analysisAttempt=1", "old-qa")
+                    .expectBody().returnResult().getStatus().value());
+            assertThat(database.sql("""
+                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname=current_database() AND :pid = ANY(pg_blocking_pids(pid)))
+                    """).bind("pid", blocker).mapValue(Boolean.class).one()
+                    .filter(Boolean.TRUE::equals).repeatWhenEmpty(retry -> retry.delayElements(Duration.ofMillis(20)))
+                    .block(TIMEOUT)).isTrue();
+            allowCommit.tryEmitEmpty();
+            advance.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(oldPut.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(409);
+            verifyNoInteractions(s3);
+            assertThat(database.sql("SELECT count(*) FROM project_files WHERE project_id=:id")
+                    .bind("id", project).mapValue(Long.class).one().block(TIMEOUT)).isZero();
+        } finally {
+            allowCommit.tryEmitEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("초안에서 예상 Q&A 오류가 확정된 경우 기존 완료 요청과 정상 파일 취소를 막고 같은 제안으로 다시 제출한다")
+    void repairsExpectedQaRejectedByDraft() {
+        long rfp = addFile("RFP");
+        long proposal = addFile("PROPOSAL");
+        embedding(rfp, "SUCCEEDED", "SUCCEEDED");
+        embedding(proposal, "SUCCEEDED", "SUCCEEDED");
+        long failedQa = addFile("EXPECTED_QA");
+        UUID oldEmbedding = embedding(failedQa, "SUCCEEDED", "SUCCEEDED");
+        UUID oldDraft = draft("FAILED", 1);
+        database.sql("UPDATE project_document_jobs SET error_code=:code WHERE project_id=:id")
+                .bind("id", project).bind("code", INVALID_QA).then().block(TIMEOUT);
+
+        detail().jsonPath("$.data.failureDetail.failedFiles[0].fileId").isEqualTo(Long.toString(failedQa))
+                .jsonPath("$.data.canRepairFiles").isEqualTo(true);
+        repair(owner, 1, List.of(Long.toString(failedQa))).expectStatus().isOk();
+        projectPost(owner, "/complete").exchange().expectStatus().isEqualTo(409);
+        projectPost(owner, "/complete?analysisAttempt=1").exchange().expectStatus().isEqualTo(409);
+        mutate(HttpMethod.DELETE, owner, "/files/" + proposal).exchange().expectStatus().isEqualTo(409);
+        client.get().uri("/api/project/{id}/files", project).headers(h -> h.setBearerAuth(token(owner)))
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.data[*].lockedDuringRepair").isEqualTo(List.of(true, true));
+        assertThatThrownBy(() -> documents.applyFileEmbeddingResult(oldEmbedding,
+                new DocumentJobResult(DocumentJobStatus.SUCCEEDED, null)).block(TIMEOUT))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error -> assertThat(error.getStatusCode().value()).isEqualTo(404));
+
+        projectPost(owner, "/complete?analysisAttempt=2").exchange().expectStatus().isOk();
+        assertThat(draftState().get("job_id")).isNotEqualTo(oldDraft);
+        assertThat(mapper.readTree(draftState().get("files").toString())).extracting(item -> item.path("fileId").asString())
+                .containsExactlyInAnyOrder(Long.toString(rfp), Long.toString(proposal));
+    }
+
+    @Test
+    @DisplayName("전송한 초안 작업의 실패는 자료 수정으로 처리할 수 없고 잘못된 파일 ID는 400을 반환한다")
+    void rejectsNonFileFailureAndInvalidIds() {
+        long rfp = addFile("RFP");
+        parsing(rfp, "FAILED");
+        UUID draftJob = draft("FAILED", 1);
+        String fileId = Long.toString(rfp);
+
+        detail().jsonPath("$.data.canRepairFiles").isEqualTo(false);
+        repair(owner, 1, List.of(fileId)).expectStatus().isEqualTo(409);
+        repair(owner, 1, List.of(fileId, fileId)).expectStatus().isBadRequest();
+        repair(owner, 1, List.of(1.9)).expectStatus().isBadRequest();
+        assertThat(draftState()).containsEntry("job_id", draftJob);
+    }
+
+    @Test
     @DisplayName("같은 실패 회차를 동시에 요청해도 분석 회차는 한 번만 증가한다")
     void retriesOnceAndDoesNotRestartASecondFailureOnReplay() {
         long file = addFile("RFP");
@@ -317,7 +478,7 @@ class ProjectAnalysisRetryIntegrationTest {
                 .jsonPath("$.data.canRetry").isEqualTo(false);
         detail().jsonPath("$.data.failureStage").isEqualTo("FILE_INDEXING");
         post(owner, 1).expectStatus().isEqualTo(409).expectBody()
-                .jsonPath("$.message").isEqualTo("임베딩 결과가 적재 크기 한도를 초과했습니다. 더 작은 파일로 새 프로젝트를 만들어 주세요.");
+                .jsonPath("$.message").isEqualTo("분석 결과가 너무 큽니다. 제안 수정에서 더 작은 파일로 교체해 주세요.");
         assertThat(embeddingState(oversized)).containsEntry("job_id", oversizedJob)
                 .containsEntry("index_status", "FAILED").containsEntry("index_error_code", "EMBEDDING_ARTIFACT_TOO_LARGE")
                 .containsEntry("index_attempts", 1);
@@ -669,12 +830,32 @@ class ProjectAnalysisRetryIntegrationTest {
     }
 
     private WebTestClient.ResponseSpec post(long user, Number attempt) {
+        return projectPost(user, "/retry").bodyValue(Map.of("analysisAttempt", attempt)).exchange();
+    }
+
+    private WebTestClient.ResponseSpec repair(long user, Number attempt, List<?> fileIds) {
+        return projectPost(user, "/repair-files").bodyValue(Map.of("analysisAttempt", attempt, "fileIds", fileIds)).exchange();
+    }
+
+    private WebTestClient.RequestBodySpec projectPost(long user, String suffix) {
+        return mutate(HttpMethod.POST, user, suffix);
+    }
+
+    private WebTestClient.ResponseSpec upload(String typeAndQuery, String content) {
+        // 고정 경계를 써서 HTTP 클라이언트가 이벤트 루프에서 초기화하는 난수에 의존하지 않는다.
+        String uploadBody = "--repair-test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"document.pdf\"\r\n"
+                + "Content-Type: application/pdf\r\n\r\n%PDF-" + content + "\r\n--repair-test--\r\n";
+        return mutate(HttpMethod.PUT, owner, "/files/" + typeAndQuery)
+                .contentType(MediaType.parseMediaType("multipart/form-data; boundary=repair-test"))
+                .bodyValue(uploadBody.getBytes(StandardCharsets.UTF_8)).exchange();
+    }
+
+    private WebTestClient.RequestBodySpec mutate(HttpMethod method, long user, String suffix) {
         var csrf = client.get().uri("/api/user/csrf").exchange().expectStatus().isOk().expectBody().returnResult();
-        return client.post().uri("/api/project/{id}/retry", project)
+        return client.method(method).uri("/api/project/{id}" + suffix, project)
                 .headers(headers -> headers.setBearerAuth(token(user)))
                 .cookie("XSRF-TOKEN", csrf.getResponseCookies().getFirst("XSRF-TOKEN").getValue())
-                .header("X-XSRF-TOKEN", mapper.readTree(csrf.getResponseBody()).path("data").path("token").asString())
-                .bodyValue(Map.of("analysisAttempt", attempt)).exchange();
+                .header("X-XSRF-TOKEN", mapper.readTree(csrf.getResponseBody()).path("data").path("token").asString());
     }
 
     private void expectProcessing(WebTestClient.ResponseSpec response) {

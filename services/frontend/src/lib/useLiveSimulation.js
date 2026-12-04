@@ -56,6 +56,7 @@ export function useLiveSimulation() {
   const modal = ref(null)
   const micOn = ref(false)
   const elapsed = ref(0)
+  const left = computed(() => 1800 - elapsed.value)
   const bars = ref(Array(14).fill(6))
 
   // 심사위원 자리: 시작 창에서 고른 위원(없으면 BE 페르소나 구성 + 서버 session.ready/resumed 의 personas 매칭)
@@ -80,7 +81,11 @@ export function useLiveSimulation() {
     paused: '일시정지', ended: '질의응답이 끝났습니다.', error: '오류', closed: '연결 끊김',
   }
   const ending = ref(false)
-  const phaseText = computed(() => (ending.value && st.phase !== 'ended' ? '질의응답을 마무리하고 있습니다.' : PHASE[st.phase] || ''))
+  const phaseText = computed(() => {
+    if (ending.value && st.phase !== 'ended') return '질의응답을 마무리하고 있습니다.'
+    if (st.phase === 'thinking' && left.value <= 0) return '마지막 답변을 정리하고 있습니다.'
+    return PHASE[st.phase] || ''
+  })
   const canControl = computed(() => !ending.value && ['ready', 'asking', 'listening', 'thinking'].includes(st.phase))
 
   function sendText() {
@@ -112,7 +117,12 @@ export function useLiveSimulation() {
     clearInterval(timer)
     timer = 0
   }
-  function toReport() { leaving = true; router.replace({ name: 'live-report', params: { id: route.params.id, sessionId } }) } // 로고 · 진행 원 화면에서 보고서 완료를 기다린 뒤 결과로
+  const emptyTimeout = computed(() => st.ended?.reason === 'TIME_LIMIT' && st.ended.completedTurns === 0)
+  function toReport() {
+    if (emptyTimeout.value) return leave()
+    leaving = true
+    router.replace({ name: 'live-report', params: { id: route.params.id, sessionId } })
+  }
   function leave() { leaving = true; loadProjects().catch(() => {}); router.push('/') }
   // 진행 중에 뒤로 가기 등으로 벗어나려 하면 먼저 '나갈까요?' 확인. 끝났거나 · 일시정지 · 오류 · 연결이 끊겼거나 · 로그인 만료 이동은 막지 않음
   let leaving = false, nextTo = null
@@ -189,10 +199,10 @@ export function useLiveSimulation() {
   }
   onBeforeUnmount(() => { disposed = true; clearInterval(timer); cancelAnimationFrame(raf); live.close() })
   return {
-    conflict, openPausedRound, p, seats, label: modeLabel, left: computed(() => 1800 - elapsed.value),
+    conflict, openPausedRound, p, seats, label: modeLabel, left,
     qCount: computed(() => cnt.value.total), answering: computed(() => st.phase === 'listening'),
     speaker, cur: computed(() => ({ t: kindOf(st.question) === 'intr' ? 'intr' : 'ask', tail: kindOf(st.question) === 'tail' })),
     answerSec, bars, modal, recheckMic, pause: askPause, resume, leave, counts: cnt, toReport,
-    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
+    st, micOn, phaseText, canControl, showText, draft, sendText, cancelRound, cancelling, emptyTimeout, finish, endNow, NOTICE, END_TEXT, stay, leaveNow,
   }
 }

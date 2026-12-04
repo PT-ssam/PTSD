@@ -16,6 +16,7 @@ public record ProjectDetailResponse(
         InitialPersonaGeneration initialPersonaGeneration,
         long analysisAttempt,
         boolean canRetry,
+        boolean canRepairFiles,
         FailureStage failureStage,
         ProjectFailureDetail failureDetail,
         @lombok.With PreparationProgress preparationProgress

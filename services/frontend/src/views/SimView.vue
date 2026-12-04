@@ -94,7 +94,8 @@
         <div><span>질문</span><b>{{ counts.q }}개</b></div><div><span>꼬리질문</span><b>{{ counts.tail }}개</b></div>
         <div><span>끼어들기</span><b>{{ counts.intr }}회</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div>
       </div>
-      <p v-if="isLive" class="note2">{{ END_TEXT[st.ended?.reason] }}</p>
+      <p v-if="emptyTimeout" class="note2">30분이 지나 질의응답을 마쳤습니다. 저장된 답변이 없습니다.</p>
+      <p v-else-if="isLive" class="note2">{{ END_TEXT[st.ended?.reason] }}</p>
       <p v-else class="note2">{{ endCount }}초 뒤 보고서 생성으로 넘어갑니다.</p>
     </Confirm>
   </div>
@@ -115,7 +116,7 @@ import Icon from '../components/Icon.vue'
 const isLive = Boolean(useRoute().params.sessionId)
 const { conflict, openPausedRound, ready, p, seats, label, left, qCount, answering, speaker, cur, answerSec, bars, modal,
   pause, resume, leave, recheckMic, counts, endCount, toReport, st, micOn, phaseText,
-  canControl, showText, cancelRound, cancelling, finish, NOTICE, END_TEXT, stay, leaveNow,
+  canControl, showText, cancelRound, cancelling, emptyTimeout, finish, NOTICE, END_TEXT, stay, leaveNow,
 } = isLive ? useLiveSimulation() : useMockSimulation()
 const askCancel = ref(false)
 function confirmCancel() { askCancel.value = false; cancelRound() }

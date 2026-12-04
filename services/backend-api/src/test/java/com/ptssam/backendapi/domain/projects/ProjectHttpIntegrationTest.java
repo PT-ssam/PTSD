@@ -222,7 +222,7 @@ class ProjectHttpIntegrationTest {
             putProgress(draftKey, "99");
             assertProgress(project, "FILE_ANALYSIS", 0);
             insertEmbeddingJob(file, "SUCCEEDED", "PENDING");
-            for (int[] sample : new int[][]{{0, 5}, {49, 29}, {50, 30}, {75, 52}, {99, 74}}) {
+            for (int[] sample : new int[][]{{0, 25}, {49, 49}, {50, 50}, {75, 65}, {99, 79}}) {
                 putProgress(draftKey, Integer.toString(sample[0]));
                 assertProgress(project, sample[0] < 50 ? "PERSONA_GENERATION" : "QUESTION_GENERATION", sample[1]);
             }
@@ -236,12 +236,12 @@ class ProjectHttpIntegrationTest {
             assertThat(indexedDetail.resolve().apply(null).preparationProgress())
                     .satisfies(progress -> {
                         assertThat(progress.stage()).isEqualTo(PreparationProgress.Stage.FILE_ANALYSIS);
-                        assertThat(progress.percent()).isEqualTo(3);
+                        assertThat(progress.percent()).isEqualTo(16);
                     });
             assertProgress(project, "QUESTION_GENERATION", 99);
             database.sql("UPDATE persona_generation_jobs SET attempt_no = 2 WHERE persona_set_id = :s")
                     .bind("s", initial).then().block(TIMEOUT);
-            assertProgress(project, "QUESTION_GENERATION", 75);
+            assertProgress(project, "QUESTION_GENERATION", 80);
             finishPersonaGeneration(initial);
             database.sql("UPDATE projects SET status = 'READY', initial_persona_set_id = :s WHERE id = :p")
                     .bind("s", initial).bind("p", project).then().block(TIMEOUT);
@@ -418,7 +418,7 @@ class ProjectHttpIntegrationTest {
                     .exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.data[0].projectId").isEqualTo(Long.toString(preparing))
                     .jsonPath("$.data[0].preparationProgress.stage").isEqualTo("QUESTION_GENERATION")
-                    .jsonPath("$.data[0].preparationProgress.percent").isEqualTo(90)
+                    .jsonPath("$.data[0].preparationProgress.percent").isEqualTo(92)
                     .jsonPath("$.data[0].scoringSession").hasJsonPath()
                     .jsonPath("$.data[0].scoringSession").isEqualTo(null)
                     .jsonPath("$.data[1].projectId").isEqualTo(project)
@@ -1755,12 +1755,13 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        void guardedRetryRequiresOnePositiveBigint() {
+        void uploadQueryRequiresOnePositiveBigintPerParameter() {
             String id = create(Map.of("title", "재시도 식별자"));
-            for (String query : List.of("retryFileId", "retryFileId=", "retryFileId=0", "retryFileId=-1",
-                    "retryFileId=1.2", "retryFileId=abc", "retryFileId=9223372036854775808",
-                    "retryFileId=1&retryFileId=2")) {
-                upload(id, "PROPOSAL?" + query, "%PDF-test").expectStatus().isBadRequest();
+            for (String param : List.of("retryFileId", "analysisAttempt")) {
+                for (String value : List.of("", "=", "=0", "=-1", "=1.2", "=abc", "=9223372036854775808",
+                        "=1&" + param + "=2")) {
+                    upload(id, "PROPOSAL?" + param + value, "%PDF-test").expectStatus().isBadRequest();
+                }
             }
             files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
             verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));

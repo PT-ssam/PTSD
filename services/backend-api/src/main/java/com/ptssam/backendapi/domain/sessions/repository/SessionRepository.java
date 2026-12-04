@@ -1,6 +1,7 @@
 package com.ptssam.backendapi.domain.sessions.repository;
 
 import com.ptssam.backendapi.domain.sessions.dto.SessionConnectionConflict;
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
 import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.domain.sessions.dto.SessionStartData;
 import com.ptssam.backendapi.domain.sessions.dto.SessionResumeData;
@@ -221,6 +222,7 @@ public class SessionRepository {
         return databaseClient.sql("""
                 SELECT s.status::text AS session_status, j.status::text AS job_status,
                        r.report_version, r.report::text AS report_json, j.error_code,
+                       CASE WHEN j.progress_attempt_no = j.attempt_no THEN j.progress_percent END AS progress_percent,
                        ARRAY(SELECT b.question_ref FROM session_question_bookmarks b
                              WHERE b.session_id = r.session_id ORDER BY b.question_ref) AS bookmarked_question_refs
                 FROM sessions s
@@ -233,7 +235,7 @@ public class SessionRepository {
                 .map((row, metadata) -> new SessionReportRow(SessionStatus.valueOf(row.get("session_status", String.class)),
                         row.get("job_status", String.class), row.get("report_version", String.class),
                         row.get("report_json", String.class), row.get("error_code", String.class),
-                        List.of(row.get("bookmarked_question_refs", String[].class))))
+                        List.of(row.get("bookmarked_question_refs", String[].class)), row.get("progress_percent", Integer.class)))
                 .one();
     }
 
@@ -351,7 +353,8 @@ public class SessionRepository {
     }
 
     // 복원 실패나 재접속 뒤 연결 유실은 기존 저장본으로 다시 이어 갈 수 있게 한다.
-    public Mono<Void> releaseResume(long sessionId, UUID token) {
+    public Mono<Void> releaseResume(long sessionId, UUID token,
+                                    SessionDisconnectCheckpoint checkpoint) {
         return databaseClient.sql("""
                 WITH released AS (
                     UPDATE sessions s SET status = 'PAUSED'
@@ -360,9 +363,13 @@ public class SessionRepository {
                       AND c.session_id = s.id AND c.resume_token = :token
                     RETURNING s.id
                 )
-                UPDATE session_checkpoints c SET resume_token = NULL, resume_until = NULL
+                UPDATE session_checkpoints c SET resume_token = NULL, resume_until = NULL,
+                """ + SAVE_ACTIVE_ELAPSED + """
+
                 FROM released r WHERE c.session_id = r.id AND c.resume_token = :token
-                """).bind("sessionId", sessionId).bind("token", token).fetch().rowsUpdated().then();
+                """).bind("sessionId", sessionId).bind("token", token)
+                .bind("activeElapsedMillis", checkpoint.activeElapsedMillis())
+                .bind("lastDeliveredTurnId", nullableTurnId(checkpoint)).fetch().rowsUpdated().then();
     }
 
     // 진행 중인 회차의 실제 참여 위원 질문만 AI 초기화에 사용한다.
@@ -468,17 +475,42 @@ public class SessionRepository {
                 """).bind("id", sessionId).bind("token", token).fetch().rowsUpdated().then();
     }
 
-    public Mono<Void> disconnectInitial(long sessionId) {
+    // 세션 상태와 시간을 한 문장에서 확정하고, 이미 다른 연결이 소유한 체크포인트는 건드리지 않는다.
+    private static final String SAVE_ACTIVE_ELAPSED = """
+                snapshot = (CASE WHEN :activeElapsedMillis > COALESCE(
+                    CASE WHEN jsonb_typeof(c.snapshot->'activeElapsedMs') = 'number'
+                         THEN (c.snapshot->>'activeElapsedMs')::numeric END, 0)
+                    THEN jsonb_set(c.snapshot, '{activeElapsedMs}', to_jsonb(CAST(:activeElapsedMillis AS bigint)))
+                    ELSE c.snapshot END) ||
+                    CASE WHEN CAST(:lastDeliveredTurnId AS text) IS NULL THEN '{}'::jsonb
+                         ELSE jsonb_build_object('lastDeliveredTurnId', CAST(:lastDeliveredTurnId AS text)) END
+                """;
+
+    private static Object nullableTurnId(SessionDisconnectCheckpoint checkpoint) {
+        return checkpoint.lastDeliveredTurnId() != null ? checkpoint.lastDeliveredTurnId()
+                : io.r2dbc.spi.Parameters.in(io.r2dbc.spi.R2dbcType.VARCHAR);
+    }
+
+    public Mono<Void> disconnectInitial(long sessionId,
+                                         SessionDisconnectCheckpoint checkpoint) {
         return databaseClient.sql("""
-                UPDATE sessions SET status = CASE WHEN EXISTS (
-                    SELECT 1 FROM session_checkpoints WHERE session_id = :id
-                ) THEN 'PAUSED'::session_status ELSE 'ENDED'::session_status END,
-                ended_at = CASE WHEN EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
-                                THEN NULL ELSE CURRENT_TIMESTAMP END
-                WHERE id = :id AND status = 'IN_PROGRESS' AND NOT EXISTS (
-                    SELECT 1 FROM session_checkpoints WHERE session_id = :id AND resume_token IS NOT NULL
+                WITH disconnected AS (
+                    UPDATE sessions SET status = CASE WHEN EXISTS (
+                        SELECT 1 FROM session_checkpoints WHERE session_id = :id
+                    ) THEN 'PAUSED'::session_status ELSE 'ENDED'::session_status END,
+                    ended_at = CASE WHEN EXISTS (SELECT 1 FROM session_checkpoints WHERE session_id = :id)
+                                    THEN NULL ELSE CURRENT_TIMESTAMP END
+                    WHERE id = :id AND status = 'IN_PROGRESS' AND NOT EXISTS (
+                        SELECT 1 FROM session_checkpoints WHERE session_id = :id AND resume_token IS NOT NULL
+                    )
+                    RETURNING id
                 )
-                """).bind("id", sessionId).fetch().rowsUpdated().then();
+                UPDATE session_checkpoints c SET
+                """ + SAVE_ACTIVE_ELAPSED + """
+
+                FROM disconnected d WHERE c.session_id = d.id AND c.resume_token IS NULL
+                """).bind("id", sessionId).bind("activeElapsedMillis", checkpoint.activeElapsedMillis())
+                .bind("lastDeliveredTurnId", nullableTurnId(checkpoint)).fetch().rowsUpdated().then();
     }
 
     public Mono<Void> end(long sessionId) {

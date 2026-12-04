@@ -52,28 +52,30 @@ public class ProjectFileService {
     }
 
 
-    // 최초 등록 중에만 파일을 추가한다. 같은 내용·형식의 재전송은 기존 파일을 재사용한다.
+    // 현재 등록 회차에서만 파일을 추가한다. 같은 내용·형식의 재전송은 기존 파일을 재사용한다.
     // TODO: 등록 완료 후 추가자료 추가·교체·삭제와 재분석 정책 확정
-    public Mono<UploadResult> upload(long userId, long projectId, ProjectFileType type, FilePart file, Long retryFileId) {
+    public Mono<UploadResult> upload(long userId, long projectId, ProjectFileType type, FilePart file, Long retryFileId,
+                                     long analysisAttempt) {
         String originalName = StringUtils.getFilename(file.filename().replace('\\', '/'));
         if (originalName == null || originalName.isBlank() || originalName.length() > 255) {
             return Mono.error(new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "파일 이름을 확인해 주세요."));
         }
 
-        return repository.findOwnedStatus(projectId, userId)
+        return repository.isOwnedUploadAllowed(projectId, userId, analysisAttempt)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
-                .filter(ProjectStatus.UPLOADING.name()::equals)
+                .filter(Boolean.TRUE::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
-                        HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
+                        HttpStatus.CONFLICT, "파일을 등록할 수 있는 상태나 분석 회차가 아닙니다. 제안을 다시 열어 주세요.")))
                 .then(Mono.defer(rolloutGate::verify))
                 .then(Mono.usingWhen(
                         Mono.fromCallable(() -> Files.createTempFile("ptssam-upload-", ".upload"))
                                 .subscribeOn(Schedulers.boundedElastic()),
                         path -> file.transferTo(path)
                                 .then(fileInspector.inspect(path, originalName))
-                                .flatMap(inspected -> store(path, userId, projectId, type, originalName, inspected, retryFileId)),
+                                .flatMap(inspected -> store(path, userId, projectId, type, originalName, inspected, retryFileId,
+                                        analysisAttempt)),
                         this::deleteTemp,
                         (path, error) -> deleteTemp(path),
                         this::deleteTemp));
@@ -87,7 +89,11 @@ public class ProjectFileService {
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다.")))
                 .filter(ProjectStatus.UPLOADING::equals)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "등록 중인 프로젝트만 파일을 취소할 수 있습니다.")))
-                .flatMap(status -> repository.cancelFile(projectId, fileId))
+                .flatMap(status -> repository.isLockedDuringRepair(projectId, fileId))
+                .filter(locked -> !locked)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(
+                        HttpStatus.CONFLICT, "이전 제출에서 유지한 파일은 취소할 수 없습니다.")))
+                .flatMap(locked -> repository.cancelFile(projectId, fileId))
                 .filter(count -> count == 1)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "파일을 찾을 수 없습니다.")))
                 .then(repository.deleteParsingJob(projectId, fileId));
@@ -95,8 +101,9 @@ public class ProjectFileService {
 
     // 같은 내용·형식이면 기존 ID와 키를 재사용한다. 예약이 끝난 뒤 S3에 전송한다.
     private Mono<UploadResult> store(
-            Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected, Long retryFileId) {
-        return repository.reserve(projectId, userId, type, name, inspected, retryFileId)
+            Path path, long userId, long projectId, ProjectFileType type, String name, InspectedFile inspected, Long retryFileId,
+            long analysisAttempt) {
+        return repository.reserve(projectId, userId, type, name, inspected, retryFileId, analysisAttempt)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(
                         HttpStatus.CONFLICT, retryFileId == null ? "종류별 파일 한도에 도달했거나 프로젝트 상태가 변경됐습니다."
                                 : "재시도할 파일이 현재 등록 정보와 일치하지 않습니다.")))
@@ -109,7 +116,7 @@ public class ProjectFileService {
 
                     return put(path, reservedFile.storageKey(), inspected.format().getContentType())
                             .then(repository.markUploadedAndEnqueueParsing(
-                                    reservedFile.fileId(), projectId, userId, reservedFile.storageKey()))
+                                    reservedFile.fileId(), projectId, userId, reservedFile.storageKey(), analysisAttempt))
                             .switchIfEmpty(Mono.error(new ResponseStatusException(
                                     HttpStatus.CONFLICT, "파일을 등록할 수 없는 프로젝트입니다.")))
                             .map(created -> new UploadResult(response, created));

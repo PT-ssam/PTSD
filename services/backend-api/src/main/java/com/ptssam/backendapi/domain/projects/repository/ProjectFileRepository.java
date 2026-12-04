@@ -4,7 +4,6 @@ import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ReservedProjectFile;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
-import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.global.config.FileStoragePaths;
 import io.r2dbc.spi.Row;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -20,25 +19,34 @@ import java.util.Optional;
 public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
     private final String storagePrefix;
-    private final ProjectRepository projects;
 
-    public ProjectFileRepository(DatabaseClient databaseClient, FileStoragePaths storagePaths, ProjectRepository projects) {
+    // 최초 제출본에서 계속 쓰는 파일은 수정 중에도 취소할 수 없다.
+    private static final String LOCKED_DURING_REPAIR = """
+            p.status = 'UPLOADING' AND EXISTS (
+                SELECT 1 FROM project_document_jobs previous
+                CROSS JOIN LATERAL jsonb_array_elements(previous.files) submitted(file)
+                WHERE previous.project_id = p.id AND previous.status = 'FAILED'
+                  AND submitted.file->>'fileId' = f.id::text
+            )
+            """;
+
+    public ProjectFileRepository(DatabaseClient databaseClient, FileStoragePaths storagePaths) {
         this.databaseClient = databaseClient;
-        this.projects = projects;
         this.storagePrefix = storagePaths.prefix();
     }
 
     public Mono<List<ProjectFileListItem>> findAllOwned(long projectId, long userId) {
         return databaseClient.sql("""
                 SELECT f.id, f.file_type::text AS file_type, f.original_name, f.file_size, f.status,
-                       j.status AS parsing_status, j.error_code AS parsing_error_code
+                       j.status AS parsing_status, j.error_code AS parsing_error_code,
+                       (%s) AS locked_during_repair
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 LEFT JOIN project_files f ON f.project_id = p.id AND f.deleted_at IS NULL
                 LEFT JOIN project_file_parsing_jobs j ON j.file_id = f.id
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
                 ORDER BY f.file_type, f.id
-                """)
+                """.formatted(LOCKED_DURING_REPAIR))
                 .bind("projectId", projectId)
                 .bind("userId", userId)
                 .<Optional<ProjectFileListItem>>map((row, metadata) -> {
@@ -51,7 +59,8 @@ public class ProjectFileRepository {
                             ProjectFileType.valueOf(row.get("file_type", String.class)),
                             row.get("original_name", String.class), row.get("file_size", Long.class),
                             row.get("status", String.class), row.get("parsing_status", String.class),
-                            row.get("parsing_error_code", String.class)));
+                            row.get("parsing_error_code", String.class),
+                            Boolean.TRUE.equals(row.get("locked_during_repair", Boolean.class))));
                 })
                 .all()
                 .collectList()
@@ -97,26 +106,31 @@ public class ProjectFileRepository {
                 .one();
     }
 
-    public Mono<String> findOwnedStatus(long projectId, long userId) {
+    public Mono<Boolean> isOwnedUploadAllowed(long projectId, long userId, long analysisAttempt) {
+        return checkUploadAccess(projectId, userId, analysisAttempt, false);
+    }
+
+    private Mono<Boolean> checkUploadAccess(long projectId, long userId, long analysisAttempt, boolean lock) {
         return databaseClient.sql("""
-                SELECT p.status::text
+                SELECT p.status = 'UPLOADING' AND p.analysis_attempt = :attempt
                 FROM projects p
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 WHERE p.id = :projectId AND p.user_id = :userId AND p.deleted_at IS NULL
-                """)
+                """ + (lock ? "FOR NO KEY UPDATE OF p FOR SHARE OF u" : ""))
                 .bind("projectId", projectId)
                 .bind("userId", userId)
-                .mapValue(String.class)
+                .bind("attempt", analysisAttempt)
+                .mapValue(Boolean.class)
                 .one();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ReservedProjectFile> reserve(long projectId, long userId, ProjectFileType type,
-                                             String name, InspectedFile file, Long retryFileId) {
-        // 대기했던 예약이 커밋된 뒤의 파일 수를 보려면 행 잠금과 조회는 별도 SQL이어야 한다.
-        return projects.lockOwnedStatus(projectId, userId)
-                .filter(ProjectStatus.UPLOADING::equals)
-                .flatMap(status -> retryFileId == null ? reserveUnderLock(projectId, type, name, file)
+                                             String name, InspectedFile file, Long retryFileId, long analysisAttempt) {
+        // 프로젝트 잠금을 얻은 뒤 회차를 확인한다. 파일 수는 잠금 대기 중 커밋된 예약까지 별도 문장에서 읽는다.
+        return checkUploadAccess(projectId, userId, analysisAttempt, true)
+                .filter(Boolean.TRUE::equals)
+                .flatMap(allowed -> retryFileId == null ? reserveUnderLock(projectId, type, name, file)
                         : findRetryUnderLock(projectId, type, retryFileId, file));
     }
 
@@ -173,7 +187,7 @@ public class ProjectFileRepository {
     }
 
     // 상태가 UPLOADING에서 바뀐 파일만 같은 SQL 문에서 파싱 작업을 등록한다.
-    public Mono<Boolean> markUploadedAndEnqueueParsing(long fileId, long projectId, long userId, String key) {
+    public Mono<Boolean> markUploadedAndEnqueueParsing(long fileId, long projectId, long userId, String key, long analysisAttempt) {
         return databaseClient.sql("""
                 WITH owned AS MATERIALIZED (
                     SELECT p.id
@@ -181,6 +195,7 @@ public class ProjectFileRepository {
                     JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                     WHERE p.id = :projectId AND p.user_id = :userId
                       AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
+                      AND p.analysis_attempt = :attempt
                     FOR SHARE OF p, u
                 ), target AS MATERIALIZED (
                     SELECT f.id, f.status
@@ -203,6 +218,7 @@ public class ProjectFileRepository {
                 .bind("fileId", fileId)
                 .bind("projectId", projectId)
                 .bind("userId", userId)
+                .bind("attempt", analysisAttempt)
                 .bind("key", key)
                 .mapValue(Boolean.class)
                 .one();
@@ -224,6 +240,16 @@ public class ProjectFileRepository {
                 """)
                 .bind("projectId", projectId).bind("fileId", fileId)
                 .fetch().rowsUpdated();
+    }
+
+    public Mono<Boolean> isLockedDuringRepair(long projectId, long fileId) {
+        return databaseClient.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM projects p JOIN project_files f ON f.project_id = p.id
+                    WHERE p.id = :projectId AND f.id = :fileId AND f.deleted_at IS NULL AND (%s)
+                )
+                """.formatted(LOCKED_DURING_REPAIR))
+                .bind("projectId", projectId).bind("fileId", fileId).mapValue(Boolean.class).one();
     }
 
     private static ReservedProjectFile mapReservedFile(Row row) {

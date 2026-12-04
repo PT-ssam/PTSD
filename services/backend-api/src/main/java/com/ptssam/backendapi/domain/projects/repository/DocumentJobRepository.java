@@ -54,25 +54,29 @@ public class DocumentJobRepository {
                 (1, 'FILE_PARSING', parsing.status = 'FAILED', parsing.error_code, 'DOCUMENT_PARSE_FAILED'),
                 (2, 'FILE_EMBEDDING', embedding.status = 'FAILED', embedding.error_code, 'DOCUMENT_EMBEDDING_FAILED'),
                 (3, 'FILE_INDEXING', (:requireIndex OR j.error_code = 'DOCUMENT_INDEX_FAILED')
-                     AND embedding.index_status = 'FAILED', embedding.index_error_code, 'DOCUMENT_INDEX_FAILED')
+                     AND embedding.index_status = 'FAILED', embedding.index_error_code, 'DOCUMENT_INDEX_FAILED'),
+                (4, 'FILE_PARSING', j.error_code = 'EXPECTED_QA_FORMAT_INVALID' AND pf.file_type = 'EXPECTED_QA'
+                     AND parsing.status IS DISTINCT FROM 'FAILED', 'EXPECTED_QA_FORMAT_INVALID', 'DOCUMENT_PARSE_FAILED')
             ) failed(priority, stage, active, code, generic_code)
             """;
 
     // Use the same failed submitted job for project failure propagation and detail attribution.
-    static final String SUBMITTED_FILE_FAILURE = """
-            SELECT failed.stage,
+    static final String SUBMITTED_FILE_FAILURES = """
+            SELECT pf.id AS file_id, failed.stage,
                    CASE WHEN failed.code = 'EXPECTED_QA_FORMAT_INVALID' THEN failed.code
                         ELSE failed.generic_code END AS error_code
             FROM jsonb_array_elements(j.files) WITH ORDINALITY AS submitted(file, ordinal)
             JOIN project_files pf ON pf.id = (file->>'fileId')::bigint AND pf.project_id = j.project_id
+                AND pf.deleted_at IS NULL
             LEFT JOIN project_file_parsing_jobs parsing ON parsing.file_id = pf.id
             LEFT JOIN project_file_embedding_jobs embedding ON embedding.file_id = pf.id
             CROSS JOIN LATERAL %s
             WHERE failed.active
             ORDER BY (failed.code IS NOT DISTINCT FROM 'EXPECTED_QA_FORMAT_INVALID') DESC,
                      submitted.ordinal, failed.priority
-            LIMIT 1
             """.formatted(FILE_FAILURE_STAGES);
+
+    static final String SUBMITTED_FILE_FAILURE = SUBMITTED_FILE_FAILURES + "LIMIT 1";
 
     // 제출 파일이 최종 실패하면 최초 초안 작업과 프로젝트를 함께 실패로 표시한다.
     // 제출 전에 끝난 파일 작업도 검사하며, 프로젝트 행부터 잠근다.
@@ -324,6 +328,7 @@ public class DocumentJobRepository {
                 JOIN projects p ON p.id = j.project_id AND p.deleted_at IS NULL
                 JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
                 WHERE j.job_id = :jobId AND (NOT :legacy OR j.files->0->>'fileId' IS NULL)
+                  AND (:legacy OR p.status <> 'UPLOADING')
                 FOR NO KEY UPDATE OF p FOR SHARE OF u
                 """)
                 .bind("jobId", jobId).bind("legacy", legacyOnly).mapValue(Long.class).one();

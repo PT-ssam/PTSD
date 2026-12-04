@@ -6,7 +6,6 @@ import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
 import com.ptssam.backendapi.domain.projects.repository.FileEmbeddingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.FileParsingJobRepository;
 import com.ptssam.backendapi.domain.projects.repository.ProjectFileRepository;
-import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import com.ptssam.backendapi.domain.projects.service.DocumentJobService;
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingCompletionHook;
 import com.ptssam.backendapi.domain.projects.service.FileEmbeddingDispatcher;
@@ -76,7 +75,6 @@ class FileEmbeddingLifecycleIntegrationTest {
     private static final Map<String, String> FAILURE = Map.of("status", "FAILED", "errorCode", "EMBEDDING_FAILED");
 
     @Autowired DatabaseClient db;
-    @Autowired ProjectRepository projects;
     @Autowired ObjectMapper mapper;
     @Autowired JwtService jwt;
     @Autowired ProjectFileRepository files;
@@ -128,10 +126,10 @@ class FileEmbeddingLifecycleIntegrationTest {
     @DisplayName("저장 버전이 바뀌어도 업로드 재시도는 최초 원본 키를 유지한다")
     void retryKeepsTheOriginalStorageVersion() {
         var inspected = new InspectedFile(100, "a".repeat(64), DocumentFormat.PDF);
-        var first = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.25"), projects)
-                .reserve(project, owner, ProjectFileType.PROPOSAL, "original.pdf", inspected, null).block(WAIT);
-        var retry = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.26"), projects)
-                .reserve(project, owner, ProjectFileType.PROPOSAL, "retry.pdf", inspected, null).block(WAIT);
+        var first = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.25"))
+                .reserve(project, owner, ProjectFileType.PROPOSAL, "original.pdf", inspected, null, 1).block(WAIT);
+        var retry = new ProjectFileRepository(db, new FileStoragePaths(true, "dev/2026.11.26"))
+                .reserve(project, owner, ProjectFileType.PROPOSAL, "retry.pdf", inspected, null, 1).block(WAIT);
         assertThat(first.storageKey()).matches(
                 "dev/2026[.]11[.]25/projects/" + project + "/files/" + first.fileId() + "/[0-9a-f-]{36}/source[.]pdf");
         assertThat(retry).isEqualTo(first);

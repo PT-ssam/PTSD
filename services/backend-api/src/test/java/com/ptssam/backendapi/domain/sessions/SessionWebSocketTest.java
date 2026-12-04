@@ -1,5 +1,7 @@
 package com.ptssam.backendapi.domain.sessions;
 
+import com.ptssam.backendapi.domain.sessions.dto.SessionDisconnectCheckpoint;
+
 import com.ptssam.backendapi.support.TestHttp;
 import com.ptssam.backendapi.domain.projects.repository.ProjectRepository;
 import com.ptssam.backendapi.domain.sessions.service.SessionService;
@@ -94,7 +96,7 @@ class SessionWebSocketTest {
     private static final String AI_PATH = "/internal/ws/sessions";
     private static final String DISPATCH_TOKEN = "test-ai-dispatch";
     private static final String FE_EVENT = "{\"v\":1,\"type\":\"answer.finish\",\"data\":{}}";
-    private static final String AI_READY = "{\"v\":1,\"type\":\"stream.ready\",\"data\":{}}";
+    private static final String AI_READY = "{\"v\":1,\"type\":\"session.ready\",\"data\":{}}";
     private static final String AI_ACK = "{\"v\":1,\"type\":\"answer.ack\",\"data\":{}}";
     private static final String FE_END = "{\"v\":1,\"type\":\"session.end\",\"data\":{}}";
     private static final String AI_RECOVERED_END = """
@@ -481,7 +483,8 @@ class SessionWebSocketTest {
             assertThat(sessionService.confirmResume(sessionId, userId, 0, second.token()).block(TIMEOUT)).isTrue();
             var saved = savedCheckpoint(sessionId);
             assertThat(sessionService.saveCheckpoint(sessionId, first.token(), "{\"wrong\":true}").block(TIMEOUT)).isFalse();
-            sessionService.releaseResume(sessionId, userId, first.token()).block(TIMEOUT);
+            sessionService.releaseResume(sessionId, userId, first.token(),
+                    new SessionDisconnectCheckpoint(1_805_000, "stale-turn")).block(TIMEOUT);
             assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("IN_PROGRESS");
             assertThat(savedCheckpoint(sessionId)).isEqualTo(saved);
             sessionService.releaseResume(sessionId, userId, second.token()).block(TIMEOUT);
@@ -865,11 +868,12 @@ class SessionWebSocketTest {
                     .containsEntry("session_status", "EVALUATING").containsEntry("ended", true);
         }
 
-        @ParameterizedTest(name = "AI가 종료 직후 닫는지 여부: {0}")
-        @ValueSource(booleans = {false, true})
+        @ParameterizedTest(name = "{0}, AI 즉시 종료: {1}")
+        @CsvSource({"QUESTIONS_EXHAUSTED, false", "QUESTIONS_EXHAUSTED, true", "TIME_LIMIT, false", "TIME_LIMIT, true"})
         @DisplayName("마지막 답변 후 자동 종료는 최종 이벤트와 평가 작업을 한 건만 만든다")
-        void queuesOneEvaluationAfterQuestionsExhausted(boolean closesAfterEnd) {
+        void queuesOneEvaluationAfterAutomaticEnd(String reason, boolean closesAfterEnd) {
             long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("QUESTIONS_EXHAUSTED", reason);
             var handlerCompleted = Sinks.<Void>one();
             doAnswer(invocation -> ((Mono<?>) invocation.callRealMethod()).then()
                     .doOnSuccess(ignored -> handlerCompleted.tryEmitEmpty())
@@ -878,10 +882,10 @@ class SessionWebSocketTest {
             var batchWritten = Sinks.<Void>one();
             AI_TERMINAL_BATCH_WRITTEN.set(batchWritten);
             AI_CLOSES_AFTER_END.set(closesAfterEnd);
-            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(AI_EXHAUSTED) : List.of(AI_EXHAUSTED, AI_EXHAUSTED));
+            AI_ANSWER_REPLIES.set(closesAfterEnd ? List.of(ended) : List.of(ended, ended));
 
             assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
-                    .containsExactly(AI_READY, AI_EXHAUSTED);
+                    .containsExactly(AI_READY, ended);
             batchWritten.asMono().block(TIMEOUT);
             assertThat(AI_TEXT).contains(FE_EVENT).doesNotContain(FE_END);
             // usingWhen의 비동기 정리까지 끝나야 종료 작업의 재실행 여부를 판단할 수 있다.
@@ -940,6 +944,20 @@ class SessionWebSocketTest {
             String ended = AI_EXHAUSTED.replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns);
             AI_ANSWER_REPLIES.set(List.of(ended));
             AI_CLOSES_AFTER_END.set(true);
+
+            assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
+                    .containsExactly(AI_READY, ended);
+            assertEnded(sessionId);
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
+        }
+
+        @Test
+        @DisplayName("답변 없이 시간 초과 시 평가 없이 회차를 종료한다")
+        void endsEmptyTimeLimitWithoutEvaluation() {
+            long sessionId = createSession();
+            String ended = AI_EXHAUSTED.replace("QUESTIONS_EXHAUSTED", "TIME_LIMIT")
+                    .replace("\"completedTurns\":1", "\"completedTurns\":0");
+            AI_ANSWER_REPLIES.set(List.of(ended, ended));
 
             assertThat(exchangeLifecycle(sessionId, AI_READY, FE_EVENT, "IN_PROGRESS"))
                     .containsExactly(AI_READY, ended);
@@ -1018,10 +1036,10 @@ class SessionWebSocketTest {
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
         }
 
-        @ParameterizedTest
-        @ValueSource(strings = {"USER", "QUESTIONS_EXHAUSTED"})
-        @DisplayName("유실된 AI 종료를 재개 중 두 번 받아도 회차 평가 작업은 하나다")
-        void duplicateRecoveredEndQueuesOneJob(String reason) {
+        @ParameterizedTest(name = "{0}, 답변 수: {1}")
+        @CsvSource({"USER, 1", "QUESTIONS_EXHAUSTED, 1", "TIME_LIMIT, 1", "TIME_LIMIT, 0"})
+        @DisplayName("재개 중 유실된 종료를 복구하고 답변이 있을 때만 평가를 한 건 등록한다")
+        void duplicateRecoveredEndQueuesEvaluationOnlyWithAnswers(String reason, long completedTurns) {
             long sessionId = createSession();
             pausedFixtureId = sessionId;
             AI_END_REPLY.set(null);
@@ -1040,7 +1058,8 @@ class SessionWebSocketTest {
                     .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25))).block(TIMEOUT))
                     .isEqualTo("PAUSED");
             assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isZero();
-            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId)).replace("USER", reason));
+            AI_RESUME_REPLY.set(AI_RECOVERED_END.replace("SESSION_ID", String.valueOf(sessionId))
+                    .replace("USER", reason).replace("\"completedTurns\":1", "\"completedTurns\":" + completedTurns));
             var frames = new java.util.ArrayList<String>();
             new ReactorNettyWebSocketClient().execute(
                     URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
@@ -1048,30 +1067,34 @@ class SessionWebSocketTest {
                     .block(TIMEOUT);
             assertThat(frames).hasSize(1);
             assertThat(mapper.readTree(frames.getFirst()).path("type").asString()).isEqualTo("session.ended");
-            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo("EVALUATING");
-            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(1);
+            assertThat(status(sessionId).block(TIMEOUT)).isEqualTo(completedTurns == 0 ? "ENDED" : "EVALUATING");
+            assertThat(evaluationJobCount(sessionId).block(TIMEOUT)).isEqualTo(completedTurns == 0 ? 0 : 1);
         }
 
-        @Test
-        @DisplayName("질문 전달 후 TCP 단절 시 새 티켓으로 같은 회차와 질문을 복구한다")
-        void resumesCheckpointAfterTransportLoss() {
+        @ParameterizedTest(name = "단절 전 질문 송신: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("TCP 단절 시 체크포인트 이후 진행 시간과 질문 송신 여부를 함께 복구한다")
+        void resumesCheckpointAfterTransportLoss(boolean delivered) {
             long sessionId = createSession();
             pausedFixtureId = sessionId;
             String question = "{\"v\":1,\"type\":\"question.ask\",\"data\":{\"turnId\":\"turn-1\"}}";
             AI_ANSWER_REPLIES.set(List.of("""
-                    {"v":1,"type":"session.checkpoint","data":{"schemaVersion":1,"snapshot":{"currentTurnId":"turn-1"}}}""",
-                    question));
+                    {"v":1,"type":"session.checkpoint","data":{"schemaVersion":1,"snapshot":{"currentTurnId":"turn-1","elapsedSec":1799,"activeElapsedMs":1799950}}}""",
+                    delivered ? question : AI_ACK));
             var headers = new HttpHeaders();
             headers.setOrigin(ORIGIN);
             var tcp = new AtomicReference<reactor.netty.Connection>();
             var client = reactor.netty.http.client.HttpClient.create().doOnConnected(tcp::set);
+            var received = new java.util.ArrayList<String>();
             new ReactorNettyWebSocketClient(client).execute(
                     URI.create("ws://127.0.0.1:" + port + path(sessionId, issueTicket(sessionId))), headers,
                     socket -> socket.send(Mono.just(socket.textMessage(FE_EVENT)))
                             .thenMany(socket.receive().map(WebSocketMessage::getPayloadAsText))
-                            .take(2).collectList().doOnNext(frames -> {
-                                assertThat(frames).containsExactly(AI_READY, question);
-                                tcp.get().dispose();
+                            .concatMap(frame -> {
+                                received.add(frame);
+                                if (received.size() == 1) return Mono.empty();
+                                assertThat(received).containsExactly(AI_READY, delivered ? question : AI_ACK);
+                                return Mono.delay(Duration.ofMillis(100)).doOnNext(ignored -> tcp.get().dispose());
                             }).then()).block(TIMEOUT);
             assertThat(status(sessionId).filter("PAUSED"::equals)
                     .repeatWhenEmpty(retries -> retries.delayElements(Duration.ofMillis(25)))
@@ -1083,7 +1106,11 @@ class SessionWebSocketTest {
                     .containsExactly(AI_RESUMED, AI_ENDED);
             var data = mapper.readTree(AI_TEXT.remove()).path("data");
             assertThat(data.path("sessionId").asString()).isEqualTo(String.valueOf(sessionId));
-            assertThat(data.path("checkpoint").path("snapshot").path("currentTurnId").asString()).isEqualTo("turn-1");
+            var snapshot = data.path("checkpoint").path("snapshot");
+            assertThat(snapshot.path("currentTurnId").asString()).isEqualTo("turn-1");
+            assertThat(snapshot.path("lastDeliveredTurnId").asString()).isEqualTo(delivered ? "turn-1" : "");
+            assertThat(snapshot.path("activeElapsedMs").asLong()).isGreaterThanOrEqualTo(1_800_000);
+            assertThat(snapshot.path("elapsedSec").asInt()).isEqualTo(1799);
         }
 
         @Test
