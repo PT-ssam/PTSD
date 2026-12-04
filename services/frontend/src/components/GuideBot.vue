@@ -8,7 +8,8 @@
      · 쓰다듬기: 마스코트 위에서 마우스를 좌우로 문지르면 하트가 나오고 위에 에너지 막대가 참. 가득 차면 하트가 터지며 "힘이 나요!"
        (가만히 두면 에너지는 천천히 줄어듦)
      · 졸기: 1분 넘게 아무것도 안 하면 눈을 감고 z z Z, 아주 천천히 우측으로 꾸벅. 마우스를 움직이면 깨고, 쓰다듬어 깨우면 웃으며 깸
-     · 우클릭: 네잎클로버가 사방으로 퍼짐(행운 뿌리기) -->
+     · 우클릭: 네잎클로버가 사방으로 퍼짐(행운 뿌리기)
+     · 터치 화면: 손가락으로 좌우로 문지르면 쓰다듬기, 길게 누르면 네잎클로버 -->
 <template>
   <div class="gb-fabw" :class="{ dozing: sleeping && !open, hid: open }" :style="[posStyle, { '--ms': ms + 'px' }]">
     <Transition name="gb-st"><p v-if="bubble && !open" class="gb-st" :class="['to-' + side, { pink: cheerPink }]" @click="open = true">{{ bubble }}</p></Transition>
@@ -25,7 +26,7 @@
     <div class="gb-hearts" aria-hidden="true"><svg v-for="h in hearts" :key="h.id" viewBox="0 0 24 24" :style="{ '--hx': h.x + 'px', '--hs': h.s, '--hd': h.d + 's' }"><path d="M12 21C5 16 1.5 12.2 1.5 7.9 1.5 4.7 4 2.3 7 2.3c2 0 3.8 1.1 5 2.8 1.2-1.7 3-2.8 5-2.8 3 0 5.5 2.4 5.5 5.6 0 4.3-3.5 8.1-10.5 13.1z" /></svg></div>
     <!-- 조는 중: z z Z -->
     <div v-if="sleeping && !open" class="gb-zz" :class="'to-' + side" aria-hidden="true"><i>z</i><i>z</i><i>Z</i></div>
-    <button type="button" class="gb-fab" :class="{ on: open }" aria-label="가이드 챗봇 열기 (끌어서 옮기기)" @pointerdown="startDrag" @click="clickFab" @pointermove="pet" @contextmenu.prevent="popUp">
+    <button type="button" class="gb-fab" :class="{ on: open }" aria-label="가이드 챗봇 열기 (끌어서 옮기기)" @pointerdown="startDrag" @click="clickFab" @pointermove="pet" @contextmenu.prevent="onMenu">
       <MascotLive ref="mascot" :size="ms" :glass="dark" :mood="sleeping && !open ? 'sleep' : open || cheer ? 'happy' : ''" />
     </button>
   </div>
@@ -89,7 +90,7 @@ const HDR = 64 // 상단 바 높이: 창 · 마스코트는 이 선 아래로만
 const pos = ref({ r: 22, b: 18 })
 const posStyle = computed(() => ({ right: pos.value.r + 'px', bottom: pos.value.b + 'px' }))
 const vw = ref(window.innerWidth), vh = ref(window.innerHeight)
-const ms = ref(62) // 마스코트 크기
+const ms = computed(() => (vw.value < 720 ? 46 : 62)) // 마스코트 크기 (휴대폰은 작게: 화면 글자를 덜 가림)
 const FABv = computed(() => ms.value + 12) // 버튼(안쪽 여백 6씩 포함)
 const side = ref('r') // 마스코트가 창의 어느 쪽에 있나
 // 한 번에 하나만: 챗봇을 열면 알림 · 계정 메뉴는 닫힘
@@ -123,20 +124,45 @@ function outside(e) {
   open.value = false
 }
 let drag = null, moved = false
+// 터치(폰 · 태블릿): 마우스가 없어 올려 문지르기 · 우클릭이 안 되므로
+//   좌우로 문지르면(방향이 두 번 바뀌면) 쓰다듬기(자리는 그대로), 길게 누르면 네잎클로버
+let lpT = 0, lpFired = false, menuAt = 0
 function startDrag(e) {
+  lpFired = false // 지난번 길게 누르기 뒤 click이 안 와도(안드로이드) 다음 탭이 막히지 않게
   if (e.target.closest('header button')) return
-  drag = { x: e.clientX, y: e.clientY, r: pos.value.r, b: pos.value.b }
+  const onFab = !!e.target.closest('.gb-fab')
+  drag = { x: e.clientX, y: e.clientY, r: pos.value.r, b: pos.value.b, touch: onFab && e.pointerType !== 'mouse', flips: 0, petting: false }
   moved = false
+  if (drag.touch) {
+    petX = null; petDir = 0
+    clearTimeout(lpT)
+    lpT = setTimeout(() => { if (!moved && drag) { lpFired = true; onMenu() } }, 550)
+  }
   window.addEventListener('pointermove', onDrag)
   window.addEventListener('pointerup', endDrag, { once: true })
+  window.addEventListener('pointercancel', endDrag, { once: true })
 }
 function onDrag(e) {
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y
-  if (Math.abs(dx) + Math.abs(dy) > 4) moved = true
+  if (Math.abs(dx) + Math.abs(dy) > 4) { moved = true; clearTimeout(lpT) }
+  if (drag.touch) {
+    if (rub(e.clientX)) drag.flips++
+    if (drag.flips >= 2 && !drag.petting) { drag.petting = true; pos.value = { r: drag.r, b: drag.b } } // 문지르기로 판단: 끌던 자리는 되돌림
+    if (drag.petting) return
+  }
   pos.value = { r: Math.min(window.innerWidth - 80, Math.max(8, drag.r - dx)), b: Math.min(window.innerHeight - HDR - FABv.value - 8, Math.max(8, drag.b - dy)) }
 }
 function endDrag() {
+  clearTimeout(lpT)
   window.removeEventListener('pointermove', onDrag)
+  window.removeEventListener('pointerup', endDrag)
+  window.removeEventListener('pointercancel', endDrag)
+}
+// 우클릭 · 길게 누르기 (안드로이드는 길게 누르면 contextmenu도 와서 한 번만)
+function onMenu() {
+  if (Date.now() - menuAt < 700) return
+  menuAt = Date.now()
+  popUp()
 }
 // ───── 이스터에그: 쓰다듬기 · 졸기
 const sleeping = ref(false)
@@ -150,13 +176,19 @@ function heart(burst = false) {
   setTimeout(() => { hearts.value = hearts.value.filter((x) => x.id !== h.id) }, 1300) // id로 비교 (반응형 목록 안은 프록시라 객체 비교가 안 맞음)
 }
 function pet(e) {
-  if (e.buttons || fullBusy) return // 누른 채 움직이면 끌기
-  if (petX == null) { petX = e.clientX; return }
-  const step = e.clientX - petX
-  if (Math.abs(step) < 6) return
+  if (e.buttons || e.pointerType !== 'mouse') return // 누른 채 움직이면 끌기 (터치는 끌기 중에 rub으로)
+  rub(e.clientX)
+}
+// 좌우 문지르기 한 번: 방향이 바뀌면 에너지 + (바뀐 경우 true)
+function rub(x) {
+  if (fullBusy) return false
+  if (petX == null) { petX = x; return false }
+  const step = x - petX
+  if (Math.abs(step) < 6) return false
   const d = Math.sign(step)
-  petX = e.clientX
-  if (petDir && d !== petDir) {
+  petX = x
+  const flip = !!petDir && d !== petDir
+  if (flip) {
     lastPet = Date.now()
     if (sleeping.value) sleeping.value = false // 쓰다듬어 깨우면 웃으며 깸
     energy.value = Math.min(100, energy.value + 9)
@@ -168,6 +200,7 @@ function pet(e) {
     if (energy.value >= 100) full()
   }
   petDir = d
+  return flip
 }
 // 에너지 가득: 하트가 한꺼번에 터지고 한마디
 function full() {
@@ -181,6 +214,7 @@ function full() {
 // 쓰다듬지 않으면 에너지가 천천히 줄어듦
 const decayT = setInterval(() => { if (energy.value > 0 && Date.now() - lastPet > 1500 && !fullBusy) energy.value = Math.max(0, energy.value - 4) }, 1000)
 function clickFab(e) {
+  if (lpFired) { lpFired = false; moved = false; return } // 길게 눌러 클로버를 뿌렸으면 창은 열지 않음
   if (moved && e.detail !== 0) { moved = false; return }
   moved = false
   open.value = !open.value
@@ -367,7 +401,7 @@ function act(a) {
 
 <style scoped>
 .gb-fabw { position: fixed; z-index: 42 }
-.gb-fab { display: block; padding: 6px; border: 0; border-radius: 22px; background: none; cursor: grab; touch-action: none }
+.gb-fab { display: block; padding: 6px; border: 0; border-radius: 22px; background: none; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
 .gb-fab:active { cursor: grabbing }
 /* 상태 말풍선: 마스코트 머리 옆 */
 .gb-st { position: absolute; bottom: calc(var(--ms) - 4px); margin: 0; padding: 7px 11px; border-radius: 12px; background: var(--card); border: 1px solid color-mix(in srgb, var(--pri) 35%, var(--line)); box-shadow: 0 10px 24px -12px rgba(40, 20, 120, .45); font-size: 12.5px; font-weight: 700; color: var(--chipT); white-space: nowrap; cursor: pointer }

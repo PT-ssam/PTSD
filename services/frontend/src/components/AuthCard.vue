@@ -6,7 +6,7 @@
   <div class="au" :class="{ intro }" @click="intro && endIntro()">
     <Transition name="ai-out"><AuthIntro v-if="intro" @done="endIntro" /></Transition>
     <div class="au-bg" aria-hidden="true">
-      <svg v-for="(b, i) in BUBBLES" :key="i" class="bub" :class="b.k" viewBox="0 0 120 110" :style="{ left: b.x + '%', top: b.y + '%', width: b.s * 2.6 + 'px', animationDelay: delay(i) + 's', animationDuration: dur(i) + 's' }">
+      <svg v-for="(b, i) in shown" :key="i" class="bub" :class="b.k" viewBox="0 0 120 110" :style="{ ...place(b, i), animationDelay: delay(i) + 's', animationDuration: dur(i) + 's' }">
         <path :d="b.r ? BUB_R : BUB" />
       </svg>
     </div>
@@ -34,7 +34,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AuthIntro from './AuthIntro.vue'
 import MascotMark from './MascotMark.vue'
 import Icon from './Icon.vue'
@@ -47,14 +47,34 @@ ui.intro = false
 const endIntro = () => { intro.value = false }
 const BUB = 'M24 8 H96 A18 18 0 0 1 114 26 V66 A18 18 0 0 1 96 84 H40 Q32 92 25 98 Q20 102 20.5 96 L22 84 A18 18 0 0 1 6 66 V26 A18 18 0 0 1 24 8Z'
 const BUB_R = 'M24 8 H96 A18 18 0 0 1 114 26 V66 A18 18 0 0 1 98 84 L99.5 96 Q100 102 95 98 Q88 92 80 84 H24 A18 18 0 0 1 6 66 V26 A18 18 0 0 1 24 8Z'
+// 말풍선 배치: 화면을 칸으로 나눠 칸마다 하나씩 (칸 안에서만 흔들려서 어떤 화면 비율에서도 서로 겹치지 않음)
+//   넓은 화면 가로 4 × 세로 3(12개), 태블릿 3 × 3(9개), 폰 2 × 3(6개: 작은 화면에 너무 많지 않게)
+//   크기는 넓은 화면에서 s × 2.6px, 좁으면 칸 크기에 맞춰 줄어듦. jx · jy: 칸 안 위치(0~1)
+const vw = ref(window.innerWidth)
+const onResize = () => { vw.value = window.innerWidth }
+onMounted(() => window.addEventListener('resize', onResize))
+onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+const grid = computed(() => (vw.value < 720 ? [2, 3] : vw.value < 1024 ? [3, 3] : [4, 3]))
+const shown = computed(() => BUBBLES.slice(0, grid.value[0] * grid.value[1]))
+const place = (b, i) => {
+  const [COLS, ROWS] = grid.value
+  const w = `min(${b.s * 2.6}px, ${COLS === 2 ? 28 : 100 / COLS - 6}vw, ${100 / ROWS - 9}vh)` // 폰은 칸보다 작게(28vw)
+  const c = i % COLS, r = Math.floor(i / COLS)
+  if (COLS === 2 && i === 1) b = { ...b, jx: 0.15, jy: 0.75 } // 폰: 오른쪽 위 테마 버튼과 겹치지 않게
+  return {
+    '--w': w, width: 'var(--w)',
+    left: `calc(${(c * 100) / COLS}vw + 6px + ${b.jx} * (${100 / COLS}vw - var(--w) - 12px))`,
+    top: `calc(${(r * 100) / ROWS}vh + 14px + ${b.jy} * (${100 / ROWS}vh - var(--w) * .92 - 28px))`,
+  }
+}
 // 말풍선이 떠다니는 위치를 시계 기준으로 이어 감: 로그인 ↔ 회원가입으로 화면이 바뀌어도 처음 자리로 튀지 않음
 const dur = (i) => 9 + (i % 5) * 2
 const NOW = performance.now() / 1000
 const delay = (i) => -((NOW + i * 1.7) % (dur(i) * 2))
 const BUBBLES = [
-  { x: 2, y: 6, s: 96, k: 'line' }, { x: 14, y: 60, s: 70, k: 'fill', r: 1 }, { x: -2, y: 38, s: 54, k: 'fill' }, { x: 26, y: 82, s: 88, k: 'line' },
-  { x: 24, y: 0, s: 60, k: 'fill', r: 1 }, { x: 44, y: 86, s: 52, k: 'fill' }, { x: 60, y: 2, s: 74, k: 'line', r: 1 }, { x: 78, y: 6, s: 100, k: 'fill', r: 1 },
-  { x: 90, y: 42, s: 64, k: 'line' }, { x: 80, y: 74, s: 92, k: 'fill', r: 1 }, { x: 64, y: 84, s: 58, k: 'line' }, { x: 94, y: 86, s: 48, k: 'fill' },
+  { s: 96, k: 'line', jx: .1, jy: .2 }, { s: 60, k: 'fill', r: 1, jx: .7, jy: 0 }, { s: 74, k: 'line', r: 1, jx: .3, jy: .5 }, { s: 100, k: 'fill', r: 1, jx: .1, jy: .8 },
+  { s: 54, k: 'fill', jx: 0, jy: .6 }, { s: 70, k: 'fill', r: 1, jx: .6, jy: .9 }, { s: 58, k: 'line', jx: .2, jy: .1 }, { s: 64, k: 'line', jx: 1, jy: .5 },
+  { s: 88, k: 'line', jx: .2, jy: .9 }, { s: 52, k: 'fill', jx: .9, jy: .4 }, { s: 92, k: 'fill', r: 1, jx: .4, jy: 1 }, { s: 48, k: 'fill', jx: .7, jy: .7 },
 ]
 </script>
 
@@ -109,6 +129,7 @@ const BUBBLES = [
 .au.intro { cursor: pointer }
 .ai-out-leave-active { transition: opacity .55s ease-in, transform .55s ease-in }
 .ai-out-leave-to { opacity: 0; transform: scale(.96) }
-@media (max-width: 860px) { .au-card { width: calc(100vw - 32px); grid-template-columns: 1fr; padding: 24px } .au-l, .au-div { display: none } .au-r { max-width: none; margin-left: 0 } }
+@media (max-width: 860px) { .au-card { width: min(460px, calc(100vw - 32px)); min-height: 0; grid-template-columns: 1fr; padding: 24px } .au-l, .au-div { display: none } .au-r { max-width: none; margin-left: 0; width: 100%; padding: 8px 0 } }
+@media (max-width: 719px) { .au-card { border-radius: 22px } } /* 좁은 화면(860px 이하): 카드 폭은 460px까지 · 높이는 내용만큼 (위쪽 빈칸 없이) */
 @media (prefers-reduced-motion: reduce) { .au .bub, .au-bot, .au-bot .q { animation: none } }
 </style>
