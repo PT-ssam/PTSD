@@ -130,6 +130,7 @@ export function applyEvent(state, type, data = {}) {
 const CLOSE_TEXT = {
   FIELD_DATA_CHANGED: '현장데이터가 변경됐습니다. 심사위원 구성을 다시 저장해 주세요.',
   SESSION_IN_USE: '현재 회차에 접속할 수 없습니다.',
+  AI_CONNECT_RETRY: 'AI 서버에 연결하지 못했습니다. 다시 시도해 주세요.',
   STREAM_FAILED: 'AI 서버와 연결하지 못했습니다.',
   RESUME_TIMEOUT: '이어서 하기 대기 시간이 지났습니다.',
 }
@@ -138,6 +139,11 @@ export function applyClose(state, code, reason) {
   if (state.phase === 'error') return
   state.phase = 'closed'
   state.error = { code: reason || String(code), message: CLOSE_TEXT[reason] || (state.error?.message || '회차 연결이 끊겼습니다.'), fatal: true }
+}
+
+export function canRetryBeforeQuestion(state) {
+  return state?.phase === 'closed' && !state.question &&
+    ['AI_CONNECT_RETRY', 'TICKET_RETRY'].includes(state.error?.code)
 }
 
 // FE → AI 봉투

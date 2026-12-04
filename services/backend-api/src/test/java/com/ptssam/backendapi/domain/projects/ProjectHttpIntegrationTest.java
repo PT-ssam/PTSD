@@ -1722,20 +1722,122 @@ class ProjectHttpIntegrationTest {
         }
 
         @Test
-        @DisplayName("제안서와 예상 Q&A는 종류별 한 개로 제한한다")
+        @DisplayName("예상 Q&A는 한 개로 제한한다")
         void keepsSingleFileConstraintsForOtherTypes() throws Exception {
             when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
                     .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
             String id = create(Map.of("title", "Single documents"));
-            for (String type : new String[]{"PROPOSAL", "EXPECTED_QA"}) {
-                String fileId = uploadedId(upload(id, type, "%PDF-original").expectStatus().isCreated());
-                assertThat(uploadedId(upload(id, type, "%PDF-original").expectStatus().isOk())).isEqualTo(fileId);
-                upload(id, type, "%PDF-other").expectStatus().isEqualTo(409).expectBody()
-                        .jsonPath("$.data.fileType").isEqualTo(type);
-                var row = storedFile(id, type);
-                assertThat(row.get("storage_key")).isEqualTo(expectedFileKey(id, fileId, "pdf"));
-                assertThat(row.get("content_sha256")).isEqualTo(sha256("%PDF-original"));
-                assertThat(row.get("file_extension")).isEqualTo("pdf");
+            String type = "EXPECTED_QA";
+            String fileId = uploadedId(upload(id, type, "%PDF-original").expectStatus().isCreated());
+            assertThat(uploadedId(upload(id, type, "%PDF-original").expectStatus().isOk())).isEqualTo(fileId);
+            upload(id, type, "%PDF-other").expectStatus().isEqualTo(409).expectBody()
+                    .jsonPath("$.data.fileType").isEqualTo(type);
+            var row = storedFile(id, type);
+            assertThat(row.get("storage_key")).isEqualTo(expectedFileKey(id, fileId, "pdf"));
+            assertThat(row.get("content_sha256")).isEqualTo(sha256("%PDF-original"));
+            assertThat(row.get("file_extension")).isEqualTo("pdf");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"RFP", "PROPOSAL", "ADDITIONAL"})
+        void onlyOneDistinctFileWinsLastSlot(String type) throws Exception {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "업로드 한도"));
+            String first = uploadedId(upload(id, type, "%PDF-0").expectStatus().isCreated());
+            for (int index = 1; index < 4; index++) {
+                upload(id, type, "%PDF-" + index).expectStatus().isCreated();
+            }
+            assertThat(raceProjectRequests(() -> upload(id, type, "%PDF-a"), () -> upload(id, type, "%PDF-b")))
+                    .containsExactlyInAnyOrder(201, 409);
+            assertThat(uploadedId(upload(id, type, "%PDF-0").expectStatus().isOk())).isEqualTo(first);
+            verify(s3, org.mockito.Mockito.times(5)).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+        }
+
+        @Test
+        void guardedRetryRequiresOnePositiveBigint() {
+            String id = create(Map.of("title", "재시도 식별자"));
+            for (String query : List.of("retryFileId", "retryFileId=", "retryFileId=0", "retryFileId=-1",
+                    "retryFileId=1.2", "retryFileId=abc", "retryFileId=9223372036854775808",
+                    "retryFileId=1&retryFileId=2")) {
+                upload(id, "PROPOSAL?" + query, "%PDF-test").expectStatus().isBadRequest();
+            }
+            files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+            verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+        }
+
+        @Test
+        void guardedRetryCannotCreateOrRedirectAReservation() {
+            String id = create(Map.of("title", "예약 검증"));
+            String other = create(Map.of("title", "다른 프로젝트"));
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("upload failed")));
+            upload(id, "PROPOSAL", "first.txt", "text/plain", "alpha").expectStatus().isEqualTo(503);
+            long target = (long) storedFile(id, "PROPOSAL").get("id");
+            String guard = "?retryFileId=" + target;
+            org.mockito.Mockito.clearInvocations(s3);
+            upload(id, "PROPOSAL" + guard, "first.txt", "text/plain", "beta").expectStatus().isEqualTo(409);
+            upload(id, "PROPOSAL" + guard, "first.md", "text/plain", "alpha").expectStatus().isEqualTo(409);
+            upload(id, "RFP" + guard, "first.txt", "text/plain", "alpha").expectStatus().isEqualTo(409);
+            upload(other, "PROPOSAL" + guard, "first.txt", "text/plain", "alpha").expectStatus().isEqualTo(409);
+            long originalOwner = owner;
+            owner = createUser();
+            try {
+                upload(id, "PROPOSAL" + guard, "first.txt", "text/plain", "alpha").expectStatus().isNotFound();
+            } finally {
+                owner = originalOwner;
+            }
+            files(other, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+            files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(1);
+            assertThat(parsingJob(target)).isNull();
+            mutate(HttpMethod.DELETE, PROJECT + "/" + id + "/files/" + target).exchange().expectStatus().isOk();
+            upload(id, "PROPOSAL" + guard, "first.txt", "text/plain", "alpha").expectStatus().isEqualTo(409);
+            files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(0);
+            verify(s3, never()).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+        }
+
+        @Test
+        void guardedRetryAtCapacityCompletesOnlyTheOriginalReservation() {
+            String id = create(Map.of("title", "한도에서 재시도"));
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("upload failed")))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            upload(id, "PROPOSAL", "%PDF-original").expectStatus().isEqualTo(503);
+            long target = (long) storedFile(id, "PROPOSAL").get("id");
+            for (int i = 0; i < 4; i++) upload(id, "PROPOSAL", "%PDF-" + i).expectStatus().isCreated();
+            String path = "PROPOSAL?retryFileId=" + target;
+            upload(id, path, "%PDF-0").expectStatus().isEqualTo(409);
+            assertThat(uploadedId(upload(id, path, "renamed.pdf", "application/pdf", "%PDF-original")
+                    .expectStatus().isCreated())).isEqualTo(Long.toString(target));
+            var job = parsingJob(target);
+            assertThat(job).containsEntry("status", "PENDING");
+            assertThat(uploadedId(upload(id, path, "%PDF-original").expectStatus().isOk())).isEqualTo(Long.toString(target));
+            assertThat(parsingJob(target)).isEqualTo(job);
+            files(id, owner).expectStatus().isOk().expectBody().jsonPath("$.data.length()").isEqualTo(5);
+            verify(s3, org.mockito.Mockito.times(6)).putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class));
+        }
+
+        @Test
+        void identicalProposalsShareOneReservation() throws Exception {
+            verifyConcurrentFiles("PROPOSAL", "%PDF-first", true);
+        }
+
+        @Test
+        void legacyOverLimitAllowsReplayAndCompletionButRejectsNewContent() {
+            when(s3.putObject(any(PutObjectRequest.class), any(AsyncRequestBody.class)))
+                    .thenReturn(CompletableFuture.completedFuture(PutObjectResponse.builder().build()));
+            String id = create(Map.of("title", "기존 초과 파일 보존"));
+            String first = uploadedId(upload(id, "RFP", "%PDF-first").expectStatus().isCreated());
+            for (int i = 1; i < 6; i++) {
+                ProjectFileFixtures.insertPdf(database, Long.parseLong(id), "RFP", "legacy-" + i + ".pdf", "UPLOADED");
+            }
+            assertThat(uploadedId(upload(id, "RFP", "%PDF-first").expectStatus().isOk())).isEqualTo(first);
+            upload(id, "RFP", "%PDF-seventh").expectStatus().isEqualTo(409);
+            upload(id, "PROPOSAL", "%PDF-proposal").expectStatus().isCreated();
+            for (int i = 0; i < 2; i++) {
+                mutate(HttpMethod.POST, PROJECT + "/" + id + "/complete").exchange().expectStatus().isOk();
+                assertThat(database.sql("SELECT jsonb_array_length(files) FROM project_document_jobs WHERE project_id = :id")
+                        .bind("id", Long.parseLong(id)).mapValue(Integer.class).one().block(TIMEOUT)).isEqualTo(7);
             }
         }
 
@@ -1934,12 +2036,12 @@ class ProjectHttpIntegrationTest {
                 uploading = CompletableFuture.runAsync(() -> upload(id, "ADDITIONAL", "%PDF-late")
                         .expectStatus().isEqualTo(409).expectBody()
                         .jsonPath("$.data.fileType").isEqualTo("ADDITIONAL"));
-                // 해당 완료 연결이 INSERT를 실제로 막는 것을 확인한다. 시간 경과로 순서를 추측하지 않는다.
+                // 해당 완료 연결이 예약 잠금 조회를 실제로 막는 것을 확인한다. 시간 경과로 순서를 추측하지 않는다.
                 var waiting = database.sql("""
                         SELECT EXISTS (SELECT 1 FROM pg_stat_activity
                             WHERE datname = current_database() AND wait_event_type = 'Lock'
                               AND :pid = ANY(pg_blocking_pids(pid))
-                              AND query LIKE '%INSERT INTO project_files%')
+                              AND query LIKE '%FOR NO KEY UPDATE OF p%')
                         """).bind("pid", snapshot.backendPid()).mapValue(Boolean.class).one();
                 assertThat(waiting.filter(Boolean.TRUE::equals)
                         .repeatWhenEmpty(repeats -> repeats.delayElements(Duration.ofMillis(20)))

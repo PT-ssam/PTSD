@@ -95,6 +95,13 @@ export function useLiveSimulation() {
     return requestCancel(sessionId, () => {
       live.close()
       leave()
+    }, async id => {
+      const pending = live.cancel()
+      if (!pending) return sessions.cancel(id)
+      try { await pending } catch (error) {
+        if (!['paused', 'closed'].includes(st.phase)) throw error
+        await sessions.cancel(id)
+      }
     })
   }
   function endNow() {

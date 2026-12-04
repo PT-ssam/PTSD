@@ -679,7 +679,19 @@ class BeJobsTest(BeJobsBase):
         two_proposals = document_request(job='j2')
         two_proposals['files'].append({'fileId': '105', 'fileType': 'PROPOSAL', 'storageKey': 'projects/42/files/105/source.md'})
         response = self.client.post('/internal/document-jobs', json=two_proposals)
-        self.assertEqual((response.status_code, response.json()['error']['code']), (422, 'INVALID_FILE_SET'))
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.client.get('/internal/document-jobs/j2').json()['status'], 'FAILED')
+        self.assertEqual(self.posts[-1][1]['errorCode'], 'PARSED_DOCUMENT_NOT_FOUND')
+        for kind, counts in {'PROPOSAL': [(0, False), (5, True), (6, False)],
+                             'EXPECTED_QA': [(0, True), (2, False)],
+                             'RFP': [(0, False), (6, True)], 'ADDITIONAL': [(6, True)]}.items():
+            for count, valid in counts:
+                body = document_request()
+                body['files'] = [f for f in body['files'] if f['fileType'] != kind]
+                body['files'].extend({'fileId': str(i), 'fileType': kind, 'storageKey': f'source/{i}'}
+                                     for i in range(count))
+                with self.subTest(kind=kind, count=count):
+                    self.assertEqual(not be_jobs._file_set_errors(body), valid)
         self.posts.clear()
         self.client.post('/internal/document-jobs', json=document_request(job='j3', project='77'))
         self.assertEqual(self.posts[-1][1], {'status': 'FAILED', 'errorCode': 'PARSED_DOCUMENT_NOT_FOUND'})

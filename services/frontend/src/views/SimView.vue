@@ -58,7 +58,8 @@
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
       <p class="note2">{{ isLive ? '나가면 자동으로 일시정지되어 메인에서 이어서 할 수 있습니다.' : '나가도 멈춘 곳이 저장되어 메인에서 이어서 할 수 있습니다.' }}</p>
     </Confirm>
-    <Confirm v-if="st?.question && ['closed', 'error'].includes(st.phase) && ['1006', 'TICKET_RETRY', 'RESUME_FAILED', 'STREAM_FAILED'].includes(st.error?.code)" title="회차 연결이 끊겼습니다." ok="다시 연결" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave"><p>같은 회차의 마지막 저장 지점에서 다시 연결을 시도합니다.</p></Confirm>
+    <Confirm v-if="canRetryBeforeQuestion(st)" title="회차에 연결하지 못했습니다." ok="다시 연결" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave"><p>같은 회차에서 다시 연결할 수 있습니다.</p></Confirm>
+    <Confirm v-else-if="st?.question && ['closed', 'error'].includes(st.phase) && ['1006', 'TICKET_RETRY', 'RESUME_FAILED', 'STREAM_FAILED'].includes(st.error?.code)" title="회차 연결이 끊겼습니다." ok="다시 연결" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave"><p>같은 회차의 마지막 저장 지점에서 다시 연결을 시도합니다.</p></Confirm>
     <Confirm v-else-if="st?.phase === 'error' || st?.phase === 'closed'" title="질의응답을 이어 갈 수 없습니다." ok="내 제안으로" :dismissable="false" @ok="leave"><p role="alert">{{ st.error?.message || '연결이 끊겼습니다.' }}</p></Confirm>
     <Confirm v-if="modal === 'pause' || st?.phase === 'paused'" title="일시정지했습니다." icon="pause" ok="이어서 진행" cancel="나가기" :dismissable="false" @ok="resume" @cancel="leave">
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
@@ -80,11 +81,12 @@
       <div class="kv"><div><span>멈춘 곳</span><b>질문 {{ qCount }}</b></div><div><span>진행 시간</span><b>{{ fmtDur(1800 - left) }}</b></div></div>
       <p class="note2">연결되면 멈춘 곳부터 이어서 진행합니다.<br>끊긴 동안에는 시간이 흐르지 않습니다.</p>
     </Confirm>
-    <Confirm v-if="st?.phase === 'blocked' && conflict" :title="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차가 있습니다.' : '다른 탭에서 진행 중입니다.'"
+    <Confirm v-if="st?.phase === 'blocked' && conflict" :title="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차가 있습니다.' : conflict.reason === 'OTHER_SESSION_IN_USE' ? '다른 회차가 사용 중입니다.' : '다른 탭에서 진행 중입니다.'"
       :ok="conflict.reason === 'OTHER_SESSION_PAUSED' ? '일시정지한 회차로 이동' : '내 제안으로'"
       :cancel="conflict.reason === 'OTHER_SESSION_PAUSED' ? '내 제안으로' : ''" :dismissable="false"
       @ok="conflict.reason === 'OTHER_SESSION_PAUSED' ? openPausedRound() : leave()" @cancel="leave">
       <p v-if="conflict.reason === 'OTHER_SESSION_PAUSED'">「{{ conflict.projectTitle }}」의 일시정지한 회차를 이어서 종료하거나 취소한 뒤 새 회차를 시작하세요.</p>
+      <p v-else-if="conflict.reason === 'OTHER_SESSION_IN_USE'">「{{ conflict.projectTitle }}」에서 진행 또는 재개 중인 회차를 먼저 일시정지하거나 취소하세요.</p>
       <p v-else>「{{ conflict.projectTitle }}」의 이 회차가 이미 열려 있습니다. 진행 중인 탭에서 계속하세요.</p>
     </Confirm>
     <Confirm v-if="modal === 'end' || st?.phase === 'ended'" title="질의응답이 끝났습니다." icon="check" tone="ok" ok="다음" :width="460" :dismissable="false" @ok="toReport">
@@ -103,6 +105,7 @@ import { computed, onBeforeUnmount, onMounted, ref, unref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMockSimulation } from '../lib/useMockSimulation'
 import { useLiveSimulation } from '../lib/useLiveSimulation'
+import { canRetryBeforeQuestion } from '../lib/liveProtocol'
 import { fmtDur } from '../lib/store'
 import { faceSvg, askerIndex, withRank } from '../lib/panel'
 import MascotMark from '../components/MascotMark.vue'

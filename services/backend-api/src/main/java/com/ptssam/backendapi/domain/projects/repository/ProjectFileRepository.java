@@ -4,10 +4,13 @@ import com.ptssam.backendapi.domain.projects.dto.InspectedFile;
 import com.ptssam.backendapi.domain.projects.dto.ProjectFileListItem;
 import com.ptssam.backendapi.domain.projects.dto.ReservedProjectFile;
 import com.ptssam.backendapi.domain.projects.entity.ProjectFileType;
+import com.ptssam.backendapi.domain.projects.entity.ProjectStatus;
 import com.ptssam.backendapi.global.config.FileStoragePaths;
 import io.r2dbc.spi.Row;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -17,9 +20,11 @@ import java.util.Optional;
 public class ProjectFileRepository {
     private final DatabaseClient databaseClient;
     private final String storagePrefix;
+    private final ProjectRepository projects;
 
-    public ProjectFileRepository(DatabaseClient databaseClient, FileStoragePaths storagePaths) {
+    public ProjectFileRepository(DatabaseClient databaseClient, FileStoragePaths storagePaths, ProjectRepository projects) {
         this.databaseClient = databaseClient;
+        this.projects = projects;
         this.storagePrefix = storagePaths.prefix();
     }
 
@@ -105,20 +110,38 @@ public class ProjectFileRepository {
                 .one();
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Mono<ReservedProjectFile> reserve(long projectId, long userId, ProjectFileType type,
-                                         String name, InspectedFile file) {
-        // 단일 종류는 다른 내용의 두 번째 파일을 거절한다.
-        String conflictTarget = (type == ProjectFileType.RFP || type == ProjectFileType.ADDITIONAL)
-                ? "(project_id, file_type, content_sha256, file_extension) WHERE file_type IN ('RFP', 'ADDITIONAL')"
-                : "(project_id, file_type) WHERE file_type IN ('PROPOSAL', 'EXPECTED_QA')";
+                                             String name, InspectedFile file, Long retryFileId) {
+        // 대기했던 예약이 커밋된 뒤의 파일 수를 보려면 행 잠금과 조회는 별도 SQL이어야 한다.
+        return projects.lockOwnedStatus(projectId, userId)
+                .filter(ProjectStatus.UPLOADING::equals)
+                .flatMap(status -> retryFileId == null ? reserveUnderLock(projectId, type, name, file)
+                        : findRetryUnderLock(projectId, type, retryFileId, file));
+    }
+
+    private Mono<ReservedProjectFile> findRetryUnderLock(long projectId, ProjectFileType type,
+                                                         long retryFileId, InspectedFile file) {
         return databaseClient.sql("""
-                WITH candidate AS MATERIALIZED (
-                    SELECT p.id AS project_id, nextval(pg_get_serial_sequence('project_files', 'id')) AS file_id
-                    FROM projects p
-                    JOIN users u ON u.id = p.user_id AND u.deleted_at IS NULL
-                    WHERE p.id = :projectId AND p.user_id = :userId
-                      AND p.deleted_at IS NULL AND p.status = 'UPLOADING'
-                    FOR SHARE OF p, u
+                SELECT id, original_name, storage_key, status FROM project_files
+                WHERE id = :id AND project_id = :project AND file_type = CAST(:type AS project_file_type)
+                  AND deleted_at IS NULL AND content_sha256 = :sha AND file_extension = :extension
+                """).bind("id", retryFileId).bind("project", projectId).bind("type", type.name())
+                .bind("sha", file.sha256()).bind("extension", file.format().extension())
+                .map((row, metadata) -> mapReservedFile(row)).one();
+    }
+
+    private Mono<ReservedProjectFile> reserveUnderLock(long projectId, ProjectFileType type,
+                                                       String name, InspectedFile file) {
+        String conflictTarget = type == ProjectFileType.EXPECTED_QA
+                ? "(project_id, file_type) WHERE file_type = 'EXPECTED_QA'"
+                : "(project_id, file_type, content_sha256, file_extension) WHERE file_type IN ('RFP', 'PROPOSAL', 'ADDITIONAL')";
+        return databaseClient.sql("""
+                WITH candidate AS (
+                    SELECT CAST(:projectId AS bigint) AS project_id, nextval(pg_get_serial_sequence('project_files', 'id')) AS file_id
+                    FROM project_files
+                    WHERE project_id = :projectId AND file_type = CAST(:type AS project_file_type) AND deleted_at IS NULL
+                    HAVING count(*) < :fileLimit OR bool_or(content_sha256 = :sha256 AND file_extension = :extension)
                 )
                 INSERT INTO project_files
                     (id, project_id, file_type, original_name, storage_key, content_sha256,
@@ -137,7 +160,7 @@ public class ProjectFileRepository {
                 RETURNING id, original_name, storage_key, status
                 """.formatted(conflictTarget))
                 .bind("projectId", projectId)
-                .bind("userId", userId)
+                .bind("fileLimit", type == ProjectFileType.EXPECTED_QA ? 1 : 5)
                 .bind("type", type.name())
                 .bind("name", name)
                 .bind("prefix", storagePrefix)

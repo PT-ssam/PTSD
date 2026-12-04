@@ -87,6 +87,7 @@ class DocumentJobMultiRfpIntegrationTest {
         expected.add(storeFile("RFP", "first.pdf"));
         expected.add(storeFile("RFP", "second.pdf"));
         expected.add(storeFile("PROPOSAL", "proposal.pdf"));
+        expected.add(storeFile("PROPOSAL", "second-proposal.pdf"));
         if (includeQa) expected.add(storeFile("EXPECTED_QA", "qa.pdf"));
         for (int index = 0; index < additionalCount; index++) {
             expected.add(storeFile("ADDITIONAL", "extra-" + index + ".pdf"));
@@ -163,6 +164,7 @@ class DocumentJobMultiRfpIntegrationTest {
     void retriesFrozenDraftAfterLostResponse(boolean versionedStorage) {
         var rfp = storeFile("RFP", "rfp.pdf");
         storeFile("PROPOSAL", "proposal.pdf");
+        storeFile("PROPOSAL", "second-proposal.pdf");
         String rfpFileId = database.sql("SELECT id::text AS id FROM project_files WHERE storage_key=:key")
                 .bind("key", rfp.get("storageKey")).mapValue(String.class).one().block(TIMEOUT);
         String versionedRoot = "dev/2026.11.25/projects/%d/files/%s/11111111-1111-4111-8111-111111111111"
@@ -243,7 +245,7 @@ class DocumentJobMultiRfpIntegrationTest {
         } else {
             assertThat(body.has("submittedAt")).isFalse();
         }
-        assertThat(expectedFiles).hasSize(2);
+        assertThat(expectedFiles).hasSize(3);
         assertThat(body.path("files")).isEqualTo(mapper.valueToTree(expectedFiles));
         assertThat(body.path("options").path("requiredFields").size()).isEqualTo(5);
         assertThat(body.path("options").path("specialties")).isEqualTo(mapper.valueToTree(expectedSpecialties));

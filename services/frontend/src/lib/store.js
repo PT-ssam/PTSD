@@ -4,6 +4,7 @@ import { TEMPLATES } from './templates.js'
 import { defaultPanel, deduplicatePresetLibrary, affinityCodeOf, sameSetup, MODES, RANKS, OLD_RANK, subsOf } from './panel.js'
 import { legacyAvatarId, FACE_IDS } from './faces.js'
 import { canRetryFailure } from './failureDetail.js'
+import { restoredFile, applyUploadResult, rejectReservationRetry } from './files.js'
 import { LIVE } from './mode.js'
 import { clearPreparationHistory, livePreparation, rememberProgress } from './livePreparation.js'
 import { prepView } from './prepProgress.js'
@@ -731,20 +732,19 @@ export async function projectFiles(id) {
   const out = Object.fromEntries(Object.keys(FILE_TYPES).map((k) => [k, []]))
   for (const f of await projectApi.files(id)) {
     const k = KIND_OF[f.fileType]
-    if (k) out[k].push({ name: f.originalName, meta: fileMeta(f.originalName, f.fileSize), fileId: f.fileId, state: 'done' })
+    if (k) out[k].push(restoredFile(f))
   }
   return out
 }
-const fileMeta = (name, size) => `${(name.split('.').pop() || '').toUpperCase()} · ${size >= 1048576 ? `${(size / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(size / 1024))}KB`}`
 // 파일 하나 올리기: item.state 를 up → done | fail 로 바꿈 (실패하면 item.upErr 에 서버 문구)
-export async function uploadItem(id, kind, item) {
+export async function uploadItem(id, kind, item, rows) {
   item.state = 'up'
   item.upErr = null
   try {
-    const d = await projectApi.upload(id, FILE_TYPES[kind], item.file)
-    item.fileId = d.fileId
-    item.state = 'done'
+    const d = await projectApi.upload(id, FILE_TYPES[kind], item.file, item.fileId)
+    return applyUploadResult(rows, item, d)
   } catch (e) {
+    if (item.fileId != null && e.status === 409) return rejectReservationRetry(item)
     item.state = 'fail'
     item.upErr = uploadErrText(e)
   }
@@ -760,7 +760,7 @@ function uploadErrText(e) {
 export async function uploadPending(id, files) {
   // 실제로 고른 파일(file 이 있는 줄)만 올림. 서버에서 불러온 줄 · 빈 자리는 건너뜀
   const todo = Object.entries(files).flatMap(([k, list]) => list.filter((f) => f.file && f.state !== 'done').map((f) => [k, f]))
-  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(id, k, f)))
+  const ok = await Promise.all(todo.map(([k, f]) => uploadItem(id, k, f, files[k])))
   for (const k of Object.keys(files)) files[k] = files[k].filter((f, i, arr) => !f.fileId || arr.findIndex((g) => g.fileId === f.fileId) === i)
   return todo.filter((_, i) => !ok[i]).map(([, f]) => f)
 }

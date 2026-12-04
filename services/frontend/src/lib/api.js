@@ -142,10 +142,11 @@ export const projects = {
   // 보고서 근거의 원문 요소 + 앞뒤 한 요소씩 (fileId · elementId는 보고서 evidence 값 그대로)
   elementContext: (id, fileId, elementId) => request('GET', `/project/${id}/files/${encodeURIComponent(fileId)}/elements/${encodeURIComponent(elementId)}?context=1`),
   // 파일 하나씩. FormData 필드 이름은 file, Content-Type 은 브라우저가 정함(boundary)
-  upload(id, fileType, file) {
+  upload(id, fileType, file, retryFileId) {
     const form = new FormData()
     form.append('file', file)
-    return request('PUT', `/project/${id}/files/${fileType}`, { form })
+    const query = retryFileId == null ? '' : `?retryFileId=${encodeURIComponent(retryFileId)}`
+    return request('PUT', `/project/${id}/files/${fileType}${query}`, { form })
   },
   // 제안 삭제: 목록에서 숨기고 휴지통에 보관 (되돌리기 가능, 완전 삭제 API는 없음)
   remove: (id) => request('DELETE', `/project/${id}`),

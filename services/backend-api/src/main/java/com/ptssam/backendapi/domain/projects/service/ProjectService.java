@@ -121,7 +121,7 @@ public class ProjectService {
                 .atTime(LocalTime.NOON).atZone(PRESENTATION_ZONE).toOffsetDateTime();
     }
 
-    // RFP 1개 이상과 제안서 1개가 저장되면 분석을 요청할 수 있다.
+    // RFP와 제안서가 각각 1개 이상 저장되면 분석을 요청할 수 있다.
     // 예상 Q&A와 발표자료는 선택이지만, 등록 중인 파일은 모두 업로드가 끝나야 한다.
     // 프로젝트를 PROCESSING으로 바꾸고 PENDING 작업을 같은 트랜잭션에 저장한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)

@@ -221,7 +221,7 @@ def summary_evidence(excerpts: list) -> list[dict]:
         step = len(rest) / (budget - len(head))
         text = head + [rest[int(i * step)] for i in range(budget - len(head))]
     chosen = text + images[:15]
-    return [{'n': n, 'locator': item.locator, 'quote': item.quote[:DOC_SUMMARY_QUOTE_CHARS]}
+    return [{'n': n, 'file_id': item.file_id, 'locator': item.locator, 'quote': item.quote[:DOC_SUMMARY_QUOTE_CHARS]}
             for n, item in enumerate(chosen, 1)]
 
 

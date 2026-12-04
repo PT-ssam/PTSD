@@ -32,8 +32,10 @@ import sqlite3
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 import operator
 from typing import Annotated, Any, BinaryIO, TypedDict
@@ -364,12 +366,21 @@ def _store_upload(project_id: str, field: str, kind: str, filename: str, source:
     return {'file_id': file_id, 'kind': kind, 'filename': name, 'size': size, 'stored_path': str(path)}
 
 
-def _save_all(project_id: str, sources: dict[str, tuple[str, str, BinaryIO]]) -> list[dict]:
-    """sources: kind -> (field, filename, fileobj). All or nothing: on failure, written blobs are removed."""
+@dataclass
+class ProposalSource:
+    kind: str
+    field: str
+    filename: str
+    stream: BinaryIO
+    be_file_id: str | None = None
+
+
+def _save_all(project_id: str, sources: list[ProposalSource]) -> list[dict]:
     saved = []
     try:
-        for kind, (field, filename, source) in sources.items():
-            saved.append(_store_upload(project_id, field, kind, filename, source))
+        for source in sources:
+            item = _store_upload(project_id, source.field, source.kind, source.filename, source.stream)
+            saved.append({**item, 'be_file_id': source.be_file_id})
     except BaseException:
         for item in saved:
             Path(item['stored_path']).unlink(missing_ok=True)
@@ -419,9 +430,9 @@ def _cleanup_retired_evidence(project_id: str, keep_namespaces: list[str], previ
             logger.exception('could not remove previous evidence vectors %s / files %s', stale, retired)
 
 
-def _sources_from_uploads(uploads: dict[str, Any]) -> dict[str, tuple[str, str, BinaryIO]]:
-    return {kind: (field, uploads[field].filename, uploads[field].file)
-            for field, kind, _ in UPLOAD_FIELDS if _upload_present(uploads.get(field))}
+def _sources_from_uploads(uploads: dict[str, Any]) -> list[ProposalSource]:
+    return [ProposalSource(kind, field, uploads[field].filename, uploads[field].file)
+            for field, kind, _ in UPLOAD_FIELDS if _upload_present(uploads.get(field))]
 
 
 def _validate_title(title: str) -> str:
@@ -444,12 +455,13 @@ def _validate_date(value: str | None) -> str | None:
 
 
 def create_proposal(owner_id: str | None, title: str, presentation_date: str | None,
-                    sources: dict[str, tuple[str, str, BinaryIO]], be_scope: dict | None = None) -> str:
-    """Create a proposal from already-validated sources (kind -> (field, filename, fileobj)) and start analysis.
+                    sources: list[ProposalSource], be_scope: dict | None = None) -> str:
+    """Create a proposal from already-validated sources and start analysis.
     be_scope: BE 초안 작업이면 BE 원문 검색 범위 — 위원 에이전트가 근거를 BE 청크에서 가져온다(be_evidence)."""
     title = _validate_title(title)
     presentation_date = _validate_date(presentation_date)
-    missing = [kind for kind in REQUIRED_KINDS if kind not in sources]
+    kinds = {source.kind for source in sources}
+    missing = [kind for kind in REQUIRED_KINDS if kind not in kinds]
     if missing:
         raise ValueError(f'필수 파일이 없습니다: {", ".join(KIND_LABEL[kind] for kind in missing)}')
     token = _now()
@@ -987,15 +999,15 @@ class _AnalysisRun:
         self.done = 0
         self.previous: dict = {}
         self.files: dict = {}
-        self.kinds: list[str] = []
-        self.parsed: dict = {}
+        self.parsed: list[ParsedDocument] = []
+        self.excerpts_by_kind: dict[str, list[EvidenceExcerpt]] = {}
         self.qas: list = []
         self.qa_source = 'UPLOAD'           # 'UPLOAD' | 'GENERATED'
         self.generated_qas: list = []       # drafted items (with evidence refs) when qa_source == 'GENERATED'
         self.excerpts: list = []
         self.provider = self.store = self.generator = None
         self.doc_namespaces: list[str] = []     # one per ingested file, in UPLOAD_FIELDS order
-        self.ingest: dict[str, dict] = {}       # kind -> {file_id, namespace, evidence_count, *_reused}
+        self.ingest: dict[str, dict] = {}       # file id -> {kind, namespace, evidence_count, *_reused}
         self.rfp_evidence: list = []
         self.items: list = []
         self.judges: list = []
@@ -1045,32 +1057,36 @@ def _node_document_parse(state: AnalysisState) -> dict:
     if row is None or row['analysis_started_at'] != run.token:
         raise _Superseded()
     run.previous = _analysis(row)
-    run.files = {item['kind']: item for item in lab_store.list_project_files(project_id)}  # latest per kind
+    files = lab_store.list_project_files(project_id)
+    run.files = {item['kind']: item for item in files}  # 단일 파일 ID를 기대하는 이전 분석 메타데이터용
+    files = [item for _, kind, _ in UPLOAD_FIELDS for item in files if item['kind'] == kind
+             and (item.get('be_file_id') or item == run.files[kind])]
     missing = [KIND_LABEL[kind] for kind in REQUIRED_KINDS if kind not in run.files]
     if missing:
         raise AnalysisError(f'분석에 필요한 파일이 없습니다: {", ".join(missing)}. 파일을 다시 올려 주세요.')
-    run.kinds = [kind for _, kind, _ in UPLOAD_FIELDS if kind in run.files]
     progress.set('문서 읽기', 1)
-    for index, kind in enumerate(run.kinds, 1):
-        item = run.files[kind]
+    for index, item in enumerate(files, 1):
+        kind = item['kind']
         try:
-            run.parsed[kind], reused = parse_file(item)
+            parsed, reused = parse_file(item)
         except FileNotFoundError as exc:
             raise AnalysisError(f'{KIND_LABEL[kind]} 파일을 찾을 수 없습니다. 파일을 다시 올려 주세요.') from exc
         except (ValueError, UnicodeError) as exc:
             raise AnalysisError(f'{KIND_LABEL[kind]} 파일({item["filename"]})을 읽지 못했습니다. '
                                 f'{_korean_parse_error(exc)}') from exc
-        run.ingest[kind] = {'file_id': item['id'], 'parse_reused': reused}
-        lab_store.set_project_file_pages(item['id'], run.parsed[kind].page_count)
+        run.parsed.append(parsed)
+        run.excerpts_by_kind.setdefault(kind, []).extend(parsed.excerpts)
+        run.ingest[item['id']] = {'kind': kind, 'file_id': item['id'], 'parse_reused': reused}
+        lab_store.set_project_file_pages(item['id'], parsed.page_count)
         if run.pipeline == 'agents':
             run.raw_units += store_raw_units(project_id, item)
-            run.image_excerpts += sum(1 for e in run.parsed[kind].excerpts if ':image:' in e.locator
+            run.image_excerpts += sum(1 for e in parsed.excerpts if ':image:' in e.locator
                                       or e.locator.startswith('image:'))
-        progress.set('문서 읽기', 15 * index / len(run.kinds))
-    if 'EXPECTED_QA' not in run.parsed:
+        progress.set('문서 읽기', 15 * index / len(files))
+    if 'EXPECTED_QA' not in run.excerpts_by_kind:
         run.qa_source = 'GENERATED'      # drafted later by expected_qa_generation (needs the evidence index)
         return {}
-    parsed_qas = parse_qas('\n'.join(excerpt.quote for excerpt in run.parsed['EXPECTED_QA'].excerpts))
+    parsed_qas = parse_qas('\n'.join(excerpt.quote for excerpt in run.excerpts_by_kind['EXPECTED_QA']))
     if not parsed_qas:
         raise ExpectedQAFormatError()
     run.qas, duplicates, dropped = limit_expected_qas(parsed_qas, max_expected_qa())
@@ -1117,12 +1133,11 @@ def _node_evidence_index(state: AnalysisState) -> dict:
     run = _run_for(state)
     project_id, progress = run.project_id, run.progress
     progress.set('근거 색인', 15)
-    run.excerpts = [excerpt for kind in run.kinds for excerpt in run.parsed[kind].excerpts]
+    run.excerpts = [excerpt for parsed in run.parsed for excerpt in parsed.excerpts]
     provider = run.provider = configured_embedding_provider()
     total, done = len(run.excerpts), 0
     stores = []
-    for kind in run.kinds:
-        parsed = run.parsed[kind]
+    for parsed in run.parsed:
 
         def on_batch(count, _size, offset=done):
             progress.set('근거 색인', 15 + 14 * (offset + count) / total)
@@ -1130,7 +1145,7 @@ def _node_evidence_index(state: AnalysisState) -> dict:
         done += len(parsed.excerpts)
         stores.append(store)
         run.doc_namespaces.append(namespace)
-        run.ingest[kind].update(namespace=namespace, evidence_count=len(parsed.excerpts), index_reused=reused)
+        run.ingest[parsed.file_id].update(namespace=namespace, evidence_count=len(parsed.excerpts), index_reused=reused)
     run.store = stores[0] if len(stores) == 1 else CompositeVectorStore(stores)
     progress.set('근거 색인', 30)
     return {}
@@ -1140,7 +1155,7 @@ def _node_evaluation_items(state: AnalysisState) -> dict:
     run = _run_for(state)
     run.progress.set('평가 항목 추출', 30)
     run.generator_for_alignment()
-    run.rfp_evidence = _rfp_evaluation_evidence(list(run.parsed['RFP'].excerpts), run.store, run.provider)
+    run.rfp_evidence = _rfp_evaluation_evidence(run.excerpts_by_kind['RFP'], run.store, run.provider)
     try:
         run.items = run.generator.extract_evaluation_items(evidence=run.rfp_evidence).data['evaluation_items']
         if not run.items:
@@ -1165,7 +1180,7 @@ def _node_rfp_requirements(state: AnalysisState) -> dict:
     started = time.perf_counter()
     set_log_fields(purpose='rfp_requirements')
     try:
-        candidates = alignment_rules.requirement_candidates(list(run.parsed['RFP'].excerpts), run.store, run.provider)
+        candidates = alignment_rules.requirement_candidates(run.excerpts_by_kind['RFP'], run.store, run.provider)
         groups = 1 if len(candidates) <= 12 else min(3, -(-len(candidates) // 12))
         size = -(-len(candidates) // groups) if candidates else 0
         chunks = [candidates[i:i + size] for i in range(0, len(candidates), size)] if size else []
@@ -1264,7 +1279,7 @@ def generated_expected_qa_count() -> int:
 
 def _expected_qa_evidence(run: '_AnalysisRun') -> list[EvidenceExcerpt]:
     """RFP evaluation evidence plus PROPOSAL passages retrieved per evaluation item (or the opening passages)."""
-    proposal = list(run.parsed['PROPOSAL'].excerpts)
+    proposal = run.excerpts_by_kind['PROPOSAL']
     chosen: list[EvidenceExcerpt] = []
     if run.items:
         per_item = max(2, EXPECTED_QA_PROPOSAL_EVIDENCE // len(run.items))
@@ -1279,7 +1294,7 @@ def _expected_qa_evidence(run: '_AnalysisRun') -> list[EvidenceExcerpt]:
             break
         if excerpt not in chosen:
             chosen.append(excerpt)
-    rfp = list(run.rfp_evidence) or list(run.parsed['RFP'].excerpts)[:MAX_RFP_EVALUATION_EVIDENCE]
+    rfp = list(run.rfp_evidence) or run.excerpts_by_kind['RFP'][:MAX_RFP_EVALUATION_EVIDENCE]
     return rfp + chosen[:EXPECTED_QA_PROPOSAL_EVIDENCE]
 
 
@@ -1493,7 +1508,7 @@ def _node_finalize(state: AnalysisState) -> dict:
     progress.timings[progress.stage] = round(time.perf_counter() - progress._stage_started, 2)
     analysis = {
         'doc_namespace': run.doc_namespaces,     # per-file namespaces (a single string before phase 2)
-        'ingest': [{'kind': kind, **run.ingest[kind]} for kind in run.kinds],
+        'ingest': list(run.ingest.values()),
         'file_ids': {kind: run.files[kind]['id'] if kind in run.files else None for _, kind, _ in UPLOAD_FIELDS},
         'evaluation_items': [{'key': item['key'], 'name': item['name'], 'points': item['points'],
                               'judge_key': run.judge_of.get(item['key']), 'evidence_refs': item['evidence_refs']}
@@ -1548,8 +1563,8 @@ def _node_finalize(state: AnalysisState) -> dict:
 def _build_term_dictionary(run: '_AnalysisRun') -> None:
     """용어 사전: 이번 분석이 읽은 RFP · 제안서 · 예상 Q&A 원문에서 정규식 + 빈도로 뽑는다. 실패해도 분석은 성공으로 둔다."""
     try:
-        texts = [excerpt.quote for kind in ('RFP', 'PROPOSAL', 'EXPECTED_QA') if kind in run.parsed
-                 for excerpt in run.parsed[kind].excerpts]
+        texts = [excerpt.quote for kind in ('RFP', 'PROPOSAL', 'EXPECTED_QA') if kind in run.excerpts_by_kind
+                 for excerpt in run.excerpts_by_kind[kind]]
         count = term_dictionary.build_from_texts(run.project_id, texts)
         logger.info('proposal %s: term dictionary rebuilt with %d auto terms', run.project_id, count)
     except Exception:
@@ -1593,8 +1608,13 @@ def _node_doc_summaries(state: AnalysisState) -> dict:
     def one(kind):
         set_log_fields(purpose=f'{kind.lower()}_summary')
         try:
-            summary, model = agents.summarize_document(gateway, kind, list(run.parsed[kind].excerpts))
-            doc_store.save_summary(run.project_id, kind, run.files[kind]['id'], summary, model)
+            # 요약의 제한된 발췌 예산에도 각 원본의 첫 문단이 들어가도록 순환 배치한다.
+            documents = [doc for doc in run.parsed if doc.source_type == kind]
+            excerpts = [item for group in zip_longest(*(doc.excerpts for doc in documents)) for item in group if item is not None]
+            summary, model = agents.summarize_document(gateway, kind, excerpts)
+            file_ids = [doc.file_id for doc in documents]
+            summary = {**summary, 'source_file_ids': file_ids}
+            doc_store.save_summary(run.project_id, kind, file_ids[0] if len(file_ids) == 1 else None, summary, model)
             return kind, summary
         except (GatewayConfigurationError, _Superseded):
             raise
@@ -1605,7 +1625,7 @@ def _node_doc_summaries(state: AnalysisState) -> dict:
 
     from concurrent.futures import ThreadPoolExecutor
     from .ai_log import bind
-    kinds = [kind for kind in ('RFP', 'PROPOSAL') if kind in run.parsed]
+    kinds = [kind for kind in ('RFP', 'PROPOSAL') if kind in run.excerpts_by_kind]
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix=f'sum-{run.project_id[:8]}') as pool:
         for kind, summary in pool.map(bind(one), kinds):
             if summary:
@@ -2032,7 +2052,8 @@ def _patch(project_id: str, form) -> Any:
     if fields:
         lab_store.update_proposal(project_id, **fields)
     if sources:
-        old = [item for item in lab_store.list_project_files(project_id) if item['kind'] in sources]
+        replaced = {source.kind for source in sources}
+        old = [item for item in lab_store.list_project_files(project_id) if item['kind'] in replaced]
         try:
             _save_all(project_id, sources)
         except _UploadRejected as exc:
