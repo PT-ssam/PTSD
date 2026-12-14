@@ -1,0 +1,14 @@
+@font-face{font-family:P;font-weight:500;src:url(fonts/Pretendard-Medium.woff2)}
+@font-face{font-family:P;font-weight:600;src:url(fonts/Pretendard-SemiBold.woff2)}
+@font-face{font-family:P;font-weight:700;src:url(fonts/Pretendard-Bold.woff2)}
+@font-face{font-family:P;font-weight:800;src:url(fonts/Pretendard-ExtraBold.woff2)}
+@font-face{font-family:P;font-weight:900;src:url(fonts/Pretendard-Black.woff2)}
+*{box-sizing:border-box;margin:0}
+html,body{background:transparent}
+body{font-family:P,"Malgun Gothic",sans-serif;color:#fff;letter-spacing:-.01em}
+.card{position:relative;overflow:hidden;border-radius:24px;
+  background:
+    radial-gradient(60% 70% at 8% 0%,rgba(80,56,190,.75),transparent 70%),
+    radial-gradient(45% 60% at 100% 100%,rgba(98,52,230,.85),transparent 70%),
+    #15112e}
+.chip{display:inline-flex;align-items:center;border-radius:999px;font-weight:700}

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>PTSD 배너</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.card{width:1280px;height:420px;padding:0 0 0 345px;display:flex;flex-direction:column;justify-content:center}
+.q{position:absolute;font-weight:900;color:#6b5fae;opacity:.55;line-height:1}
+.mascot{position:absolute;left:78px;top:100px;width:220px;height:230px;filter:drop-shadow(0 0 60px rgba(150,120,255,.35))}
+h1{font-size:110px;font-weight:900;line-height:1;letter-spacing:-.02em;margin-bottom:34px;
+  background:linear-gradient(180deg,#fff 30%,#ddd5ff);-webkit-background-clip:text;color:transparent}
+.full{font-size:21px;font-weight:700;color:#a998f5;margin-bottom:30px}
+.full b{color:#fff;font-weight:800}
+.tag{font-size:31px;font-weight:700;margin-bottom:30px}
+.chips{display:flex;gap:11px}
+.chip{height:40px;padding:0 18px;font-size:17px;background:rgba(255,255,255,.08);border:1px solid rgba(190,170,255,.35)}
+</style></head><body>
+<div class="card">
+  <span class="q" style="left:230px;top:52px;font-size:52px">?</span>
+  <span class="q" style="left:58px;top:305px;font-size:42px">?</span>
+  <span class="q" style="left:1162px;top:62px;font-size:72px">?</span>
+  <span class="q" style="left:1050px;top:338px;font-size:44px">?</span>
+
+  <!-- 마스코트: services/frontend/src/components/MascotMark.vue 의 glass 입체 버전 -->
+  <svg class="mascot" viewBox="24 0 128 140">
+    <defs><radialGradient id="g" cx="35%" cy="25%" r="85%"><stop offset="0" stop-color="#fff"/><stop offset=".55" stop-color="#ece6ff"/><stop offset="1" stop-color="#c3b2ff"/></radialGradient></defs>
+    <path d="M78 26 Q74 10 84 6 Q82 14 86 24 Q90 4 104 6 Q96 12 96 26Z" fill="#c9b8ff" stroke="#c9b8ff" stroke-width="3" stroke-linejoin="round"/>
+    <rect x="28" y="20" width="120" height="112" rx="34" fill="url(#g)" stroke="#b9a3ff" stroke-width="2"/>
+    <path d="M50 40 Q66 26 92 26" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".9"/>
+    <path d="M60 129 L88 101 L116 129Z" fill="#fff" stroke="#fff" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M54 129 L70 104 L85 129Z" fill="#1f1a3a" stroke="#1f1a3a" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M122 129 L106 104 L91 129Z" fill="#1f1a3a" stroke="#1f1a3a" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M88 107 L85 112 L88 126 L91 112Z" fill="#2fc690" stroke="#2fc690" stroke-width="5" stroke-linejoin="round"/>
+    <rect x="67" y="58" width="9" height="16" rx="4.5" fill="#3a1fa6"/><rect x="100" y="58" width="9" height="16" rx="4.5" fill="#3a1fa6"/>
+    <path d="M82 86 H94" stroke="#3a1fa6" stroke-width="3.5" stroke-linecap="round" opacity=".45"/>
+  </svg>
+
+  <h1>PTSD</h1>
+  <div class="full"><b>P</b>resentation <b>T</b>raining <b>S</b>imulation &amp; <b>D</b>ebriefing</div>
+  <div class="tag">제안 발표 질의응답, 심사장처럼 미리 연습합니다</div>
+  <div class="chips"><span class="chip">AI 심사위원 5인</span><span class="chip">음성 질의응답</span><span class="chip">꼬리질문 · 끼어들기</span><span class="chip">원문 근거 피드백</span></div>
+</div>
+</body></html>
