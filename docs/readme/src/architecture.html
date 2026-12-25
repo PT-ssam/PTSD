@@ -19,7 +19,7 @@ h1{position:absolute;left:56px;top:38px;font-size:46px;font-weight:800}
 svg{position:absolute;inset:0;width:1600px;height:1060px}
 </style></head><body>
 <div class="card">
-  <h1>PT쌤 서버 아키텍처</h1>
+  <h1>PTSD 서버 아키텍처</h1>
   <div class="sub">문서 분석과 실시간 질의응답은 백엔드를 통해 연결된다.</div>
   <div class="zone" style="left:324px;top:170px;width:912px;height:570px"><b><img src="icons/eks.svg">Amazon EKS</b></div>
   <div class="zone" style="left:72px;top:912px;width:1457px;height:108px"><b style="top:37px">배포</b></div>
@@ -42,6 +42,8 @@ svg{position:absolute;inset:0;width:1600px;height:1060px}
       <path d="M1189 390H1292V487H1322"/>
       <path d="M1189 413H1266V632H1322"/>
       <path d="M1203 665H1322"/>
+      <path d="M1203 625H1246V527H1322"/>
+      <path d="M1140 601V480H784V432"/>
       <path d="M495 966H556"/><path d="M825 966H886"/><path d="M1128 966H1189"/>
     </g>
   </svg>
@@ -51,8 +53,8 @@ svg{position:absolute;inset:0;width:1600px;height:1060px}
   <div class="b" style="left:630px;top:242px;width:198px;height:80px"><h2><img src="icons/vue.svg">Frontend</h2><p>Nginx · 정적 파일</p></div>
   <div class="b" style="left:630px;top:350px;width:198px;height:80px"><h2><img src="icons/spring.svg">BE · WebFlux</h2><p>인증·상태·WS 중계</p></div>
   <div class="b" style="left:968px;top:350px;width:220px;height:80px"><h2><img src="icons/fastapi.svg">AI API · FastAPI</h2><p>LangGraph · 음성 WS</p></div>
-  <div class="b hi" style="left:624px;top:599px;width:256px;height:104px"><h2><img src="icons/redis.svg">Redis</h2><p>BE · 리프레시 토큰·티켓<br>AI · Celery 큐·상태</p></div>
-  <div class="b" style="left:990px;top:603px;width:212px;height:80px"><h2><img src="icons/worker.svg">Celery Worker</h2><p>파싱·청킹·임베딩</p></div>
+  <div class="b hi" style="left:624px;top:599px;width:256px;height:104px"><h2><img src="icons/redis.svg">Redis</h2><p>BE · 토큰·티켓·알림<br>AI · Celery 큐·상태</p></div>
+  <div class="b" style="left:990px;top:603px;width:212px;height:80px"><h2><img src="icons/worker.svg">Celery Worker</h2><p>파싱·그림 분석·임베딩</p></div>
   <div class="b" style="left:72px;top:575px;width:222px;height:80px"><h2><img src="icons/postgresql.svg">PostgreSQL</h2><p>Amazon RDS · pgvector</p></div>
   <div class="b" style="left:72px;top:775px;width:202px;height:80px"><h2><img src="icons/s3.svg">Amazon S3</h2><p>원본 · 분석 산출물</p></div>
   <div class="b" style="left:1324px;top:262px;width:205px;height:104px"><h2>Amazon EFS</h2><p>음성 모델 마운트<br>읽기 전용</p></div>
@@ -66,6 +68,7 @@ svg{position:absolute;inset:0;width:1600px;height:1060px}
   <span class="l" style="left:500px;top:478px">R2DBC</span>
   <span class="l" style="left:540px;top:514px">원본 저장</span>
   <span class="l" style="left:726px;top:555px">토큰·티켓</span>
+  <span class="l" style="left:905px;top:480px">완료 콜백</span>
   <span class="l" style="left:937px;top:530px">작업 발행</span>
   <span class="l" style="left:935px;top:624px">작업 소비</span>
   <span class="l w" style="left:730px;top:868px">산출물 읽기·쓰기</span>
