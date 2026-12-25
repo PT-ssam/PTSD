@@ -137,7 +137,7 @@ curl http://127.0.0.1:8000/health
 
 ## 4. 배포
 
-`main`에 `services/ai-server/**` 변경이 병합되면 `.github/workflows/deploy-ai-server.yaml`이 이미지를 빌드해 ECR 에 올리고 EKS 에 적용합니다. 매니페스트는 `deploy/base/ai-server`(AI 서버·파일 워커), 환경별 설정은 `deploy/overlays/dev/ai-server/ai-server.env`입니다. 비밀값(API 키·토큰)은 쿠버네티스 Secret 으로 넣고 저장소에는 두지 않습니다.
+현재 배포는 종료됐습니다. 운영할 때는 GitHub Actions가 이미지를 빌드해 ECR 에 올리고 EKS 에 적용했습니다. 매니페스트는 `deploy/base/ai-server`(AI 서버·파일 워커), 환경별 설정은 `deploy/overlays/dev/ai-server/ai-server.env`입니다. 비밀값(API 키·토큰)은 쿠버네티스 Secret 으로 넣고 저장소에는 두지 않습니다.
 
 ## 5. 주요 환경변수
 

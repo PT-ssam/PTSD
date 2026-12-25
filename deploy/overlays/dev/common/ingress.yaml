@@ -4,8 +4,8 @@ kind: Ingress
 metadata:
   name: web
   annotations:
-    # 클러스터 정책: 값 그대로 필수. 서비스는 캠퍼스 네트워크에서만 열린다
-    nginx.ingress.kubernetes.io/whitelist-source-range: "110.10.153.80/28,175.114.173.160/28"
+    # 허용할 네트워크 대역. 아래 값과 도메인은 문서용 예시이므로 실제 값으로 바꾼다
+    nginx.ingress.kubernetes.io/whitelist-source-range: "203.0.113.0/28,198.51.100.0/28"
     # WebSocket(/api/ws/...) 연결이 60초 만에 끊기지 않도록 시간 제한을 늘린다
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
@@ -16,10 +16,10 @@ metadata:
 spec:
   ingressClassName: nginx
   tls:
-    - hosts: [u1-6.skala-us.com]
-      secretName: team-tls # 강사 제공 인증서 (자동 갱신)
+    - hosts: [ptsd.example.com]
+      secretName: team-tls # 클러스터 관리자 제공 인증서 (자동 갱신)
   rules:
-    - host: u1-6.skala-us.com
+    - host: ptsd.example.com
       http:
         paths:
           - path: /api
@@ -34,15 +34,15 @@ kind: Ingress
 metadata:
   name: web-front
   annotations:
-    # 클러스터 정책: 값 그대로 필수. 서비스는 캠퍼스 네트워크에서만 열린다
-    nginx.ingress.kubernetes.io/whitelist-source-range: "110.10.153.80/28,175.114.173.160/28"
+    # 허용할 네트워크 대역. 아래 값과 도메인은 문서용 예시이므로 실제 값으로 바꾼다
+    nginx.ingress.kubernetes.io/whitelist-source-range: "203.0.113.0/28,198.51.100.0/28"
 spec:
   ingressClassName: nginx
   tls:
-    - hosts: [u1-6.skala-us.com]
-      secretName: team-tls # 강사 제공 인증서 (자동 갱신)
+    - hosts: [ptsd.example.com]
+      secretName: team-tls # 클러스터 관리자 제공 인증서 (자동 갱신)
   rules:
-    - host: u1-6.skala-us.com
+    - host: ptsd.example.com
       http:
         paths:
           - path: /
