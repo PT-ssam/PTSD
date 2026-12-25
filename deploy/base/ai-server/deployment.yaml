@@ -36,7 +36,7 @@ spec:
           env:
             - name: PTSSAM_S3_BUCKET
               valueFrom:
-                configMapKeyRef: { name: s3-config, key: S3_BUCKET } # 강사 제공 ConfigMap
+                configMapKeyRef: { name: s3-config, key: S3_BUCKET } # 클러스터 관리자 제공 ConfigMap
             - name: PTSSAM_S3_REGION
               valueFrom:
                 configMapKeyRef: { name: s3-config, key: AWS_REGION }

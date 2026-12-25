@@ -18,14 +18,13 @@ const RETIRED_FIELD_DATA_IDS = new Set(['fd1', 'fd2'])
 const DATA_VER = 46 // 46: 기록이 아주 많은 예시(◇◇원 연습 40 · 실전 12, 심사위원 10인) · 현장데이터 예시 3건(12/2) · 45: 45: 분석 실패 예시 제안 추가(12/1) · 44: 44: 분야 이름 변경(12/1: 사업 · 기술 · 수행 · 재무 · 운영) — 예전 저장분을 새 예시로 // 5: 공유용 - 심사위원 구성 기록 · 준비 중인 질문 없이 시작
 
 // 미리 만들어 둔 데모 계정 (회원가입 없이 바로 로그인). 실제 서비스에서는 관리자가 서버에서 발급합니다.
-// 계정 목록과 비밀번호는 ptsd-web/데모계정.md 에도 적어 두었습니다.
-// 배포(dev) · 로컬 같은 계정으로 통일 (2026-11-18). 비밀번호는 모두 같음
+// 목업 모드(npm run dev:mock) 전용입니다. 목록은 services/frontend/데모계정.md 에도 있습니다. 비밀번호는 모두 같음
 const DEMO_PW = 'Test1234!'
 export const DEMO_USERS = [
-  { email: 'admin1@ptsd.demo', password: DEMO_PW, name: '김한솔', dept: '시스템 운영', title: '관리자', role: 'admin' },
-  { email: 'user1@ptsd.demo', password: DEMO_PW, name: '이성환', dept: '공공사업본부', title: 'PM', role: 'user' },
-  { email: 'user2@ptsd.demo', password: DEMO_PW, name: '박준형', dept: '금융사업본부', title: 'PL', role: 'user' },
-  { email: 'user3@ptsd.demo', password: DEMO_PW, name: '원종현', dept: '제조사업본부', title: '차장', role: 'user' },
+  { email: 'admin1@ptsd.demo', password: DEMO_PW, name: '김관리', dept: '시스템 운영', title: '관리자', role: 'admin' },
+  { email: 'user1@ptsd.demo', password: DEMO_PW, name: '이제안', dept: '공공사업본부', title: 'PM', role: 'user' },
+  { email: 'user2@ptsd.demo', password: DEMO_PW, name: '박금융', dept: '금융사업본부', title: 'PL', role: 'user' },
+  { email: 'user3@ptsd.demo', password: DEMO_PW, name: '최제조', dept: '제조사업본부', title: '차장', role: 'user' },
 ]
 // 예전 데모 계정: 저장된 상태에 남아 있으면 지웁니다
 const OLD_DEMO = ['user4@ptsd.demo', 'user5@ptsd.demo', 'admin@ptsd.demo', 'pm1@ptsd.demo', 'pm2@ptsd.demo', 'pm3@ptsd.demo', 'pm4@ptsd.demo']
@@ -951,15 +950,15 @@ function seat(key, sub, rank, stance, avatarId) { return { key, sub, rank, stanc
 function seedLibrary() {
   const day = (n) => Date.now() - n * DAY
   return [
-    { id: 'L1', name: '조달청 표준 평가위원 5인', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'admin1@ptsd.demo', ownerName: '김한솔', at: day(20),
+    { id: 'L1', name: '조달청 표준 평가위원 5인', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'admin1@ptsd.demo', ownerName: '김관리', at: day(20),
       panel: [seat('재무', '사업비 산정', '임원', '중립', 'm2'), seat('기술', '아키텍처', '대학교수', '중립', 'm1'), seat('수행', '정보보호 관리', '팀장', '공격', 'f1'), seat('사업', '정책 · 제도', '대학교수', '중립', 'f2'), seat('운영', '유지보수', '실무진', '우호', 'm4')] },
-    { id: 'L2', name: '금융권 보안 깐깐 구성', projectName: '◎◎은행 차세대 뱅킹', ownerEmail: 'user2@ptsd.demo', ownerName: '박준형', at: day(9),
+    { id: 'L2', name: '금융권 보안 깐깐 구성', projectName: '◎◎은행 차세대 뱅킹', ownerEmail: 'user2@ptsd.demo', ownerName: '박금융', at: day(9),
       panel: [seat('수행', '개인정보', '임원', '공격', 'f3'), seat('수행', '인증 · 접근통제', '팀장', '공격', 'm5'), seat('기술', '데이터', '실무진', '중립', 'm3'), seat('재무', '원가 · 예산', '팀장', '중립', 'f4'), seat('운영', '장애 대응', '실무진', '중립', 'm6')] },
-    { id: 'L3', name: '공공 SI 기술 중심', projectName: '△△시 스마트시티 통합관제', ownerEmail: 'user1@ptsd.demo', ownerName: '이성환', at: day(5),
+    { id: 'L3', name: '공공 SI 기술 중심', projectName: '△△시 스마트시티 통합관제', ownerEmail: 'user1@ptsd.demo', ownerName: '이제안', at: day(5),
       panel: [seat('기술', '아키텍처', '실무진', '공격', 'm7'), seat('기술', '소프트웨어 개발', '팀장', '중립', 'f5'), seat('수행', '네트워크 보안', '실무진', '중립', 'm8'), seat('사업', '업무 프로세스', '대학교수', '우호', 'f6'), seat('운영', '교육 · 이관', '팀장', '중립', 'f7')] },
-    { id: 'L4', name: '공공 예산 심사 대비', projectName: '◇◇원 클라우드 전환', ownerEmail: 'admin1@ptsd.demo', ownerName: '김한솔', at: day(3),
+    { id: 'L4', name: '공공 예산 심사 대비', projectName: '◇◇원 클라우드 전환', ownerEmail: 'admin1@ptsd.demo', ownerName: '김관리', at: day(3),
       panel: [seat('재무', '사업비 산정', '임원', '공격', 'm2'), seat('재무', '투자 효과', '팀장', '중립', 'f8'), seat('사업', '현장 적용', '실무진', '우호', 'f2'), seat('기술', 'AI · 분석', '대학교수', '중립', 'm1'), seat('운영', '서비스 운영', '실무진', '중립', 'm4')] },
-    { id: 'L5', name: '내 리허설용 (공격 위주)', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'user1@ptsd.demo', ownerName: '이성환', at: day(1),
+    { id: 'L5', name: '내 리허설용 (공격 위주)', projectName: '○○공단 차세대 데이터 플랫폼', ownerEmail: 'user1@ptsd.demo', ownerName: '이제안', at: day(1),
       panel: [seat('기술', '품질 · 테스트', '팀장', '공격', 'm3'), seat('수행', '개인정보', '실무진', '공격', 'f1'), seat('재무', '원가 · 예산', '임원', '공격', 'm6'), seat('사업', '정책 · 제도', '대학교수', '공격', 'f4'), seat('운영', '장애 대응', '팀장', '공격', 'm8')] },
   ]
 }

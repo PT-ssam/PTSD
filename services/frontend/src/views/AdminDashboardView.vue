@@ -137,7 +137,7 @@ function sample() {
   projects.value = [
     { id: 106, title: '□□청 민원 AI 상담', ownerName: '이서연', ownerEmail: 'user1@ptsd.demo', status: 'PROCESSING', fileCount: 5, sessionCount: 0, updatedAt: t(0.3) },
     { id: 105, title: '☆☆도 교통 빅데이터', ownerName: '박지훈', ownerEmail: 'user2@ptsd.demo', status: 'FAILED', fileCount: 3, sessionCount: 0, updatedAt: t(2) },
-    { id: 101, title: '○○공단 차세대 데이터 플랫폼', ownerName: '김한솔', ownerEmail: 'admin1@ptsd.demo', status: 'READY', fileCount: 4, sessionCount: 21, updatedAt: t(5) },
+    { id: 101, title: '○○공단 차세대 데이터 플랫폼', ownerName: '김관리', ownerEmail: 'admin1@ptsd.demo', status: 'READY', fileCount: 4, sessionCount: 21, updatedAt: t(5) },
     { id: 104, title: '▽▽공사 시설 관리', ownerName: '최민준', ownerEmail: 'user3@ptsd.demo', status: 'FAILED', fileCount: 2, sessionCount: 0, updatedAt: t(26) },
     { id: 102, title: '△△시 스마트시티 통합관제', ownerName: '이서연', ownerEmail: 'user1@ptsd.demo', status: 'READY', fileCount: 3, sessionCount: 12, updatedAt: t(30) },
     { id: 103, title: '◇◇원 클라우드 전환', ownerName: '박지훈', ownerEmail: 'user2@ptsd.demo', status: 'READY', fileCount: 3, sessionCount: 8, updatedAt: t(52) },

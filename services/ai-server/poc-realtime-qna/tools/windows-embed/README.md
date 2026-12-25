@@ -1,6 +1,6 @@
 # 윈도우 PC에서 BGE-M3 임베딩 서버 띄우기
 
-서버 파드의 메모리를 아끼려고 BGE-M3 임베딩만 윈도우 노트북(GPU)에서 돌리고, u1-6 서비스가 부른다.
+서버 파드의 메모리를 아끼려고 BGE-M3 임베딩만 윈도우 노트북(GPU)에서 돌리고, ptsd 서비스가 부른다.
 LLM(Bedrock/OpenAI)과 받아쓰기(whisper)는 계속 서버에서 돈다. **인터넷에는 아무것도 열지 않는다.**
 
 ```
@@ -33,12 +33,12 @@ ptssam-web 파드 ─ web 컨테이너 ──HTTP 프록시 127.0.0.1:1056──
 2. 맥 터미널(이 대화창 말고 별도 창)에서 키를 시크릿으로 넣는다. 키는 화면에 안 보인다.
    ```bash
    read -rs "TSKEY?Tailscale auth key: "; echo
-   kubectl --context u1-6 -n u1-6 create secret generic ptssam-tailscale --from-literal=TS_AUTHKEY="$TSKEY"
+   kubectl --context ptsd -n ptsd create secret generic ptssam-tailscale --from-literal=TS_AUTHKEY="$TSKEY"
    unset TSKEY
    ```
 3. 서버 시크릿의 프록시 설정(키 이름만 바뀌고 값은 고정):
    ```bash
-   kubectl --context u1-6 -n u1-6 patch secret ptssam-env --type merge -p '{"stringData":{"PTSSAM_EMBED_PROXY":"http://127.0.0.1:1056"}}'
+   kubectl --context ptsd -n ptsd patch secret ptssam-env --type merge -p '{"stringData":{"PTSSAM_EMBED_PROXY":"http://127.0.0.1:1056"}}'
    ```
    `PTSSAM_EMBED_URL`/`PTSSAM_EMBED_TOKEN` 은 그대로(주소가 Funnel 때와 같은 `https://<기기>.<tailnet>.ts.net`).
 
