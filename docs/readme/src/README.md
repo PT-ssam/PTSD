@@ -5,8 +5,9 @@
 | 파일 | 만드는 이미지 | 크기 |
 | --- | --- | --- |
 | `banner.html` | `banner.png` | 1280×420 (2배로 저장) |
-| `architecture.html` | `architecture.png` | 1280×600 (2배로 저장) |
+| `architecture.html` | `architecture.png` | 1600×1060 (2배로 저장) |
 
+- 로고는 `icons/`에 있습니다.
 - 글꼴은 `fonts/`의 Pretendard를 씁니다. 인터넷 없이도 같은 모양으로 나옵니다.
 - 마스코트는 `services/frontend/src/components/MascotMark.vue`의 밝은 입체 버전을 옮겨 왔습니다.
 

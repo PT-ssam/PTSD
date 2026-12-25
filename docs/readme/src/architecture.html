@@ -1,40 +1,78 @@
 <!DOCTYPE html>
-<html lang="ko"><head><meta charset="utf-8"><title>PTSD 시스템 구성</title>
+<html lang="ko"><head><meta charset="utf-8"><title>PTSD 서버 아키텍처</title>
 <link rel="stylesheet" href="common.css">
 <style>
-.card{width:1280px;height:600px;padding:46px 56px}
-h1{font-size:32px;font-weight:800;margin-bottom:14px}
-.sub{font-size:18px;font-weight:700;color:#a998f5}
-.box{position:absolute;border:1px solid rgba(190,170,255,.3);border-radius:22px;background:rgba(255,255,255,.05);padding:20px 20px}
-.box.dash{border-style:dashed}
-.chip{height:22px;padding:0 10px;font-size:13px;background:#c4b5ff;color:#1c1442;margin-bottom:12px}
-.box h2{font-size:22px;font-weight:900;margin-bottom:12px;white-space:nowrap}
-.box p{font-size:15px;font-weight:600;color:#c9bcff;line-height:1.45}
-.lab{position:absolute;height:26px;padding:0 9px;font-size:13px;font-weight:700;display:flex;align-items:center;border-radius:8px;border:1px solid rgba(190,170,255,.35);background:#211a45}
-svg.ar{position:absolute;inset:0;width:1280px;height:600px;pointer-events:none}
+.card{width:1600px;height:1060px;background:#fff;color:#14253d;border:1px solid #d5dfeb}
+h1{position:absolute;left:56px;top:38px;font-size:46px;font-weight:800}
+.sub{position:absolute;left:57px;top:104px;font-size:22px;font-weight:500;color:#47607d}
+.zone,.b{position:absolute;border:1.5px solid #c9d7e6;background:#fff}
+.zone{border-radius:22px;background:#f4f8fd}
+.zone>b{position:absolute;left:28px;top:20px;display:flex;align-items:center;gap:10px;font-size:25px;font-weight:800}
+.zone>b img{width:32px;height:32px}
+.b{border-radius:13px;padding:12px 15px;white-space:nowrap}
+.b.hi{background:#ecf2ff;border-color:#9db9e6}
+.b h2{display:flex;align-items:center;gap:9px;height:27px;font-size:20px;font-weight:800}
+.b h2 img{width:26px;height:26px;object-fit:contain}
+.b p{margin-top:3px;font-size:17px;font-weight:600;line-height:24px;color:#47607d}
+.l{position:absolute;transform:translate(-50%,-50%);padding:0 5px;font-size:17px;font-weight:700;color:#47607d;background:#f4f8fd;white-space:nowrap}
+.l.w{background:#fff}
+svg{position:absolute;inset:0;width:1600px;height:1060px}
 </style></head><body>
 <div class="card">
-  <h1>시스템 구성</h1>
-  <div class="sub">브라우저 ↔ 백엔드 ↔ AI 서버를 WebSocket으로 잇고, 문서는 파일 단위로 파싱 → 임베딩 → DB 적재합니다</div>
+  <h1>PT쌤 서버 아키텍처</h1>
+  <div class="sub">문서 분석과 실시간 질의응답은 백엔드를 통해 연결된다.</div>
+  <div class="zone" style="left:324px;top:170px;width:912px;height:570px"><b><img src="icons/eks.svg">Amazon EKS</b></div>
+  <div class="zone" style="left:72px;top:912px;width:1457px;height:108px"><b style="top:37px">배포</b></div>
 
-  <div class="box" style="left:56px;top:180px;width:200px;height:160px"><span class="chip">사용자</span><h2>웹 화면</h2><p>Vue 3 · Vite<br>제안 등록 · 마이크 · 보고서</p></div>
-  <div class="box" style="left:356px;top:180px;width:260px;height:160px"><span class="chip">백엔드</span><h2>Backend API</h2><p>Java 21 · Spring WebFlux<br>인증 · 제안·회차 상태 · WS 중계</p></div>
-  <div class="box" style="left:716px;top:180px;width:260px;height:160px"><span class="chip">AI</span><h2>AI API · File Worker</h2><p>FastAPI · LangGraph · Celery<br>파싱 · 위원·질문 생성 · 평가</p></div>
-  <div class="box" style="left:1056px;top:140px;width:168px;height:200px"><span class="chip">외부 API</span><h2>음성 · LLM</h2><p>OpenAI<br>Deepgram STT<br>ElevenLabs TTS</p></div>
-  <div class="box" style="left:1056px;top:380px;width:168px;height:160px"><span class="chip">팀 GPU 서버</span><h2>임베딩</h2><p>BGE-M3<br>직접 운영</p></div>
-  <div class="box dash" style="left:356px;top:420px;width:620px;height:120px"><span class="chip">저장소 · 큐</span><h2>PostgreSQL + pgvector · Redis · S3</h2><p>업무 데이터와 문서 청크 벡터 · 파일 작업 큐와 진행 상태 · 원본 파일과 처리 결과</p></div>
-
-  <span class="lab" style="left:262px;top:208px">REST · WS</span>
-  <span class="lab" style="left:622px;top:208px">REST · WS</span>
-
-  <svg class="ar" viewBox="0 0 1280 600">
-    <defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#b19cff"/></marker></defs>
-    <g stroke="#b19cff" stroke-width="2.5" fill="none" marker-end="url(#m)">
-      <path d="M256 250H354"/><path d="M356 280H258"/>
-      <path d="M616 250H714"/><path d="M716 280H618"/>
-      <path d="M976 234H1054"/><path d="M976 310H1016V460H1054"/>
-      <path d="M486 340V418"/><path d="M846 340V418"/>
+  <svg viewBox="0 0 1600 1060">
+    <defs><marker id="m" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M2 1.5L10.5 6L2 10.5" fill="none" stroke="#3f5a78" stroke-width="1.7"/></marker></defs>
+    <g stroke="#3f5a78" stroke-width="2.6" fill="none" stroke-linejoin="round" marker-end="url(#m)">
+      <path d="M267 390H357"/>
+      <path d="M525 390H628"/>
+      <path d="M441 349V282H628"/>
+      <path d="M830 370H966" marker-start="url(#m)"/>
+      <path d="M830 410H966" marker-start="url(#m)" stroke-dasharray="10 7"/>
+      <path d="M666 432V478H354V615H296"/>
+      <path d="M690 432V514H404V812H276"/>
+      <path d="M726 432V597"/>
+      <path d="M1040 432V530H834V597"/>
+      <path d="M883 645H988" marker-start="url(#m)"/>
+      <path d="M1062 685V868H312V838H276" marker-start="url(#m)"/>
+      <path d="M1189 367H1262V314H1322"/>
+      <path d="M1189 390H1292V487H1322"/>
+      <path d="M1189 413H1266V632H1322"/>
+      <path d="M1203 665H1322"/>
+      <path d="M495 966H556"/><path d="M825 966H886"/><path d="M1128 966H1189"/>
     </g>
   </svg>
+
+  <div class="b" style="left:72px;top:350px;width:194px;height:80px"><h2><img src="icons/vue.svg">브라우저</h2><p>Vue · 화면·마이크</p></div>
+  <div class="b" style="left:358px;top:350px;width:166px;height:80px"><h2><img src="icons/nginx.svg">Ingress</h2><p>HTTPS · WSS</p></div>
+  <div class="b" style="left:630px;top:242px;width:198px;height:80px"><h2><img src="icons/vue.svg">Frontend</h2><p>Nginx · 정적 파일</p></div>
+  <div class="b" style="left:630px;top:350px;width:198px;height:80px"><h2><img src="icons/spring.svg">BE · WebFlux</h2><p>인증·상태·WS 중계</p></div>
+  <div class="b" style="left:968px;top:350px;width:220px;height:80px"><h2><img src="icons/fastapi.svg">AI API · FastAPI</h2><p>LangGraph · 음성 WS</p></div>
+  <div class="b hi" style="left:624px;top:599px;width:256px;height:104px"><h2><img src="icons/redis.svg">Redis</h2><p>BE · 리프레시 토큰·티켓<br>AI · Celery 큐·상태</p></div>
+  <div class="b" style="left:990px;top:603px;width:212px;height:80px"><h2><img src="icons/worker.svg">Celery Worker</h2><p>파싱·청킹·임베딩</p></div>
+  <div class="b" style="left:72px;top:575px;width:222px;height:80px"><h2><img src="icons/postgresql.svg">PostgreSQL</h2><p>Amazon RDS · pgvector</p></div>
+  <div class="b" style="left:72px;top:775px;width:202px;height:80px"><h2><img src="icons/s3.svg">Amazon S3</h2><p>원본 · 분석 산출물</p></div>
+  <div class="b" style="left:1324px;top:262px;width:205px;height:104px"><h2>Amazon EFS</h2><p>음성 모델 마운트<br>읽기 전용</p></div>
+  <div class="b" style="left:1324px;top:420px;width:205px;height:132px"><h2>외부 AI API</h2><p>OpenAI · LLM<br>Deepgram · STT<br>ElevenLabs · TTS</p></div>
+  <div class="b hi" style="left:1324px;top:600px;width:205px;height:104px"><h2>팀 GPU 서버</h2><p>BGE-M3 임베딩 추론<br>HTTPS · /v1/embed</p></div>
+
+  <span class="l" style="left:535px;top:282px">/</span>
+  <span class="l" style="left:572px;top:369px">/api</span>
+  <span class="l" style="left:898px;top:350px">REST</span>
+  <span class="l" style="left:898px;top:432px">WebSocket</span>
+  <span class="l" style="left:500px;top:478px">R2DBC</span>
+  <span class="l" style="left:540px;top:514px">원본 저장</span>
+  <span class="l" style="left:726px;top:555px">토큰·티켓</span>
+  <span class="l" style="left:937px;top:530px">작업 발행</span>
+  <span class="l" style="left:935px;top:624px">작업 소비</span>
+  <span class="l w" style="left:730px;top:868px">산출물 읽기·쓰기</span>
+
+  <div class="b" style="left:215px;top:926px;width:278px;height:80px"><h2><img src="icons/github.svg">GitHub</h2><p>develop → main PR 병합</p></div>
+  <div class="b" style="left:558px;top:926px;width:265px;height:80px"><h2><img src="icons/github-actions.svg">GitHub Actions</h2><p>바뀐 서비스만 이미지 빌드</p></div>
+  <div class="b" style="left:888px;top:926px;width:238px;height:80px"><h2>Amazon ECR</h2><p>서비스별 이미지 보관</p></div>
+  <div class="b" style="left:1191px;top:926px;width:310px;height:80px"><h2><img src="icons/eks.svg">Amazon EKS</h2><p>Kustomize 적용 · 롤아웃 확인</p></div>
 </div>
 </body></html>
