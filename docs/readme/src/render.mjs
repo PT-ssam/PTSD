@@ -7,7 +7,7 @@ import path from 'node:path'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const out = path.resolve(here, '..')
-const jobs = [['banner.html', 'banner.png', 1280, 420], ['architecture.html', 'architecture.png', 1280, 600]]
+const jobs = [['banner.html', 'banner.png', 1280, 420], ['architecture.html', 'architecture.png', 1600, 1060]]
 
 const browser = await chromium.launch()
 for (const [src, png, w, h] of jobs) {

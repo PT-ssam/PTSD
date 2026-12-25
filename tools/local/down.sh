@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"
-ENV_FILE="$SCRIPT_DIR/.env"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime.sh"
 
 CLEAN=false
 for arg in "$@"; do
@@ -19,8 +17,10 @@ for arg in "$@"; do
   esac
 done
 
-env_args=()
-[ -f "$ENV_FILE" ] && env_args=(--env-file "$ENV_FILE")
+if [ ! -f "$ENV_FILE" ]; then
+  echo "아직 .env가 없습니다."
+  exit 0
+fi
 
 if [ "$CLEAN" = "true" ]; then
   printf '로컬 DB·Redis·S3·AI 볼륨을 모두 삭제할까요? (y/N): '
@@ -29,7 +29,7 @@ if [ "$CLEAN" = "true" ]; then
     echo "취소했습니다."
     exit 0
   fi
-  docker compose -f "$COMPOSE_FILE" ${env_args[@]+"${env_args[@]}"} down -v
+  compose down --remove-orphans -v
 else
-  docker compose -f "$COMPOSE_FILE" ${env_args[@]+"${env_args[@]}"} down
+  compose down --remove-orphans
 fi

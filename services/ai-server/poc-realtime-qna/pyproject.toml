@@ -3,7 +3,7 @@ name = "poc-realtime-qna"
 version = "0.1.0"
 description = "실시간 TTS->STT->RAG 꼬리질문 루프 지연시간 검증 POC (6조 PT쌤)"
 authors = [
-    { name = "jun394647", email = "jun394647@gmail.com" }
+    { name = "jun394647" }
 ]
 requires-python = ">=3.12"
 dependencies = [

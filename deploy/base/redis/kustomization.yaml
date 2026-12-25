@@ -3,4 +3,4 @@ kind: Kustomization
 resources:
   - deployment.yaml
   - service.yaml
-  # NetworkPolicy 는 CI 권한 밖이라 deploy/manual/redis-networkpolicy.yaml 에 있다 (team-kubectl 로 적용)
+  # NetworkPolicy 는 CI 권한 밖이라 deploy/manual/redis-networkpolicy.yaml 에 있다 (kubectl 로 적용)

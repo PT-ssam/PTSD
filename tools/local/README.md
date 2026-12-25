@@ -28,13 +28,12 @@ Docker와 Compose 플러그인만 있으면 됩니다. JDK · Node · Python은 
 
 1. 관리자 PowerShell에서 `wsl --install -d Ubuntu`를 실행합니다. 재부팅 후 Ubuntu를 열어 사용자 계정을 만듭니다. [WSL 설치 안내](https://learn.microsoft.com/ko-kr/windows/wsl/install)
 2. Docker Desktop을 설치하고 **Use the WSL 2 based engine**을 켭니다. **Resources → WSL Integration**에서 Ubuntu를 선택한 뒤, Ubuntu 터미널에서 `docker compose version`으로 확인합니다. [Docker Desktop WSL 안내](https://docs.docker.com/desktop/features/wsl/)
-3. ZIP으로 받았다면 Ubuntu 홈 디렉터리에 풀고 실행합니다. 사용자명과 ZIP 파일명은 받은 파일에 맞게 바꿉니다.
+3. Ubuntu 터미널에서 홈 디렉터리에 저장소를 받고 실행합니다.
 
    ```bash
-   sudo apt update && sudo apt install -y unzip curl
-   mkdir -p ~/ptssam-submission
-   unzip "/mnt/c/Users/<Windows 사용자명>/Downloads/<ZIP 파일명>.zip" -d ~/ptssam-submission
-   cd ~/ptssam-submission/PTSD
+   sudo apt update && sudo apt install -y git curl
+   git clone https://github.com/PT-ssam/PTSD.git ~/PTSD
+   cd ~/PTSD
    bash tools/local/up.sh
    ```
 
@@ -69,7 +68,7 @@ Docker와 Compose 플러그인만 있으면 됩니다. JDK · Node · Python은 
 
 ## 환경변수와 모델
 
-설정 파일은 `tools/local/.env`입니다. 제출 ZIP에는 이 파일이 들어 있고, Git으로 받았다면 실행 스크립트가 만들거나 [템플릿](.env.example)을 복사해 채웁니다.
+설정 파일은 `tools/local/.env`입니다. 저장소에는 없으며, 실행 스크립트가 만들거나 [템플릿](.env.example)을 복사해 채웁니다.
 
 | 설정 | 쓰임새 | 비어 있으면 |
 | --- | --- | --- |
